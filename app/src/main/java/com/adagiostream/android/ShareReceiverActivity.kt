@@ -74,7 +74,7 @@ class ShareReceiverActivity : ComponentActivity() {
     private fun extractUrl(): String? {
         if (intent?.action != Intent.ACTION_SEND) return null
         val url = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: return null
-        return if (UrlSanitizer.isHttpUrl(url)) url else null
+        return if (UrlSanitizer.isSharableStreamUrl(url)) url else null
     }
 }
 

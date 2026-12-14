@@ -51,7 +51,7 @@ class StellarTunerLogApi(
             DebugLogger.log("Fetched ${decoded.size} STL channels", DebugLogger.Category.SXM)
             // Dictionary iteration order is nondeterministic — sort so
             // word-boundary matching always picks the same station.
-            decoded.sortedBy { it.id }.map { MatchableStation(it.name, it.id) }
+            decoded.sortedBy { it.id }.map { MatchableStation(it.name, it.id, it.isNonMusic) }
         } catch (e: Exception) {
             DebugLogger.log("Failed to fetch STL channels: ${e.message}", DebugLogger.Category.SXM)
             null
@@ -62,24 +62,29 @@ class StellarTunerLogApi(
      * Fetch now-playing for every station in one call. Returns station ID →
      * displayable track (hidden cuts and empty stations drop). Used for
      * channel-list subtitles; feed entries carry no startedAt (timestamp 0).
+     * `failure` when the fetch itself failed, so the caller can tell a broken
+     * feed from an all-ads one (beads_adagio-ir7.7).
      */
-    suspend fun getFeed(): Map<String, TrackMetadata> = withContext(Dispatchers.IO) {
+    suspend fun getFeed(): Result<Map<String, TrackMetadata>> = withContext(Dispatchers.IO) {
         try {
             val request = Request.Builder().url("$baseUrl/nowplaying").build()
             val response = client.newCall(request).execute()
             if (!response.isSuccessful) {
                 DebugLogger.log("STL nowplaying API returned ${response.code}", DebugLogger.Category.SXM)
-                return@withContext emptyMap()
+                return@withContext Result.failure(Exception("HTTP ${response.code}"))
             }
             val root = json.parseToJsonElement(response.body.string()).jsonObject
-            val stations = root["stations"]?.jsonObject ?: return@withContext emptyMap()
-            stations.values
-                .mapNotNull { decodeStationOrNull(it) }
-                .mapNotNull { station -> station.toTrackMetadataOrNull(0L)?.let { station.id to it } }
-                .toMap()
+            val stations = root["stations"]?.jsonObject
+                ?: return@withContext Result.failure(Exception("STL feed has no stations"))
+            Result.success(
+                stations.values
+                    .mapNotNull { decodeStationOrNull(it) }
+                    .mapNotNull { station -> station.toTrackMetadataOrNull(0L)?.let { station.id to it } }
+                    .toMap(),
+            )
         } catch (e: Exception) {
             DebugLogger.log("Failed to fetch STL feed: ${e.message}", DebugLogger.Category.SXM)
-            emptyMap()
+            Result.failure(e)
         }
     }
 
@@ -170,8 +175,21 @@ internal data class STLStation(
     val album: String? = null,
     @SerialName("cut_type") val cutType: String = "",
     @SerialName("artwork_url") val artworkUrl: String? = null,
+    // /v1/channels only; absent from nowplaying (beads_adagio-ir7.5).
+    @SerialName("channel_content_type") val contentType: String? = null,
+    @SerialName("primary_genre") val primaryGenre: String? = null,
 ) {
     companion object {
+        /**
+         * Talk genres the catalog files under content type "music" (2026-12-14
+         * survey of 763 channels: 275 non-music; 14 music-typed talk channels —
+         * Comedy incl. Pure Comedy, More Talk, SiriusXM Comedy Club as
+         * Canadian Talk, Joel Osteen Radio as Entertainment).
+         * ponytail: genre allowlist from one catalog survey — a new talk genre
+         * mislabelled "music" will clear during ads until added here.
+         */
+        private val TALK_GENRES = setOf("Comedy", "More Talk", "Canadian Talk", "Entertainment")
+
         /**
          * Cut types that are never program content: Spot/Promo (ads and
          * promos), Fill (filler), Perm (placeholder where artist == channel
@@ -184,6 +202,10 @@ internal data class STLStation(
          */
         private val HIDDEN_CUT_TYPES = setOf("spot", "promo", "fill", "perm")
     }
+
+    /** Talk/comedy/sports/news: holds its last segment through ad cuts. */
+    val isNonMusic: Boolean
+        get() = contentType == "non-music" || primaryGenre in TALK_GENRES
 
     /**
      * Whether this cut is real program metadata worth displaying.

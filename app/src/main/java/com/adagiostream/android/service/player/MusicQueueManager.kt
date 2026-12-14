@@ -160,6 +160,26 @@ class MusicQueueManager @Inject constructor() {
         }
     }
 
+    /**
+     * Jumps to canonical [index] within the current queue (tap a queue row).
+     * Shuffle on: moves the cursor to [index]'s slot so the order — and with it
+     * previous-track history — is kept (iOS PlaybackQueue.jump parity, ir7.11);
+     * rebuilds the order pinned on [index] only if it is somehow absent.
+     * No-op when [index] is out of range.
+     */
+    fun jump(index: Int) {
+        if (index !in queue.indices) return
+        currentIndex = index
+        if (!shuffleEnabled) return
+        val pos = shuffleOrder.indexOf(index)
+        if (pos >= 0) {
+            shufflePosition = pos
+        } else {
+            shuffleOrder = buildShuffleOrder(queue.size, pinnedIndex = index)
+            shufflePosition = 0
+        }
+    }
+
     /** Toggles shuffle on/off. */
     fun toggleShuffle() = setShuffle(!shuffleEnabled)
 
