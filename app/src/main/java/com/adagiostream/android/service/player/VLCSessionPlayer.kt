@@ -83,6 +83,7 @@ class VLCSessionPlayer(
                     is PlaybackState.Playing -> STATE_READY
                     is PlaybackState.Paused -> STATE_READY
                     is PlaybackState.CatchingUp -> STATE_READY
+                    // Must stay IDLE: SimpleBasePlayer throws if playerError is set in any non-IDLE state.
                     is PlaybackState.Error -> STATE_IDLE
                 }
                 currentPlayWhenReady = state is PlaybackState.Playing || state is PlaybackState.Buffering || state is PlaybackState.CatchingUp

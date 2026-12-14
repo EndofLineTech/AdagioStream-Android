@@ -882,7 +882,7 @@ class VLCPlayerWrapper(
     fun pause() {
         // A user pause during an interruption cancels the pending resume.
         if (focus.capture != null) dropFocusCapture()
-        if (castManager.isCasting.value) {
+        if (PlaybackContract.castOwnsTransport(castManager.isCasting.value, _currentChannel.value != null)) {
             accumulateListeningSegment()
             castManager.pause()
             return
@@ -895,7 +895,13 @@ class VLCPlayerWrapper(
     }
 
     fun resume() {
-        if (castManager.isCasting.value) {
+        val channel = _currentChannel.value
+        val route = PlaybackContract.resumeRoute(
+            _playbackState.value, _playbackSource.value, castManager.isCasting.value,
+            hasChannel = channel != null, hasFocusCapture = focus.capture != null,
+            hasReceivedPlayingEvent = hasReceivedPlayingEvent,
+        )
+        if (route == ResumeRoute.CastPlay) {
             listeningSegmentStartTime = System.currentTimeMillis()
             castManager.play()
             return
@@ -905,18 +911,20 @@ class VLCPlayerWrapper(
             DebugLogger.log("Resume blocked — audio focus denied (another app has focus)", DebugLogger.Category.AUDIO)
             return
         }
-        // User play during an interruption: same restore as a focus regain, so
-        // a dead paused on-demand stream is re-opened instead of auto-advancing.
-        if (focus.capture != null) {
-            focus.take(_playbackSource.value, restartAfterMs())?.let(::applyFocusResumePlan)
-            return
+        when (route) {
+            // User play during an interruption: same restore as a focus regain, so
+            // a dead paused on-demand stream is re-opened instead of auto-advancing.
+            ResumeRoute.FocusPlan ->
+                focus.take(_playbackSource.value, restartAfterMs())?.let(::applyFocusResumePlan)
+            // N-1: opening capture cancelled by a user pause left the player stopped.
+            // S-B: Error/Idle on-demand — re-open at the failure point, not the dead media's :start-time.
+            ResumeRoute.Reopen -> reopenOnDemand(_playbackSource.value, onDemandStartPositionMs, onDemandRate)
+            ResumeRoute.PlayChannel -> channel?.let { play(it) }
+            ResumeRoute.CastPlay, ResumeRoute.ResumeLocal -> resumeLocal()
         }
-        // N-1: opening capture cancelled by a user pause left the player stopped.
-        // S-B: Error/Idle on-demand — re-open at the failure point, not the dead media's :start-time.
-        if (needsReopenOnResume(_playbackSource.value, _playbackState.value, hasReceivedPlayingEvent)) {
-            reopenOnDemand(_playbackSource.value, onDemandStartPositionMs, onDemandRate)
-            return
-        }
+    }
+
+    private fun resumeLocal() {
         listeningSegmentStartTime = System.currentTimeMillis()
         if (pausedAtSystemTime > 0L) {
             val pauseDuration = System.currentTimeMillis() - pausedAtSystemTime
