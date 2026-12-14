@@ -94,5 +94,42 @@ object PlaybackContract {
         is PlaybackSource.Radio, null -> EndReachedPolicy.RetryAsError
     }
 
+    /**
+     * What to do on audio-focus regain after a TRANSIENT loss (beads_adagio-ir7.1,
+     * port of iOS lir). [captured] is the source that was playing at loss;
+     * [current] is what is loaded now. The capture only resumes the SAME item —
+     * anything else (stopped, queue finished, another source started) drops it.
+     */
+    fun focusResumePlan(captured: PlaybackSource, current: PlaybackSource?, positionMs: Long): FocusResumePlan {
+        val same = when (captured) {
+            is PlaybackSource.Radio -> current is PlaybackSource.Radio && current.channel.id == captured.channel.id
+            is PlaybackSource.Library -> current is PlaybackSource.Library && current.currentTrack.id == captured.currentTrack.id
+            is PlaybackSource.Audiobook -> current is PlaybackSource.Audiobook && current.libraryItemId == captured.libraryItemId
+        }
+        return when {
+            !same || current == null -> FocusResumePlan.Drop
+            current is PlaybackSource.Radio -> FocusResumePlan.ResumeRadio
+            // Current snapshot, not the captured one: a queue reorder during the
+            // interruption (updateLibrarySource) keeps the same track at a new index.
+            else -> FocusResumePlan.Restart(current, positionMs)
+        }
+    }
+
     private const val MICROS_PER_SECOND = 1_000_000L
+}
+
+/** Outcome of [PlaybackContract.focusResumePlan]. */
+sealed interface FocusResumePlan {
+    /** Stale capture: tear down its time-shift state, resume nothing. */
+    data object Drop : FocusResumePlan
+
+    /** Live radio: existing time-shift catch-up / resume path. */
+    data object ResumeRadio : FocusResumePlan
+
+    /**
+     * On-demand: re-open [source] at [positionMs]. The paused HTTP stream may
+     * have been closed by the server during a long interruption, so a plain
+     * play() would hit EndReached and auto-advance.
+     */
+    data class Restart(val source: PlaybackSource, val positionMs: Long) : FocusResumePlan
 }

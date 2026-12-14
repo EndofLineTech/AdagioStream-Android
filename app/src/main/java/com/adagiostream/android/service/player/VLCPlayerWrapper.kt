@@ -124,7 +124,12 @@ class VLCPlayerWrapper(
 
     // Audio focus
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private var wasPlayingBeforeFocusLoss = false
+    // Pending resume after a TRANSIENT focus loss (beads_adagio-ir7.1). Null = no
+    // resume. Cleared by user pause/stop, permanent loss and every play* entry.
+    private data class FocusCapture(val source: PlaybackSource, val streamUrl: String?, val positionMs: Long, val rate: Float)
+    private var focusCapture: FocusCapture? = null
+    // Last on-demand URL opened — needed to re-open after a long interruption.
+    private var onDemandStreamUrl: String? = null
     private var isDucking = false
     private val audioFocusRequest: AudioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
         .setAudioAttributes(
@@ -181,7 +186,7 @@ class VLCPlayerWrapper(
                     stopBitratePolling()
                     accumulateListeningSegment()
                     audioManager.abandonAudioFocusRequest(audioFocusRequest)
-                    wasPlayingBeforeFocusLoss = false
+                    dropFocusCapture()
                     isDucking = false
                     // Send to Cast
                     castManager.loadMedia(channel)
@@ -294,7 +299,9 @@ class VLCPlayerWrapper(
                 // queue (baw.3.2); audiobook files chain the book's next file
                 // via the coordinator (beads_adagio-59p.1.5).
                 EndReachedPolicy.AutoAdvance -> {
-                    if (!isSwitchingChannels) {
+                    // A pending focus capture means we paused it — the item can't
+                    // have legitimately finished (server closed the paused stream).
+                    if (!isSwitchingChannels && focusCapture == null) {
                         DebugLogger.log("EndReached — on-demand item ended, auto-advancing", DebugLogger.Category.VLC)
                         when (_playbackSource.value) {
                             is PlaybackSource.Audiobook -> onAudiobookFileEnded?.invoke()
@@ -411,36 +418,30 @@ class VLCPlayerWrapper(
                 if (isDucking) {
                     mediaPlayer.setVolume(100)
                     isDucking = false
-                } else if (wasPlayingBeforeFocusLoss) {
-                    val bufferFile = timeShiftBuffer.stopCapture()
-                    timeShiftCaptureJob?.cancel()
-                    if (bufferFile != null && bufferFile.length() > 0) {
-                        liveChannelForCatchUp = _currentChannel.value
-                        playBufferedFile(bufferFile)
-                    } else {
-                        resume()
-                    }
+                } else {
+                    resumeFromFocusCapture()
                 }
-                wasPlayingBeforeFocusLoss = false
             }
             AudioManager.AUDIOFOCUS_LOSS -> {
                 DebugLogger.log("Audio focus lost permanently", DebugLogger.Category.AUDIO)
-                wasPlayingBeforeFocusLoss = false
+                focusCapture = null
                 timeShiftCaptureJob?.cancel()
                 timeShiftBuffer.stopCapture()
                 stop()
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 DebugLogger.log("Audio focus lost transiently", DebugLogger.Category.AUDIO)
-                if (mediaPlayer.isPlaying) {
-                    wasPlayingBeforeFocusLoss = true
+                val source = _playbackSource.value
+                if (mediaPlayer.isPlaying && source != null) {
+                    val capture = FocusCapture(source, onDemandStreamUrl, currentPositionMs(), mediaPlayer.rate)
+                    pause() // before capturing: pause() drops any pending capture
+                    focusCapture = capture
                     val channel = _currentChannel.value
                     if (channel != null) {
                         timeShiftCaptureJob = scope.launch {
                             timeShiftBuffer.startCapture(channel)
                         }
                     }
-                    pause()
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
@@ -451,6 +452,46 @@ class VLCPlayerWrapper(
                 }
             }
         }
+    }
+
+    /** Consumes the transient-loss capture: resume/restart it, or drop it if stale. */
+    private fun resumeFromFocusCapture() {
+        val capture = focusCapture ?: return
+        focusCapture = null
+        when (val plan = PlaybackContract.focusResumePlan(capture.source, _playbackSource.value, capture.positionMs)) {
+            FocusResumePlan.Drop -> {
+                DebugLogger.log("Focus resume: capture is stale, dropping", DebugLogger.Category.AUDIO)
+                dropFocusCapture()
+            }
+            FocusResumePlan.ResumeRadio -> {
+                val bufferFile = timeShiftBuffer.stopCapture()
+                timeShiftCaptureJob?.cancel()
+                if (bufferFile != null && bufferFile.length() > 0) {
+                    liveChannelForCatchUp = _currentChannel.value
+                    playBufferedFile(bufferFile)
+                } else {
+                    resume()
+                }
+            }
+            is FocusResumePlan.Restart -> {
+                val url = capture.streamUrl ?: return dropFocusCapture()
+                DebugLogger.log("Focus resume: re-opening on-demand item at ${plan.positionMs}ms", DebugLogger.Category.AUDIO)
+                when (val src = plan.source) {
+                    is PlaybackSource.Library -> playLibraryTrack(url, src, plan.positionMs)
+                    is PlaybackSource.Audiobook -> playAudiobookFile(url, src, plan.positionMs, capture.rate)
+                    is PlaybackSource.Radio -> Unit // unreachable: radio plans ResumeRadio
+                }
+            }
+        }
+    }
+
+    /** Cancels a pending focus resume and tears down its time-shift capture. */
+    private fun dropFocusCapture() {
+        focusCapture = null
+        timeShiftCaptureJob?.cancel()
+        timeShiftBuffer.cleanup()
+        isPlayingBufferedFile = false
+        liveChannelForCatchUp = null
     }
 
     private fun playBufferedFile(file: java.io.File) {
@@ -474,6 +515,7 @@ class VLCPlayerWrapper(
 
         // Cancel any pending debounced play
         pendingPlayJob?.cancel()
+        dropFocusCapture()
 
         // Reset retry state for new channel
         retryCount = 0
@@ -505,6 +547,8 @@ class VLCPlayerWrapper(
         isSwitchingChannels = true
         mediaPlayer.stop()
         stopBitratePolling()
+        dropFocusCapture()
+        onDemandStreamUrl = null
 
         _currentChannel.value = channel
         _playbackSource.value = PlaybackSource.Radio(channel)
@@ -579,6 +623,8 @@ class VLCPlayerWrapper(
         isSwitchingChannels = true
         mediaPlayer.stop()
         stopBitratePolling()
+        dropFocusCapture()
+        onDemandStreamUrl = streamUrl
 
         // Library, not radio: clear the channel so live-only logic (network
         // reconnect, EndReached-as-error, XM polling) stays dormant.
@@ -653,6 +699,8 @@ class VLCPlayerWrapper(
         isSwitchingChannels = true
         mediaPlayer.stop()
         stopBitratePolling()
+        dropFocusCapture()
+        onDemandStreamUrl = streamUrl
 
         // On-demand, not radio: clear the channel so live-only logic stays dormant.
         _currentChannel.value = null
@@ -731,6 +779,8 @@ class VLCPlayerWrapper(
     }
 
     fun pause() {
+        // A user pause during an interruption cancels the pending resume.
+        if (focusCapture != null) dropFocusCapture()
         if (castManager.isCasting.value) {
             accumulateListeningSegment()
             castManager.pause()
@@ -754,6 +804,9 @@ class VLCPlayerWrapper(
             DebugLogger.log("Resume blocked — audio focus denied (another app has focus)", DebugLogger.Category.AUDIO)
             return
         }
+        // User play during an interruption: same restore as a focus regain, so
+        // a dead paused on-demand stream is re-opened instead of auto-advancing.
+        if (focusCapture != null) return resumeFromFocusCapture()
         listeningSegmentStartTime = System.currentTimeMillis()
         if (pausedAtSystemTime > 0L) {
             val pauseDuration = System.currentTimeMillis() - pausedAtSystemTime
@@ -807,7 +860,7 @@ class VLCPlayerWrapper(
         _listeningTimeMs.value = 0L
         listeningSegmentStartTime = 0L
         audioManager.abandonAudioFocusRequest(audioFocusRequest)
-        wasPlayingBeforeFocusLoss = false
+        focusCapture = null
         isDucking = false
     }
 
