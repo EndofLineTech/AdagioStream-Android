@@ -206,4 +206,30 @@ class SXMMetadataRetryTest {
         assertFalse(service.hasMappedChannels())
         assertTrue(service.matchJob == null)
     }
+
+    // MARK: - Non-music classification (beads_adagio-ir7.5)
+
+    @Test
+    fun `non-music classification follows the matched station and clears on source switch`() = runTest {
+        val service = makeService(this)
+        service.stationListFetcher = {
+            listOf(MatchableStation("90s on 9", "8206"), MatchableStation("CNBC", "cnbc", isNonMusic = true))
+        }
+        service.matchChannels(
+            channels() + TestFixtures.makeChannel(id = "c2", name = "CNBC", group = "SiriusXM"),
+            setOf("SiriusXM"),
+            emptyList(),
+        )
+        service.matchJob?.join()
+
+        assertTrue(service.isNonMusicChannel("c2"))
+        assertFalse(service.isNonMusicChannel("c1"))
+        assertFalse(service.isNonMusicChannel("unmapped"))
+
+        service.stationListFetcher = { null }
+        service.retrySleep = { true }
+        service.sourceChanged(SXMMetadataSource.XMPLAYLIST)
+        service.matchJob?.join()
+        assertFalse(service.isNonMusicChannel("c2"))
+    }
 }

@@ -117,11 +117,7 @@ class VLCPlayerWrapper(
     // Network change monitoring — triggers immediate reconnect on wifi↔mobile swap
     private val connectivityManager =
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            scope.launch { handleNetworkAvailable() }
-        }
-    }
+    private lateinit var networkCallback: ConnectivityManager.NetworkCallback
 
     // Audio focus
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -150,27 +146,12 @@ class VLCPlayerWrapper(
     init {
         attachEventListener()
         setupCastCallbacks()
-        registerNetworkCallback()
-    }
-
-    private fun registerNetworkCallback() {
-        try {
-            val request = NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .build()
-            connectivityManager.registerNetworkCallback(request, networkCallback)
-        } catch (e: Exception) {
-            DebugLogger.log("Failed to register network callback — ${e.message}", DebugLogger.Category.PLAYER)
-        }
+        networkCallback = registerReconnectOnNetwork(connectivityManager) { scope.launch { handleNetworkAvailable() } }
     }
 
     private fun handleNetworkAvailable() {
         val channel = _currentChannel.value ?: return
-        if (isSwitchingChannels) return
-        if (castManager.isCasting.value) return
-        // Only auto-reconnect from a terminal Error. Other states either resolve
-        // on their own (Buffering/Playing) or are user-driven (Idle/Paused).
-        if (_playbackState.value !is PlaybackState.Error) return
+        if (!PlaybackContract.shouldReconnectOnNetwork(_playbackState.value, isSwitchingChannels, castManager.isCasting.value)) return
         DebugLogger.log("Network available — auto-reconnecting ${channel.name}", DebugLogger.Category.PLAYER)
         retryCount = 0
         retryJob?.cancel()
@@ -1029,4 +1010,28 @@ class VLCPlayerWrapper(
         _playbackState.value = PlaybackState.Idle
         _bitrateKbps.value = 0f
     }
+}
+
+/**
+ * Registers the wifi<->mobile reconnect trigger (beads_adagio-ir7.4, port of
+ * iOS aqz.5). Kept outside [VLCPlayerWrapper] (which needs native libVLC) so a
+ * Robolectric test can capture the registered callback and prove `onAvailable`
+ * reaches [onAvailable].
+ */
+internal fun registerReconnectOnNetwork(
+    connectivityManager: ConnectivityManager,
+    onAvailable: () -> Unit,
+): ConnectivityManager.NetworkCallback {
+    val callback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = onAvailable()
+    }
+    try {
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        connectivityManager.registerNetworkCallback(request, callback)
+    } catch (e: Exception) {
+        DebugLogger.log("Failed to register network callback — ${e.message}", DebugLogger.Category.PLAYER)
+    }
+    return callback
 }

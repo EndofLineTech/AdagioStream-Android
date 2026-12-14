@@ -11,4 +11,5 @@
     <exclude domain="file" path="custom_playlists.json" />
     <exclude domain="file" path="adagiostream-debug.log" />
     <exclude domain="file" path="adagiostream-debug-prev.log" />
+    <exclude domain="file" path="adagiostream-debug-share.log" />
 </full-backup-content>

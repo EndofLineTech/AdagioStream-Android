@@ -223,9 +223,9 @@ class AudiobookDownloadManager @Inject constructor(
             libraryItemId = playItemId,
             title = row.title,
             author = row.author,
-            coverPath = row.coverPath?.takeIf { fileStore.exists(it) },
+            coverPath = row.coverPath?.takeIf { fileStore.exists(it) }?.let(fileStore::resolve),
             currentTime = row.currentTime,
-            timeline = row.offlineTimeline(),
+            timeline = row.offlineTimeline(fileStore),
         )
     }
 

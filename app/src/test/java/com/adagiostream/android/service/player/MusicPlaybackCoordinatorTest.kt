@@ -278,6 +278,25 @@ class MusicPlaybackCoordinatorTest {
     }
 
     @Test
+    fun `playIndex under shuffle keeps the shuffle order and history (ir7_11)`() {
+        // iOS PlaybackQueue.jump parity: tapping a track already in the queue moves
+        // the shuffle cursor; it must not reshuffle (which would wipe history).
+        queue.random = kotlin.random.Random(3)
+        coordinator.setShuffle(true)
+        coordinator.playAlbum(tracks(6), startIndex = 0, api = api)
+        coordinator.next()
+        val order = queue.playOrder()
+
+        coordinator.playIndex(order[4])
+
+        assertEquals(order, queue.playOrder())
+        assertEquals(order[4], queue.currentIndex)
+        assertEquals("track-${order[4]}", fakePlayer.lastTrackId)
+        coordinator.previous()
+        assertEquals("previous follows the preserved order", order[3], queue.currentIndex)
+    }
+
+    @Test
     fun `playIndex out of range is a no-op`() {
         coordinator.playAlbum(tracks(3), startIndex = 0, api = api)
         val playsBefore = fakePlayer.played.size

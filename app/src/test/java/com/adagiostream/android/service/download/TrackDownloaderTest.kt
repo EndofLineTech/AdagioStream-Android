@@ -50,7 +50,7 @@ class TrackDownloaderTest {
     /** In-memory file store; `sizeOf` is the resume source of truth. */
     private class FakeFileStore : DownloadFileStore {
         val data = HashMap<String, ByteArray>()
-        override fun fileFor(trackId: String, suffix: String?): String = "/dl/$trackId"
+        override fun resolve(path: String): String? = if (path.startsWith("/")) path else "/dl/$path"
         override fun sizeOf(path: String): Long = (data[path]?.size ?: 0).toLong()
         override fun exists(path: String): Boolean = data.containsKey(path)
         override fun append(path: String, bytes: ByteArray, len: Int) {

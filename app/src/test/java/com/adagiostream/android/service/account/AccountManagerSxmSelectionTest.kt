@@ -90,8 +90,8 @@ class AccountManagerSxmSelectionTest {
         coEvery { metadataService.getRecentTrack("station") } returns Result.success(
             TrackMetadata(title = "Current song", artist = "Current artist"),
         )
-        coEvery { metadataService.getFeed() } returns mapOf(
-            "c1" to TrackMetadata(title = "Current feed", artist = "Current artist"),
+        coEvery { metadataService.getFeed() } returns Result.success(
+            mapOf("c1" to TrackMetadata(title = "Current feed", artist = "Current artist")),
         )
         every { metadataService.hasMappedChannels() } returns true
 
@@ -112,7 +112,7 @@ class AccountManagerSxmSelectionTest {
         coEvery { metadataService.getFeed() } coAnswers {
             feedStarted.complete(Unit)
             withContext(NonCancellable) { release.await() }
-            mapOf("c1" to TrackMetadata(title = "Stale feed", artist = "Stale artist"))
+            Result.success(mapOf("c1" to TrackMetadata(title = "Stale feed", artist = "Stale artist")))
         }
         advanceTimeBy(30_000L)
         runCurrent()

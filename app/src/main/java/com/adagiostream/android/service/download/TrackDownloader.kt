@@ -38,7 +38,15 @@ class TrackDownloader(
      */
     suspend fun download(trackId: String, url: String, suffix: String? = null): DownloadOutcome {
         val existing = dao.getById(trackId)
-        val path = existing?.localPath ?: files.fileFor(trackId, suffix)
+        // New rows store the resolved absolute path (see DownloadFileStore.resolve).
+        val path = existing?.localPath ?: try {
+            files.resolve(DownloadPaths.trackFileName(trackId, suffix))
+                ?: throw UnsafeDownloadPathException("unresolvable name for $trackId")
+        } catch (e: UnsafeDownloadPathException) {
+            // Terminal: the drainer/startup never re-queue it (isTerminallyFailed).
+            upsertProgress(trackId, DownloadStatus.FAILED, 0, existing?.bytesTotal ?: 0, null, UNSAFE_SUFFIX_ERROR, existing?.createdAt ?: now())
+            return DownloadOutcome.Failed(0, e)
+        }
 
         // Idempotent short-circuit for completed downloads whose file still exists.
         if (existing?.status == DownloadStatus.COMPLETED && files.exists(path) && files.sizeOf(path) > 0) {

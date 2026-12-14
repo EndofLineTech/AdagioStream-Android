@@ -1,0 +1,316 @@
+{
+ "updated_utc": "2026-12-14T12:03:09Z",
+ "channel_count": 763,
+ "channels": {
+  "cnbc": {
+   "id": "cnbc",
+   "guid": "2b6effb8-eb0e-7421-d7bb-d843a9ff3ce1",
+   "name": "CNBC",
+   "short_name": "CNBC",
+   "marketing_name": "CNBC",
+   "streaming_name": "CNBC simulcast",
+   "deeplink_id": "CNBC",
+   "sort_order": 2340,
+   "channel_number": 112,
+   "sirius_number": 112,
+   "xm_number": 112,
+   "sirius_service_id": "89",
+   "xm_service_id": "127",
+   "description": "CNBC simulcast",
+   "medium_description": "The latest in business and financial news from around the world.",
+   "long_description": "Get real-time financial market coverage and business information.",
+   "url": "http://www.siriusxm.com/cnbc",
+   "logos": {
+    "color_dark": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/c2/deec34-fbaf-8fe7-7285-3c3905a08457.png",
+     "width": 900,
+     "height": 720
+    },
+    "color_dark_square": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/06/b77545-3a9b-7d5a-69cc-fdaeffbb6658.png",
+     "width": 720,
+     "height": 720
+    },
+    "color_dark_alexa": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/b3/a6fec6-882e-4ffc-a8ab-4075ae330f31.png",
+     "width": 400,
+     "height": 320
+    },
+    "background_wide": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/4e/3cc672-b268-1033-7404-af9e9c93667e.jpg",
+     "width": 1920,
+     "height": 1080
+    },
+    "background_thumb": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/0d/4b2a39-19ee-ce90-6e28-4d9c838892cb.jpg",
+     "width": 1920,
+     "height": 1080
+    },
+    "list_view": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/78/e23a6d-0617-7971-cc32-78b1de1d5430.png",
+     "width": 900,
+     "height": 720
+    },
+    "list_view_square": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/14/695b57-fd0d-ef9b-cecb-d11821d42815.png",
+     "width": 320,
+     "height": 320
+    },
+    "white_square": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/88/a8ba8f-81ae-fbbf-8e8d-402d17b847c2.png",
+     "width": 300,
+     "height": 300
+    },
+    "background_square": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/a6/4bf454-5a14-ab05-73ca-b65cf88ed669.jpg",
+     "width": 1920,
+     "height": 1920
+    },
+    "white": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/15/cad0ed-86fa-9ff3-1fdf-2c73231003b0.png",
+     "width": 424,
+     "height": 248
+    },
+    "background": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/fa/84a438-c21e-b680-0073-d841cdc7713f.jpg",
+     "width": 1440,
+     "height": 672
+    }
+   },
+   "logo_url": "https://stellartunerlog.com/logos/cnbc.png",
+   "logo_square_url": "https://stellartunerlog.com/logos/cnbc.png",
+   "dark_bg_color": "#595A5C",
+   "light_bg_color": "#bfbfbf",
+   "categories": [
+    {
+     "name": "News/Public Radio",
+     "key": "publicradio",
+     "short_name": "News",
+     "is_primary": true,
+     "order": 1
+    }
+   ],
+   "primary_genre": "News/Public Radio",
+   "genre_key": "publicradio",
+   "twitter": "@CNBC",
+   "facebook": "CNBC",
+   "email": "",
+   "phone": "",
+   "is_available": true,
+   "is_mature": false,
+   "is_play_by_play": false,
+   "spanish": false,
+   "channel_content_type": "non-music",
+   "free_to_air": false,
+   "subscribed": true,
+   "sat_only": false,
+   "ip_only": false,
+   "live_video": false,
+   "aod_show_count": 0
+  },
+  "laughbreak": {
+   "id": "laughbreak",
+   "guid": "d7151f52-694d-64b7-4e31-9b2f4f534454",
+   "name": "Pure Comedy",
+   "short_name": "PureCmdy",
+   "marketing_name": "Pure Comedy",
+   "streaming_name": "It's comedy for everyone",
+   "deeplink_id": "PureComedy",
+   "sort_order": 2140,
+   "channel_number": 109,
+   "sirius_number": 109,
+   "xm_number": 109,
+   "sirius_service_id": "70",
+   "xm_service_id": "151",
+   "description": "It's comedy for everyone",
+   "medium_description": "Clean stand-up from top comics like Jim Gaffigan and Jerry Seinfeld as well as classics from Bob Newhart, Steven Wright, & more",
+   "long_description": "It's comedy for everybody on Pure Comedy! Check out profanity-free material from today's top comics like Jim Gaffigan and Nate Bargatze, as well as hilarious material from emerging and legendary comedians.",
+   "url": "http://www.siriusxm.com/PureComedy",
+   "logos": {
+    "color_dark": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/c4/ffe868-b761-9e52-e9cd-c29f3d4f22d6.png",
+     "width": 900,
+     "height": 720
+    },
+    "color_dark_square": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/85/08257b-8375-86a8-a555-d6ae92e52579.png",
+     "width": 720,
+     "height": 720
+    },
+    "color_dark_alexa": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/21/01d551-cea1-0823-9123-630823ee389c.png",
+     "width": 400,
+     "height": 320
+    },
+    "background_wide": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/f4/4b38a3-6191-b28d-412e-e6b5c4725ecd.jpg",
+     "width": 1920,
+     "height": 1080
+    },
+    "background_thumb": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/d8/210818-2ec7-c4e7-4a16-aa191ce8ce3f.jpg",
+     "width": 1920,
+     "height": 1080
+    },
+    "list_view": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/94/c3737a-2990-2304-147a-e4e8a1e2a426.png",
+     "width": 900,
+     "height": 720
+    },
+    "list_view_square": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/93/5ea3eb-3586-8574-7e60-d1dcbbd697de.png",
+     "width": 320,
+     "height": 320
+    },
+    "white_square": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/b4/749b73-8405-89d8-7205-7f40ceb9f9f5.png",
+     "width": 300,
+     "height": 300
+    },
+    "background_square": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/38/bdbeb8-b6b8-76af-b47c-a24a01bdeb40.jpg",
+     "width": 1920,
+     "height": 1920
+    },
+    "white": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/30/c32df6-0ed6-68c5-c57b-18c5ed5c912e.png",
+     "width": 424,
+     "height": 248
+    },
+    "background": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/37/908db3-1bfa-2953-cfc4-8875c7d42d0e.jpg",
+     "width": 1440,
+     "height": 672
+    }
+   },
+   "logo_url": "https://stellartunerlog.com/logos/laughbreak.png",
+   "logo_square_url": "https://stellartunerlog.com/logos/laughbreak.png",
+   "dark_bg_color": "#00347A",
+   "light_bg_color": "#ffde00",
+   "categories": [
+    {
+     "name": "Comedy",
+     "key": "comedy",
+     "short_name": "Comedy",
+     "is_primary": true,
+     "order": 7
+    }
+   ],
+   "primary_genre": "Comedy",
+   "genre_key": "comedy",
+   "twitter": "",
+   "facebook": "",
+   "email": "",
+   "phone": "",
+   "is_available": true,
+   "is_mature": false,
+   "is_play_by_play": false,
+   "spanish": false,
+   "channel_content_type": "music",
+   "free_to_air": false,
+   "subscribed": true,
+   "sat_only": false,
+   "ip_only": false,
+   "live_video": false,
+   "aod_show_count": 0
+  },
+  "9585": {
+   "id": "9585",
+   "guid": "60035cea-1181-5b91-4c33-ba63663a37e2",
+   "name": "Top of the Country Radio",
+   "short_name": "Top Ctry",
+   "marketing_name": "Top of the Country Radio",
+   "streaming_name": "Country from across Canada",
+   "deeplink_id": "TopoftheCountryRadio",
+   "sort_order": 3220,
+   "channel_number": 155,
+   "sirius_number": 155,
+   "xm_number": 155,
+   "sirius_service_id": "138",
+   "xm_service_id": "47",
+   "description": "Country from across Canada",
+   "medium_description": "From classic Shania Twain, to brand new. This is where Canadian Country music lives.",
+   "long_description": "The rich history of Canadian Country music finally has a home on Top of The Country Radio. A perfect blend of the songs you know and love from the '90s and 2000s all the way to emerging country superstars you're about to fall for. You'll hear Dallas Smith, Megan Patrick, Tenille Townes, Tim Hicks, Shania Twain and many more!",
+   "url": "http://www.siriusxm.com/topofthecountryradio",
+   "logos": {
+    "color_dark": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/67/5c0f1b-d33d-c873-5f8a-675524d9d2f4.png",
+     "width": 900,
+     "height": 720
+    },
+    "color_dark_square": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/a2/f72262-087d-37f1-202d-e2a4183d5707.png",
+     "width": 720,
+     "height": 720
+    },
+    "color_dark_alexa": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/a4/d1a879-1349-59de-cf67-465e500223ee.png",
+     "width": 400,
+     "height": 320
+    },
+    "list_view": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/67/5c0f1b-d33d-c873-5f8a-675524d9d2f4.png",
+     "width": 900,
+     "height": 720
+    },
+    "list_view_square": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/dd/03a209-67fe-8f5a-cd83-6868ed9e9b1b.png",
+     "width": 320,
+     "height": 320
+    },
+    "white_square": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/3f/cf7910-c917-8433-8e04-9ce4322422f5.png",
+     "width": 300,
+     "height": 300
+    },
+    "white": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/ca/94eee7-94c3-9a3f-6ccc-19b82897bfea.png",
+     "width": 424,
+     "height": 248
+    },
+    "background": {
+     "url": "https://pri.art.prod.streaming.siriusxm.com/images/chan/ef/69dde7-2900-b1aa-30ef-662889fdd07d.jpg",
+     "width": 1440,
+     "height": 672
+    }
+   },
+   "logo_url": "https://stellartunerlog.com/logos/9585.png",
+   "logo_square_url": "https://stellartunerlog.com/logos/9585.png",
+   "dark_bg_color": "#35602B",
+   "light_bg_color": "#343434",
+   "categories": [
+    {
+     "name": "Canada & More",
+     "key": "canadianmusic",
+     "short_name": "Can&More",
+     "is_primary": true,
+     "order": 3
+    },
+    {
+     "name": "Country",
+     "key": "country",
+     "short_name": "Country",
+     "is_primary": false,
+     "order": 47
+    }
+   ],
+   "primary_genre": "Canada & More",
+   "genre_key": "canadianmusic",
+   "twitter": "",
+   "facebook": "",
+   "email": "",
+   "phone": "",
+   "is_available": true,
+   "is_mature": false,
+   "is_play_by_play": false,
+   "spanish": false,
+   "channel_content_type": "music",
+   "free_to_air": false,
+   "subscribed": true,
+   "sat_only": false,
+   "ip_only": false,
+   "live_video": false,
+   "aod_show_count": 2
+  }
+ }
+}

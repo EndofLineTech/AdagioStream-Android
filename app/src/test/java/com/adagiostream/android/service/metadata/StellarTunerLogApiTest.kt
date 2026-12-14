@@ -6,6 +6,7 @@ import mockwebserver3.MockWebServer
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -76,7 +77,7 @@ class StellarTunerLogApiTest {
                 "8300":${stationJson(id = "8300", artist = "Disturbed", title = "Down with the Sickness")}
             }}""",
         )
-        val feed = api.getFeed()
+        val feed = api.getFeed().getOrThrow()
 
         assertEquals(setOf("8206", "8300"), feed.keys)
         assertEquals("Ace of Base", feed["8206"]?.artist)
@@ -93,6 +94,38 @@ class StellarTunerLogApiTest {
         assertTrue(result.isSuccess)
         assertEquals("", result.getOrNull()?.artist)
         assertEquals("The Sign", result.getOrNull()?.title)
+    }
+
+    // MARK: - Non-music classification (beads_adagio-ir7.5)
+
+    @Test
+    fun `recorded catalog classifies non-music by content type or talk genre`() = runTest {
+        // Real /v1/channels entries recorded 2026-12-14: CNBC is typed
+        // non-music; Pure Comedy is typed music but genre Comedy; Top of the
+        // Country Radio is plain music.
+        enqueue(javaClass.getResource("/stl/channels_sample_2026-12-14.json")!!.readText())
+
+        val byId = api.fetchStations()!!.associateBy { it.identifier }
+
+        assertTrue(byId.getValue("cnbc").isNonMusic)
+        assertTrue(byId.getValue("laughbreak").isNonMusic)
+        assertFalse(byId.getValue("9585").isNonMusic)
+    }
+
+    @Test
+    fun `missing or null classification fields decode as music`() = runTest {
+        enqueue(
+            """{"channels":{
+                "1":{"id":"1","name":"A"},
+                "2":{"id":"2","name":"B","channel_content_type":null,"primary_genre":null},
+                "3":{"id":"3","name":"C","primary_genre":"More Talk"}
+            }}""",
+        )
+        val byId = api.fetchStations()!!.associateBy { it.identifier }
+
+        assertFalse(byId.getValue("1").isNonMusic)
+        assertFalse(byId.getValue("2").isNonMusic)
+        assertTrue(byId.getValue("3").isNonMusic)
     }
 
     // MARK: - Cut-type filtering
@@ -199,5 +232,16 @@ class StellarTunerLogApiTest {
         // clearHistory (source switch) drops everything
         api.clearHistory()
         assertNull(api.trackAt("8206", t2 + 1_000L))
+    }
+
+    // MARK: - Feed failure is distinguishable from an empty feed (beads_adagio-ir7.7)
+
+    @Test
+    fun `feed http failure is a failure, an all-ads feed is an empty success`() = runTest {
+        server.enqueue(MockResponse.Builder().code(503).build())
+        assertTrue(api.getFeed().isFailure)
+
+        enqueue("""{"stations":{"8206":${stationJson(cutType = "Spot")}}}""")
+        assertEquals(emptyMap<String, Any>(), api.getFeed().getOrThrow())
     }
 }
