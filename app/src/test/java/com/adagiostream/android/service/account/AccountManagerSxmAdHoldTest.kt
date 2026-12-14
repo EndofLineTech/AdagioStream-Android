@@ -180,8 +180,8 @@ class AccountManagerSxmAdHoldTest {
     fun `feed holds non-music row and clears music row during a spot`() = adHoldTest { manager ->
         every { metadataService.hasMappedChannels() } returns true
         coEvery { metadataService.getFeed() } returnsMany listOf(
-            mapOf("talk" to segment, "music" to song),
-            emptyMap(),
+            Result.success(mapOf("talk" to segment, "music" to song)),
+            Result.success(emptyMap()),
         )
 
         mappingCallback?.invoke()
@@ -195,7 +195,7 @@ class AccountManagerSxmAdHoldTest {
     @Test
     fun `feed hold clears once the limit passes`() = adHoldTest { manager ->
         every { metadataService.hasMappedChannels() } returns true
-        coEvery { metadataService.getFeed() } returnsMany listOf(mapOf("talk" to segment), emptyMap())
+        coEvery { metadataService.getFeed() } returnsMany listOf(Result.success(mapOf("talk" to segment)), Result.success(emptyMap()))
 
         mappingCallback?.invoke()
         runCurrent()
@@ -212,7 +212,7 @@ class AccountManagerSxmAdHoldTest {
     @Test
     fun `feed does not hold a stale row refreshed only by the poll`() = adHoldTest { manager ->
         every { metadataService.hasMappedChannels() } returns true
-        coEvery { metadataService.getFeed() } returnsMany listOf(mapOf("talk" to segment), emptyMap())
+        coEvery { metadataService.getFeed() } returnsMany listOf(Result.success(mapOf("talk" to segment)), Result.success(emptyMap()))
         // The poll keeps seeing real segments on the same channel the whole time.
         coEvery { metadataService.getRecentTrack("cnbc") } returns Result.success(nextSegment)
 
@@ -228,7 +228,7 @@ class AccountManagerSxmAdHoldTest {
     @Test
     fun `feed holds a row whose own last-seen is within the limit`() = adHoldTest { manager ->
         every { metadataService.hasMappedChannels() } returns true
-        coEvery { metadataService.getFeed() } returnsMany listOf(mapOf("talk" to segment), emptyMap())
+        coEvery { metadataService.getFeed() } returnsMany listOf(Result.success(mapOf("talk" to segment)), Result.success(emptyMap()))
         coEvery { metadataService.getRecentTrack("cnbc") } returns Result.success(nextSegment)
 
         mappingCallback?.invoke()
@@ -237,5 +237,38 @@ class AccountManagerSxmAdHoldTest {
         repeat(29) { tick() } // 14.5 min
 
         assertEquals(segment, manager.feedMetadata.value["talk"])
+    }
+
+    // MARK: - Stale feed rows on failure (beads_adagio-ir7.7)
+
+    @Test
+    fun `single feed failure within the limit keeps rows`() = adHoldTest { manager ->
+        every { metadataService.hasMappedChannels() } returns true
+        coEvery { metadataService.getFeed() } returnsMany listOf(
+            Result.success(mapOf("talk" to segment, "music" to song)),
+            Result.failure(Exception("HTTP 503")),
+        )
+
+        mappingCallback?.invoke()
+        runCurrent()
+        tick()
+
+        assertEquals(mapOf("talk" to segment, "music" to song), manager.feedMetadata.value)
+    }
+
+    @Test
+    fun `failing feed drops rows once they pass the limit`() = adHoldTest { manager ->
+        every { metadataService.hasMappedChannels() } returns true
+        coEvery { metadataService.getFeed() } returnsMany listOf(
+            Result.success(mapOf("talk" to segment, "music" to song)),
+            Result.failure(Exception("HTTP 503")),
+        )
+
+        mappingCallback?.invoke()
+        runCurrent()
+        repeat(29) { tick() } // 14.5 min of failures: rows survive
+        assertEquals(2, manager.feedMetadata.value.size)
+        repeat(2) { tick() } // past 15 min
+        assertTrue(manager.feedMetadata.value.isEmpty())
     }
 }

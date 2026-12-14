@@ -37,4 +37,18 @@ object SxmAdHold {
         }
         return held + fetched
     }
+
+    /**
+     * Drops feed rows the feed hasn't confirmed within the limit, so a
+     * restarted or failing feed never shows hours-old rows
+     * (beads_adagio-ir7.7). Same bound as the hold, and the feed polls every
+     * 30s, so a normal cycle or a single failure never blanks a live row.
+     */
+    fun dropStaleFeedRows(
+        rows: Map<String, TrackMetadata>,
+        feedLastRealSeen: Map<String, Long>,
+        nowMs: Long,
+    ): Map<String, TrackMetadata> = rows.filterKeys { id ->
+        feedLastRealSeen[id]?.let { nowMs - it < AD_HOLD_LIMIT_MS } == true
+    }
 }

@@ -72,4 +72,14 @@ class SxmAdHoldTest {
         )
         assertTrue(merged.isEmpty())
     }
+
+    // MARK: - Stale feed rows (beads_adagio-ir7.7)
+
+    @Test
+    fun `drops feed rows the feed has not confirmed within the limit`() {
+        val rows = mapOf("fresh" to song, "old" to talk, "unseen" to song)
+        val seen = mapOf("fresh" to now - AD_HOLD_LIMIT_MS + 1, "old" to now - AD_HOLD_LIMIT_MS)
+
+        assertEquals(mapOf("fresh" to song), SxmAdHold.dropStaleFeedRows(rows, seen, now))
+    }
 }

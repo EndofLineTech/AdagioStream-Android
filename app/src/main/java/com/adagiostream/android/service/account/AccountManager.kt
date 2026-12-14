@@ -280,27 +280,41 @@ class AccountManager @Inject constructor(
         }
         if (feedJob != null) return // already polling
         val generation = sxmRuntimeGeneration
+        dropStaleFeedRows()
         feedJob = scope.launch {
             while (true) {
-                val feed = sxmMetadataService.getFeed()
+                val feed = sxmMetadataService.getFeed().getOrNull()
+                // Currency check first: a superseded fetch drops nothing.
                 if (generation != sxmRuntimeGeneration) return@launch
-                // Publish even an empty feed: ad cuts drop rows, and talk
-                // channels hold theirs (beads_adagio-ir7.5).
-                val now = clock()
-                val merged = SxmAdHold.mergeFeed(
-                    _feedMetadata.value, feed, feedLastRealSeen, sxmMetadataService::isNonMusicChannel, now,
-                )
-                feed.keys.forEach {
-                    lastRealSeen[it] = now
-                    feedLastRealSeen[it] = now
-                }
-                if (merged != _feedMetadata.value) {
-                    _feedMetadata.value = merged
-                    DebugLogger.log("Feed loaded: ${merged.size} channels with track data", DebugLogger.Category.SXM)
-                }
+                if (feed == null) dropStaleFeedRows() else publishFeed(feed)
                 delay(30_000L)
             }
         }
+    }
+
+    /**
+     * Publish even an empty feed: ad cuts drop rows, and talk channels hold
+     * theirs, aged by the feed's own last sighting (beads_adagio-ir7.5/.6).
+     */
+    private fun publishFeed(feed: Map<String, TrackMetadata>) {
+        val now = clock()
+        val merged = SxmAdHold.mergeFeed(
+            _feedMetadata.value, feed, feedLastRealSeen, sxmMetadataService::isNonMusicChannel, now,
+        )
+        feed.keys.forEach {
+            lastRealSeen[it] = now
+            feedLastRealSeen[it] = now
+        }
+        if (merged != _feedMetadata.value) {
+            _feedMetadata.value = merged
+            DebugLogger.log("Feed loaded: ${merged.size} channels with track data", DebugLogger.Category.SXM)
+        }
+    }
+
+    /** beads_adagio-ir7.7: on feed (re)start and on every failed feed fetch. */
+    private fun dropStaleFeedRows() {
+        val fresh = SxmAdHold.dropStaleFeedRows(_feedMetadata.value, feedLastRealSeen, clock())
+        if (fresh != _feedMetadata.value) _feedMetadata.value = fresh
     }
 
     data class AddAccountResult(

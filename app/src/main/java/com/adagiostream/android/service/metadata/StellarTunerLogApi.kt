@@ -62,24 +62,29 @@ class StellarTunerLogApi(
      * Fetch now-playing for every station in one call. Returns station ID →
      * displayable track (hidden cuts and empty stations drop). Used for
      * channel-list subtitles; feed entries carry no startedAt (timestamp 0).
+     * `failure` when the fetch itself failed, so the caller can tell a broken
+     * feed from an all-ads one (beads_adagio-ir7.7).
      */
-    suspend fun getFeed(): Map<String, TrackMetadata> = withContext(Dispatchers.IO) {
+    suspend fun getFeed(): Result<Map<String, TrackMetadata>> = withContext(Dispatchers.IO) {
         try {
             val request = Request.Builder().url("$baseUrl/nowplaying").build()
             val response = client.newCall(request).execute()
             if (!response.isSuccessful) {
                 DebugLogger.log("STL nowplaying API returned ${response.code}", DebugLogger.Category.SXM)
-                return@withContext emptyMap()
+                return@withContext Result.failure(Exception("HTTP ${response.code}"))
             }
             val root = json.parseToJsonElement(response.body.string()).jsonObject
-            val stations = root["stations"]?.jsonObject ?: return@withContext emptyMap()
-            stations.values
-                .mapNotNull { decodeStationOrNull(it) }
-                .mapNotNull { station -> station.toTrackMetadataOrNull(0L)?.let { station.id to it } }
-                .toMap()
+            val stations = root["stations"]?.jsonObject
+                ?: return@withContext Result.failure(Exception("STL feed has no stations"))
+            Result.success(
+                stations.values
+                    .mapNotNull { decodeStationOrNull(it) }
+                    .mapNotNull { station -> station.toTrackMetadataOrNull(0L)?.let { station.id to it } }
+                    .toMap(),
+            )
         } catch (e: Exception) {
             DebugLogger.log("Failed to fetch STL feed: ${e.message}", DebugLogger.Category.SXM)
-            emptyMap()
+            Result.failure(e)
         }
     }
 

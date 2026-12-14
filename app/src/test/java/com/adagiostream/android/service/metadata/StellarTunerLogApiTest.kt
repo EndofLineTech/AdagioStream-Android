@@ -77,7 +77,7 @@ class StellarTunerLogApiTest {
                 "8300":${stationJson(id = "8300", artist = "Disturbed", title = "Down with the Sickness")}
             }}""",
         )
-        val feed = api.getFeed()
+        val feed = api.getFeed().getOrThrow()
 
         assertEquals(setOf("8206", "8300"), feed.keys)
         assertEquals("Ace of Base", feed["8206"]?.artist)
@@ -232,5 +232,16 @@ class StellarTunerLogApiTest {
         // clearHistory (source switch) drops everything
         api.clearHistory()
         assertNull(api.trackAt("8206", t2 + 1_000L))
+    }
+
+    // MARK: - Feed failure is distinguishable from an empty feed (beads_adagio-ir7.7)
+
+    @Test
+    fun `feed http failure is a failure, an all-ads feed is an empty success`() = runTest {
+        server.enqueue(MockResponse.Builder().code(503).build())
+        assertTrue(api.getFeed().isFailure)
+
+        enqueue("""{"stations":{"8206":${stationJson(cutType = "Spot")}}}""")
+        assertEquals(emptyMap<String, Any>(), api.getFeed().getOrThrow())
     }
 }

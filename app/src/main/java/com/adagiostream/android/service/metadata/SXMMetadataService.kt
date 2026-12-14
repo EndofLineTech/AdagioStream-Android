@@ -198,21 +198,24 @@ class SXMMetadataService(
 
     /**
      * Fetch the feed of current tracks across all mapped SXM channels.
-     * Returns app channel ID → track.
+     * Returns app channel ID → track; `failure` when the fetch failed
+     * (beads_adagio-ir7.7).
      */
-    suspend fun getFeed(): Map<String, TrackMetadata> {
+    suspend fun getFeed(): Result<Map<String, TrackMetadata>> {
         val byStation = when (source) {
             SXMMetadataSource.XMPLAYLIST -> xmPlaylistApi.getFeed()
             SXMMetadataSource.STELLARTUNERLOG -> stellarTunerLogApi.getFeed()
         }
-        val result = mutableMapOf<String, TrackMetadata>()
-        for ((stationId, metadata) in byStation) {
-            val channelIds = stationToChannelIds[stationId] ?: continue
-            for (channelId in channelIds) {
-                result[channelId] = metadata
+        return byStation.map { tracks ->
+            val result = mutableMapOf<String, TrackMetadata>()
+            for ((stationId, metadata) in tracks) {
+                val channelIds = stationToChannelIds[stationId] ?: continue
+                for (channelId in channelIds) {
+                    result[channelId] = metadata
+                }
             }
+            result
         }
-        return result
     }
 
     /**
