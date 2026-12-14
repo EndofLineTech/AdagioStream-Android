@@ -170,12 +170,12 @@ class MusicPlaybackCoordinator @Inject constructor(
     /**
      * Jumps straight to [index] in the current queue and plays it — backs the
      * lock-screen / system-UI "tap a queue item" action (COMMAND_SEEK_TO_MEDIA_ITEM).
-     * No-op when [index] is out of range.
+     * No-op when [index] is out of range. Under shuffle the order and history
+     * are kept ([MusicQueueManager.jump], ir7.11).
      */
     fun playIndex(index: Int) {
-        val tracks = queue.queue
-        if (index !in tracks.indices) return
-        queue.setQueue(tracks, index)
+        if (index !in queue.queue.indices) return
+        queue.jump(index)
         playCurrent()
     }
 

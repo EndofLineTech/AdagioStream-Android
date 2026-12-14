@@ -329,6 +329,211 @@ class MusicQueueManagerTest {
         assertTrue("sanity: a playing position existed pre-move", playingShufflePos >= 0)
     }
 
+    // ---- iOS PlaybackQueueNavigationTests parity matrix (ir7.11 / iOS aqz.4) ----
+    // shuffle off/on x repeat off/one/all x first/middle/last, for next,
+    // previous and auto-advance. "advance" mirrors MusicPlaybackCoordinator.onTrackEnded:
+    // repeat-one restarts current, everything else is next().
+
+    private val n = 5
+    private val first = 0
+    private val middle = 2
+    private val last = 4
+
+    private fun advance(): Int? = when (autoAdvanceAction(manager.repeatMode)) {
+        AutoAdvanceAction.RestartCurrent -> manager.currentIndex
+        AutoAdvanceAction.AdvanceToNext -> manager.next()?.let { manager.currentIndex }
+    }
+
+    private fun linear(mode: RepeatMode, at: Int) {
+        manager = MusicQueueManager()
+        manager.repeatMode = mode
+        manager.setQueue(TestFixtures.makeTracks(n), startIndex = at)
+    }
+
+    /** Shuffle on (seeded), cursor at shuffle [position]; returns the play order. */
+    private fun shuffled(mode: RepeatMode, position: Int): List<Int> {
+        manager = MusicQueueManager()
+        manager.random = Random(11)
+        manager.repeatMode = mode
+        manager.setShuffle(true)
+        manager.setQueue(TestFixtures.makeTracks(n), startIndex = 0)
+        repeat(position) { manager.next() }
+        val order = manager.playOrder()
+        assertEquals("precondition: cursor at $position", order[position], manager.currentIndex)
+        return order
+    }
+
+    private fun cursor(): Int = manager.playOrder().indexOf(manager.currentIndex)
+
+    @Test
+    fun `matrix - linear next`() {
+        val cases = listOf(
+            Triple(RepeatMode.Off, first, 1), Triple(RepeatMode.Off, middle, 3), Triple(RepeatMode.Off, last, null),
+            Triple(RepeatMode.One, first, 1), Triple(RepeatMode.One, middle, 3), Triple(RepeatMode.One, last, null),
+            Triple(RepeatMode.All, first, 1), Triple(RepeatMode.All, middle, 3), Triple(RepeatMode.All, last, 0),
+        )
+        for ((mode, from, expected) in cases) {
+            linear(mode, from)
+            assertEquals("next $mode from $from", expected, manager.next()?.let { manager.currentIndex })
+            assertEquals("index after next $mode from $from", expected ?: from, manager.currentIndex)
+        }
+    }
+
+    @Test
+    fun `matrix - linear previous`() {
+        val cases = listOf(
+            Triple(RepeatMode.Off, first, 0), Triple(RepeatMode.Off, middle, 1), Triple(RepeatMode.Off, last, 3),
+            Triple(RepeatMode.One, first, 0), Triple(RepeatMode.One, middle, 1), Triple(RepeatMode.One, last, 3),
+            Triple(RepeatMode.All, first, 4), Triple(RepeatMode.All, middle, 1), Triple(RepeatMode.All, last, 3),
+        )
+        for ((mode, from, expected) in cases) {
+            linear(mode, from)
+            manager.previous()
+            assertEquals("previous $mode from $from", expected, manager.currentIndex)
+        }
+    }
+
+    @Test
+    fun `matrix - linear advance`() {
+        val cases = listOf(
+            Triple(RepeatMode.Off, first, 1), Triple(RepeatMode.Off, middle, 3), Triple(RepeatMode.Off, last, null),
+            Triple(RepeatMode.One, first, 0), Triple(RepeatMode.One, middle, 2), Triple(RepeatMode.One, last, 4),
+            Triple(RepeatMode.All, first, 1), Triple(RepeatMode.All, middle, 3), Triple(RepeatMode.All, last, 0),
+        )
+        for ((mode, from, expected) in cases) {
+            linear(mode, from)
+            assertEquals("advance $mode from $from", expected, advance())
+            assertEquals(expected ?: from, manager.currentIndex)
+        }
+    }
+
+    @Test
+    fun `matrix - shuffle next follows order from first and middle`() {
+        for (mode in RepeatMode.entries) {
+            for (pos in listOf(first, middle)) {
+                val order = shuffled(mode, pos)
+                manager.next()
+                assertEquals("next $mode pos $pos", order[pos + 1], manager.currentIndex)
+                assertEquals(pos + 1, cursor())
+            }
+        }
+    }
+
+    @Test
+    fun `matrix - shuffle next at end stops unless repeat all`() {
+        for (mode in listOf(RepeatMode.Off, RepeatMode.One)) {
+            val order = shuffled(mode, last)
+            assertNull("end of shuffle order stops for $mode", manager.next())
+            assertEquals("order untouched on stop", order, manager.playOrder())
+            assertEquals("cursor untouched on stop", order[last], manager.currentIndex)
+        }
+    }
+
+    @Test
+    fun `matrix - shuffle next at end with repeat all reshuffles and wraps`() {
+        shuffled(RepeatMode.All, last)
+        val next = manager.next()
+        assertEquals("full reshuffle is a permutation", (0 until n).toList(), manager.playOrder().sorted())
+        assertEquals(0, cursor())
+        assertEquals(manager.queue[manager.playOrder()[0]], next)
+    }
+
+    @Test
+    fun `matrix - shuffle advance`() {
+        // One replays the playing index without moving the cursor.
+        for (pos in listOf(first, middle, last)) {
+            val order = shuffled(RepeatMode.One, pos)
+            assertEquals(order[pos], advance())
+            assertEquals(pos, cursor())
+        }
+        // Off: step, stop at end.
+        var order = shuffled(RepeatMode.Off, middle)
+        assertEquals(order[middle + 1], advance())
+        shuffled(RepeatMode.Off, last)
+        assertNull(advance())
+        // All: step, wrap at end with a full reshuffle.
+        order = shuffled(RepeatMode.All, first)
+        assertEquals(order[first + 1], advance())
+        shuffled(RepeatMode.All, last)
+        val wrapped = advance()
+        assertEquals(0, cursor())
+        assertEquals((0 until n).toList(), manager.playOrder().sorted())
+        assertEquals(manager.playOrder()[0], wrapped)
+    }
+
+    @Test
+    fun `matrix - shuffle previous`() {
+        for (mode in RepeatMode.entries) {
+            for (pos in listOf(middle, last)) {
+                val order = shuffled(mode, pos)
+                manager.previous()
+                assertEquals("prev $mode pos $pos", order[pos - 1], manager.currentIndex)
+            }
+            val order = shuffled(mode, first)
+            manager.previous()
+            val expectedPos = if (mode == RepeatMode.All) last else first
+            assertEquals("prev $mode at start", order[expectedPos], manager.currentIndex)
+            assertEquals(expectedPos, cursor())
+        }
+    }
+
+    @Test
+    fun `setQueue with shuffle on pins the start track first`() {
+        for (index in listOf(first, middle, last)) {
+            manager = MusicQueueManager().apply { random = Random(index); setShuffle(true) }
+            manager.setQueue(TestFixtures.makeTracks(n), startIndex = index)
+            assertEquals(index, manager.playOrder().first())
+            assertEquals((0 until n).toList(), manager.playOrder().sorted())
+            assertEquals(index, manager.currentIndex)
+        }
+    }
+
+    @Test
+    fun `clearing the queue keeps shuffle and repeat preferences`() {
+        shuffled(RepeatMode.All, middle)
+        manager.setQueue(emptyList())
+        assertEquals(-1, manager.currentIndex)
+        assertEquals(emptyList<Int>(), manager.playOrder())
+        assertTrue(manager.shuffleEnabled)
+        assertEquals(RepeatMode.All, manager.repeatMode)
+    }
+
+    @Test
+    fun `toggling shuffle on with no queue leaves the order empty`() {
+        manager.toggleShuffle()
+        assertTrue(manager.shuffleEnabled)
+        assertEquals(emptyList<Int>(), manager.playOrder())
+    }
+
+    // ---- jump (ir7.11 / iOS PlaybackQueue.jump) -----------------------------
+
+    @Test
+    fun `jump under shuffle moves the cursor and keeps the order`() {
+        val order = shuffled(RepeatMode.Off, first)
+        manager.jump(order[3])
+        assertEquals(order, manager.playOrder())
+        assertEquals(order[3], manager.currentIndex)
+        assertEquals(3, cursor())
+        manager.previous()
+        assertEquals("history preserved", order[2], manager.currentIndex)
+    }
+
+    @Test
+    fun `jump with shuffle off only sets the index`() {
+        linear(RepeatMode.Off, first)
+        manager.jump(4)
+        assertEquals(4, manager.currentIndex)
+        assertEquals((0 until n).toList(), manager.playOrder())
+    }
+
+    @Test
+    fun `jump out of range is a no-op`() {
+        linear(RepeatMode.Off, middle)
+        manager.jump(99)
+        manager.jump(-1)
+        assertEquals(middle, manager.currentIndex)
+    }
+
     // ---- repeat mode cycle ------------------------------------------------
 
     @Test
