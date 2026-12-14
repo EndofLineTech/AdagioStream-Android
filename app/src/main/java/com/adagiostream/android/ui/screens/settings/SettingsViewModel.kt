@@ -23,6 +23,7 @@ import com.adagiostream.android.service.metadata.ESPNScoreService
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.player.VLCPlayerWrapper
 import com.adagiostream.android.util.DebugLogger
+import com.adagiostream.android.util.UrlSanitizer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -360,8 +361,9 @@ class SettingsViewModel @Inject constructor(
                                 when (val type = account.type) {
                                     is AccountType.M3U -> {
                                         put("type", JsonPrimitive("m3u"))
-                                        put("url", JsonPrimitive(type.url))
-                                        type.epgUrl?.let { put("epgUrl", JsonPrimitive(it)) }
+                                        // M3U URLs often embed credentials; the export has no importer, so redact (ir7.8).
+                                        put("url", JsonPrimitive(UrlSanitizer.redact(type.url)))
+                                        type.epgUrl?.let { put("epgUrl", JsonPrimitive(UrlSanitizer.redact(it))) }
                                     }
                                     is AccountType.XtreamCodes -> {
                                         put("type", JsonPrimitive("xtream"))

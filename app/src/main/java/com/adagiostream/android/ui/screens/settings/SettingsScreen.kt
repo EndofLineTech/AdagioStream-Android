@@ -1124,7 +1124,7 @@ internal fun DebugLogsSection(viewModel: SettingsViewModel) {
                 TextButton(
                     onClick = {
                         showShareLogDialog = false
-                        val file = DebugLogger.logFile()
+                        val file = DebugLogger.shareableLogFile()
                         if (file != null) {
                             try {
                                 val uri = FileProvider.getUriForFile(

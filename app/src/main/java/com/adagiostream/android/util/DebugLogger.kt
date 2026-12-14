@@ -23,6 +23,7 @@ object DebugLogger {
     private const val TAG = "DebugLogger"
     private const val LOG_FILE = "adagiostream-debug.log"
     private const val PREV_LOG_FILE = "adagiostream-debug-prev.log"
+    private const val SHARE_LOG_FILE = "adagiostream-debug-share.log"
     private const val MAX_FILE_SIZE = 2L * 1024 * 1024 // 2 MB
 
     @Volatile
@@ -76,7 +77,7 @@ object DebugLogger {
         }
 
         val timestamp = dateFormat.format(Date())
-        val stack = StringWriter().also { throwable.printStackTrace(PrintWriter(it)) }.toString()
+        val stack = crashStack(throwable)
         val entry = "[$timestamp] [CRASH] [thread=${thread.name}]\n$stack\n"
 
         Log.e("Adagio/CRASH", stack)
@@ -93,6 +94,10 @@ object DebugLogger {
             Log.w(TAG, "Failed to write crash log: ${e.message}")
         }
     }
+
+    /** Redacted stack trace; feeds both the crash logcat line and the log file. */
+    internal fun crashStack(throwable: Throwable): String =
+        UrlSanitizer.redact(StringWriter().also { throwable.printStackTrace(PrintWriter(it)) }.toString())
 
     fun logFileSize(): String {
         val dir = logDir ?: return "0 KB"
@@ -112,11 +117,26 @@ object DebugLogger {
         return if (file.exists()) file else null
     }
 
+    /**
+     * Redacted copy of the log for sharing, so lines written before a redactor fix never leave the device raw.
+     * ponytail: reads ≤2 MB on the caller's thread; move off main if share ever janks.
+     */
+    fun shareableLogFile(): File? {
+        val source = logFile() ?: return null
+        return try {
+            File(source.parentFile, SHARE_LOG_FILE).apply { writeText(UrlSanitizer.redact(source.readText())) }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to prepare shareable log: ${e.message}")
+            null
+        }
+    }
+
     fun clearLogs() {
         executor.execute {
             val dir = logDir ?: return@execute
             File(dir, LOG_FILE).delete()
             File(dir, PREV_LOG_FILE).delete()
+            File(dir, SHARE_LOG_FILE).delete()
         }
     }
 

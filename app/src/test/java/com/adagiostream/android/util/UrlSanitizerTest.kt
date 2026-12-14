@@ -183,4 +183,104 @@ class UrlSanitizerTest {
     fun `isHttpUrl returns false for garbage input`() {
         assertFalse(UrlSanitizer.isHttpUrl("not a url at all"))
     }
+
+    // --- ir7.8 credential shapes (port of iOS gnm.3) ---
+
+    private fun assertNoSecrets(result: String, vararg secrets: String) {
+        secrets.forEach { assertFalse("leaked '$it' in: $result", result.contains(it)) }
+    }
+
+    @Test
+    fun `redact strips bare Xtream path credentials but keeps host and stream id`() {
+        val r = UrlSanitizer.redact("url=http://tv.example.com:8080/alice/sesame/12345.ts ok")
+        assertEquals("url=http://tv.example.com:8080/****/****/12345.ts ok", r)
+        assertNoSecrets(UrlSanitizer.redact("http://tv.example.com/alice/sesame/12345"), "alice", "sesame")
+        assertNoSecrets(UrlSanitizer.redact("open failed: http://h/alice/sesame/7.m3u8: 403"), "alice", "sesame")
+        assertNoSecrets(UrlSanitizer.redact("[http://h/alice/sesame/1,http://h/alice/sesame/2]"), "alice", "sesame")
+    }
+
+    @Test
+    fun `redact strips live movie and series path credentials`() {
+        for (kind in listOf("live", "movie", "series")) {
+            val r = UrlSanitizer.redact("http://tv.example.com:8080/$kind/alice/sesame/99.mkv")
+            assertEquals("http://tv.example.com:8080/$kind/****/****/99.mkv", r)
+        }
+    }
+
+    @Test
+    fun `redact strips userinfo for any scheme`() {
+        for (url in listOf(
+            "rtsp://alice:hunter2@cam.example/stream",
+            "https://alice:hunter2@h.example/list.m3u",
+            "rtmp://alice:hunter2@h.example:1935/live",
+            "mms://alice:hunter2@h.example/x",
+        )) {
+            val r = UrlSanitizer.redact("connect $url done")
+            assertNoSecrets(r, "alice", "hunter2")
+            assertTrue(r, r.contains("@"))
+        }
+        assertEquals("rtsp://****@cam.example/stream", UrlSanitizer.redact("rtsp://alice:hunter2@cam.example/stream"))
+    }
+
+    @Test
+    fun `redact strips Subsonic p param`() {
+        assertEquals(
+            "http://nd.example/rest/ping.view?u=****&p=****&v=1.16.1",
+            UrlSanitizer.redact("http://nd.example/rest/ping.view?u=alice&p=enc:736573616d65&v=1.16.1"),
+        )
+    }
+
+    @Test
+    fun `redact covers every credential shape inside a stack trace`() {
+        val cause = RuntimeException("rtsp://bob:hunter2@cam.example/x?u=carol&t=tok1&s=salt1&p=pw9")
+        val ex = java.io.IOException(
+            "Failed http://tv.example.com:8080/alice/sesame/123.ts and " +
+                "http://tv.example.com/movie/dave/pw2/5.mkv?password=pw3",
+            cause,
+        )
+        val stack = DebugLogger.crashStack(ex)
+        assertTrue(stack.contains("java.io.IOException"))
+        assertTrue(stack.contains("tv.example.com:8080"))
+        assertTrue(stack.contains("123.ts"))
+        assertNoSecrets(stack, "alice", "sesame", "bob", "hunter2", "carol", "tok1", "salt1", "pw9", "dave", "pw2", "pw3")
+    }
+
+    @Test
+    fun `redact keeps plain URLs useful`() {
+        for (url in listOf(
+            "https://cdn.example.com/lists/radio.m3u",
+            "http://example.com/stream/42.mp3",
+            "rtsp://cam.example:554/stream1",
+            "https://h.example/rest/getCoverArt.view?id=42&size=300",
+        )) {
+            assertEquals(url, UrlSanitizer.redact(url))
+        }
+    }
+
+    @Test
+    fun `redact is linear on long scheme-like runs`() {
+        val input = "a".repeat(50_000)
+        val start = System.nanoTime()
+        UrlSanitizer.redact(input)
+        assertTrue((System.nanoTime() - start) < 1_000_000_000L)
+    }
+
+    // --- isSharableStreamUrl() tests ---
+
+    @Test
+    fun `isSharableStreamUrl accepts stream schemes`() {
+        for (u in listOf("http://h/x", "https://h/x", "HTTPS://h/x", "rtsp://h/x", "rtmp://h/x", "mms://h/x")) {
+            assertTrue(u, UrlSanitizer.isSharableStreamUrl(u))
+        }
+    }
+
+    @Test
+    fun `isSharableStreamUrl rejects other schemes`() {
+        for (u in listOf(
+            "ftp://h/x.mp3", "smb://h/share/x.mp3", "file:///etc/passwd",
+            "content://com.example/data", "javascript:alert(1)", "", "not a url at all",
+        )) {
+            assertFalse(u, UrlSanitizer.isSharableStreamUrl(u))
+        }
+    }
 }
