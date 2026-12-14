@@ -65,18 +65,26 @@ class DownloadManager @Inject constructor(
 
     /** Retries a failed/paused download — the drainer resumes from the stored offset. */
     suspend fun retry(track: Track) {
-        // An empty/hostile id can never download — it stays FAILED (terminal),
-        // so a retry tap can't loop (beads_adagio-ir7.9).
-        if (!DownloadPaths.isSafeComponent(track.id)) return
+        // An empty/hostile id can never download — retry clears the dead row
+        // instead (beads_adagio-ir7.9). A completed legacy row is left alone.
+        if (!DownloadPaths.isSafeComponent(track.id)) {
+            if (downloadDao.getById(track.id)?.status != DownloadStatus.COMPLETED) delete(track.id)
+            return
+        }
         downloadDao.updateStatus(track.id, DownloadStatus.QUEUED, now())
         kickWorker()
     }
 
-    /** Writes the queued row; an unsafe id is written terminally FAILED instead. Returns true if queued. */
+    /**
+     * Writes the queued row; an unsafe id is written terminally FAILED instead —
+     * unless a COMPLETED row exists, which is left untouched (never hide a good
+     * file). Returns true if queued.
+     */
     private suspend fun upsertQueuedRow(track: Track): Boolean {
         val safe = DownloadPaths.isSafeComponent(track.id)
         if (safe) libraryRepository.cacheTrackForDownload(track)
         val existing = downloadDao.getById(track.id)
+        if (!safe && existing?.status == DownloadStatus.COMPLETED) return false
         downloadDao.upsert(
             DownloadEntity(
                 id = track.id,
@@ -115,7 +123,7 @@ class DownloadManager @Inject constructor(
         // for one fresh attempt per kick.
         val pending = downloadDao.getByStatus(DownloadStatus.QUEUED) +
             downloadDao.getByStatus(DownloadStatus.DOWNLOADING) +
-            downloadDao.getByStatus(DownloadStatus.FAILED).filter { DownloadPaths.isSafeComponent(it.id) }
+            downloadDao.getByStatus(DownloadStatus.FAILED).filterNot { it.isTerminallyFailed() }
         DebugLogger.log("Startup: ${pending.size} pending download rows", DebugLogger.Category.DOWNLOAD)
         if (pending.isNotEmpty()) kickWorker()
     }
@@ -163,3 +171,10 @@ const val UNKNOWN_TRACK_TITLE = "Unknown Track"
 
 fun downloadDisplayTitle(title: String?, id: String): String =
     title?.takeIf { it.isNotBlank() } ?: id.ifBlank { UNKNOWN_TRACK_TITLE }
+
+/** [DownloadEntity.error] for a track whose server suffix can't be a filename — never retried automatically. */
+const val UNSAFE_SUFFIX_ERROR = "unsafe suffix"
+
+/** A row that can never download: hostile id or unsafe suffix. Startup and the drainer don't re-queue it. */
+fun DownloadEntity.isTerminallyFailed(): Boolean =
+    !DownloadPaths.isSafeComponent(id) || error == UNSAFE_SUFFIX_ERROR

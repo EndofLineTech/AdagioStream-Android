@@ -133,7 +133,7 @@ class DownloadWorker(
         // drain pass (bounded by MAX_ATTEMPTS within a chain) and heals rows
         // the pre-drainer build's workers left FAILED with no retry scheduled.
         dao.getByStatus(DownloadStatus.FAILED).forEach { row ->
-            if (resolveTrack(row.id, repo, api) != null) {
+            if (!row.isTerminallyFailed() && resolveTrack(row.id, repo, api) != null) {
                 DebugLogger.log("Re-queueing FAILED row ${row.id}", DebugLogger.Category.DOWNLOAD)
                 dao.updateStatus(row.id, DownloadStatus.QUEUED, System.currentTimeMillis())
             }
@@ -214,7 +214,7 @@ class DownloadWorker(
             } catch (e: CancelledMidTransfer) {
                 // Row deleted mid-transfer — remove the partial file the
                 // in-flight append re-created after DownloadManager.delete.
-                files.delete(next.localPath ?: DownloadPaths.trackFileName(trackId, track.suffix))
+                runCatching { files.delete(next.localPath ?: DownloadPaths.trackFileName(trackId, track.suffix)) }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {

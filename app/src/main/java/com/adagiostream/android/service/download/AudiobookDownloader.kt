@@ -58,6 +58,9 @@ class AudiobookDownloader(
      */
     suspend fun download(libraryItemId: String, accountId: String): Outcome {
         val existing = dao.getById(libraryItemId)
+        if (!DownloadPaths.isSafeRecordId(libraryItemId)) {
+            return fail(existing, libraryItemId, accountId, UnsafeDownloadPathException("invalid item id"))
+        }
 
         // Reuse the persisted manifest (resume); fetch the plan only once.
         var record = if (existing != null && existing.manifestFiles().isNotEmpty()) {
@@ -94,7 +97,8 @@ class AudiobookDownloader(
         val coverPath = record.coverPath
         if (fetchCover != null && (coverPath == null || !files.exists(coverPath))) {
             try {
-                val coverDest = DownloadPaths.audiobookCoverFileName(libraryItemId)
+                // Absolute, like every new row (see DownloadFileStore.resolve).
+                val coverDest = files.resolve(DownloadPaths.audiobookCoverFileName(libraryItemId)) ?: error("unresolvable cover")
                 fetchCover.invoke(coverDest)
                 record = record.copy(coverPath = coverDest, updatedAt = now())
                 dao.upsert(record)
@@ -112,7 +116,8 @@ class AudiobookDownloader(
             if (presentPath != null && files.exists(presentPath) && files.sizeOf(presentPath) > 0) continue
 
             val dest = try {
-                DownloadPaths.audiobookFileName(libraryItemId, file.ino, file.ext)
+                files.resolve(DownloadPaths.audiobookFileName(libraryItemId, file.ino, file.ext))
+                    ?: throw UnsafeDownloadPathException("unresolvable file ${file.ino}")
             } catch (e: UnsafeDownloadPathException) {
                 return fail(record, libraryItemId, accountId, e)
             }

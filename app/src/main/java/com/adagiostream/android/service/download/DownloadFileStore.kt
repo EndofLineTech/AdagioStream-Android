@@ -13,13 +13,21 @@ import java.io.IOException
  * `getExternalFilesDir(DIRECTORY_MUSIC)` (no dangerous permission, no Play Store
  * storage-policy review — the ratified baw.6.4 decision).
  *
- * Every `path` is a stored `localPath`: relative to the downloads dir (new rows,
- * built by [DownloadPaths]) or a legacy absolute path. Implementations resolve
+ * Every `path` is a stored `localPath`: absolute (new rows — see
+ * [DownloadFileStore.resolve]), relative to a downloads dir, or a legacy
+ * absolute path from an older base. Implementations resolve
  * it and refuse anything outside the downloads dir (beads_adagio-ir7.9).
  */
 interface DownloadFileStore {
 
-    /** Absolute, containment-checked path for a stored [path], or null if it escapes the downloads dir. */
+    /**
+     * Absolute, containment-checked path for a stored [path], or null if it escapes the downloads dirs.
+     *
+     * Writers store this resolved ABSOLUTE path, not the relative name (PO, 2026-12-14 —
+     * deliberately unlike iOS): a build rolled back to before ir7.9 only understands
+     * absolute rows, and an absolute row pins which root (external vs the internal
+     * fallback) the file was written to.
+     */
     fun resolve(path: String): String?
 
     /** Current on-disk size of [path] in bytes, or 0 if it does not exist. */
@@ -65,40 +73,55 @@ object DownloadPaths {
 
     fun trackFileName(trackId: String, suffix: String?): String = name(safe(trackId, "track id"), suffix)
 
-    /** [recordId] is a book id or `episode:<show>:<episode>` — each `:` part is checked. */
+    /**
+     * [recordId] is a book id or `episode:<show>:<episode>` — each `:` part is checked.
+     * An unsafe/missing [ext] (`mp3?a`, `%33`…) falls back to `audio` rather than failing the book.
+     */
     fun audiobookFileName(recordId: String, ino: String, ext: String?): String =
-        name("abs_${safeRecordId(recordId)}_${safe(ino, "inode")}", ext ?: "audio")
+        name("abs_${safeRecordId(recordId)}_${safe(ino, "inode")}", ext?.takeIf(::isSafeComponent) ?: "audio")
 
     fun audiobookCoverFileName(recordId: String): String = name("abs_${safeRecordId(recordId)}_cover", "webp")
+
+    fun isSafeRecordId(recordId: String): Boolean = recordId.split(':').all(::isSafeComponent)
 
     private fun safeRecordId(recordId: String): String =
         recordId.also { id -> id.split(':').forEach { safe(it, "item id") } }
 }
 
 /**
- * Production [DownloadFileStore] backed by app-private external storage.
+ * Production [DownloadFileStore] backed by app-private storage.
+ *
+ * Two roots: external `Music/downloads` (primary) and `filesDir/downloads`
+ * (where writes land while external storage is unavailable). A row may point
+ * at either, so containment means "inside either root".
  */
-class AppFileDownloadStore(private val downloadsDir: () -> File) : DownloadFileStore {
+class AppFileDownloadStore(private val roots: () -> List<File>) : DownloadFileStore {
 
     constructor(context: Context) : this({
-        File(context.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: context.filesDir, "downloads")
+        listOfNotNull(
+            context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)?.let { File(it, "downloads") },
+            File(context.filesDir, "downloads"),
+        )
     })
 
     /**
-     * The single resolver + containment check for every op. Relative paths
-     * resolve against the downloads dir; absolute ones under it are used as-is;
-     * legacy absolute ones from an older base (external↔internal fallback,
-     * storage move) are rebased by filename — downloads are flat. Whatever the
-     * route, the canonical result must sit inside the downloads dir or this throws.
+     * The single resolver + containment check for every op. Absolute paths
+     * inside a root are used as-is; relative ones, and legacy absolute ones
+     * from a base that is no longer a root (storage move), are looked up by
+     * name in each root — downloads are flat — preferring the root where the
+     * file exists, else the primary. Whatever the route, the canonical result
+     * must sit inside a root or this throws.
      */
     private fun fileOf(path: String): File {
-        val base = downloadsDir().apply { if (!exists()) mkdirs() }.canonicalFile
+        val bases = roots().map { it.canonicalFile }
+        bases.first().let { if (!it.exists()) it.mkdirs() }
         val stored = File(path)
-        val inside = { f: File -> f.canonicalPath.startsWith(base.path + File.separator) }
+        val inside = { f: File -> f.canonicalPath.let { p -> bases.any { p.startsWith(it.path + File.separator) } } }
+        val inRoots = { rel: String -> bases.map { File(it, rel) }.let { c -> c.firstOrNull { it.exists() } ?: c.first() } }
         val candidate = when {
-            !stored.isAbsolute -> File(base, path)
+            !stored.isAbsolute -> inRoots(path)
             inside(stored) -> stored
-            stored.parentFile?.name == "downloads" -> File(base, stored.name)
+            stored.parentFile?.name == "downloads" -> inRoots(stored.name)
             else -> throw UnsafeDownloadPathException("path outside downloads: $path")
         }
         if (!inside(candidate)) throw UnsafeDownloadPathException("path escapes downloads: $path")

@@ -7,7 +7,10 @@ import com.adagiostream.android.service.library.db.DownloadStatus
 import com.adagiostream.android.service.library.db.NavidromeCacheDatabase
 import com.adagiostream.android.service.navidrome.Track
 import io.mockk.mockk
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,6 +38,7 @@ class DownloadPathSafetyTest {
     @get:Rule val tmp = TemporaryFolder()
 
     private lateinit var base: File
+    private lateinit var internal: File
     private lateinit var outside: File
     private lateinit var store: AppFileDownloadStore
     private lateinit var db: NavidromeCacheDatabase
@@ -43,7 +47,8 @@ class DownloadPathSafetyTest {
     fun setUp() {
         base = File(tmp.root, "files/Music/downloads")
         outside = tmp.newFolder("outside")
-        store = AppFileDownloadStore { base }
+        internal = File(tmp.root, "data/files/downloads")
+        store = AppFileDownloadStore { listOf(base, internal) }
         db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), NavidromeCacheDatabase::class.java)
             .allowMainThreadQueries().build()
     }
@@ -68,7 +73,13 @@ class DownloadPathSafetyTest {
     fun `hostile suffixes and exts are rejected`() {
         listOf("/../../x", "a/b", "..", ".", "mp3/", "ü").forEach { s ->
             rejects { DownloadPaths.trackFileName("t1", s) }
-            rejects { DownloadPaths.audiobookFileName("li_1", "12", s) }
+        }
+    }
+
+    @Test
+    fun `unsafe audiobook exts fall back to audio instead of failing`() {
+        listOf("/../../x", "a/b", "..", ".", "mp3/", "ü", "mp3?a", "mp%33", "").forEach { s ->
+            assertEquals("abs_li_1_12.audio", DownloadPaths.audiobookFileName("li_1", "12", s))
         }
     }
 
@@ -227,12 +238,24 @@ class DownloadPathSafetyTest {
     private fun track(id: String) = Track(id = id, albumId = "a", artistId = "b", title = "", updatedAt = 0)
 
     @Test
-    fun `retrying an empty-id download leaves it terminally failed`() = runTest {
+    fun `retrying an empty-id download deletes the row without kicking`() = runTest {
         val dao = db.downloadDao()
         dao.upsert(DownloadEntity(id = "", status = DownloadStatus.FAILED, createdAt = 1, updatedAt = 1))
         manager().retry(track(""))
-        manager().retry(track(""))
-        assertEquals(DownloadStatus.FAILED, dao.getById("")!!.status)
+        assertNull(dao.getById(""))
+    }
+
+    @Test
+    fun `enqueueing a hostile id never downgrades a completed row`() = runTest {
+        val dao = db.downloadDao()
+        val good = DownloadEntity(
+            id = "a:b", status = DownloadStatus.COMPLETED, localPath = "/x/a_b.mp3",
+            resumeOffset = 9, bytesTotal = 9, createdAt = 1, updatedAt = 1,
+        )
+        dao.upsert(good)
+        manager().enqueue(track("a:b"))
+        manager().enqueueAll(listOf(track("a:b")))
+        assertEquals(good, dao.getById("a:b"))
     }
 
     @Test
@@ -256,15 +279,116 @@ class DownloadPathSafetyTest {
     // ---- end to end through the downloaders -----------------------------
 
     @Test
-    fun `hostile suffix fails the track download without touching disk`() = runTest {
+    fun `hostile suffix is a recorded terminal failure that never touches disk`() = runTest {
+        val dao = db.downloadDao()
         val source = mockk<ByteRangeDownloader>() // strict: any open() call fails the test
-        val result = runCatching { TrackDownloader(db.downloadDao(), source, store).download("t1", "http://x", "/../../evil") }
-        assertTrue(result.exceptionOrNull() is UnsafeDownloadPathException)
+        val outcome = TrackDownloader(dao, source, store).download("t1", "http://x", "/../../evil")
+        assertTrue(outcome is DownloadOutcome.Failed)
         assertFalse(File(tmp.root, "evil").exists())
+        val row = dao.getById("t1")!!
+        assertEquals(DownloadStatus.FAILED, row.status)
+        assertEquals(UNSAFE_SUFFIX_ERROR, row.error)
+        assertTrue(row.isTerminallyFailed())
+        // Startup must not re-queue it (a kick would throw: WorkManager is uninitialized).
+        manager().resumePendingOnStartup()
     }
 
     @Test
-    fun `hostile audiobook ext fails the book download`() = runTest {
+    fun `terminal failure covers hostile ids and unsafe suffixes only`() {
+        fun row(id: String, error: String?) =
+            DownloadEntity(id = id, status = DownloadStatus.FAILED, error = error, createdAt = 1, updatedAt = 1)
+        assertTrue(row("", null).isTerminallyFailed())
+        assertTrue(row("t1", UNSAFE_SUFFIX_ERROR).isTerminallyFailed())
+        assertFalse(row("t1", "network dropped").isTerminallyFailed())
+        assertFalse(row("t1", null).isTerminallyFailed())
+    }
+
+    // ---- absolute storage (PO 2026-12-14) -------------------------------
+
+    private class BytesResponse(private val bytes: ByteArray) : RangeResponse {
+        private var done = false
+        override val totalBytes: Long? = bytes.size.toLong()
+        override val partial = false
+        override fun read(buffer: ByteArray): Int {
+            if (done) return -1
+            done = true
+            bytes.copyInto(buffer)
+            return bytes.size
+        }
+        override fun close() {}
+    }
+
+    @Test
+    fun `track download stores the resolved absolute path`() = runTest {
+        val dao = db.downloadDao()
+        val source = object : ByteRangeDownloader {
+            override suspend fun open(url: String, offset: Long): RangeResponse = BytesResponse(byteArrayOf(1, 2, 3))
+        }
+        TrackDownloader(dao, source, store).download("t1", "http://x", "mp3")
+        assertEquals(File(base, "t1.mp3").canonicalPath, dao.getById("t1")!!.localPath)
+    }
+
+    @Test
+    fun `audiobook download stores absolute file and cover paths`() = runTest {
+        val dao = db.audiobookDownloadDao()
+        val plan = AudiobookDownloader.Plan(
+            title = "Book", author = null, duration = 10.0, chapters = emptyList(),
+            files = listOf(AudiobookDownloadFile(index = 0, ino = "12", startOffset = 0.0, duration = 10.0, ext = "mp3")),
+        )
+        AudiobookDownloader(
+            dao = dao, files = store, fetchPlan = { plan },
+            fetchFile = { _, dest -> store.append(dest, byteArrayOf(1), 1) },
+            fetchCover = { dest -> store.append(dest, byteArrayOf(2), 1) },
+        ).download("li_1", "acct")
+        val row = dao.getById("li_1")!!
+        assertEquals(File(base, "abs_li_1_12.mp3").canonicalPath, row.manifestFiles()[0].localPath)
+        assertEquals(File(base, "abs_li_1_cover.webp").canonicalPath, row.coverPath)
+    }
+
+    // ---- two storage roots (external + internal fallback) ---------------
+
+    @Test
+    fun `legacy and relative rows resolve to the root where the file lives`() {
+        internal.mkdirs()
+        val real = File(internal, "t1.mp3").apply { writeBytes(byteArrayOf(1, 2)) }
+        val legacyRow = "/storage/emulated/0/Android/data/com.x/files/Music/downloads/t1.mp3"
+        assertEquals(real.canonicalPath, store.resolve(legacyRow))
+        assertEquals(real.canonicalPath, store.resolve("t1.mp3"))
+        assertEquals(2L, store.sizeOf(legacyRow))
+        assertTrue(store.delete(legacyRow))
+        assertFalse(real.exists())
+        // Missing everywhere → the primary root.
+        assertEquals(File(base, "t9.mp3").canonicalPath, store.resolve("t9.mp3"))
+    }
+
+    @Test
+    fun `absolute rows under the fallback root stay there`() {
+        internal.mkdirs()
+        val real = File(internal, "t1.mp3").apply { writeBytes(byteArrayOf(1)) }
+        assertEquals(real.canonicalPath, store.resolve(real.absolutePath))
+        assertTrue(store.delete(real.absolutePath))
+        assertNull(store.resolve(File(internal, "../x.mp3").path))
+    }
+
+    @Test
+    fun `locator resolves relative and absolute rows and drops missing files`() = runBlocking {
+        val dao = db.downloadDao()
+        store.append("t1.mp3", byteArrayOf(1), 1)
+        store.append("t2.mp3", byteArrayOf(1), 1)
+        fun done(id: String, path: String) =
+            DownloadEntity(id = id, status = DownloadStatus.COMPLETED, localPath = path, createdAt = 1, updatedAt = 1)
+        dao.upsert(done("t1", "t1.mp3"))
+        dao.upsert(done("t2", File(base, "t2.mp3").absolutePath))
+        dao.upsert(done("t3", "t3.mp3")) // row says completed, file is gone
+        val locator = RoomDownloadLocator(dao, store)
+        withTimeout(5_000) { while (locator.localPathFor("t1") == null) delay(20) }
+        assertEquals(File(base, "t1.mp3").canonicalPath, locator.localPathFor("t1"))
+        assertEquals(File(base, "t2.mp3").canonicalPath, locator.localPathFor("t2"))
+        assertNull(locator.localPathFor("t3"))
+    }
+
+    @Test
+    fun `hostile audiobook ext falls back to audio and completes`() = runTest {
         val dao = db.audiobookDownloadDao()
         val plan = AudiobookDownloader.Plan(
             title = "Book", author = null, duration = 10.0, chapters = emptyList(),
@@ -272,10 +396,22 @@ class DownloadPathSafetyTest {
         )
         val outcome = AudiobookDownloader(
             dao = dao, files = store, fetchPlan = { plan },
-            fetchFile = { _, _ -> error("must not fetch") },
+            fetchFile = { _, dest -> store.append(dest, byteArrayOf(1), 1) },
         ).download("li_1", "acct")
+        assertTrue(outcome is AudiobookDownloader.Outcome.Complete)
+        assertTrue(File(base, "abs_li_1_12.audio").exists())
+    }
+
+    @Test
+    fun `hostile audiobook id fails before fetching the plan`() = runTest {
+        val dao = db.audiobookDownloadDao()
+        var fetches = 0
+        val outcome = AudiobookDownloader(
+            dao = dao, files = store, fetchPlan = { fetches++; error("must not fetch") }, fetchFile = { _, _ -> },
+        ).download("../li_1", "acct")
         assertTrue(outcome is AudiobookDownloader.Outcome.Failed)
-        assertEquals(DownloadStatus.FAILED, dao.getById("li_1")!!.status)
+        assertEquals(0, fetches)
+        assertEquals(DownloadStatus.FAILED, dao.getById("../li_1")!!.status)
     }
 
     @Test
