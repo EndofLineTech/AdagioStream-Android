@@ -297,57 +297,107 @@ class VLCPlayerWrapper(
                 DebugLogger.log("Stopped", DebugLogger.Category.VLC)
                 stopBitratePolling()
                 accumulateListeningSegment()
-            }
-            MediaPlayer.Event.EndReached -> when (PlaybackContract.endReachedPolicy(_playbackSource.value)) {
-                // On-demand content finished — library tracks auto-advance the
-                // queue (baw.3.2); audiobook files chain the book's next file
-                // via the coordinator (beads_adagio-59p.1.5).
-                EndReachedPolicy.AutoAdvance -> {
-                    // A pending focus capture means we paused it — the item can't
-                    // have legitimately finished (server closed the paused stream).
-                    if (!isSwitchingChannels && focus.capture == null) {
-                        DebugLogger.log("EndReached — on-demand item ended, auto-advancing", DebugLogger.Category.VLC)
-                        when (_playbackSource.value) {
-                            is PlaybackSource.Audiobook -> onAudiobookFileEnded?.invoke()
-                            else -> onLibraryTrackEnded?.invoke()
-                        }
-                    }
-                }
-                // Live radio (or no source): unchanged behaviour — a live stream
-                // should never legitimately end, so treat EndReached as transient.
-                EndReachedPolicy.RetryAsError -> {
-                    // Ignore stale events from channel switches or user-initiated stop
-                    if (!isSwitchingChannels && _currentChannel.value != null) {
-                        // When buffer playback ends, go back to live
-                        if (isPlayingBufferedFile) {
-                            DebugLogger.log("TimeShift: buffer playback ended, returning to live", DebugLogger.Category.TIMESHIFT)
-                            isPlayingBufferedFile = false
-                            val liveChannel = liveChannelForCatchUp
-                            liveChannelForCatchUp = null
-                            if (liveChannel != null) {
-                                _timeShiftMs.value = 0L
-                                doPlay(liveChannel)
-                            }
-                        } else if (retryCount < MAX_RETRIES) {
-                            // Live streams shouldn't legitimately end — treat as a transient
-                            // failure (typical cause: network swap, e.g. wifi → mobile).
-                            retryConnection("Stream ended")
-                        } else {
-                            DebugLogger.log("EndReached — stream ended for ${_currentChannel.value?.name} (retries exhausted)", DebugLogger.Category.VLC)
-                            _playbackState.value = PlaybackState.Error("Stream ended")
-                            stopBitratePolling()
-                        }
-                    }
+                when (terminalAction(TerminalEvent.Stopped)) {
+                    TerminalAction.FailNeverPlayed -> failNeverPlayed()
+                    TerminalAction.RetryZeroBytes -> retryOrFail("Stream ended")
+                    TerminalAction.Default, null -> Unit
                 }
             }
-            MediaPlayer.Event.EncounteredError -> {
+            MediaPlayer.Event.EndReached -> when (terminalAction(TerminalEvent.EndReached)) {
+                TerminalAction.FailNeverPlayed -> failNeverPlayed()
+                // Radio 0 bytes (e.g. Icecast at its listener cap): same retry as
+                // any live EndReached below.
+                TerminalAction.RetryZeroBytes, TerminalAction.Default -> handleEndReached()
+                null -> Unit
+            }
+            MediaPlayer.Event.EncounteredError -> when (terminalAction(TerminalEvent.Error)) {
+                // On-demand errors used to be dropped silently (channel-gated below).
+                TerminalAction.FailNeverPlayed -> failNeverPlayed()
+                null -> Unit
+                else -> if (!isSwitchingChannels && _currentChannel.value != null) retryOrFail("Playback error")
+            }
+        }
+    }
+
+    /**
+     * Never-played / 0-byte decision for a terminal event (beads_adagio-ir7.2).
+     * Default (existing behaviour) for anything we caused: a switch / re-open /
+     * opening-state stop (isSwitchingChannels), a pending focus capture, the
+     * time-shift buffer, a torn-down player with no media. A user stop() clears
+     * the source first, so it reaches the contract as null → Default.
+     * null = already handled, ignore: libVLC can send EndReached AND Stopped (or
+     * Error AND Stopped) for one failure, and only the first may act.
+     */
+    private fun terminalAction(event: TerminalEvent): TerminalAction? {
+        if (retryJob?.isActive == true || _playbackState.value is PlaybackState.Error) return null
+        if (isSwitchingChannels || focus.capture != null || isPlayingBufferedFile) return TerminalAction.Default
+        val media = mediaPlayer.media ?: return TerminalAction.Default
+        val stats = media.stats.also { media.release() } // getMedia() retains
+        val timeMs = mediaPlayer.time
+        val action = PlaybackContract.terminalEventAction(
+            _playbackSource.value, event,
+            readBytes = stats?.readBytes ?: 0L,
+            playedAbuffers = stats?.playedAbuffers ?: 0L,
+            timeMs = timeMs,
+        )
+        if (action != TerminalAction.Default) {
+            DebugLogger.log("$event → $action (readBytes=${stats?.readBytes}, playedAbuffers=${stats?.playedAbuffers}, time=$timeMs)", DebugLogger.Category.VLC)
+        }
+        return action
+    }
+
+    /** Source ended without ever playing audio: halt, tell the user, never auto-advance. */
+    private fun failNeverPlayed() {
+        stopBitratePolling()
+        _playbackState.value = PlaybackState.Error(NEVER_PLAYED_MESSAGE)
+    }
+
+    /** Live retry within the existing budget, else a terminal error. */
+    private fun retryOrFail(reason: String) {
+        if (retryCount < MAX_RETRIES) {
+            retryConnection(reason)
+        } else {
+            DebugLogger.log("$reason for ${_currentChannel.value?.name} (retries exhausted)", DebugLogger.Category.VLC)
+            _playbackState.value = PlaybackState.Error(reason)
+            stopBitratePolling()
+        }
+    }
+
+    private fun handleEndReached() {
+        when (PlaybackContract.endReachedPolicy(_playbackSource.value)) {
+            // On-demand content finished — library tracks auto-advance the
+            // queue (baw.3.2); audiobook files chain the book's next file
+            // via the coordinator (beads_adagio-59p.1.5).
+            EndReachedPolicy.AutoAdvance -> {
+                // A pending focus capture means we paused it — the item can't
+                // have legitimately finished (server closed the paused stream).
+                if (!isSwitchingChannels && focus.capture == null) {
+                    DebugLogger.log("EndReached — on-demand item ended, auto-advancing", DebugLogger.Category.VLC)
+                    when (_playbackSource.value) {
+                        is PlaybackSource.Audiobook -> onAudiobookFileEnded?.invoke()
+                        else -> onLibraryTrackEnded?.invoke()
+                    }
+                }
+            }
+            // Live radio (or no source): unchanged behaviour — a live stream
+            // should never legitimately end, so treat EndReached as transient.
+            EndReachedPolicy.RetryAsError -> {
+                // Ignore stale events from channel switches or user-initiated stop
                 if (!isSwitchingChannels && _currentChannel.value != null) {
-                    if (retryCount < MAX_RETRIES) {
-                        retryConnection("Playback error")
+                    // When buffer playback ends, go back to live
+                    if (isPlayingBufferedFile) {
+                        DebugLogger.log("TimeShift: buffer playback ended, returning to live", DebugLogger.Category.TIMESHIFT)
+                        isPlayingBufferedFile = false
+                        val liveChannel = liveChannelForCatchUp
+                        liveChannelForCatchUp = null
+                        if (liveChannel != null) {
+                            _timeShiftMs.value = 0L
+                            doPlay(liveChannel)
+                        }
                     } else {
-                        DebugLogger.log("EncounteredError for ${_currentChannel.value?.name} (retries exhausted)", DebugLogger.Category.VLC)
-                        _playbackState.value = PlaybackState.Error("Playback error")
-                        stopBitratePolling()
+                        // Live streams shouldn't legitimately end — treat as a transient
+                        // failure (typical cause: network swap, e.g. wifi → mobile).
+                        retryOrFail("Stream ended")
                     }
                 }
             }

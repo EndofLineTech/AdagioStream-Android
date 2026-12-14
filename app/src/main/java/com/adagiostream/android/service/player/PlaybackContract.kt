@@ -122,8 +122,58 @@ object PlaybackContract {
         }
     }
 
+    /**
+     * What to do when the input ends (beads_adagio-ir7.2, port of iOS j41/mal).
+     * "Never played" = 0 played audio buffers AND time <= 0. Decoded-audio is
+     * deliberately not used: an unplayable source (MP4 with moov at the end, no
+     * HTTP Range) decodes 0–1 blocks depending on timing. A null source is an
+     * intentional stop() and is never a failure.
+     */
+    fun terminalEventAction(
+        source: PlaybackSource?,
+        event: TerminalEvent,
+        readBytes: Long,
+        playedAbuffers: Long,
+        timeMs: Long,
+    ): TerminalAction {
+        val neverPlayed = playedAbuffers == 0L && timeMs <= 0L
+        return when (source) {
+            null -> TerminalAction.Default
+            is PlaybackSource.Library, is PlaybackSource.Audiobook -> when {
+                event == TerminalEvent.Error -> TerminalAction.FailNeverPlayed
+                // Stopped with 0 bytes is left alone (iOS parity); EndReached fails
+                // whenever nothing played, so an unplayable file can't skip the queue.
+                neverPlayed && (event == TerminalEvent.EndReached || readBytes > 0) -> TerminalAction.FailNeverPlayed
+                else -> TerminalAction.Default
+            }
+            is PlaybackSource.Radio -> when {
+                event == TerminalEvent.Error -> TerminalAction.Default
+                readBytes == 0L -> TerminalAction.RetryZeroBytes
+                neverPlayed -> TerminalAction.FailNeverPlayed
+                else -> TerminalAction.Default
+            }
+        }
+    }
+
     private const val MICROS_PER_SECOND = 1_000_000L
 }
+
+/** libVLC events that end the current input (beads_adagio-ir7.2). */
+enum class TerminalEvent { Stopped, EndReached, Error }
+
+/** Outcome of [PlaybackContract.terminalEventAction]. */
+enum class TerminalAction {
+    /** Existing behaviour: Stopped no-op, EndReached per [EndReachedPolicy], radio Error retries. */
+    Default,
+
+    /** Halt with [NEVER_PLAYED_MESSAGE]; never auto-advance. */
+    FailNeverPlayed,
+
+    /** Radio closed with 0 bytes (e.g. Icecast at its listener cap): retry via retryConnection. */
+    RetryZeroBytes,
+}
+
+const val NEVER_PLAYED_MESSAGE = "This stream couldn't be played."
 
 /** Outcome of [PlaybackContract.focusResumePlan]. */
 sealed interface FocusResumePlan {
