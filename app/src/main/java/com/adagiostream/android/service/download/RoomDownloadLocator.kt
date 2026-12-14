@@ -20,6 +20,7 @@ import javax.inject.Singleton
 @Singleton
 class RoomDownloadLocator @Inject constructor(
     downloadDao: DownloadDao,
+    private val fileStore: DownloadFileStore,
 ) : DownloadLocator {
 
     private val snapshot = ConcurrentHashMap<String, String>()
@@ -28,8 +29,14 @@ class RoomDownloadLocator @Inject constructor(
     init {
         scope.launch {
             downloadDao.observeCompleted().collect { rows ->
+                // Resolve + containment-check + existence here on IO, not on the
+                // play path: a missing file (or the wrong root) must fall back to
+                // streaming, never open a dead file:// URI (ir7.9).
+                val resolved = rows.mapNotNull { row ->
+                    row.localPath?.takeIf(fileStore::exists)?.let(fileStore::resolve)?.let { row.id to it }
+                }
                 snapshot.clear()
-                rows.forEach { row -> row.localPath?.let { snapshot[row.id] = it } }
+                snapshot.putAll(resolved)
             }
         }
     }

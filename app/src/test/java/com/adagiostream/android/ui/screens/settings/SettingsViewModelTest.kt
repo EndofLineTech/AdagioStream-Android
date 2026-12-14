@@ -306,4 +306,52 @@ class SettingsViewModelTest {
         assertTrue(settings.containsKey("sxmChannelGroups"))
         assertTrue(settings.getValue("sxmChannelGroups").jsonArray.isEmpty())
     }
+
+    @Test
+    fun `data export redacts credentials in M3U urls and custom playlist entries`() = runTest {
+        val playlist = com.adagiostream.android.model.CustomPlaylist(
+            name = "Mine",
+            groups = listOf(
+                com.adagiostream.android.model.CustomPlaylistGroup(
+                    name = "G",
+                    entries = listOf(
+                        com.adagiostream.android.model.CustomPlaylistEntry(
+                            name = "Cam",
+                            streamURL = "rtsp://alice:hunter2@cam.example/stream",
+                        ),
+                        com.adagiostream.android.model.CustomPlaylistEntry(
+                            name = "TV",
+                            streamURL = "http://tv.example:8080/bob/sesame/42.ts",
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val account = com.adagiostream.android.model.Account(
+            id = "a1",
+            name = "List",
+            type = com.adagiostream.android.model.AccountType.M3U(
+                url = "http://h/get.php?username=carol&password=pw3",
+                epgUrl = "http://dave:pw4@h/epg.xml",
+            ),
+        )
+        every { persistenceService.loadSettingsSync() } returns AppSettings()
+        coEvery { persistenceService.loadLovedTracks() } returns emptyList()
+        coEvery { persistenceService.loadCustomPlaylists() } returns listOf(playlist)
+        every { accountManager.accounts } returns MutableStateFlow(listOf(account))
+        every { accountManager.channels } returns MutableStateFlow(emptyList())
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        vm.exportMyData()
+        advanceUntilIdle()
+
+        val json = requireNotNull(vm.exportJson.value)
+        for (secret in listOf("alice", "hunter2", "bob", "sesame", "carol", "pw3", "dave", "pw4")) {
+            assertTrue("leaked '$secret' in export", !json.contains(secret))
+        }
+        assertTrue(json.contains("cam.example/stream"))
+        assertTrue(json.contains("42.ts"))
+        assertTrue(json.contains("\"Cam\""))
+    }
 }
