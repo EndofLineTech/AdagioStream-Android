@@ -1,0 +1,93 @@
+package com.adagiostream.android.service.player
+
+import com.adagiostream.android.model.PlaybackState
+
+/**
+ * What was playing when a TRANSIENT focus loss paused it (beads_adagio-ir7.1).
+ * [pausedAtMs] decides restart-vs-resume on regain; [playerStopped] means the
+ * loss hit while the stream was still opening, so the player was stopped
+ * (not paused) and must be re-opened whatever the interruption length.
+ */
+data class FocusCapture(
+    val source: PlaybackSource,
+    val streamUrl: String?,
+    val positionMs: Long,
+    val rate: Float,
+    val pausedAtMs: Long,
+    val playerStopped: Boolean = false,
+)
+
+/** Result of a focus regain: un-duck first if [restoreVolume], then apply [plan] (null = nothing to resume). */
+data class FocusGain(val restoreVolume: Boolean, val plan: FocusResumePlan?)
+
+/**
+ * Audio-focus resume state machine, kept free of libVLC/AudioManager so the
+ * wiring is unit-testable. VLCPlayerWrapper owns the side effects.
+ */
+class FocusResumeState(private val clock: () -> Long = System::currentTimeMillis) {
+    var capture: FocusCapture? = null
+        private set
+    var isDucking = false
+        private set
+
+    /** An opening-state capture stopped the player: VLC start events still queued are stale (S-1). */
+    val holdsStoppedPlayer: Boolean get() = capture?.playerStopped == true
+
+    fun duck() { isDucking = true }
+
+    fun capture(source: PlaybackSource, streamUrl: String?, positionMs: Long, rate: Float, playerStopped: Boolean = false) {
+        capture = FocusCapture(source, streamUrl, positionMs, rate, clock(), playerStopped)
+    }
+
+    /** User pause, play* entry, cast handoff: no resume. Ducking is left alone. */
+    fun cancel() { capture = null }
+
+    /** Permanent loss / stop: nothing resumes and the duck is over. */
+    fun reset() { capture = null; isDucking = false }
+
+    /** User seek while interrupted — the restart must honour it. */
+    fun updatePosition(positionMs: Long) { capture = capture?.copy(positionMs = positionMs) }
+
+    /** User rate change while interrupted — the restart must honour it. */
+    fun updateRate(rate: Float) { capture = capture?.copy(rate = rate) }
+
+    /** Consumes the capture into a plan against what is loaded [current]ly. */
+    fun take(current: PlaybackSource?, restartAfterMs: Long): FocusResumePlan? {
+        val c = capture ?: return null
+        capture = null
+        return PlaybackContract.focusResumePlan(c, current, clock(), restartAfterMs)
+    }
+
+    /** AUDIOFOCUS_GAIN: un-duck if ducked AND resume any capture (a duck can precede a transient loss). */
+    fun onGain(current: PlaybackSource?, restartAfterMs: Long): FocusGain {
+        val wasDucking = isDucking
+        isDucking = false
+        return FocusGain(wasDucking, take(current, restartAfterMs))
+    }
+}
+
+private fun isOnDemand(source: PlaybackSource?) = source != null && source !is PlaybackSource.Radio
+
+/**
+ * A transient loss hit an on-demand item still opening/buffering (e.g. right
+ * after a focus-resume restart): no isPlaying yet, but it will start audibly,
+ * so it is captured by stopping the player instead of pausing it.
+ */
+fun isOpeningOnDemand(source: PlaybackSource?, state: PlaybackState, isPlaying: Boolean, hasReceivedPlayingEvent: Boolean) =
+    isOnDemand(source) && !isPlaying && !hasReceivedPlayingEvent && state is PlaybackState.Buffering
+
+/**
+ * Before its first Playing event an on-demand item is at (or headed to) its
+ * pending start — the stopped/opening player's own time is 0 and must not be
+ * persisted or synced as the position (B-1).
+ */
+fun reportedPositionMs(source: PlaybackSource?, hasReceivedPlayingEvent: Boolean, playerTimeMs: Long, pendingStartMs: Long) =
+    if (isOnDemand(source) && !hasReceivedPlayingEvent) pendingStartMs else playerTimeMs.coerceAtLeast(0L)
+
+/**
+ * Paused before ever playing = an opening capture stopped the player and a
+ * user pause then cancelled it. A plain play() would replay the media's
+ * original `:start-time`; it must be re-opened at the pending start (N-1).
+ */
+fun needsReopenOnResume(source: PlaybackSource?, state: PlaybackState, hasReceivedPlayingEvent: Boolean) =
+    isOnDemand(source) && !hasReceivedPlayingEvent && state is PlaybackState.Paused
