@@ -214,6 +214,14 @@ object PlaybackContract {
         else -> ResumeRoute.ResumeLocal
     }
 
+    /**
+     * Network came back (beads_adagio-ir7.4): reconnect the current channel only
+     * from a terminal Error. Other states resolve on their own (Buffering/Playing)
+     * or are user-driven (Idle/Paused); a channel switch or cast owns playback.
+     */
+    fun shouldReconnectOnNetwork(state: PlaybackState, switching: Boolean, casting: Boolean): Boolean =
+        !switching && !casting && state is PlaybackState.Error
+
     private const val MICROS_PER_SECOND = 1_000_000L
 }
 
