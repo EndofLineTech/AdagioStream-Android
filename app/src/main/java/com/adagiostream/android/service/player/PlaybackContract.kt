@@ -1,6 +1,7 @@
 package com.adagiostream.android.service.player
 
 import androidx.media3.common.C
+import com.adagiostream.android.model.PlaybackState
 
 // ============================================================================
 // PlaybackContract (baw.3.7 — DESIGN GATE)
@@ -140,7 +141,8 @@ object PlaybackContract {
         return when (source) {
             null -> TerminalAction.Default
             is PlaybackSource.Library, is PlaybackSource.Audiobook -> when {
-                event == TerminalEvent.Error -> TerminalAction.FailNeverPlayed
+                // iOS parity: "couldn't be played" only if nothing ever played.
+                event == TerminalEvent.Error -> if (neverPlayed) TerminalAction.FailNeverPlayed else TerminalAction.FailPlaybackError
                 // Stopped with 0 bytes is left alone (iOS parity); EndReached fails
                 // whenever nothing played, so an unplayable file can't skip the queue.
                 neverPlayed && (event == TerminalEvent.EndReached || readBytes > 0) -> TerminalAction.FailNeverPlayed
@@ -153,6 +155,40 @@ object PlaybackContract {
                 else -> TerminalAction.Default
             }
         }
+    }
+
+    /**
+     * Gate before [terminalEventAction] (beads_adagio-ir7.2). Dedupe first:
+     * libVLC can send EndReached AND Stopped (or Error AND Stopped) for one
+     * failure, and once a retry is pending or Error is shown the rest are
+     * ignored. Then anything we caused keeps existing behaviour: a switch /
+     * re-open / opening-state stop, a pending focus capture, the time-shift
+     * buffer, a torn-down player with no media.
+     */
+    fun terminalGuard(
+        retryPending: Boolean,
+        isError: Boolean,
+        switching: Boolean,
+        captured: Boolean,
+        bufferedFile: Boolean,
+        hasMedia: Boolean,
+    ): TerminalGuard = when {
+        retryPending || isError -> TerminalGuard.Ignore
+        switching || captured || bufferedFile || !hasMedia -> TerminalGuard.Default
+        else -> TerminalGuard.Evaluate
+    }
+
+    /**
+     * Play/pause button (beads_adagio-ir7.2 review B1). On-demand sources have
+     * no channel, so Error/Idle must re-open the loaded item, not replay a channel.
+     */
+    fun toggleAction(state: PlaybackState, source: PlaybackSource?): ToggleAction = when (state) {
+        PlaybackState.Playing -> ToggleAction.Pause
+        PlaybackState.Paused -> ToggleAction.Resume
+        is PlaybackState.Error, PlaybackState.Idle ->
+            if (source is PlaybackSource.Library || source is PlaybackSource.Audiobook) ToggleAction.ReopenOnDemand
+            else ToggleAction.PlayChannel
+        PlaybackState.Buffering, PlaybackState.CatchingUp -> ToggleAction.PlayChannel
     }
 
     private const val MICROS_PER_SECOND = 1_000_000L
@@ -169,11 +205,33 @@ enum class TerminalAction {
     /** Halt with [NEVER_PLAYED_MESSAGE]; never auto-advance. */
     FailNeverPlayed,
 
+    /** On-demand error after audio played: halt with [PLAYBACK_ERROR_MESSAGE]; never auto-advance. */
+    FailPlaybackError,
+
     /** Radio closed with 0 bytes (e.g. Icecast at its listener cap): retry via retryConnection. */
     RetryZeroBytes,
 }
 
 const val NEVER_PLAYED_MESSAGE = "This stream couldn't be played."
+const val PLAYBACK_ERROR_MESSAGE = "Playback error"
+
+/** Radio 0-byte retries exhausted (e.g. Icecast at its listener cap). */
+const val ZERO_BYTES_MESSAGE = "Station isn't accepting connections"
+
+/** Outcome of [PlaybackContract.terminalGuard]. */
+enum class TerminalGuard {
+    /** Already handled (retry pending / Error shown): drop the event. */
+    Ignore,
+
+    /** Event we caused: existing behaviour, skip the never-played check. */
+    Default,
+
+    /** Run [PlaybackContract.terminalEventAction]. */
+    Evaluate,
+}
+
+/** Outcome of [PlaybackContract.toggleAction]. */
+enum class ToggleAction { Pause, Resume, PlayChannel, ReopenOnDemand }
 
 /** Outcome of [PlaybackContract.focusResumePlan]. */
 sealed interface FocusResumePlan {
