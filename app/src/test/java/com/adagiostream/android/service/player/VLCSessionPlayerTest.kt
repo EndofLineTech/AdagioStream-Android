@@ -1,6 +1,7 @@
 package com.adagiostream.android.service.player
 
 import android.os.Looper
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.PlaybackState
@@ -8,6 +9,8 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -64,5 +67,60 @@ class VLCSessionPlayerTest {
         // Forcing state build used to throw IllegalArgumentException.
         assertEquals(Player.STATE_READY, player.playbackState)
         assertEquals(2, player.mediaItemCount)
+    }
+
+    /**
+     * beads_adagio-ir7.3 (port of iOS evf): a playback Error reaches the media
+     * session as a PlaybackException carrying the message, so Android Auto and
+     * the notification can show it. Same error is signalled once; a different
+     * one replaces it; any non-Error state (every play start) clears it.
+     */
+    @Test
+    fun `playback error is surfaced once, replaced by a new error, and cleared on play`() {
+        val book = PlaybackSource.Audiobook("book-1", "Book", null, "Ch 1", 3600.0, null)
+        val state = MutableStateFlow<PlaybackState>(PlaybackState.Buffering)
+        val source = MutableStateFlow<PlaybackSource?>(book)
+        val wrapper = mockk<VLCPlayerWrapper>(relaxed = true) {
+            every { playbackSource } returns source
+            every { playbackState } returns state
+            every { currentChannel } returns MutableStateFlow<Channel?>(null)
+        }
+        val player = VLCSessionPlayer(wrapper)
+        val errors = mutableListOf<PlaybackException?>()
+        player.addListener(object : Player.Listener {
+            override fun onPlayerErrorChanged(error: PlaybackException?) { errors += error }
+        })
+        shadowOf(Looper.getMainLooper()).idle()
+        assertNull(player.playerError)
+
+        state.value = PlaybackState.Error("This stream couldn't be played.")
+        shadowOf(Looper.getMainLooper()).idle()
+        val first = player.playerError
+        assertEquals("This stream couldn't be played.", first?.message)
+
+        // Unrelated invalidation (metadata, source tick) must not re-signal it.
+        source.value = book.copy(chapterTitle = "Ch 2")
+        shadowOf(Looper.getMainLooper()).idle()
+        assertSame(first, player.playerError)
+
+        state.value = PlaybackState.Error("Playback error")
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("Playback error", player.playerError?.message)
+
+        state.value = PlaybackState.Buffering
+        shadowOf(Looper.getMainLooper()).idle()
+        assertNull(player.playerError)
+
+        assertEquals(listOf("This stream couldn't be played.", "Playback error", null), errors.map { it?.message })
+    }
+
+    @Test
+    fun `session error mapping keeps the same exception for the same message`() {
+        val prev = sessionPlayerError(null, PlaybackState.Error("a"))
+        assertEquals("a", prev?.message)
+        assertSame(prev, sessionPlayerError(prev, PlaybackState.Error("a")))
+        assertEquals("b", sessionPlayerError(prev, PlaybackState.Error("b"))?.message)
+        assertNull(sessionPlayerError(prev, PlaybackState.Buffering))
+        assertNull(sessionPlayerError(prev, PlaybackState.Playing))
     }
 }

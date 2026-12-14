@@ -364,8 +364,10 @@ class VLCPlayerWrapper(
     private fun fail(message: String) {
         stopBitratePolling()
         // Mid-track error: Retry re-opens at onDemandStartPositionMs, so keep our place.
-        val timeMs = mediaPlayer.time
-        if (hasReceivedPlayingEvent && timeMs > 0) onDemandStartPositionMs = timeMs
+        onDemandStartPositionMs = failurePositionMs(hasReceivedPlayingEvent, mediaPlayer.time, onDemandStartPositionMs)
+        // S-A: un-played again, so currentPositionMs() reports the failure point
+        // (not the dead player's -1 -> 0) to library save / audiobook sync.
+        hasReceivedPlayingEvent = false
         _playbackState.value = PlaybackState.Error(message)
     }
 
@@ -504,7 +506,7 @@ class VLCPlayerWrapper(
                 val opening = isOpeningOnDemand(source, _playbackState.value, mediaPlayer.isPlaying, hasReceivedPlayingEvent)
                 if (source != null && (mediaPlayer.isPlaying || opening)) {
                     val positionMs = currentPositionMs() // pending start while opening
-                    val rate = mediaPlayer.rate
+                    val rate = onDemandRate
                     pause() // before capturing: pause() drops any pending capture
                     if (opening) {
                         isSwitchingChannels = true // ignore the stop's stale events
@@ -910,8 +912,9 @@ class VLCPlayerWrapper(
             return
         }
         // N-1: opening capture cancelled by a user pause left the player stopped.
+        // S-B: Error/Idle on-demand — re-open at the failure point, not the dead media's :start-time.
         if (needsReopenOnResume(_playbackSource.value, _playbackState.value, hasReceivedPlayingEvent)) {
-            reopenOnDemand(_playbackSource.value, onDemandStartPositionMs, mediaPlayer.rate)
+            reopenOnDemand(_playbackSource.value, onDemandStartPositionMs, onDemandRate)
             return
         }
         listeningSegmentStartTime = System.currentTimeMillis()
@@ -938,8 +941,8 @@ class VLCPlayerWrapper(
             ToggleAction.Pause -> pause()
             ToggleAction.Resume -> resume()
             ToggleAction.PlayChannel -> _currentChannel.value?.let { play(it) }
-            // Library/audiobook Error (Retry button) or Idle: no channel to replay.
-            ToggleAction.ReopenOnDemand -> reopenOnDemand(source, onDemandStartPositionMs, onDemandRate)
+            // Library/audiobook Error (Retry button) or Idle: resume() re-opens (S-B).
+            ToggleAction.ReopenOnDemand -> resume()
         }
     }
 
