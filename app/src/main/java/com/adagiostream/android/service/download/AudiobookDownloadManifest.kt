@@ -72,9 +72,9 @@ fun AudiobookDownloadEntity.allFilesPresent(files: DownloadFileStore): Boolean {
  * `file://` content URLs. Files without a local path yet are skipped (mirrors
  * iOS `AudiobookDownloadRecord.timeline()`).
  */
-fun AudiobookDownloadEntity.offlineTimeline(): AudiobookTimeline {
+fun AudiobookDownloadEntity.offlineTimeline(files: DownloadFileStore): AudiobookTimeline {
     val tracks = manifestFiles().mapNotNull { f ->
-        val path = f.localPath ?: return@mapNotNull null
+        val path = f.localPath?.let(files::resolve) ?: return@mapNotNull null
         AbsAudioTrack(
             index = f.index,
             startOffset = f.startOffset,

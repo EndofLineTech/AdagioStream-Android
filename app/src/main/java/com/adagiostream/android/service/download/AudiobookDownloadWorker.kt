@@ -154,7 +154,7 @@ class AudiobookDownloadWorker(
                 ino = ino,
                 startOffset = track.startOffset,
                 duration = track.duration,
-                ext = track.contentUrl.substringAfterLast('.', "").takeIf { it.length in 1..5 },
+                ext = track.contentUrl.substringAfterLast('/').substringAfterLast('.', "").takeIf { it.length in 1..5 },
             )
         }
         return AudiobookDownloader.Plan(
@@ -190,7 +190,7 @@ class AudiobookDownloadWorker(
                     ino = ino,
                     startOffset = track?.startOffset ?: 0.0,
                     duration = track?.duration ?: episode.duration ?: 0.0,
-                    ext = track?.contentUrl?.substringAfterLast('.', "")?.takeIf { it.length in 1..5 },
+                    ext = track?.contentUrl?.substringAfterLast('/')?.substringAfterLast('.', "")?.takeIf { it.length in 1..5 },
                 ),
             )
         } else {
