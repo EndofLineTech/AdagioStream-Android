@@ -125,9 +125,16 @@ class AccountManager @Inject constructor(
 
     /**
      * Last time the poll or the feed returned a real track, by app channel ID.
-     * Bounds the talk-channel ad hold to [SxmAdHold.AD_HOLD_LIMIT_MS].
+     * Bounds the poll's talk-channel ad hold to [SxmAdHold.AD_HOLD_LIMIT_MS].
      */
     private val lastRealSeen = mutableMapOf<String, Long>()
+
+    /**
+     * Written only by the feed. The feed holds its own last row, so its hold
+     * ages by that row, not by poll refreshes — otherwise a failing or
+     * ad-only feed re-publishes an hours-old row (beads_adagio-ir7.6).
+     */
+    private val feedLastRealSeen = mutableMapOf<String, Long>()
 
     private val _rawChannelGroupInventory =
         MutableStateFlow<RawChannelGroupInventory>(RawChannelGroupInventory.Loading)
@@ -281,9 +288,12 @@ class AccountManager @Inject constructor(
                 // channels hold theirs (beads_adagio-ir7.5).
                 val now = clock()
                 val merged = SxmAdHold.mergeFeed(
-                    _feedMetadata.value, feed, lastRealSeen, sxmMetadataService::isNonMusicChannel, now,
+                    _feedMetadata.value, feed, feedLastRealSeen, sxmMetadataService::isNonMusicChannel, now,
                 )
-                feed.keys.forEach { lastRealSeen[it] = now }
+                feed.keys.forEach {
+                    lastRealSeen[it] = now
+                    feedLastRealSeen[it] = now
+                }
                 if (merged != _feedMetadata.value) {
                     _feedMetadata.value = merged
                     DebugLogger.log("Feed loaded: ${merged.size} channels with track data", DebugLogger.Category.SXM)
@@ -971,6 +981,7 @@ class AccountManager @Inject constructor(
         feedJob = null
         hasSxmChannels = false
         lastRealSeen.clear()
+        feedLastRealSeen.clear()
         _trackMetadata.value = emptyMap()
         _feedMetadata.value = emptyMap()
         if (!keepCurrentChannel) currentMetadataChannel = null

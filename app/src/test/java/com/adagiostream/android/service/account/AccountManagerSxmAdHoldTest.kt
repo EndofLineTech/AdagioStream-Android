@@ -206,4 +206,36 @@ class AccountManagerSxmAdHoldTest {
         tick()
         assertTrue(manager.feedMetadata.value.isEmpty())
     }
+
+    // MARK: - Feed hold ages by the feed's own row (beads_adagio-ir7.6)
+
+    @Test
+    fun `feed does not hold a stale row refreshed only by the poll`() = adHoldTest { manager ->
+        every { metadataService.hasMappedChannels() } returns true
+        coEvery { metadataService.getFeed() } returnsMany listOf(mapOf("talk" to segment), emptyMap())
+        // The poll keeps seeing real segments on the same channel the whole time.
+        coEvery { metadataService.getRecentTrack("cnbc") } returns Result.success(nextSegment)
+
+        mappingCallback?.invoke()
+        manager.startTrackMetadataPolling(talk)
+        runCurrent()
+        repeat(31) { tick() } // 15.5 min of feed ad cuts
+
+        assertNull(manager.feedMetadata.value["talk"])
+        assertEquals(nextSegment, manager.trackMetadata.value[talk.name])
+    }
+
+    @Test
+    fun `feed holds a row whose own last-seen is within the limit`() = adHoldTest { manager ->
+        every { metadataService.hasMappedChannels() } returns true
+        coEvery { metadataService.getFeed() } returnsMany listOf(mapOf("talk" to segment), emptyMap())
+        coEvery { metadataService.getRecentTrack("cnbc") } returns Result.success(nextSegment)
+
+        mappingCallback?.invoke()
+        manager.startTrackMetadataPolling(talk)
+        runCurrent()
+        repeat(29) { tick() } // 14.5 min
+
+        assertEquals(segment, manager.feedMetadata.value["talk"])
+    }
 }
