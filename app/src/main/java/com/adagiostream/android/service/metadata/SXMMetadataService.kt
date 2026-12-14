@@ -14,8 +14,10 @@ import kotlinx.coroutines.launch
 /**
  * Station catalog entry used for name matching: display name + the identifier
  * stored in the channel→station map (xmplaylist deeplink, or STL channel id).
+ * [isNonMusic] is STL-only (talk channels hold through ad cuts,
+ * beads_adagio-ir7.5); xmplaylist has no such field and leaves it false.
  */
-data class MatchableStation(val name: String, val identifier: String)
+data class MatchableStation(val name: String, val identifier: String, val isNonMusic: Boolean = false)
 
 /**
  * Owns the SiriusXM channel→station matching table and routes metadata
@@ -44,6 +46,9 @@ class SXMMetadataService(
 
     // Reverse: station identifier → list of channel IDs (for feed fan-out)
     private var stationToChannelIds: Map<String, List<String>> = emptyMap()
+
+    // Station identifiers classified non-music by the last catalog fetch.
+    private var nonMusicStationIds: Set<String> = emptySet()
 
     /** Channels from the last matchChannels() call, retained so sourceChanged() can re-match. */
     private var lastMatchedChannels: List<Channel> = emptyList()
@@ -104,6 +109,7 @@ class SXMMetadataService(
         matchJob = null
         channelStationMap = emptyMap()
         stationToChannelIds = emptyMap()
+        nonMusicStationIds = emptySet()
         lastMatchedChannels = channels
         lastSelectedGroups = selectedGroups
         lastSortPrefixes = sortPrefixes
@@ -153,6 +159,7 @@ class SXMMetadataService(
         // never left cleared or half-built by a failed/stale fetch.
         val result = buildStationMap(sxmChannels, stations, sortPrefixes)
         channelStationMap = result
+        nonMusicStationIds = stations.filter { it.isNonMusic }.mapTo(HashSet()) { it.identifier }
         stationToChannelIds = result.entries.groupBy({ it.value }, { it.key })
         onMappingBuilt?.invoke()
     }
@@ -181,6 +188,10 @@ class SXMMetadataService(
 
     /** Get the station identifier for a channel by its ID. */
     fun stationIdForChannel(channelId: String): String? = channelStationMap[channelId]
+
+    /** Whether the channel's matched station is talk/comedy/sports/news (beads_adagio-ir7.5). */
+    fun isNonMusicChannel(channelId: String): Boolean =
+        channelStationMap[channelId]?.let { it in nonMusicStationIds } == true
 
     /** Whether any channels have been mapped to stations. */
     fun hasMappedChannels(): Boolean = channelStationMap.isNotEmpty()

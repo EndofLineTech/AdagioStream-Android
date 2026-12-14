@@ -15,6 +15,7 @@ import com.adagiostream.android.model.TrackMetadata
 import com.adagiostream.android.model.ESPNGameInfo
 import com.adagiostream.android.service.metadata.ESPNScoreService
 import com.adagiostream.android.service.metadata.SXMMetadataService
+import com.adagiostream.android.service.metadata.SxmAdHold
 import com.adagiostream.android.service.parsing.EPGParser
 import com.adagiostream.android.service.parsing.M3UParser
 import com.adagiostream.android.service.parsing.XtreamCodesApi
@@ -119,6 +120,14 @@ class AccountManager @Inject constructor(
     val feedMetadata: StateFlow<Map<String, TrackMetadata>> = _feedMetadata.asStateFlow()
     private var feedJob: Job? = null
     private var sxmRuntimeGeneration = 0
+    /** Injectable clock for the ad-hold limit (beads_adagio-ir7.5). */
+    internal var clock: () -> Long = System::currentTimeMillis
+
+    /**
+     * Last time the poll or the feed returned a real track, by app channel ID.
+     * Bounds the talk-channel ad hold to [SxmAdHold.AD_HOLD_LIMIT_MS].
+     */
+    private val lastRealSeen = mutableMapOf<String, Long>()
 
     private val _rawChannelGroupInventory =
         MutableStateFlow<RawChannelGroupInventory>(RawChannelGroupInventory.Loading)
@@ -268,9 +277,16 @@ class AccountManager @Inject constructor(
             while (true) {
                 val feed = sxmMetadataService.getFeed()
                 if (generation != sxmRuntimeGeneration) return@launch
-                if (feed.isNotEmpty()) {
-                    _feedMetadata.value = feed
-                    DebugLogger.log("Feed loaded: ${feed.size} channels with track data", DebugLogger.Category.SXM)
+                // Publish even an empty feed: ad cuts drop rows, and talk
+                // channels hold theirs (beads_adagio-ir7.5).
+                val now = clock()
+                val merged = SxmAdHold.mergeFeed(
+                    _feedMetadata.value, feed, lastRealSeen, sxmMetadataService::isNonMusicChannel, now,
+                )
+                feed.keys.forEach { lastRealSeen[it] = now }
+                if (merged != _feedMetadata.value) {
+                    _feedMetadata.value = merged
+                    DebugLogger.log("Feed loaded: ${merged.size} channels with track data", DebugLogger.Category.SXM)
                 }
                 delay(30_000L)
             }
@@ -671,6 +687,12 @@ class AccountManager @Inject constructor(
 
     fun startTrackMetadataPolling(channel: Channel) {
         trackMetadataJob?.cancel()
+        // A channel change drops the newly tuned channel's row from an earlier
+        // visit, so an ad on its first fetch has nothing to hold and shows the
+        // channel name (beads_adagio-ir7.5, iOS clears currentTrack).
+        if (channel.id != currentMetadataChannel?.id) {
+            _trackMetadata.value = _trackMetadata.value - channel.name
+        }
         // Keep the tuned channel even while ineligible so selecting its raw
         // group can attach metadata immediately without a retune.
         currentMetadataChannel = channel
@@ -695,12 +717,19 @@ class AccountManager @Inject constructor(
                     if (generation != sxmRuntimeGeneration || channel.group !in _sxmChannelGroups.value.orEmpty()) {
                         return@onSuccess
                     }
+                    val now = clock()
+                    if (track != null) lastRealSeen[channel.id] = now
                     when {
                         track == null -> {
                             // Non-displayable cut / empty response — the source
                             // answered "nothing playing", so clear the display
                             // (ad break) instead of pinning the last song.
-                            if (channel.name in _trackMetadata.value) {
+                            // Talk channels keep their last segment through the
+                            // cut, up to the hold limit (beads_adagio-ir7.5).
+                            val hold = SxmAdHold.shouldHold(
+                                sxmMetadataService.isNonMusicChannel(channel.id), lastRealSeen[channel.id], now,
+                            )
+                            if (!hold && channel.name in _trackMetadata.value) {
                                 DebugLogger.log("Track cleared (commercial break?)", DebugLogger.Category.SXM)
                                 _trackMetadata.value = _trackMetadata.value - channel.name
                             }
@@ -941,6 +970,7 @@ class AccountManager @Inject constructor(
         feedJob?.cancel()
         feedJob = null
         hasSxmChannels = false
+        lastRealSeen.clear()
         _trackMetadata.value = emptyMap()
         _feedMetadata.value = emptyMap()
         if (!keepCurrentChannel) currentMetadataChannel = null
