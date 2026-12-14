@@ -1,6 +1,7 @@
 package com.adagiostream.android.service.player
 
 import androidx.media3.common.C
+import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.testutil.TestFixtures
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -103,5 +104,173 @@ class PlaybackContractTest {
     @Test
     fun `library EndReached auto-advances`() {
         assertEquals(EndReachedPolicy.AutoAdvance, PlaybackContract.endReachedPolicy(library()))
+    }
+
+    // ---- terminalEventAction (beads_adagio-ir7.2, iOS j41/mal) ------------
+
+    private val book = PlaybackSource.Audiobook("book-1", "Book", null, "Ch 1", 3600.0, null)
+
+    private fun action(source: PlaybackSource?, event: TerminalEvent, bytes: Long, played: Boolean) =
+        PlaybackContract.terminalEventAction(
+            source, event, readBytes = bytes,
+            playedAbuffers = if (played) 42 else 0, timeMs = if (played) 5_000 else 0,
+        )
+
+    @Test
+    fun `terminal event matrix - source x event x bytes x played`() {
+        val fail = TerminalAction.FailNeverPlayed
+        val retry = TerminalAction.RetryZeroBytes
+        val default = TerminalAction.Default
+        val playbackError = TerminalAction.FailPlaybackError
+        // (event, bytes, played) -> expected, per source kind.
+        val onDemand = mapOf(
+            Triple(TerminalEvent.Stopped, 0L, false) to default,
+            Triple(TerminalEvent.Stopped, 0L, true) to default,
+            Triple(TerminalEvent.Stopped, 1L, false) to fail,
+            Triple(TerminalEvent.Stopped, 1L, true) to default,
+            Triple(TerminalEvent.EndReached, 0L, false) to fail, // iOS: .ended never-played fails regardless of bytes
+            Triple(TerminalEvent.EndReached, 0L, true) to default, // auto-advance
+            Triple(TerminalEvent.EndReached, 1L, false) to fail,
+            Triple(TerminalEvent.EndReached, 1L, true) to default,
+            Triple(TerminalEvent.Error, 0L, false) to fail,
+            Triple(TerminalEvent.Error, 0L, true) to playbackError, // S1: mid-track error isn't "couldn't be played"
+            Triple(TerminalEvent.Error, 1L, false) to fail,
+            Triple(TerminalEvent.Error, 1L, true) to playbackError,
+        )
+        val live = mapOf(
+            Triple(TerminalEvent.Stopped, 0L, false) to retry,
+            Triple(TerminalEvent.Stopped, 0L, true) to retry,
+            Triple(TerminalEvent.Stopped, 1L, false) to fail,
+            Triple(TerminalEvent.Stopped, 1L, true) to default,
+            Triple(TerminalEvent.EndReached, 0L, false) to retry,
+            Triple(TerminalEvent.EndReached, 0L, true) to retry,
+            Triple(TerminalEvent.EndReached, 1L, false) to fail,
+            Triple(TerminalEvent.EndReached, 1L, true) to default, // existing reconnect
+            Triple(TerminalEvent.Error, 0L, false) to default, // existing retry path
+            Triple(TerminalEvent.Error, 0L, true) to default,
+            Triple(TerminalEvent.Error, 1L, false) to default,
+            Triple(TerminalEvent.Error, 1L, true) to default,
+        )
+        val cases = listOf(library() to onDemand, book to onDemand, radio to live)
+        for ((source, table) in cases) {
+            for ((key, expected) in table) {
+                val (event, bytes, played) = key
+                assertEquals("$source $event bytes=$bytes played=$played", expected, action(source, event, bytes, played))
+            }
+        }
+    }
+
+    @Test
+    fun `null source (intentional stop) is never misread as a failure`() {
+        for (event in TerminalEvent.entries) for (bytes in listOf(0L, 1L)) for (played in listOf(false, true)) {
+            assertEquals(TerminalAction.Default, action(null, event, bytes, played))
+        }
+    }
+
+    @Test
+    fun `played buffers OR advanced time counts as played`() {
+        // Never played = 0 played buffers AND time 0; either signal alone means it played.
+        assertEquals(
+            TerminalAction.Default,
+            PlaybackContract.terminalEventAction(library(), TerminalEvent.EndReached, 1, playedAbuffers = 3, timeMs = 0),
+        )
+        assertEquals(
+            TerminalAction.Default,
+            PlaybackContract.terminalEventAction(library(), TerminalEvent.EndReached, 1, playedAbuffers = 0, timeMs = 1_000),
+        )
+    }
+
+    @Test
+    fun `unset player time (-1) with no played buffers counts as never played`() {
+        assertEquals(
+            TerminalAction.FailNeverPlayed,
+            PlaybackContract.terminalEventAction(library(), TerminalEvent.Stopped, 1, playedAbuffers = 0, timeMs = -1),
+        )
+    }
+
+    // ---- terminalGuard (beads_adagio-ir7.2 review S2) ---------------------
+
+    private fun guard(
+        retryPending: Boolean = false, isError: Boolean = false, switching: Boolean = false,
+        captured: Boolean = false, bufferedFile: Boolean = false, hasMedia: Boolean = true,
+    ) = PlaybackContract.terminalGuard(retryPending, isError, switching, captured, bufferedFile, hasMedia)
+
+    @Test
+    fun `guard - dedupe wins over every exclusion, exclusions keep existing behaviour`() {
+        assertEquals(TerminalGuard.Evaluate, guard())
+        assertEquals(TerminalGuard.Ignore, guard(retryPending = true))
+        assertEquals(TerminalGuard.Ignore, guard(isError = true))
+        assertEquals(TerminalGuard.Ignore, guard(isError = true, switching = true, captured = true, hasMedia = false))
+        assertEquals(TerminalGuard.Default, guard(switching = true))
+        assertEquals(TerminalGuard.Default, guard(captured = true))
+        assertEquals(TerminalGuard.Default, guard(bufferedFile = true))
+        assertEquals(TerminalGuard.Default, guard(hasMedia = false))
+    }
+
+    /**
+     * Runs a libVLC event sequence through guard + contract the way
+     * VLCPlayerWrapper does, applying each action's effect on the guard inputs.
+     * Returns the non-Default actions taken.
+     */
+    private fun run(source: PlaybackSource, bytes: Long, played: Boolean, captured: Boolean, vararg events: TerminalEvent): List<TerminalAction> {
+        var retryPending = false
+        var isError = false
+        val taken = mutableListOf<TerminalAction>()
+        for (event in events) {
+            if (guard(retryPending, isError, captured = captured) != TerminalGuard.Evaluate) continue
+            val a = action(source, event, bytes, played)
+            when (a) {
+                TerminalAction.FailNeverPlayed, TerminalAction.FailPlaybackError -> isError = true
+                TerminalAction.RetryZeroBytes -> retryPending = true
+                TerminalAction.Default -> Unit
+            }
+            if (a != TerminalAction.Default) taken += a
+        }
+        return taken
+    }
+
+    @Test
+    fun `EndReached then Stopped for one failure acts once`() {
+        assertEquals(listOf(TerminalAction.FailNeverPlayed),
+            run(library(), 1, played = false, captured = false, TerminalEvent.EndReached, TerminalEvent.Stopped))
+        assertEquals(listOf(TerminalAction.RetryZeroBytes),
+            run(radio, 0, played = false, captured = false, TerminalEvent.EndReached, TerminalEvent.Stopped))
+    }
+
+    @Test
+    fun `Error then Stopped for one failure acts once`() {
+        assertEquals(listOf(TerminalAction.FailNeverPlayed),
+            run(book, 1, played = false, captured = false, TerminalEvent.Error, TerminalEvent.Stopped))
+        assertEquals(listOf(TerminalAction.FailPlaybackError),
+            run(library(), 1, played = true, captured = false, TerminalEvent.Error, TerminalEvent.Stopped))
+    }
+
+    @Test
+    fun `EndReached with a focus capture pending does not fail`() {
+        assertEquals(TerminalGuard.Default, guard(captured = true))
+        assertEquals(emptyList<TerminalAction>(),
+            run(library(), 1, played = false, captured = true, TerminalEvent.EndReached, TerminalEvent.Stopped))
+    }
+
+    // ---- toggleAction (beads_adagio-ir7.2 review B1) ----------------------
+
+    @Test
+    fun `toggle - Error or Idle re-opens on-demand, replays the channel for radio`() {
+        for (state in listOf(PlaybackState.Error("x"), PlaybackState.Idle)) {
+            assertEquals(ToggleAction.ReopenOnDemand, PlaybackContract.toggleAction(state, library()))
+            assertEquals(ToggleAction.ReopenOnDemand, PlaybackContract.toggleAction(state, book))
+            assertEquals(ToggleAction.PlayChannel, PlaybackContract.toggleAction(state, radio))
+            assertEquals(ToggleAction.PlayChannel, PlaybackContract.toggleAction(state, null))
+        }
+    }
+
+    @Test
+    fun `toggle - Playing pauses, Paused resumes, opening states keep the channel path`() {
+        for (source in listOf(library(), book, radio, null)) {
+            assertEquals(ToggleAction.Pause, PlaybackContract.toggleAction(PlaybackState.Playing, source))
+            assertEquals(ToggleAction.Resume, PlaybackContract.toggleAction(PlaybackState.Paused, source))
+            assertEquals(ToggleAction.PlayChannel, PlaybackContract.toggleAction(PlaybackState.Buffering, source))
+            assertEquals(ToggleAction.PlayChannel, PlaybackContract.toggleAction(PlaybackState.CatchingUp, source))
+        }
     }
 }
