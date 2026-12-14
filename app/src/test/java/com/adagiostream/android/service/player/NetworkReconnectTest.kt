@@ -15,9 +15,13 @@ import org.robolectric.shadows.ShadowNetwork
 
 /**
  * beads_adagio-ir7.4 (port of iOS aqz.5): a network change must actually reach
- * the reconnect path. VLCPlayerWrapper needs native libVLC, so this drives the
- * seam it registers through: removing the registerNetworkCallback call or the
- * onAvailable forwarding fails here.
+ * the reconnect path. This test guards two things:
+ *  - registerReconnectOnNetwork registers the network callback;
+ *  - onAvailable forwards to the reconnect lambda.
+ *
+ * NOT covered: the wrapper's one-line call site in VLCPlayerWrapper init
+ * (`networkCallback = registerReconnectOnNetwork(...)`). The wrapper needs
+ * native libVLC, so that line is covered only by review.
  */
 @RunWith(RobolectricTestRunner::class)
 class NetworkReconnectTest {
