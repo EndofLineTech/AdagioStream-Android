@@ -191,6 +191,29 @@ object PlaybackContract {
         PlaybackState.Buffering, PlaybackState.CatchingUp -> ToggleAction.PlayChannel
     }
 
+    /**
+     * Cast only ever carries channels (onCastSessionStarted), so on-demand
+     * transport stays local even while a cast session is connected (ir7.3 #1).
+     */
+    fun castOwnsTransport(isCasting: Boolean, hasChannel: Boolean) = isCasting && hasChannel
+
+    /** What resume() does — every play (in-app, session, AA, headset) routes here (ir7.3 #1/#2). */
+    fun resumeRoute(
+        state: PlaybackState,
+        source: PlaybackSource?,
+        isCasting: Boolean,
+        hasChannel: Boolean,
+        hasFocusCapture: Boolean,
+        hasReceivedPlayingEvent: Boolean,
+    ): ResumeRoute = when {
+        castOwnsTransport(isCasting, hasChannel) -> ResumeRoute.CastPlay
+        hasFocusCapture -> ResumeRoute.FocusPlan
+        needsReopenOnResume(source, state, hasReceivedPlayingEvent) -> ResumeRoute.Reopen
+        // Radio Error: dead media — play(channel) resets retries and opens fresh.
+        state is PlaybackState.Error && hasChannel -> ResumeRoute.PlayChannel
+        else -> ResumeRoute.ResumeLocal
+    }
+
     private const val MICROS_PER_SECOND = 1_000_000L
 }
 
@@ -232,6 +255,9 @@ enum class TerminalGuard {
 
 /** Outcome of [PlaybackContract.toggleAction]. */
 enum class ToggleAction { Pause, Resume, PlayChannel, ReopenOnDemand }
+
+/** Outcome of [PlaybackContract.resumeRoute]. */
+enum class ResumeRoute { CastPlay, FocusPlan, Reopen, PlayChannel, ResumeLocal }
 
 /** Outcome of [PlaybackContract.focusResumePlan]. */
 sealed interface FocusResumePlan {

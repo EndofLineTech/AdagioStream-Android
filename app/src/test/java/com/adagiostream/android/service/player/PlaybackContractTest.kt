@@ -273,4 +273,57 @@ class PlaybackContractTest {
             assertEquals(ToggleAction.PlayChannel, PlaybackContract.toggleAction(PlaybackState.CatchingUp, source))
         }
     }
+
+    // ---- resumeRoute (beads_adagio-ir7.3 review #1/#2) --------------------
+
+    private fun route(
+        state: PlaybackState,
+        source: PlaybackSource?,
+        casting: Boolean = false,
+        hasChannel: Boolean = source is PlaybackSource.Radio,
+        capture: Boolean = false,
+        played: Boolean = true,
+    ) = PlaybackContract.resumeRoute(state, source, casting, hasChannel, capture, played)
+
+    @Test
+    fun `resume - on-demand Error while a cast session is connected re-opens locally, never cast-plays`() {
+        assertEquals(ResumeRoute.Reopen, route(PlaybackState.Error("x"), library(), casting = true))
+        assertEquals(ResumeRoute.Reopen, route(PlaybackState.Error("x"), book, casting = true))
+        assertEquals(ResumeRoute.ResumeLocal, route(PlaybackState.Paused, library(), casting = true))
+    }
+
+    @Test
+    fun `resume - cast owns transport only when a channel is loaded`() {
+        for (state in listOf(PlaybackState.Paused, PlaybackState.Error("x"), PlaybackState.Idle)) {
+            assertEquals(ResumeRoute.CastPlay, route(state, radio, casting = true))
+        }
+        assertTrue(PlaybackContract.castOwnsTransport(isCasting = true, hasChannel = true))
+        assertFalse(PlaybackContract.castOwnsTransport(isCasting = true, hasChannel = false))
+        assertFalse(PlaybackContract.castOwnsTransport(isCasting = false, hasChannel = true))
+    }
+
+    @Test
+    fun `resume - radio Error replays the channel instead of resuming dead media`() {
+        assertEquals(ResumeRoute.PlayChannel, route(PlaybackState.Error("x"), radio))
+        assertEquals(ResumeRoute.PlayChannel, route(PlaybackState.Error("x"), radio, played = false))
+    }
+
+    @Test
+    fun `resume - radio Paused resumes locally, on-demand Idle re-opens`() {
+        assertEquals(ResumeRoute.ResumeLocal, route(PlaybackState.Paused, radio))
+        assertEquals(ResumeRoute.Reopen, route(PlaybackState.Idle, library()))
+        assertEquals(ResumeRoute.Reopen, route(PlaybackState.Paused, library(), played = false))
+        assertEquals(ResumeRoute.ResumeLocal, route(PlaybackState.Paused, library()))
+    }
+
+    @Test
+    fun `resume - an interruption capture wins over reopen and channel replay`() {
+        assertEquals(ResumeRoute.FocusPlan, route(PlaybackState.Paused, library(), capture = true))
+        assertEquals(ResumeRoute.FocusPlan, route(PlaybackState.Error("x"), radio, capture = true))
+    }
+
+    @Test
+    fun `resume - Error with no channel and no source falls back to local resume`() {
+        assertEquals(ResumeRoute.ResumeLocal, route(PlaybackState.Error("x"), null))
+    }
 }

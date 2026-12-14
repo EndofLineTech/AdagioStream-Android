@@ -424,6 +424,17 @@ private fun LibraryNowPlayingSheet(
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
+            // beads_adagio-ir7.3: show the error; the play button below re-opens (retry).
+            (playbackState as? PlaybackState.Error)?.let {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = it.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
             // Positional seek bar — library-only (baw.9.5). Radio keeps its
             // existing "LIVE" seek-to-live button and gets no scrubber; a real,
             // seekable duration only exists for on-demand tracks (PlaybackContract).

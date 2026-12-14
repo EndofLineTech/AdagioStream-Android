@@ -364,8 +364,10 @@ class VLCPlayerWrapper(
     private fun fail(message: String) {
         stopBitratePolling()
         // Mid-track error: Retry re-opens at onDemandStartPositionMs, so keep our place.
-        val timeMs = mediaPlayer.time
-        if (hasReceivedPlayingEvent && timeMs > 0) onDemandStartPositionMs = timeMs
+        onDemandStartPositionMs = failurePositionMs(hasReceivedPlayingEvent, mediaPlayer.time, onDemandStartPositionMs)
+        // S-A: un-played again, so currentPositionMs() reports the failure point
+        // (not the dead player's -1 -> 0) to library save / audiobook sync.
+        hasReceivedPlayingEvent = false
         _playbackState.value = PlaybackState.Error(message)
     }
 
@@ -504,7 +506,7 @@ class VLCPlayerWrapper(
                 val opening = isOpeningOnDemand(source, _playbackState.value, mediaPlayer.isPlaying, hasReceivedPlayingEvent)
                 if (source != null && (mediaPlayer.isPlaying || opening)) {
                     val positionMs = currentPositionMs() // pending start while opening
-                    val rate = mediaPlayer.rate
+                    val rate = onDemandRate
                     pause() // before capturing: pause() drops any pending capture
                     if (opening) {
                         isSwitchingChannels = true // ignore the stop's stale events
@@ -880,7 +882,7 @@ class VLCPlayerWrapper(
     fun pause() {
         // A user pause during an interruption cancels the pending resume.
         if (focus.capture != null) dropFocusCapture()
-        if (castManager.isCasting.value) {
+        if (PlaybackContract.castOwnsTransport(castManager.isCasting.value, _currentChannel.value != null)) {
             accumulateListeningSegment()
             castManager.pause()
             return
@@ -893,7 +895,13 @@ class VLCPlayerWrapper(
     }
 
     fun resume() {
-        if (castManager.isCasting.value) {
+        val channel = _currentChannel.value
+        val route = PlaybackContract.resumeRoute(
+            _playbackState.value, _playbackSource.value, castManager.isCasting.value,
+            hasChannel = channel != null, hasFocusCapture = focus.capture != null,
+            hasReceivedPlayingEvent = hasReceivedPlayingEvent,
+        )
+        if (route == ResumeRoute.CastPlay) {
             listeningSegmentStartTime = System.currentTimeMillis()
             castManager.play()
             return
@@ -903,17 +911,20 @@ class VLCPlayerWrapper(
             DebugLogger.log("Resume blocked — audio focus denied (another app has focus)", DebugLogger.Category.AUDIO)
             return
         }
-        // User play during an interruption: same restore as a focus regain, so
-        // a dead paused on-demand stream is re-opened instead of auto-advancing.
-        if (focus.capture != null) {
-            focus.take(_playbackSource.value, restartAfterMs())?.let(::applyFocusResumePlan)
-            return
+        when (route) {
+            // User play during an interruption: same restore as a focus regain, so
+            // a dead paused on-demand stream is re-opened instead of auto-advancing.
+            ResumeRoute.FocusPlan ->
+                focus.take(_playbackSource.value, restartAfterMs())?.let(::applyFocusResumePlan)
+            // N-1: opening capture cancelled by a user pause left the player stopped.
+            // S-B: Error/Idle on-demand — re-open at the failure point, not the dead media's :start-time.
+            ResumeRoute.Reopen -> reopenOnDemand(_playbackSource.value, onDemandStartPositionMs, onDemandRate)
+            ResumeRoute.PlayChannel -> channel?.let { play(it) }
+            ResumeRoute.CastPlay, ResumeRoute.ResumeLocal -> resumeLocal()
         }
-        // N-1: opening capture cancelled by a user pause left the player stopped.
-        if (needsReopenOnResume(_playbackSource.value, _playbackState.value, hasReceivedPlayingEvent)) {
-            reopenOnDemand(_playbackSource.value, onDemandStartPositionMs, mediaPlayer.rate)
-            return
-        }
+    }
+
+    private fun resumeLocal() {
         listeningSegmentStartTime = System.currentTimeMillis()
         if (pausedAtSystemTime > 0L) {
             val pauseDuration = System.currentTimeMillis() - pausedAtSystemTime
@@ -938,8 +949,8 @@ class VLCPlayerWrapper(
             ToggleAction.Pause -> pause()
             ToggleAction.Resume -> resume()
             ToggleAction.PlayChannel -> _currentChannel.value?.let { play(it) }
-            // Library/audiobook Error (Retry button) or Idle: no channel to replay.
-            ToggleAction.ReopenOnDemand -> reopenOnDemand(source, onDemandStartPositionMs, onDemandRate)
+            // Library/audiobook Error (Retry button) or Idle: resume() re-opens (S-B).
+            ToggleAction.ReopenOnDemand -> resume()
         }
     }
 
