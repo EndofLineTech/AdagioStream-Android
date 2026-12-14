@@ -12,7 +12,7 @@ import org.videolan.libvlc.MediaPlayer
  * attack surface of the CVEs fixed in libVLC 3.0.22/3.0.24. The demuxer still
  * parses every track in the container; only decoding is skipped.
  * `--no-sub-autodetect-file` stops libVLC from opening sidecar subtitle files.
- * VlcFactoryTest fails the build if libVLC instances or players are built anywhere else.
+ * [VlcFactoryTest] flags (best-effort source scan) direct LibVLC/MediaPlayer construction elsewhere.
  */
 object VlcFactory {
     val AUDIO_ONLY = listOf("--no-video", "--no-spu", "--no-sub-autodetect-file")

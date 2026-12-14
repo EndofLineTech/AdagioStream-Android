@@ -35,8 +35,9 @@ class VlcFactoryTest {
         private val FORCED = listOf("--no-video", "--no-spu", "--no-sub-autodetect-file")
         private const val FACTORY_PATH = "src/main/java/com/adagiostream/android/service/player/VlcFactory.kt"
 
-        // ponytail: regex over literal- and comment-stripped source, not a parser;
-        // reflection, JNI, or a quote nested inside a "${...}" template can still slip through.
+        // ponytail: regex over literal-, comment- and backtick-stripped source, not a parser.
+        // Known gaps: a raw string ending in 4+ quotes, nested block comments,
+        // '"' inside a "${...}" template, and reflection/JNI can still slip through.
         private val forbidden = Regex(
             listOf(
                 """\b(LibVLC|MediaPlayer)\s*\(""",      // direct construction
@@ -60,7 +61,7 @@ class VlcFactoryTest {
         )
 
         fun violations(source: String): List<String> {
-            val code = literalOrComment.replace(source, " ")
+            val code = literalOrComment.replace(source, " ").replace("`", "")
             return forbidden.findAll(code).map { it.value }.toList()
         }
     }
@@ -81,6 +82,9 @@ class VlcFactoryTest {
             "val mime = \"audio/*\"\nval p = MediaPlayer(lib)\n/* trailing */",
             "val u = \"http://x\"; val p = MediaPlayer(lib)",
             "val r = \"\"\"a/*b\"\"\"; LibVLC(ctx)",
+            // backticked identifiers name the same class
+            "val p = `MediaPlayer`(lib)", "`LibVLC`(ctx, opts)", "val f = ::`MediaPlayer`",
+            "import org.videolan.libvlc.`MediaPlayer` as VP",
         )
         assertEquals("missed bypasses", emptyList<String>(), bad.filter { violations(it).isEmpty() })
         val good = listOf(
