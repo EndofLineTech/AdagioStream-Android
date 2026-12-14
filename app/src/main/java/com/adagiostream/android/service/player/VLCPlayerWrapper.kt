@@ -217,10 +217,11 @@ class VLCPlayerWrapper(
     private fun buildLibVLC(): LibVLC {
         val cachingMs = (bufferDurationSeconds * 1000).toString()
         DebugLogger.log("Building LibVLC with caching=${cachingMs}ms (${bufferDurationSeconds}s)", DebugLogger.Category.VLC)
-        // VlcFactory appends --no-video --no-spu.
+        // VlcFactory appends --no-video --no-spu. No --aout: libVLC 3.x has no aaudio
+        // module, and libvlcjni picks opensles/audiotrack per device when none is forced.
         return VlcFactory.libVLC(
             context,
-            listOf("--aout=aaudio", "--clock-synchro=0", "--no-audio-time-stretch"),
+            listOf("--clock-synchro=0", "--no-audio-time-stretch"),
         )
     }
 
@@ -327,14 +328,17 @@ class VLCPlayerWrapper(
         }
         val stats = media!!.stats.also { media.release() }
         val timeMs = mediaPlayer.time
+        // libVLC 3.x stats are 32-bit ints: read unsigned so a >2 GiB stream never goes negative.
+        val readBytes = stats?.readBytes?.toUInt()?.toLong() ?: 0L
+        val playedAbuffers = stats?.playedAbuffers?.toUInt()?.toLong() ?: 0L
         val action = PlaybackContract.terminalEventAction(
             _playbackSource.value, event,
-            readBytes = stats?.readBytes ?: 0L,
-            playedAbuffers = stats?.playedAbuffers ?: 0L,
+            readBytes = readBytes,
+            playedAbuffers = playedAbuffers,
             timeMs = timeMs,
         )
         if (action != TerminalAction.Default) {
-            DebugLogger.log("$event → $action (readBytes=${stats?.readBytes}, playedAbuffers=${stats?.playedAbuffers}, time=$timeMs)", DebugLogger.Category.VLC)
+            DebugLogger.log("$event → $action (readBytes=$readBytes, playedAbuffers=$playedAbuffers, time=$timeMs)", DebugLogger.Category.VLC)
         }
         return action
     }
@@ -412,7 +416,8 @@ class VLCPlayerWrapper(
                 val media = mediaPlayer.media ?: continue
                 val stats = media.stats ?: continue
                 val now = System.currentTimeMillis()
-                val readBytes = stats.readBytes
+                // 32-bit counter in libVLC 3.x: a wrap gives a negative delta, which the peak check ignores.
+                val readBytes = stats.readBytes.toUInt().toLong()
                 if (lastReadBytes >= 0 && lastTimestamp > 0) {
                     val elapsedMs = now - lastTimestamp
                     if (elapsedMs > 0) {
