@@ -96,22 +96,29 @@ object PlaybackContract {
 
     /**
      * What to do on audio-focus regain after a TRANSIENT loss (beads_adagio-ir7.1,
-     * port of iOS lir). [captured] is the source that was playing at loss;
-     * [current] is what is loaded now. The capture only resumes the SAME item —
-     * anything else (stopped, queue finished, another source started) drops it.
+     * port of iOS lir). [current] is what is loaded now; the capture only resumes
+     * the SAME item. An on-demand item is re-opened only when it must be: the
+     * player was stopped mid-open, or an HTTP(S) stream sat paused for at least
+     * [restartAfterMs] (the buffer duration — iOS uses the same threshold), after
+     * which the server may have closed it. Anything shorter, or a local file,
+     * resumes in place so a short Assistant prompt doesn't rebuffer.
      */
-    fun focusResumePlan(captured: PlaybackSource, current: PlaybackSource?, positionMs: Long): FocusResumePlan {
+    fun focusResumePlan(capture: FocusCapture, current: PlaybackSource?, nowMs: Long, restartAfterMs: Long): FocusResumePlan {
+        val captured = capture.source
         val same = when (captured) {
             is PlaybackSource.Radio -> current is PlaybackSource.Radio && current.channel.id == captured.channel.id
             is PlaybackSource.Library -> current is PlaybackSource.Library && current.currentTrack.id == captured.currentTrack.id
             is PlaybackSource.Audiobook -> current is PlaybackSource.Audiobook && current.libraryItemId == captured.libraryItemId
         }
+        val isHttp = capture.streamUrl?.let { it.startsWith("http://", true) || it.startsWith("https://", true) } == true
+        val longEnough = nowMs - capture.pausedAtMs >= restartAfterMs
         return when {
-            !same || current == null -> FocusResumePlan.Drop
+            !same || current == null -> FocusResumePlan.Drop // null: smart-cast only; `same` already implies non-null
             current is PlaybackSource.Radio -> FocusResumePlan.ResumeRadio
             // Current snapshot, not the captured one: a queue reorder during the
             // interruption (updateLibrarySource) keeps the same track at a new index.
-            else -> FocusResumePlan.Restart(current, positionMs)
+            capture.playerStopped || (isHttp && longEnough) -> FocusResumePlan.Restart(current, capture.positionMs, capture.rate)
+            else -> FocusResumePlan.ResumeInPlace
         }
     }
 
@@ -126,10 +133,13 @@ sealed interface FocusResumePlan {
     /** Live radio: existing time-shift catch-up / resume path. */
     data object ResumeRadio : FocusResumePlan
 
+    /** On-demand, short interruption or local file: plain resume of the paused player. */
+    data object ResumeInPlace : FocusResumePlan
+
     /**
-     * On-demand: re-open [source] at [positionMs]. The paused HTTP stream may
-     * have been closed by the server during a long interruption, so a plain
-     * play() would hit EndReached and auto-advance.
+     * On-demand: re-open [source] at [positionMs] and [rate]. The paused HTTP
+     * stream may have been closed by the server during a long interruption, so
+     * a plain play() would hit EndReached and auto-advance.
      */
-    data class Restart(val source: PlaybackSource, val positionMs: Long) : FocusResumePlan
+    data class Restart(val source: PlaybackSource, val positionMs: Long, val rate: Float) : FocusResumePlan
 }
