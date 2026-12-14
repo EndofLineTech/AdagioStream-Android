@@ -111,6 +111,7 @@ class VLCPlayerWrapper(
         // Reset retry budget after this much continuous playback so a long
         // listening session that hits one network swap gets a full retry budget.
         const val STABLE_PLAYBACK_RESET_MS = 30_000L
+        val START_EVENTS = setOf(MediaPlayer.Event.Opening, MediaPlayer.Event.Buffering, MediaPlayer.Event.Playing)
     }
 
     // Network change monitoring — triggers immediate reconnect on wifi↔mobile swap
@@ -250,6 +251,9 @@ class VLCPlayerWrapper(
     }
 
     private fun handleEvent(event: MediaPlayer.Event) {
+        // S-1: an opening-state capture stopped the player; start events still
+        // queued from before the stop must not overwrite Paused.
+        if (focus.holdsStoppedPlayer && event.type in START_EVENTS) return
         when (event.type) {
             MediaPlayer.Event.Opening -> {
                 isSwitchingChannels = false
@@ -430,13 +434,9 @@ class VLCPlayerWrapper(
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 DebugLogger.log("Audio focus lost transiently", DebugLogger.Category.AUDIO)
                 val source = _playbackSource.value
-                // An on-demand item still opening/buffering (e.g. right after a
-                // focus-resume restart) has no isPlaying yet but will start
-                // audibly — capture it too, stopping instead of pausing.
-                val opening = !mediaPlayer.isPlaying && !hasReceivedPlayingEvent &&
-                    _playbackState.value is PlaybackState.Buffering && source !is PlaybackSource.Radio
+                val opening = isOpeningOnDemand(source, _playbackState.value, mediaPlayer.isPlaying, hasReceivedPlayingEvent)
                 if (source != null && (mediaPlayer.isPlaying || opening)) {
-                    val positionMs = if (opening) onDemandStartPositionMs else currentPositionMs()
+                    val positionMs = currentPositionMs() // pending start while opening
                     val rate = mediaPlayer.rate
                     pause() // before capturing: pause() drops any pending capture
                     if (opening) {
@@ -490,15 +490,18 @@ class VLCPlayerWrapper(
                 DebugLogger.log("Focus resume: short interruption, resuming in place", DebugLogger.Category.AUDIO)
                 resume()
             }
-            is FocusResumePlan.Restart -> {
-                val url = onDemandStreamUrl ?: return dropFocusCapture()
-                DebugLogger.log("Focus resume: re-opening on-demand item at ${plan.positionMs}ms", DebugLogger.Category.AUDIO)
-                when (val src = plan.source) {
-                    is PlaybackSource.Library -> playLibraryTrack(url, src, plan.positionMs)
-                    is PlaybackSource.Audiobook -> playAudiobookFile(url, src, plan.positionMs, plan.rate)
-                    is PlaybackSource.Radio -> Unit // unreachable: radio plans ResumeRadio
-                }
-            }
+            is FocusResumePlan.Restart -> reopenOnDemand(plan.source, plan.positionMs, plan.rate)
+        }
+    }
+
+    /** Re-opens the loaded on-demand item at [positionMs] (focus restart, or play after a stopped open). */
+    private fun reopenOnDemand(source: PlaybackSource?, positionMs: Long, rate: Float) {
+        val url = onDemandStreamUrl ?: return dropFocusCapture()
+        DebugLogger.log("Re-opening on-demand item at ${positionMs}ms", DebugLogger.Category.AUDIO)
+        when (source) {
+            is PlaybackSource.Library -> playLibraryTrack(url, source, positionMs)
+            is PlaybackSource.Audiobook -> playAudiobookFile(url, source, positionMs, rate)
+            is PlaybackSource.Radio, null -> Unit // unreachable: radio plans ResumeRadio
         }
     }
 
@@ -772,7 +775,10 @@ class VLCPlayerWrapper(
     }
 
     /** Current playback position in milliseconds (library scrubber; baw.3.6). */
-    override fun currentPositionMs(): Long = mediaPlayer.time.coerceAtLeast(0L)
+    override fun currentPositionMs(): Long = reportedPositionMs(
+        _playbackSource.value, hasReceivedPlayingEvent, mediaPlayer.time,
+        pendingStartMs = focus.capture?.positionMs ?: onDemandStartPositionMs,
+    )
 
     /**
      * Seeks the active library track to [positionMs], clamped into the track's
@@ -785,6 +791,9 @@ class VLCPlayerWrapper(
         DebugLogger.log("seekToPositionMs(): requested=$positionMs, clamped=$target, len=$durationMs", DebugLogger.Category.PLAYER)
         mediaPlayer.time = target
         focus.updatePosition(target)
+        // Not yet playing (opening, or stopped by an opening capture): the seek
+        // is the new pending start — reported position and any re-open honour it.
+        if (!hasReceivedPlayingEvent) onDemandStartPositionMs = target
     }
 
     private fun retryConnection(reason: String) {
@@ -829,6 +838,11 @@ class VLCPlayerWrapper(
         // a dead paused on-demand stream is re-opened instead of auto-advancing.
         if (focus.capture != null) {
             focus.take(_playbackSource.value, restartAfterMs())?.let(::applyFocusResumePlan)
+            return
+        }
+        // N-1: opening capture cancelled by a user pause left the player stopped.
+        if (needsReopenOnResume(_playbackSource.value, _playbackState.value, hasReceivedPlayingEvent)) {
+            reopenOnDemand(_playbackSource.value, onDemandStartPositionMs, mediaPlayer.rate)
             return
         }
         listeningSegmentStartTime = System.currentTimeMillis()

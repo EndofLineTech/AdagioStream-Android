@@ -1,5 +1,6 @@
 package com.adagiostream.android.service.player
 
+import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.testutil.TestFixtures
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -149,5 +150,53 @@ class FocusResumePlanTest {
         transientLoss()
         state.onGain(lib, threshold)
         assertNull(state.onGain(lib, threshold).plan)
+    }
+
+    // --- Round 2: opening-state capture (B-1, S-1, N-2) ---
+
+    private val radio = PlaybackSource.Radio(channel)
+
+    @Test
+    fun `transient loss is an opening capture only for an on-demand item still buffering before its first Playing`() {
+        assertTrue(isOpeningOnDemand(lib, PlaybackState.Buffering, isPlaying = false, hasReceivedPlayingEvent = false))
+        assertTrue(isOpeningOnDemand(book, PlaybackState.Buffering, isPlaying = false, hasReceivedPlayingEvent = false))
+        assertFalse(isOpeningOnDemand(radio, PlaybackState.Buffering, isPlaying = false, hasReceivedPlayingEvent = false))
+        assertFalse(isOpeningOnDemand(null, PlaybackState.Buffering, isPlaying = false, hasReceivedPlayingEvent = false))
+        assertFalse(isOpeningOnDemand(lib, PlaybackState.Buffering, isPlaying = true, hasReceivedPlayingEvent = false))
+        assertFalse(isOpeningOnDemand(lib, PlaybackState.Buffering, isPlaying = false, hasReceivedPlayingEvent = true))
+        assertFalse(isOpeningOnDemand(lib, PlaybackState.Paused, isPlaying = false, hasReceivedPlayingEvent = false))
+    }
+
+    @Test
+    fun `on-demand item before its first Playing reports the pending start, not the stopped player's zero`() {
+        assertEquals(42_000L, reportedPositionMs(lib, hasReceivedPlayingEvent = false, playerTimeMs = 0L, pendingStartMs = 42_000L))
+        assertEquals(42_000L, reportedPositionMs(book, hasReceivedPlayingEvent = false, playerTimeMs = -1L, pendingStartMs = 42_000L))
+    }
+
+    @Test
+    fun `once playing, or for radio, the player's own time is reported`() {
+        assertEquals(50_000L, reportedPositionMs(lib, hasReceivedPlayingEvent = true, playerTimeMs = 50_000L, pendingStartMs = 42_000L))
+        assertEquals(0L, reportedPositionMs(radio, hasReceivedPlayingEvent = false, playerTimeMs = -1L, pendingStartMs = 42_000L))
+        assertEquals(0L, reportedPositionMs(null, hasReceivedPlayingEvent = false, playerTimeMs = -1L, pendingStartMs = 42_000L))
+    }
+
+    @Test
+    fun `stopped on-demand item needs a re-open on play only when paused before its first Playing`() {
+        assertTrue(needsReopenOnResume(lib, PlaybackState.Paused, hasReceivedPlayingEvent = false))
+        assertTrue(needsReopenOnResume(book, PlaybackState.Paused, hasReceivedPlayingEvent = false))
+        assertFalse(needsReopenOnResume(lib, PlaybackState.Paused, hasReceivedPlayingEvent = true))
+        assertFalse(needsReopenOnResume(lib, PlaybackState.Buffering, hasReceivedPlayingEvent = false))
+        assertFalse(needsReopenOnResume(radio, PlaybackState.Paused, hasReceivedPlayingEvent = false))
+    }
+
+    @Test
+    fun `start events are ignored only while an opening capture holds the player stopped`() {
+        assertFalse(state.holdsStoppedPlayer)
+        state.capture(lib, http, 42_000L, 1.0f, playerStopped = false)
+        assertFalse(state.holdsStoppedPlayer)
+        state.capture(lib, http, 42_000L, 1.0f, playerStopped = true)
+        assertTrue(state.holdsStoppedPlayer)
+        state.cancel()
+        assertFalse(state.holdsStoppedPlayer)
     }
 }

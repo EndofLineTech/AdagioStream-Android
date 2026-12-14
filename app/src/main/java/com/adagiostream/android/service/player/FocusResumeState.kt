@@ -1,5 +1,7 @@
 package com.adagiostream.android.service.player
 
+import com.adagiostream.android.model.PlaybackState
+
 /**
  * What was playing when a TRANSIENT focus loss paused it (beads_adagio-ir7.1).
  * [pausedAtMs] decides restart-vs-resume on regain; [playerStopped] means the
@@ -27,6 +29,9 @@ class FocusResumeState(private val clock: () -> Long = System::currentTimeMillis
         private set
     var isDucking = false
         private set
+
+    /** An opening-state capture stopped the player: VLC start events still queued are stale (S-1). */
+    val holdsStoppedPlayer: Boolean get() = capture?.playerStopped == true
 
     fun duck() { isDucking = true }
 
@@ -60,3 +65,29 @@ class FocusResumeState(private val clock: () -> Long = System::currentTimeMillis
         return FocusGain(wasDucking, take(current, restartAfterMs))
     }
 }
+
+private fun isOnDemand(source: PlaybackSource?) = source != null && source !is PlaybackSource.Radio
+
+/**
+ * A transient loss hit an on-demand item still opening/buffering (e.g. right
+ * after a focus-resume restart): no isPlaying yet, but it will start audibly,
+ * so it is captured by stopping the player instead of pausing it.
+ */
+fun isOpeningOnDemand(source: PlaybackSource?, state: PlaybackState, isPlaying: Boolean, hasReceivedPlayingEvent: Boolean) =
+    isOnDemand(source) && !isPlaying && !hasReceivedPlayingEvent && state is PlaybackState.Buffering
+
+/**
+ * Before its first Playing event an on-demand item is at (or headed to) its
+ * pending start — the stopped/opening player's own time is 0 and must not be
+ * persisted or synced as the position (B-1).
+ */
+fun reportedPositionMs(source: PlaybackSource?, hasReceivedPlayingEvent: Boolean, playerTimeMs: Long, pendingStartMs: Long) =
+    if (isOnDemand(source) && !hasReceivedPlayingEvent) pendingStartMs else playerTimeMs.coerceAtLeast(0L)
+
+/**
+ * Paused before ever playing = an opening capture stopped the player and a
+ * user pause then cancelled it. A plain play() would replay the media's
+ * original `:start-time`; it must be re-opened at the pending start (N-1).
+ */
+fun needsReopenOnResume(source: PlaybackSource?, state: PlaybackState, hasReceivedPlayingEvent: Boolean) =
+    isOnDemand(source) && !hasReceivedPlayingEvent && state is PlaybackState.Paused
