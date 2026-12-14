@@ -25,13 +25,30 @@ import java.util.Collections
  *
  * `decodedVideo` is the signal. On libVLC 4 Android it only counts frames that
  * reach a vout, hence the offscreen surface below.
- * The media deliberately gets no `:no-video`, so the instance flags alone are tested.
+ * The audio-only test gives the media no options, so the instance flags alone are tested.
+ * The negative control adds `:video` to the media: per-media options override instance
+ * flags, so video decodes. That proves the stat really counts frames, and documents
+ * that any per-media `:video`/`:spu` re-opens the decoder path.
  */
 @RunWith(AndroidJUnit4::class)
 class VlcAudioOnlyTest {
 
     @Test
     fun factoryPlayerDecodesAudioButNotVideo() {
+        val (s, diag) = playFixture(mediaOptions = emptyList())
+        assertTrue("audio must decode; $diag", (s?.decodedAudio ?: 0) > 0)
+        assertEquals("video must not decode; $diag", 0L, s!!.decodedVideo)
+    }
+
+    @Test
+    fun perMediaVideoOptionOverridesFactoryFlags() {
+        val (s, diag) = playFixture(mediaOptions = listOf(":video"))
+        assertTrue("audio must decode; $diag", (s?.decodedAudio ?: 0) > 0)
+        assertTrue("per-media :video must re-enable decode; $diag", s!!.decodedVideo > 0)
+    }
+
+    /** Plays the A/V fixture through a [VlcFactory] player; returns the last stats seen and a diagnostic line. */
+    private fun playFixture(mediaOptions: List<String>): Pair<IMedia.Stats?, String> {
         val instr = InstrumentationRegistry.getInstrumentation()
         val fixture = File(instr.targetContext.cacheDir, "video-av-fixture.mp4")
         instr.context.assets.open("video-av-fixture.mp4").use { i -> fixture.outputStream().use { i.copyTo(it) } }
@@ -50,7 +67,7 @@ class VlcAudioOnlyTest {
         }
         // A real (offscreen) surface, so a video output can open. Without one the
         // vout fails and MediaCodec's frames are dropped before decodedVideo counts
-        // them, so the test would pass even with video decoding enabled.
+        // them, so the audio-only test would pass even with video decoding enabled.
         val surfaceTexture = SurfaceTexture(false).apply { setDefaultBufferSize(64, 48) }
         instr.runOnMainSync {
             player.vlcVout.setVideoSurface(surfaceTexture)
@@ -58,6 +75,7 @@ class VlcAudioOnlyTest {
             player.vlcVout.attachViews()
         }
         val media = Media(libVLC, fixture.absolutePath)
+        mediaOptions.forEach(media::addOption)
         player.media = media
 
         var stats: IMedia.Stats? = null
@@ -80,13 +98,12 @@ class VlcAudioOnlyTest {
             pollUntil(OBSERVE_MS) { false }
 
             val s = stats
-            val diag = "state=${player.playerState} events=${events.toList()} " +
+            val diag = "options=$mediaOptions state=${player.playerState} events=${events.toList()} " +
                 "decodedAudio=${s?.decodedAudio} decodedVideo=${s?.decodedVideo} " +
                 "displayedPictures=${s?.displayedPictures} demuxReadBytes=${s?.demuxReadBytes} " +
                 "playedAbuffers=${s?.playedAbuffers}"
             Log.i(TAG, diag)
-            assertTrue("audio must decode; $diag", (s?.decodedAudio ?: 0) > 0)
-            assertEquals("video must not decode; $diag", 0L, s!!.decodedVideo)
+            return s to diag
         } finally {
             player.stop()
             instr.runOnMainSync { player.vlcVout.detachViews() }

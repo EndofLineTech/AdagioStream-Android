@@ -8,46 +8,59 @@ import java.io.File
 /**
  * Audio-only hardening (beads_adagio-ir7.10, port of iOS gnm.4 / 29w): every
  * libVLC instance and player must come from [VlcFactory], which forces
- * `--no-video --no-spu` so the video and subtitle decode paths never run.
+ * `--no-video --no-spu --no-sub-autodetect-file` so video and subtitle decoders are never created.
  */
 class VlcFactoryTest {
 
     // ---- options ------------------------------------------------------------
 
     @Test
-    fun `options always end with no-video and no-spu, caller options kept in order`() {
-        assertTrue(VlcFactory.AUDIO_ONLY.containsAll(listOf("--no-video", "--no-spu")))
+    fun `options always end with the audio-only flags, caller options kept in order`() {
         for (extra in listOf(emptyList(), listOf("--aout=aaudio", "--clock-synchro=0"))) {
             val opts = VlcFactory.options(extra)
             assertEquals(extra, opts.take(extra.size))
-            assertEquals(listOf("--no-video", "--no-spu"), opts.takeLast(2))
+            assertEquals(FORCED, opts.takeLast(FORCED.size))
         }
     }
 
     @Test
     fun `audio-only flags come after a caller's video flags so they win`() {
-        assertEquals(listOf("--no-video", "--no-spu"), VlcFactory.options(listOf("--video", "--spu")).takeLast(2))
+        val opts = VlcFactory.options(listOf("--video", "--spu", "--sub-autodetect-file"))
+        assertEquals(FORCED, opts.takeLast(FORCED.size))
     }
 
     // ---- source guard -------------------------------------------------------
 
     companion object {
-        private const val FACTORY_FILE = "VlcFactory.kt"
+        private val FORCED = listOf("--no-video", "--no-spu", "--no-sub-autodetect-file")
+        private const val FACTORY_PATH = "src/main/java/com/adagiostream/android/service/player/VlcFactory.kt"
 
-        // ponytail: regex over comment-stripped source, not a parser; reflection
-        // or a JNI bypass still slips through.
+        // ponytail: regex over literal- and comment-stripped source, not a parser;
+        // reflection, JNI, or a quote nested inside a "${...}" template can still slip through.
         private val forbidden = Regex(
             listOf(
                 """\b(LibVLC|MediaPlayer)\s*\(""",      // direct construction
                 """::\s*(LibVLC|MediaPlayer)\b""",      // constructor reference
                 """typealias\s+\w+\s*=\s*[\w.]*\b(LibVLC|MediaPlayer)\b""",
+                """import\s+org\.videolan\.libvlc\.(LibVLC|MediaPlayer)\s+as\b""", // alias hides the name
+                """\b(LibVLCFactory|getFromOptions|getFromContext)\b""", // AAR factory: flagless LibVLC
+            ).joinToString("|")
+        )
+
+        // One left-to-right pass, so whichever starts first wins: a "/*" inside a
+        // string is not a comment, and a quote inside a comment is not a string.
+        private val literalOrComment = Regex(
+            listOf(
+                "\"\"\"[\\s\\S]*?\"\"\"",                  // raw string
+                """"(?:\\.|[^"\\\n])*"""",                 // string
+                """'(?:\\u[0-9a-fA-F]{4}|\\.|[^'\\\n])'""", // char
+                """//[^\n]*""",
+                """/\*[\s\S]*?\*/""",
             ).joinToString("|")
         )
 
         fun violations(source: String): List<String> {
-            val code = source
-                .replace(Regex("""/\*[\s\S]*?\*/"""), " ")
-                .replace(Regex("""//[^\n]*"""), "")
+            val code = literalOrComment.replace(source, " ")
             return forbidden.findAll(code).map { it.value }.toList()
         }
     }
@@ -58,12 +71,25 @@ class VlcFactoryTest {
             "MediaPlayer(libVLC)", "MediaPlayer (lib)", "MediaPlayer(\n media)",
             "LibVLC(context, opts)", "LibVLC(context)", "org.videolan.libvlc.MediaPlayer(lib)",
             "val f = ::MediaPlayer", "typealias P = org.videolan.libvlc.MediaPlayer",
+            // import alias, then construct through the alias
+            "import org.videolan.libvlc.MediaPlayer as VP\nval p = VP(lib)",
+            "import org.videolan.libvlc.LibVLC as L",
+            // public AAR factory builds a flagless LibVLC
+            "LibVLCFactory().getFromOptions(ctx, opts)", "factory.getFromContext(ctx)",
+            "val f = LibVLCFactory()",
+            // string literals must not hide real code from the scanner
+            "val mime = \"audio/*\"\nval p = MediaPlayer(lib)\n/* trailing */",
+            "val u = \"http://x\"; val p = MediaPlayer(lib)",
+            "val r = \"\"\"a/*b\"\"\"; LibVLC(ctx)",
         )
-        for (s in bad) assertTrue(s, violations(s).isNotEmpty())
+        assertEquals("missed bypasses", emptyList<String>(), bad.filter { violations(it).isEmpty() })
         val good = listOf(
             "// MediaPlayer(libVLC)", "/* LibVLC(context) */", "var p: MediaPlayer",
             "private var libVLC: LibVLC = VlcFactory.libVLC(context, opts)",
             "VlcFactory.mediaPlayer(libVLC)", "MediaPlayer.Event.Playing",
+            "val s = \"MediaPlayer(x) LibVLCFactory\"", "// it's \"LibVLC(\" in prose",
+            "val c = '\"'; val d = VlcFactory.mediaPlayer(lib)",
+            "import org.videolan.libvlc.MediaPlayer",
         )
         for (s in good) assertEquals(s, emptyList<String>(), violations(s))
     }
@@ -71,14 +97,15 @@ class VlcFactoryTest {
     @Test
     fun `no LibVLC or MediaPlayer is built outside VlcFactory`() {
         // Unit tests run with the module dir (app/) as the working directory.
-        val files = File("src/main").walkTopDown()
-            .filter { it.isFile && it.extension in setOf("kt", "java") && it.name != FACTORY_FILE }
-            .toList()
+        // Every source set except tests (main, debug, release, flavors...).
+        val files = File("src").listFiles { d -> d.isDirectory && d.name !in setOf("test", "androidTest") }!!
+            .flatMap { it.walkTopDown() }
+            .filter { it.isFile && it.extension in setOf("kt", "java") && it.invariantSeparatorsPath != FACTORY_PATH }
         assertTrue("expected to scan app sources, found ${files.size}", files.size > 50)
         val hits = files.flatMap { f ->
             val text = f.readText()
             // Only files that touch libVLC: android.media.MediaPlayer is out of scope.
-            if ("org.videolan" !in text) emptyList() else violations(text).map { "${f.name}: $it" }
+            if ("org.videolan" !in text) emptyList() else violations(text).map { "${f.path}: $it" }
         }
         assertEquals("bypass VlcFactory: $hits", emptyList<String>(), hits)
     }
