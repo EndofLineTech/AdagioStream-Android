@@ -74,7 +74,7 @@ class VLCPlayerWrapper(
         private set
 
     private var libVLC: LibVLC = buildLibVLC()
-    private var mediaPlayer: MediaPlayer = MediaPlayer(libVLC)
+    private var mediaPlayer: MediaPlayer = VlcFactory.mediaPlayer(libVLC)
     private var bitrateJob: Job? = null
     private var peakBitrateKbps: Float = 0f
     private var isSwitchingChannels: Boolean = false
@@ -217,13 +217,11 @@ class VLCPlayerWrapper(
     private fun buildLibVLC(): LibVLC {
         val cachingMs = (bufferDurationSeconds * 1000).toString()
         DebugLogger.log("Building LibVLC with caching=${cachingMs}ms (${bufferDurationSeconds}s)", DebugLogger.Category.VLC)
-        val options = arrayListOf(
-            "--aout=aaudio",
-            "--no-video",
-            "--clock-synchro=0",
-            "--no-audio-time-stretch",
+        // VlcFactory appends --no-video --no-spu.
+        return VlcFactory.libVLC(
+            context,
+            listOf("--aout=aaudio", "--clock-synchro=0", "--no-audio-time-stretch"),
         )
-        return LibVLC(context, options)
     }
 
     private fun attachEventListener() {
@@ -452,7 +450,7 @@ class VLCPlayerWrapper(
         libVLC.release()
 
         libVLC = buildLibVLC()
-        mediaPlayer = MediaPlayer(libVLC)
+        mediaPlayer = VlcFactory.mediaPlayer(libVLC)
         attachEventListener()
 
         // Resume playback if we were playing
