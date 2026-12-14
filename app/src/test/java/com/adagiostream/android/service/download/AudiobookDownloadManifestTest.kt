@@ -55,7 +55,7 @@ class AudiobookDownloadManifestTest {
 
     @Test
     fun `offline timeline preserves the original global offsets and chapters`() {
-        val tl = entity().offlineTimeline()
+        val tl = entity().offlineTimeline(PassthroughStore)
         assertEquals(400.0, tl.totalDuration, 1e-9)
         assertEquals(listOf(0.0, 100.0, 250.0), tl.files.map { it.startOffset })
         assertEquals(listOf(100.0, 150.0, 150.0), tl.files.map { it.duration })
@@ -72,7 +72,7 @@ class AudiobookDownloadManifestTest {
     @Test
     fun `files without a localPath are skipped in the offline timeline`() {
         val partial = files.map { if (it.index == 2) it.copy(localPath = null) else it }
-        val tl = entity(filesJson = encodeManifestFiles(partial)).offlineTimeline()
+        val tl = entity(filesJson = encodeManifestFiles(partial)).offlineTimeline(PassthroughStore)
         assertEquals(2, tl.files.size)
         assertEquals(250.0, tl.totalDuration, 1e-9)
     }
@@ -81,7 +81,7 @@ class AudiobookDownloadManifestTest {
     fun `allFilesPresent requires every file on disk with bytes`() {
         val store = object : DownloadFileStore {
             val present = mutableSetOf("/dl/f0.m4b", "/dl/f1.m4b", "/dl/f2.m4b")
-            override fun fileFor(trackId: String, suffix: String?): String = "/dl/$trackId"
+            override fun resolve(path: String): String? = path
             override fun sizeOf(path: String): Long = if (path in present) 10L else 0L
             override fun exists(path: String): Boolean = path in present
             override fun append(path: String, bytes: ByteArray, len: Int) = Unit
@@ -100,4 +100,13 @@ class AudiobookDownloadManifestTest {
         // An empty manifest is never complete.
         assertFalse(entity(filesJson = "[]").allFilesPresent(store))
     }
+}
+
+private object PassthroughStore : DownloadFileStore {
+    override fun resolve(path: String): String? = path
+    override fun sizeOf(path: String): Long = 0L
+    override fun exists(path: String): Boolean = false
+    override fun append(path: String, bytes: ByteArray, len: Int) = Unit
+    override fun truncate(path: String) = Unit
+    override fun delete(path: String): Boolean = false
 }

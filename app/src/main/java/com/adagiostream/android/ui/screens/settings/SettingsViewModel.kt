@@ -23,6 +23,7 @@ import com.adagiostream.android.service.metadata.ESPNScoreService
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.player.VLCPlayerWrapper
 import com.adagiostream.android.util.DebugLogger
+import com.adagiostream.android.util.UrlSanitizer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -95,7 +96,8 @@ class SettingsViewModel @Inject constructor(
         .map { channels -> channels.filter { it.isFavorite } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val debugLogSize = MutableStateFlow(DebugLogger.logFileSize())
+    private val _debugLogSize = MutableStateFlow(DebugLogger.logFileSize())
+    val debugLogSize: StateFlow<String> = _debugLogSize.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -282,11 +284,11 @@ class SettingsViewModel @Inject constructor(
 
     fun clearDebugLogs() {
         DebugLogger.clearLogs()
-        debugLogSize.value = DebugLogger.logFileSize()
+        _debugLogSize.value = DebugLogger.logFileSize()
     }
 
     fun refreshDebugLogSize() {
-        debugLogSize.value = DebugLogger.logFileSize()
+        _debugLogSize.value = DebugLogger.logFileSize()
     }
 
     fun updateStartupStream(channelId: String?) {
@@ -360,8 +362,9 @@ class SettingsViewModel @Inject constructor(
                                 when (val type = account.type) {
                                     is AccountType.M3U -> {
                                         put("type", JsonPrimitive("m3u"))
-                                        put("url", JsonPrimitive(type.url))
-                                        type.epgUrl?.let { put("epgUrl", JsonPrimitive(it)) }
+                                        // M3U URLs often embed credentials; the export has no importer, so redact (ir7.8).
+                                        put("url", JsonPrimitive(UrlSanitizer.redact(type.url)))
+                                        type.epgUrl?.let { put("epgUrl", JsonPrimitive(UrlSanitizer.redact(it))) }
                                     }
                                     is AccountType.XtreamCodes -> {
                                         put("type", JsonPrimitive("xtream"))
@@ -392,7 +395,14 @@ class SettingsViewModel @Inject constructor(
                     })
 
                     put("lovedTracks", prettyJson.encodeToJsonElement(lovedTracks))
-                    put("customPlaylists", prettyJson.encodeToJsonElement(playlists))
+                    // Same reason as the M3U url: no importer, so redact. CustomPlaylistManager.exportAsM3U
+                    // stays raw on purpose: it is a working playlist the user chooses to share.
+                    val redactedPlaylists = playlists.map { p ->
+                        p.copy(groups = p.groups.map { g ->
+                            g.copy(entries = g.entries.map { it.copy(streamURL = UrlSanitizer.redact(it.streamURL)) })
+                        })
+                    }
+                    put("customPlaylists", prettyJson.encodeToJsonElement(redactedPlaylists))
 
                     put("favoriteGroups", buildJsonArray {
                         settings.favoriteGroupOrder.forEach { add(JsonPrimitive(it)) }

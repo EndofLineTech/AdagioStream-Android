@@ -45,15 +45,16 @@ class XMPlaylistApi(
 
     /**
      * Fetch the feed of recent tracks across all SXM stations.
-     * Returns a map of deeplink → newest TrackMetadata.
+     * Returns a map of deeplink → newest TrackMetadata; `failure` when the
+     * fetch itself failed (beads_adagio-ir7.7).
      */
-    suspend fun getFeed(): Map<String, TrackMetadata> = withContext(Dispatchers.IO) {
+    suspend fun getFeed(): Result<Map<String, TrackMetadata>> = withContext(Dispatchers.IO) {
         try {
             val request = Request.Builder().url("$baseUrl/feed").build()
             val response = client.newCall(request).execute()
             if (!response.isSuccessful) {
                 DebugLogger.log("Feed API returned ${response.code}", DebugLogger.Category.SXM)
-                return@withContext emptyMap()
+                return@withContext Result.failure(Exception("HTTP ${response.code}"))
             }
             val body = response.body.string()
             val apiResponse = json.decodeFromString<XMApiResponse>(body)
@@ -75,10 +76,10 @@ class XMPlaylistApi(
                     timestamp = 0L,
                 )
             }
-            byDeeplink
+            Result.success(byDeeplink)
         } catch (e: Exception) {
             DebugLogger.log("Failed to fetch feed: ${e.message}", DebugLogger.Category.SXM)
-            emptyMap()
+            Result.failure(e)
         }
     }
 
@@ -186,7 +187,9 @@ class XMPlaylistApi(
 
     @Serializable
     private data class XMApiResponse(
-        @SerialName("results") val results: List<XMResult> = emptyList(),
+        // Required (no default), as on iOS: a 200 without `results` (rate-limit/error
+        // body) must fail to decode, not read as an empty feed (beads_adagio-ir7.7).
+        @SerialName("results") val results: List<XMResult>,
     )
 
     @Serializable
