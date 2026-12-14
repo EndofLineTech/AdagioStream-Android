@@ -6,6 +6,7 @@ import com.adagiostream.android.service.download.AudiobookDownloadManager
 import com.adagiostream.android.service.download.DownloadFileStore
 import com.adagiostream.android.service.download.DownloadManager
 import com.adagiostream.android.service.download.StorageAccounting
+import com.adagiostream.android.service.download.downloadDisplayTitle
 import com.adagiostream.android.service.library.MusicLibraryRepository
 import com.adagiostream.android.service.library.db.DownloadStatus
 import com.adagiostream.android.service.navidrome.Track
@@ -71,7 +72,7 @@ class DownloadsViewModel @Inject constructor(
                     val track = tracks[row.id]
                     DownloadedItem(
                         trackId = row.id,
-                        title = track?.title ?: row.id,
+                        title = downloadDisplayTitle(track?.title, row.id),
                         subtitle = track?.artist ?: "",
                         sizeBytes = row.localPath?.let { fileStore.sizeOf(it) } ?: 0L,
                     )

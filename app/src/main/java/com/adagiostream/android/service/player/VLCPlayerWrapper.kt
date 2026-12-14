@@ -132,6 +132,9 @@ class VLCPlayerWrapper(
     // (or a loss that hit while the stream was still opening).
     private var onDemandStreamUrl: String? = null
     private var onDemandStartPositionMs: Long = 0L
+
+    /** Last requested audiobook rate (open or setRate); re-used when Retry re-opens. */
+    private var onDemandRate: Float = 1.0f
     private val audioFocusRequest: AudioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
         .setAudioAttributes(
             AudioAttributes.Builder()
@@ -297,57 +300,123 @@ class VLCPlayerWrapper(
                 DebugLogger.log("Stopped", DebugLogger.Category.VLC)
                 stopBitratePolling()
                 accumulateListeningSegment()
-            }
-            MediaPlayer.Event.EndReached -> when (PlaybackContract.endReachedPolicy(_playbackSource.value)) {
-                // On-demand content finished — library tracks auto-advance the
-                // queue (baw.3.2); audiobook files chain the book's next file
-                // via the coordinator (beads_adagio-59p.1.5).
-                EndReachedPolicy.AutoAdvance -> {
-                    // A pending focus capture means we paused it — the item can't
-                    // have legitimately finished (server closed the paused stream).
-                    if (!isSwitchingChannels && focus.capture == null) {
-                        DebugLogger.log("EndReached — on-demand item ended, auto-advancing", DebugLogger.Category.VLC)
-                        when (_playbackSource.value) {
-                            is PlaybackSource.Audiobook -> onAudiobookFileEnded?.invoke()
-                            else -> onLibraryTrackEnded?.invoke()
-                        }
-                    }
-                }
-                // Live radio (or no source): unchanged behaviour — a live stream
-                // should never legitimately end, so treat EndReached as transient.
-                EndReachedPolicy.RetryAsError -> {
-                    // Ignore stale events from channel switches or user-initiated stop
-                    if (!isSwitchingChannels && _currentChannel.value != null) {
-                        // When buffer playback ends, go back to live
-                        if (isPlayingBufferedFile) {
-                            DebugLogger.log("TimeShift: buffer playback ended, returning to live", DebugLogger.Category.TIMESHIFT)
-                            isPlayingBufferedFile = false
-                            val liveChannel = liveChannelForCatchUp
-                            liveChannelForCatchUp = null
-                            if (liveChannel != null) {
-                                _timeShiftMs.value = 0L
-                                doPlay(liveChannel)
-                            }
-                        } else if (retryCount < MAX_RETRIES) {
-                            // Live streams shouldn't legitimately end — treat as a transient
-                            // failure (typical cause: network swap, e.g. wifi → mobile).
-                            retryConnection("Stream ended")
-                        } else {
-                            DebugLogger.log("EndReached — stream ended for ${_currentChannel.value?.name} (retries exhausted)", DebugLogger.Category.VLC)
-                            _playbackState.value = PlaybackState.Error("Stream ended")
-                            stopBitratePolling()
-                        }
-                    }
+                when (terminalAction(TerminalEvent.Stopped)) {
+                    TerminalAction.FailNeverPlayed -> fail(NEVER_PLAYED_MESSAGE)
+                    TerminalAction.FailPlaybackError -> fail(PLAYBACK_ERROR_MESSAGE)
+                    TerminalAction.RetryZeroBytes -> retryOrFail("Stream ended", ZERO_BYTES_MESSAGE)
+                    TerminalAction.Default, null -> Unit
                 }
             }
-            MediaPlayer.Event.EncounteredError -> {
+            MediaPlayer.Event.EndReached -> when (terminalAction(TerminalEvent.EndReached)) {
+                TerminalAction.FailNeverPlayed -> fail(NEVER_PLAYED_MESSAGE)
+                TerminalAction.FailPlaybackError -> fail(PLAYBACK_ERROR_MESSAGE)
+                // Radio 0 bytes (e.g. Icecast at its listener cap). The guard has
+                // already excluded switching and the time-shift buffer.
+                TerminalAction.RetryZeroBytes -> retryOrFail("Stream ended", ZERO_BYTES_MESSAGE)
+                TerminalAction.Default -> handleEndReached()
+                null -> Unit
+            }
+            MediaPlayer.Event.EncounteredError -> when (terminalAction(TerminalEvent.Error)) {
+                // On-demand errors used to be dropped silently (channel-gated below).
+                TerminalAction.FailNeverPlayed -> fail(NEVER_PLAYED_MESSAGE)
+                TerminalAction.FailPlaybackError -> fail(PLAYBACK_ERROR_MESSAGE)
+                null -> Unit
+                else -> if (!isSwitchingChannels && _currentChannel.value != null) retryOrFail(PLAYBACK_ERROR_MESSAGE)
+            }
+        }
+    }
+
+    /**
+     * Never-played / 0-byte decision for a terminal event (beads_adagio-ir7.2),
+     * gated by [PlaybackContract.terminalGuard]. A user stop() clears the source
+     * first, so it reaches the contract as null → Default.
+     * null = already handled, ignore.
+     */
+    private fun terminalAction(event: TerminalEvent): TerminalAction? {
+        val media = mediaPlayer.media // getMedia() retains; released below
+        when (PlaybackContract.terminalGuard(
+            retryPending = retryJob?.isActive == true,
+            isError = _playbackState.value is PlaybackState.Error,
+            switching = isSwitchingChannels,
+            captured = focus.capture != null,
+            bufferedFile = isPlayingBufferedFile,
+            hasMedia = media != null,
+        )) {
+            TerminalGuard.Ignore -> return null.also { media?.release() }
+            TerminalGuard.Default -> return TerminalAction.Default.also { media?.release() }
+            TerminalGuard.Evaluate -> Unit
+        }
+        val stats = media!!.stats.also { media.release() }
+        val timeMs = mediaPlayer.time
+        val action = PlaybackContract.terminalEventAction(
+            _playbackSource.value, event,
+            readBytes = stats?.readBytes ?: 0L,
+            playedAbuffers = stats?.playedAbuffers ?: 0L,
+            timeMs = timeMs,
+        )
+        if (action != TerminalAction.Default) {
+            DebugLogger.log("$event → $action (readBytes=${stats?.readBytes}, playedAbuffers=${stats?.playedAbuffers}, time=$timeMs)", DebugLogger.Category.VLC)
+        }
+        return action
+    }
+
+    /** On-demand failure: halt, tell the user, never auto-advance. */
+    private fun fail(message: String) {
+        stopBitratePolling()
+        // Mid-track error: Retry re-opens at onDemandStartPositionMs, so keep our place.
+        onDemandStartPositionMs = failurePositionMs(hasReceivedPlayingEvent, mediaPlayer.time, onDemandStartPositionMs)
+        // S-A: un-played again, so currentPositionMs() reports the failure point
+        // (not the dead player's -1 -> 0) to library save / audiobook sync.
+        hasReceivedPlayingEvent = false
+        _playbackState.value = PlaybackState.Error(message)
+    }
+
+    /** Live retry within the existing budget, else a terminal error. */
+    private fun retryOrFail(reason: String, exhaustedMessage: String = reason) {
+        if (retryCount < MAX_RETRIES) {
+            retryConnection(reason)
+        } else {
+            DebugLogger.log("$reason for ${_currentChannel.value?.name} (retries exhausted)", DebugLogger.Category.VLC)
+            _playbackState.value = PlaybackState.Error(exhaustedMessage)
+            stopBitratePolling()
+        }
+    }
+
+    private fun handleEndReached() {
+        when (PlaybackContract.endReachedPolicy(_playbackSource.value)) {
+            // On-demand content finished — library tracks auto-advance the
+            // queue (baw.3.2); audiobook files chain the book's next file
+            // via the coordinator (beads_adagio-59p.1.5).
+            EndReachedPolicy.AutoAdvance -> {
+                // A pending focus capture means we paused it — the item can't
+                // have legitimately finished (server closed the paused stream).
+                if (!isSwitchingChannels && focus.capture == null) {
+                    DebugLogger.log("EndReached — on-demand item ended, auto-advancing", DebugLogger.Category.VLC)
+                    when (_playbackSource.value) {
+                        is PlaybackSource.Audiobook -> onAudiobookFileEnded?.invoke()
+                        else -> onLibraryTrackEnded?.invoke()
+                    }
+                }
+            }
+            // Live radio (or no source): unchanged behaviour — a live stream
+            // should never legitimately end, so treat EndReached as transient.
+            EndReachedPolicy.RetryAsError -> {
+                // Ignore stale events from channel switches or user-initiated stop
                 if (!isSwitchingChannels && _currentChannel.value != null) {
-                    if (retryCount < MAX_RETRIES) {
-                        retryConnection("Playback error")
+                    // When buffer playback ends, go back to live
+                    if (isPlayingBufferedFile) {
+                        DebugLogger.log("TimeShift: buffer playback ended, returning to live", DebugLogger.Category.TIMESHIFT)
+                        isPlayingBufferedFile = false
+                        val liveChannel = liveChannelForCatchUp
+                        liveChannelForCatchUp = null
+                        if (liveChannel != null) {
+                            _timeShiftMs.value = 0L
+                            doPlay(liveChannel)
+                        }
                     } else {
-                        DebugLogger.log("EncounteredError for ${_currentChannel.value?.name} (retries exhausted)", DebugLogger.Category.VLC)
-                        _playbackState.value = PlaybackState.Error("Playback error")
-                        stopBitratePolling()
+                        // Live streams shouldn't legitimately end — treat as a transient
+                        // failure (typical cause: network swap, e.g. wifi → mobile).
+                        retryOrFail("Stream ended")
                     }
                 }
             }
@@ -437,7 +506,7 @@ class VLCPlayerWrapper(
                 val opening = isOpeningOnDemand(source, _playbackState.value, mediaPlayer.isPlaying, hasReceivedPlayingEvent)
                 if (source != null && (mediaPlayer.isPlaying || opening)) {
                     val positionMs = currentPositionMs() // pending start while opening
-                    val rate = mediaPlayer.rate
+                    val rate = onDemandRate
                     pause() // before capturing: pause() drops any pending capture
                     if (opening) {
                         isSwitchingChannels = true // ignore the stop's stale events
@@ -723,6 +792,7 @@ class VLCPlayerWrapper(
         dropFocusCapture()
         onDemandStreamUrl = streamUrl
         onDemandStartPositionMs = startPositionMs
+        onDemandRate = rate
 
         // On-demand, not radio: clear the channel so live-only logic stays dormant.
         _currentChannel.value = null
@@ -770,6 +840,7 @@ class VLCPlayerWrapper(
     /** Applies a playback rate to the active media (audiobook variable speed). */
     override fun setRate(rate: Float) {
         DebugLogger.log("setRate($rate)", DebugLogger.Category.PLAYER)
+        onDemandRate = rate
         mediaPlayer.rate = rate
         focus.updateRate(rate)
     }
@@ -811,7 +882,7 @@ class VLCPlayerWrapper(
     fun pause() {
         // A user pause during an interruption cancels the pending resume.
         if (focus.capture != null) dropFocusCapture()
-        if (castManager.isCasting.value) {
+        if (PlaybackContract.castOwnsTransport(castManager.isCasting.value, _currentChannel.value != null)) {
             accumulateListeningSegment()
             castManager.pause()
             return
@@ -824,7 +895,13 @@ class VLCPlayerWrapper(
     }
 
     fun resume() {
-        if (castManager.isCasting.value) {
+        val channel = _currentChannel.value
+        val route = PlaybackContract.resumeRoute(
+            _playbackState.value, _playbackSource.value, castManager.isCasting.value,
+            hasChannel = channel != null, hasFocusCapture = focus.capture != null,
+            hasReceivedPlayingEvent = hasReceivedPlayingEvent,
+        )
+        if (route == ResumeRoute.CastPlay) {
             listeningSegmentStartTime = System.currentTimeMillis()
             castManager.play()
             return
@@ -834,17 +911,20 @@ class VLCPlayerWrapper(
             DebugLogger.log("Resume blocked — audio focus denied (another app has focus)", DebugLogger.Category.AUDIO)
             return
         }
-        // User play during an interruption: same restore as a focus regain, so
-        // a dead paused on-demand stream is re-opened instead of auto-advancing.
-        if (focus.capture != null) {
-            focus.take(_playbackSource.value, restartAfterMs())?.let(::applyFocusResumePlan)
-            return
+        when (route) {
+            // User play during an interruption: same restore as a focus regain, so
+            // a dead paused on-demand stream is re-opened instead of auto-advancing.
+            ResumeRoute.FocusPlan ->
+                focus.take(_playbackSource.value, restartAfterMs())?.let(::applyFocusResumePlan)
+            // N-1: opening capture cancelled by a user pause left the player stopped.
+            // S-B: Error/Idle on-demand — re-open at the failure point, not the dead media's :start-time.
+            ResumeRoute.Reopen -> reopenOnDemand(_playbackSource.value, onDemandStartPositionMs, onDemandRate)
+            ResumeRoute.PlayChannel -> channel?.let { play(it) }
+            ResumeRoute.CastPlay, ResumeRoute.ResumeLocal -> resumeLocal()
         }
-        // N-1: opening capture cancelled by a user pause left the player stopped.
-        if (needsReopenOnResume(_playbackSource.value, _playbackState.value, hasReceivedPlayingEvent)) {
-            reopenOnDemand(_playbackSource.value, onDemandStartPositionMs, mediaPlayer.rate)
-            return
-        }
+    }
+
+    private fun resumeLocal() {
         listeningSegmentStartTime = System.currentTimeMillis()
         if (pausedAtSystemTime > 0L) {
             val pauseDuration = System.currentTimeMillis() - pausedAtSystemTime
@@ -864,10 +944,13 @@ class VLCPlayerWrapper(
     }
 
     fun togglePlayPause() {
-        when (_playbackState.value) {
-            is PlaybackState.Playing -> pause()
-            is PlaybackState.Paused -> resume()
-            else -> _currentChannel.value?.let { play(it) }
+        val source = _playbackSource.value
+        when (PlaybackContract.toggleAction(_playbackState.value, source)) {
+            ToggleAction.Pause -> pause()
+            ToggleAction.Resume -> resume()
+            ToggleAction.PlayChannel -> _currentChannel.value?.let { play(it) }
+            // Library/audiobook Error (Retry button) or Idle: resume() re-opens (S-B).
+            ToggleAction.ReopenOnDemand -> resume()
         }
     }
 
