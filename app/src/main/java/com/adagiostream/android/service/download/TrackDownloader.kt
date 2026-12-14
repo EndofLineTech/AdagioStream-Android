@@ -38,7 +38,7 @@ class TrackDownloader(
      */
     suspend fun download(trackId: String, url: String, suffix: String? = null): DownloadOutcome {
         val existing = dao.getById(trackId)
-        val path = existing?.localPath ?: files.fileFor(trackId, suffix)
+        val path = existing?.localPath ?: DownloadPaths.trackFileName(trackId, suffix)
 
         // Idempotent short-circuit for completed downloads whose file still exists.
         if (existing?.status == DownloadStatus.COMPLETED && files.exists(path) && files.sizeOf(path) > 0) {

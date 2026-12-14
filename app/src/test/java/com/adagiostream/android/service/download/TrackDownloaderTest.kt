@@ -50,7 +50,7 @@ class TrackDownloaderTest {
     /** In-memory file store; `sizeOf` is the resume source of truth. */
     private class FakeFileStore : DownloadFileStore {
         val data = HashMap<String, ByteArray>()
-        override fun fileFor(trackId: String, suffix: String?): String = "/dl/$trackId"
+        override fun resolve(path: String): String? = path
         override fun sizeOf(path: String): Long = (data[path]?.size ?: 0).toLong()
         override fun exists(path: String): Boolean = data.containsKey(path)
         override fun append(path: String, bytes: ByteArray, len: Int) {
@@ -113,9 +113,9 @@ class TrackDownloaderTest {
         assertEquals(2000L, (outcome as DownloadOutcome.Completed).bytesWritten)
         val row = dao.getById("t1")!!
         assertEquals(DownloadStatus.COMPLETED, row.status)
-        assertEquals("/dl/t1", row.localPath)
+        assertEquals("t1", row.localPath)
         assertEquals(2000L, row.bytesTotal)
-        assertEquals(2000, files.data["/dl/t1"]!!.size)
+        assertEquals(2000, files.data["t1"]!!.size)
     }
 
     @Test
@@ -146,7 +146,7 @@ class TrackDownloaderTest {
         val row = dao.getById("t1")!!
         assertEquals(DownloadStatus.FAILED, row.status)
         assertEquals(4L, row.resumeOffset)
-        assertEquals(4, files.data["/dl/t1"]!!.size)
+        assertEquals(4, files.data["t1"]!!.size)
     }
 
     @Test
@@ -181,7 +181,7 @@ class TrackDownloaderTest {
 
         // Second open was at offset 4 (the bytes already on disk) — byte-range resume.
         assertEquals(listOf(0L, 4L), source.offsets)
-        assertEquals(10, files.data["/dl/t1"]!!.size)
+        assertEquals(10, files.data["t1"]!!.size)
         assertEquals(DownloadStatus.COMPLETED, dao.getById("t1")!!.status)
     }
 
@@ -189,7 +189,7 @@ class TrackDownloaderTest {
     fun `server ignoring range restarts from zero`() = runTest {
         val payload = ByteArray(8) { (it + 1).toByte() }
         // Pre-seed a stale partial file of 3 bytes.
-        files.data["/dl/t1"] = byteArrayOf(99, 99, 99)
+        files.data["t1"] = byteArrayOf(99, 99, 99)
 
         // Server returns full body (partial=false) despite the offset.
         val source = FakeDownloader(payload) { _, offset ->
@@ -199,8 +199,8 @@ class TrackDownloaderTest {
 
         assertTrue(outcome is DownloadOutcome.Completed)
         // Restarted: file is exactly the fresh 8-byte payload, not 3 stale + 8.
-        assertEquals(8, files.data["/dl/t1"]!!.size)
-        assertTrue(files.data["/dl/t1"]!!.contentEquals(payload))
+        assertEquals(8, files.data["t1"]!!.size)
+        assertTrue(files.data["t1"]!!.contentEquals(payload))
     }
 
     @Test
@@ -208,7 +208,7 @@ class TrackDownloaderTest {
         val payload = ByteArray(8) { (it + 1).toByte() }
         // Pre-seed a partial file at/past the server's size — the server
         // rejects the range with 416 (beads_adagio-6q3).
-        files.data["/dl/t1"] = ByteArray(8) { 99 }
+        files.data["t1"] = ByteArray(8) { 99 }
 
         val source = FakeDownloader(payload) { attempt, offset ->
             if (attempt == 0) throw RangeNotSatisfiableException()
@@ -219,17 +219,17 @@ class TrackDownloaderTest {
         assertTrue(outcome is DownloadOutcome.Completed)
         // Second open must be from byte 0 with the stale file truncated first.
         assertEquals(listOf(8L, 0L), source.offsets)
-        assertTrue(files.data["/dl/t1"]!!.contentEquals(payload))
+        assertTrue(files.data["t1"]!!.contentEquals(payload))
         assertEquals(DownloadStatus.COMPLETED, dao.getById("t1")!!.status)
     }
 
     @Test
     fun `already-completed download short-circuits without opening the network`() = runTest {
         val payload = ByteArray(5) { 7 }
-        files.data["/dl/t1"] = payload
+        files.data["t1"] = payload
         dao.upsert(
             com.adagiostream.android.service.library.db.DownloadEntity(
-                id = "t1", status = DownloadStatus.COMPLETED, localPath = "/dl/t1",
+                id = "t1", status = DownloadStatus.COMPLETED, localPath = "t1",
                 resumeOffset = 5, bytesTotal = 5, createdAt = 1, updatedAt = 1,
             ),
         )

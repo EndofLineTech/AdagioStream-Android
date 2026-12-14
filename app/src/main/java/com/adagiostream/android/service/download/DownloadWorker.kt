@@ -214,7 +214,7 @@ class DownloadWorker(
             } catch (e: CancelledMidTransfer) {
                 // Row deleted mid-transfer — remove the partial file the
                 // in-flight append re-created after DownloadManager.delete.
-                files.delete(next.localPath ?: files.fileFor(trackId, track.suffix))
+                files.delete(next.localPath ?: DownloadPaths.trackFileName(trackId, track.suffix))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -248,6 +248,9 @@ class DownloadWorker(
         repo: MusicLibraryRepository,
         api: com.adagiostream.android.service.navidrome.NavidromeApi,
     ): com.adagiostream.android.service.navidrome.Track? {
+        // Empty/hostile ids are never a downloadable track — skipped, so never
+        // re-queued and no getSong("") (beads_adagio-ir7.9).
+        if (!DownloadPaths.isSafeComponent(trackId)) return null
         repo.cachedTrack(trackId)?.let { return it }
         return try {
             val fetched = api.getSong(trackId)

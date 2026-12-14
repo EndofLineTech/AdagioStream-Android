@@ -93,8 +93,8 @@ class AudiobookDownloader(
         // Cover — best-effort, never fails the book.
         val coverPath = record.coverPath
         if (fetchCover != null && (coverPath == null || !files.exists(coverPath))) {
-            val coverDest = files.fileFor("abs_${libraryItemId}_cover", "webp")
             try {
+                val coverDest = DownloadPaths.audiobookCoverFileName(libraryItemId)
                 fetchCover.invoke(coverDest)
                 record = record.copy(coverPath = coverDest, updatedAt = now())
                 dao.upsert(record)
@@ -111,7 +111,11 @@ class AudiobookDownloader(
             val presentPath = file.localPath
             if (presentPath != null && files.exists(presentPath) && files.sizeOf(presentPath) > 0) continue
 
-            val dest = files.fileFor("abs_${libraryItemId}_${file.ino}", file.ext ?: "audio")
+            val dest = try {
+                DownloadPaths.audiobookFileName(libraryItemId, file.ino, file.ext)
+            } catch (e: UnsafeDownloadPathException) {
+                return fail(record, libraryItemId, accountId, e)
+            }
             try {
                 files.delete(dest) // partial from a failed attempt — re-fetch whole
                 fetchFile(file, dest)
@@ -141,7 +145,7 @@ class AudiobookDownloader(
             (existing ?: AudiobookDownloadEntity(
                 id = libraryItemId,
                 accountId = accountId,
-                title = libraryItemId,
+                title = libraryItemId.ifBlank { UNKNOWN_TRACK_TITLE },
                 status = DownloadStatus.FAILED,
                 createdAt = now(),
                 updatedAt = now(),

@@ -20,6 +20,7 @@ import javax.inject.Singleton
 @Singleton
 class RoomDownloadLocator @Inject constructor(
     downloadDao: DownloadDao,
+    private val fileStore: DownloadFileStore,
 ) : DownloadLocator {
 
     private val snapshot = ConcurrentHashMap<String, String>()
@@ -34,5 +35,6 @@ class RoomDownloadLocator @Inject constructor(
         }
     }
 
-    override fun localPathFor(trackId: String): String? = snapshot[trackId]
+    // Stored paths are relative or legacy-absolute; resolve + containment-check at play time (ir7.9).
+    override fun localPathFor(trackId: String): String? = snapshot[trackId]?.let(fileStore::resolve)
 }

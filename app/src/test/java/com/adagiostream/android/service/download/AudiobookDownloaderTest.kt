@@ -50,8 +50,7 @@ class AudiobookDownloaderTest {
     /** In-memory file store keyed by path. */
     private class FakeFileStore : DownloadFileStore {
         val data = HashMap<String, ByteArray>()
-        override fun fileFor(trackId: String, suffix: String?): String =
-            "/dl/$trackId" + (suffix?.takeIf { it.isNotBlank() }?.let { ".$it" } ?: "")
+        override fun resolve(path: String): String? = path
         override fun sizeOf(path: String): Long = (data[path]?.size ?: 0).toLong()
         override fun exists(path: String): Boolean = data.containsKey(path)
         override fun append(path: String, bytes: ByteArray, len: Int) {
