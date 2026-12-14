@@ -174,6 +174,23 @@ class AccountManagerSxmAdHoldTest {
         assertNull(manager.trackMetadata.value[talk.name])
     }
 
+    @Test
+    fun `rejected stream-filename title does not refresh the poll hold`() = adHoldTest { manager ->
+        // "stream" matches the fixture URL's filename, so it is rejected — it must
+        // not count as a real track and extend the hold (beads_adagio-ir7.7).
+        val filename = TrackMetadata(artist = "", title = "stream")
+        coEvery { metadataService.getRecentTrack("cnbc") } returnsMany
+            listOf(Result.success(segment), Result.success(filename), Result.success(null))
+
+        manager.startTrackMetadataPolling(talk)
+        runCurrent()
+        now += 15 * 60_000L
+        tick() // rejected filename, 15+ min after the segment
+        tick() // spot: hold aged from the segment, so it has expired
+
+        assertNull(manager.trackMetadata.value[talk.name])
+    }
+
     // MARK: - Feed
 
     @Test

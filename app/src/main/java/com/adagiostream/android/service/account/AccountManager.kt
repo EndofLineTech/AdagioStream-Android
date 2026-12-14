@@ -742,7 +742,6 @@ class AccountManager @Inject constructor(
                         return@onSuccess
                     }
                     val now = clock()
-                    if (track != null) lastRealSeen[channel.id] = now
                     when {
                         track == null -> {
                             // Non-displayable cut / empty response — the source
@@ -764,6 +763,7 @@ class AccountManager @Inject constructor(
                             DebugLogger.log("Rejected stream-URL filename as title: '${track.title}'", DebugLogger.Category.SXM)
                         }
                         else -> {
+                            lastRealSeen[channel.id] = now
                             DebugLogger.log("SXM track: ${track.artist} - ${track.title}", DebugLogger.Category.SXM)
                             _trackMetadata.value = _trackMetadata.value + (channel.name to track)
                         }

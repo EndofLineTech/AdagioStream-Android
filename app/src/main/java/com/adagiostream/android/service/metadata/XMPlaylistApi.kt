@@ -187,7 +187,9 @@ class XMPlaylistApi(
 
     @Serializable
     private data class XMApiResponse(
-        @SerialName("results") val results: List<XMResult> = emptyList(),
+        // Required (no default), as on iOS: a 200 without `results` (rate-limit/error
+        // body) must fail to decode, not read as an empty feed (beads_adagio-ir7.7).
+        @SerialName("results") val results: List<XMResult>,
     )
 
     @Serializable
