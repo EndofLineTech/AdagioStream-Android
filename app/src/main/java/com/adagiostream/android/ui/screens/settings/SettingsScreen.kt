@@ -45,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,6 +70,9 @@ import com.adagiostream.android.service.audiobookshelf.PodcastEpisodeOrder
 import com.adagiostream.android.util.BitrateFormatter
 import com.adagiostream.android.util.DebugLogger
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1023,6 +1027,7 @@ internal fun DebugLogsSection(viewModel: SettingsViewModel) {
     val hasSubsonicAccount by viewModel.hasSubsonicAccount.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showShareLogDialog by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     // ---- Android Auto Browse Order (baw.7.1) — only meaningful with a Subsonic account ----
     if (hasSubsonicAccount) {
@@ -1124,8 +1129,9 @@ internal fun DebugLogsSection(viewModel: SettingsViewModel) {
                 TextButton(
                     onClick = {
                         showShareLogDialog = false
-                        val file = DebugLogger.shareableLogFile()
-                        if (file != null) {
+                        scope.launch {
+                            // Redacted copy reads up to 2 MB; keep it off main, then share from main.
+                            val file = withContext(Dispatchers.IO) { DebugLogger.shareableLogFile() } ?: return@launch
                             try {
                                 val uri = FileProvider.getUriForFile(
                                     context,

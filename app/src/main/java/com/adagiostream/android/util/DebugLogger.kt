@@ -119,7 +119,7 @@ object DebugLogger {
 
     /**
      * Redacted copy of the log for sharing, so lines written before a redactor fix never leave the device raw.
-     * ponytail: reads ≤2 MB on the caller's thread; move off main if share ever janks.
+     * Does file IO (≤2 MB); call off the main thread.
      */
     fun shareableLogFile(): File? {
         val source = logFile() ?: return null

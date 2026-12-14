@@ -265,6 +265,63 @@ class UrlSanitizerTest {
         assertTrue((System.nanoTime() - start) < 1_000_000_000L)
     }
 
+    // --- ir7.8 review round ---
+
+    @Test
+    fun `redact strips bare path credentials before any trailing punctuation`() {
+        for (input in listOf(
+            "failed to open http://h:8080/alice/SECRET/123.",
+            "{url=http://h/alice/SECRET/123}",
+            "boom http://h/alice/SECRET/123!",
+            "a|http://h/alice/SECRET/123|b",
+            "http://h/alice/SECRET/123&x",
+            "HTTP://h/alice/SECRET/123",
+            "Https://h/alice/SECRET/123.ts.",
+        )) {
+            assertNoSecrets(UrlSanitizer.redact(input), "alice", "SECRET")
+        }
+        assertEquals("ok http://h:8080/****/****/123.", UrlSanitizer.redact("ok http://h:8080/alice/SECRET/123."))
+    }
+
+    @Test
+    fun `redact bare path does not touch longer or non-numeric paths`() {
+        for (url in listOf(
+            "http://h/a/b/123/more",
+            "http://h/a/b/123abc",
+            "http://h/a/b/c",
+            "https://cdn.example.com/2024/01/15/radio.mp3",
+            "https://news.example.com/2024/01/15-headlines.mp3",
+            "http://h/a/b/123.ts/more",
+            "http://h/a/b/123.ts.gz",
+        )) {
+            assertEquals(url, UrlSanitizer.redact(url))
+        }
+    }
+
+    @Test
+    fun `redact strips userinfo when the password contains at-signs`() {
+        assertEquals("rtsp://****@h/s", UrlSanitizer.redact("rtsp://alice:p@ss@h/s"))
+        assertNoSecrets(UrlSanitizer.redact("x https://alice:a@b@c@h.example/list.m3u y"), "alice", "a@b", "b@c")
+        // a later @ in the path must not be swallowed
+        assertEquals("http://****@h/x@y", UrlSanitizer.redact("http://alice:pw@h/x@y"))
+        assertEquals("http://h?q=a@b", UrlSanitizer.redact("http://h?q=a@b"))
+    }
+
+    @Test
+    fun `redact userinfo stays linear on long at-free runs`() {
+        val input = "http://" + "a".repeat(50_000) + " " + "rtsp://" + "b".repeat(50_000)
+        val start = System.nanoTime()
+        UrlSanitizer.redact(input)
+        assertTrue((System.nanoTime() - start) < 1_000_000_000L)
+    }
+
+    @Test
+    fun `redact strips bearer tokens and pwd params`() {
+        assertEquals("Authorization: Bearer ****", UrlSanitizer.redact("Authorization: Bearer eyJabc.def-ghi"))
+        assertNoSecrets(UrlSanitizer.redact("header bearer tok123 sent"), "tok123")
+        assertEquals("http://h/x?pwd=****&passwd=****&a=1", UrlSanitizer.redact("http://h/x?pwd=s1&passwd=s2&a=1"))
+    }
+
     // --- isSharableStreamUrl() tests ---
 
     @Test
