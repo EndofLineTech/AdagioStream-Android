@@ -413,8 +413,8 @@ class VLCPlayerWrapper(
             var lastTimestamp: Long = 0L
             while (true) {
                 delay(5_000L)
-                val media = mediaPlayer.media ?: continue
-                val stats = media.stats ?: continue
+                val media = mediaPlayer.media ?: continue // getMedia() retains; release on every path
+                val stats = try { media.stats } finally { media.release() } ?: continue
                 val now = System.currentTimeMillis()
                 // 32-bit counter in libVLC 3.x: a wrap gives a negative delta, which the peak check ignores.
                 val readBytes = stats.readBytes.toUInt().toLong()

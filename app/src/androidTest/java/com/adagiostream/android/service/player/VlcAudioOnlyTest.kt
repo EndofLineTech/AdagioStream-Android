@@ -53,8 +53,9 @@ class VlcAudioOnlyTest {
         val fixture = File(instr.targetContext.cacheDir, "video-av-fixture.mp4")
         instr.context.assets.open("video-av-fixture.mp4").use { i -> fixture.outputStream().use { i.copyTo(it) } }
 
-        // adummy discards samples, so the test never depends on the emulator's audio HAL.
-        val libVLC = VlcFactory.libVLC(instr.targetContext, listOf("--aout=adummy"))
+        // Default aout (android_audiotrack). No null sink works here: the build has no adummy, and
+        // amem without play callbacks fails to open and falls back to audiotrack (verified with -vvv).
+        val libVLC = VlcFactory.libVLC(instr.targetContext, emptyList())
         val player = VlcFactory.mediaPlayer(libVLC)
         val events = Collections.synchronizedList(mutableListOf<String>())
         player.setEventListener { e ->
