@@ -96,7 +96,8 @@ class SettingsViewModel @Inject constructor(
         .map { channels -> channels.filter { it.isFavorite } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val debugLogSize = MutableStateFlow(DebugLogger.logFileSize())
+    private val _debugLogSize = MutableStateFlow(DebugLogger.logFileSize())
+    val debugLogSize: StateFlow<String> = _debugLogSize.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -283,11 +284,11 @@ class SettingsViewModel @Inject constructor(
 
     fun clearDebugLogs() {
         DebugLogger.clearLogs()
-        debugLogSize.value = DebugLogger.logFileSize()
+        _debugLogSize.value = DebugLogger.logFileSize()
     }
 
     fun refreshDebugLogSize() {
-        debugLogSize.value = DebugLogger.logFileSize()
+        _debugLogSize.value = DebugLogger.logFileSize()
     }
 
     fun updateStartupStream(channelId: String?) {
