@@ -5,6 +5,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
@@ -43,6 +44,7 @@ class VLCSessionPlayer(
     private var currentMediaItem: MediaItem? = null
     private var currentPlaybackState: Int = STATE_IDLE
     private var currentPlayWhenReady: Boolean = false
+    private var currentPlayerError: PlaybackException? = null
     private var playbackStartTimeMs: Long = 0L
 
     // Channel announcement: briefly show channel name on switch before showing track info
@@ -81,9 +83,11 @@ class VLCSessionPlayer(
                     is PlaybackState.Playing -> STATE_READY
                     is PlaybackState.Paused -> STATE_READY
                     is PlaybackState.CatchingUp -> STATE_READY
+                    // Must stay IDLE: SimpleBasePlayer throws if playerError is set in any non-IDLE state.
                     is PlaybackState.Error -> STATE_IDLE
                 }
                 currentPlayWhenReady = state is PlaybackState.Playing || state is PlaybackState.Buffering || state is PlaybackState.CatchingUp
+                currentPlayerError = sessionPlayerError(currentPlayerError, state)
 
                 // Track when playback started so we can report stable elapsed time
                 if (currentPlaybackState == STATE_READY && prevState != STATE_READY) {
@@ -201,6 +205,7 @@ class VLCSessionPlayer(
             .setAvailableCommands(availableCommands(source))
             .setPlayWhenReady(currentPlayWhenReady, PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
             .setPlaybackState(currentPlaybackState)
+            .setPlayerError(currentPlayerError)
 
         val hasPlaylist = when (source) {
             is PlaybackSource.Library -> buildLibraryState(builder, source)
@@ -569,4 +574,16 @@ class VLCSessionPlayer(
         vlcWrapper.release()
         return Futures.immediateVoidFuture()
     }
+}
+
+/**
+ * Session error for [state] (beads_adagio-ir7.3, iOS evf alert rule). Reuses
+ * [previous] for the same message: SimpleBasePlayer signals onPlayerError on
+ * identity change, so a re-signal would re-alert. Any non-Error state — every
+ * play start sets Buffering — clears it.
+ */
+internal fun sessionPlayerError(previous: PlaybackException?, state: PlaybackState): PlaybackException? = when {
+    state !is PlaybackState.Error -> null
+    previous?.message == state.message -> previous
+    else -> PlaybackException(state.message, null, PlaybackException.ERROR_CODE_UNSPECIFIED)
 }

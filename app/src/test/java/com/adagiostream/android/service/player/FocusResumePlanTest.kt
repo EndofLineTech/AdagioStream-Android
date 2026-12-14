@@ -189,6 +189,34 @@ class FocusResumePlanTest {
         assertFalse(needsReopenOnResume(radio, PlaybackState.Paused, hasReceivedPlayingEvent = false))
     }
 
+    // beads_adagio-ir7.3 (S-B): session/AA/headset play from Error routes through
+    // resume(); it must re-open at the failure point, not mediaPlayer.play() the
+    // dead media at its original :start-time. Idle keeps the toggle's re-open.
+    @Test
+    fun `on-demand Error or Idle always needs a re-open on resume, radio never does`() {
+        assertTrue(needsReopenOnResume(lib, PlaybackState.Error("x"), hasReceivedPlayingEvent = false))
+        assertTrue(needsReopenOnResume(book, PlaybackState.Error("x"), hasReceivedPlayingEvent = true))
+        assertTrue(needsReopenOnResume(lib, PlaybackState.Idle, hasReceivedPlayingEvent = false))
+        assertFalse(needsReopenOnResume(radio, PlaybackState.Error("x"), hasReceivedPlayingEvent = false))
+        assertFalse(needsReopenOnResume(null, PlaybackState.Error("x"), hasReceivedPlayingEvent = false))
+    }
+
+    // beads_adagio-ir7.3 (S-A): fail() parks the item un-played at its failure
+    // point, so the reported (saved/synced) position is that point, not -1 -> 0.
+    @Test
+    fun `after a mid-track failure the reported position is the failure point`() {
+        val start = failurePositionMs(hasReceivedPlayingEvent = true, playerTimeMs = 90_000L, pendingStartMs = 42_000L)
+        assertEquals(90_000L, start)
+        assertEquals(90_000L, reportedPositionMs(lib, hasReceivedPlayingEvent = false, playerTimeMs = -1L, pendingStartMs = start))
+        assertEquals(90_000L, reportedPositionMs(book, hasReceivedPlayingEvent = false, playerTimeMs = 0L, pendingStartMs = start))
+    }
+
+    @Test
+    fun `a failure before the first Playing keeps the pending start`() {
+        assertEquals(42_000L, failurePositionMs(hasReceivedPlayingEvent = false, playerTimeMs = 5_000L, pendingStartMs = 42_000L))
+        assertEquals(42_000L, failurePositionMs(hasReceivedPlayingEvent = true, playerTimeMs = -1L, pendingStartMs = 42_000L))
+    }
+
     @Test
     fun `start events are ignored only while an opening capture holds the player stopped`() {
         assertFalse(state.holdsStoppedPlayer)
