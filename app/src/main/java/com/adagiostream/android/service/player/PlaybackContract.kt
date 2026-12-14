@@ -1,6 +1,7 @@
 package com.adagiostream.android.service.player
 
 import androidx.media3.common.C
+import com.adagiostream.android.model.PlaybackState
 
 // ============================================================================
 // PlaybackContract (baw.3.7 — DESIGN GATE)
@@ -122,8 +123,141 @@ object PlaybackContract {
         }
     }
 
+    /**
+     * What to do when the input ends (beads_adagio-ir7.2, port of iOS j41/mal).
+     * "Never played" = 0 played audio buffers AND time <= 0. Decoded-audio is
+     * deliberately not used: an unplayable source (MP4 with moov at the end, no
+     * HTTP Range) decodes 0–1 blocks depending on timing. A null source is an
+     * intentional stop() and is never a failure.
+     */
+    fun terminalEventAction(
+        source: PlaybackSource?,
+        event: TerminalEvent,
+        readBytes: Long,
+        playedAbuffers: Long,
+        timeMs: Long,
+    ): TerminalAction {
+        val neverPlayed = playedAbuffers == 0L && timeMs <= 0L
+        return when (source) {
+            null -> TerminalAction.Default
+            is PlaybackSource.Library, is PlaybackSource.Audiobook -> when {
+                // iOS parity: "couldn't be played" only if nothing ever played.
+                event == TerminalEvent.Error -> if (neverPlayed) TerminalAction.FailNeverPlayed else TerminalAction.FailPlaybackError
+                // Stopped with 0 bytes is left alone (iOS parity); EndReached fails
+                // whenever nothing played, so an unplayable file can't skip the queue.
+                neverPlayed && (event == TerminalEvent.EndReached || readBytes > 0) -> TerminalAction.FailNeverPlayed
+                else -> TerminalAction.Default
+            }
+            is PlaybackSource.Radio -> when {
+                event == TerminalEvent.Error -> TerminalAction.Default
+                readBytes == 0L -> TerminalAction.RetryZeroBytes
+                neverPlayed -> TerminalAction.FailNeverPlayed
+                else -> TerminalAction.Default
+            }
+        }
+    }
+
+    /**
+     * Gate before [terminalEventAction] (beads_adagio-ir7.2). Dedupe first:
+     * libVLC can send EndReached AND Stopped (or Error AND Stopped) for one
+     * failure, and once a retry is pending or Error is shown the rest are
+     * ignored. Then anything we caused keeps existing behaviour: a switch /
+     * re-open / opening-state stop, a pending focus capture, the time-shift
+     * buffer, a torn-down player with no media.
+     */
+    fun terminalGuard(
+        retryPending: Boolean,
+        isError: Boolean,
+        switching: Boolean,
+        captured: Boolean,
+        bufferedFile: Boolean,
+        hasMedia: Boolean,
+    ): TerminalGuard = when {
+        retryPending || isError -> TerminalGuard.Ignore
+        switching || captured || bufferedFile || !hasMedia -> TerminalGuard.Default
+        else -> TerminalGuard.Evaluate
+    }
+
+    /**
+     * Play/pause button (beads_adagio-ir7.2 review B1). On-demand sources have
+     * no channel, so Error/Idle must re-open the loaded item, not replay a channel.
+     */
+    fun toggleAction(state: PlaybackState, source: PlaybackSource?): ToggleAction = when (state) {
+        PlaybackState.Playing -> ToggleAction.Pause
+        PlaybackState.Paused -> ToggleAction.Resume
+        is PlaybackState.Error, PlaybackState.Idle ->
+            if (source is PlaybackSource.Library || source is PlaybackSource.Audiobook) ToggleAction.ReopenOnDemand
+            else ToggleAction.PlayChannel
+        PlaybackState.Buffering, PlaybackState.CatchingUp -> ToggleAction.PlayChannel
+    }
+
+    /**
+     * Cast only ever carries channels (onCastSessionStarted), so on-demand
+     * transport stays local even while a cast session is connected (ir7.3 #1).
+     */
+    fun castOwnsTransport(isCasting: Boolean, hasChannel: Boolean) = isCasting && hasChannel
+
+    /** What resume() does — every play (in-app, session, AA, headset) routes here (ir7.3 #1/#2). */
+    fun resumeRoute(
+        state: PlaybackState,
+        source: PlaybackSource?,
+        isCasting: Boolean,
+        hasChannel: Boolean,
+        hasFocusCapture: Boolean,
+        hasReceivedPlayingEvent: Boolean,
+    ): ResumeRoute = when {
+        castOwnsTransport(isCasting, hasChannel) -> ResumeRoute.CastPlay
+        hasFocusCapture -> ResumeRoute.FocusPlan
+        needsReopenOnResume(source, state, hasReceivedPlayingEvent) -> ResumeRoute.Reopen
+        // Radio Error: dead media — play(channel) resets retries and opens fresh.
+        state is PlaybackState.Error && hasChannel -> ResumeRoute.PlayChannel
+        else -> ResumeRoute.ResumeLocal
+    }
+
     private const val MICROS_PER_SECOND = 1_000_000L
 }
+
+/** libVLC events that end the current input (beads_adagio-ir7.2). */
+enum class TerminalEvent { Stopped, EndReached, Error }
+
+/** Outcome of [PlaybackContract.terminalEventAction]. */
+enum class TerminalAction {
+    /** Existing behaviour: Stopped no-op, EndReached per [EndReachedPolicy], radio Error retries. */
+    Default,
+
+    /** Halt with [NEVER_PLAYED_MESSAGE]; never auto-advance. */
+    FailNeverPlayed,
+
+    /** On-demand error after audio played: halt with [PLAYBACK_ERROR_MESSAGE]; never auto-advance. */
+    FailPlaybackError,
+
+    /** Radio closed with 0 bytes (e.g. Icecast at its listener cap): retry via retryConnection. */
+    RetryZeroBytes,
+}
+
+const val NEVER_PLAYED_MESSAGE = "This stream couldn't be played."
+const val PLAYBACK_ERROR_MESSAGE = "Playback error"
+
+/** Radio 0-byte retries exhausted (e.g. Icecast at its listener cap). */
+const val ZERO_BYTES_MESSAGE = "Station isn't accepting connections"
+
+/** Outcome of [PlaybackContract.terminalGuard]. */
+enum class TerminalGuard {
+    /** Already handled (retry pending / Error shown): drop the event. */
+    Ignore,
+
+    /** Event we caused: existing behaviour, skip the never-played check. */
+    Default,
+
+    /** Run [PlaybackContract.terminalEventAction]. */
+    Evaluate,
+}
+
+/** Outcome of [PlaybackContract.toggleAction]. */
+enum class ToggleAction { Pause, Resume, PlayChannel, ReopenOnDemand }
+
+/** Outcome of [PlaybackContract.resumeRoute]. */
+enum class ResumeRoute { CastPlay, FocusPlan, Reopen, PlayChannel, ResumeLocal }
 
 /** Outcome of [PlaybackContract.focusResumePlan]. */
 sealed interface FocusResumePlan {

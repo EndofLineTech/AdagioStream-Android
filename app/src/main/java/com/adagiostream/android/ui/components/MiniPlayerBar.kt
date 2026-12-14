@@ -101,7 +101,16 @@ fun MiniPlayerBar(
                     )
                     val isActive = playbackState is PlaybackState.Playing || playbackState is PlaybackState.CatchingUp
                     val listeningTime = rememberListeningTime(accumulatedMs = listeningTimeMs, isPlaying = isActive)
-                    if (trackMetadata != null) {
+                    if (playbackState is PlaybackState.Error) {
+                        // beads_adagio-ir7.3 (iOS evf): the error replaces the subtitle.
+                        Text(
+                            text = playbackState.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else if (trackMetadata != null) {
                         Text(
                             text = "${trackMetadata.artist} \u2013 ${trackMetadata.title}",
                             style = MaterialTheme.typography.bodySmall,
@@ -134,7 +143,6 @@ fun MiniPlayerBar(
                             playbackState is PlaybackState.Playing -> if (listeningTime != null) "Playing \u00B7 $listeningTime" else "Playing"
                             playbackState is PlaybackState.Paused -> if (listeningTime != null) "Paused \u00B7 $listeningTime" else "Paused"
                             playbackState is PlaybackState.CatchingUp -> "Catching up..."
-                            playbackState is PlaybackState.Error -> "Error"
                             else -> ""
                         }
                         Text(
