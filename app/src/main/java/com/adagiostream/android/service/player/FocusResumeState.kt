@@ -88,6 +88,15 @@ fun reportedPositionMs(source: PlaybackSource?, hasReceivedPlayingEvent: Boolean
  * Paused before ever playing = an opening capture stopped the player and a
  * user pause then cancelled it. A plain play() would replay the media's
  * original `:start-time`; it must be re-opened at the pending start (N-1).
+ * Error/Idle (ir7.3 S-B): the media is dead or never opened, so any play —
+ * in-app, session, Android Auto, headset — re-opens at the pending start.
  */
 fun needsReopenOnResume(source: PlaybackSource?, state: PlaybackState, hasReceivedPlayingEvent: Boolean) =
-    isOnDemand(source) && !hasReceivedPlayingEvent && state is PlaybackState.Paused
+    isOnDemand(source) && (
+        state is PlaybackState.Error || state is PlaybackState.Idle ||
+            (!hasReceivedPlayingEvent && state is PlaybackState.Paused)
+        )
+
+/** Pending start after an on-demand failure: the failure point if it had played, else unchanged (ir7.3 S-A). */
+fun failurePositionMs(hasReceivedPlayingEvent: Boolean, playerTimeMs: Long, pendingStartMs: Long) =
+    if (hasReceivedPlayingEvent && playerTimeMs > 0) playerTimeMs else pendingStartMs
