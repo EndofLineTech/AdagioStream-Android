@@ -90,9 +90,10 @@ class VLCPlayerWrapper(
     // non-blocking reads: isPlaying (state lock), getMedia (Java monitor) + stats
     // (item lock). time/length take the input lock a stop holds, so they go through
     // [playerTimeMs]/[playerLengthMs], which skip the native read while stale.
-    private val playerThread = Executors.newSingleThreadExecutor { Thread(it, "vlc-player") }
+    // Boundaries take the same Handler + Dispatchers.Main hops as events (attachEventListener).
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val gens = PlayerGenerations()
+    private val playerThread = VlcPlayerThread { mainHandler.post { scope.launch { it() } } }
+    private val gens = playerThread.gens
 
     // Time-shift tracking
     private val _timeShiftMs = kotlinx.coroutines.flow.MutableStateFlow(0L)
@@ -182,7 +183,9 @@ class VLCPlayerWrapper(
                     DebugLogger.log("Cast connected — transferring ${channel.name} to Cast", DebugLogger.Category.PLAYER)
                     // Stop local VLC playback but keep current channel
                     isSwitchingChannels = true
-                    stopPlayer()
+                    // The stop runs on vlc-player, outside this try: log a failure there
+                    // instead of crashing, as before ir7.17 — Cast takes over regardless.
+                    stopPlayer(rethrow = false)
                     stopBitratePolling()
                     accumulateListeningSegment()
                     audioManager.abandonAudioFocusRequest(audioFocusRequest)
@@ -294,6 +297,9 @@ class VLCPlayerWrapper(
                 stopBitratePolling()
                 accumulateListeningSegment()
             }
+            // libVLC 3.x (ir7.17): Stopped only follows our own stop(), so it always
+            // arrives while stale and is dropped above; natural ends send EndReached /
+            // EncounteredError. The terminal mapping is kept for safety, not expected to fire.
             MediaPlayer.Event.Stopped -> {
                 DebugLogger.log("Stopped", DebugLogger.Category.VLC)
                 stopBitratePolling()
@@ -1003,45 +1009,18 @@ class VLCPlayerWrapper(
     /** Whether the VLC player is currently playing audio. */
     val isPlaying: Boolean get() = playerIsPlaying()
 
-    /**
-     * ir7.17: supersedes every earlier request and stops the player on [playerThread],
-     * then runs [afterStop] there. Returns the request's generation for [openMedia].
-     * Events are stale (dropped) until the boundary posted after stop() lands on Main.
-     */
-    private fun stopPlayer(afterStop: () -> Unit = {}): Int {
-        val gen = gens.request()
-        val player = mediaPlayer
-        onPlayerThread {
-            player.stop()
-            afterStop()
-            // stop() posted the old media's events to the main looper (Handler +
-            // Dispatchers.Main hop); the boundary takes the same two hops, so it
-            // lands after them and before anything the next play() emits.
-            mainHandler.post { scope.launch { gens.reached(gen) } }
-        }
-        return gen
-    }
+    /** ir7.17: see [VlcPlayerThread.stop]. Returns the generation for [openMedia]. */
+    private fun stopPlayer(rethrow: Boolean = true, afterStop: () -> Unit = {}): Int =
+        playerThread.stop(mediaPlayer, rethrow, afterStop)
 
-    /** ir7.17: opens [media] after [gen]'s stop, unless a newer request superseded it while queued. */
-    private fun openMedia(gen: Int, media: Media, afterPlay: (MediaPlayer) -> Unit = {}) {
-        val player = mediaPlayer
-        onPlayerThread {
-            if (!gens.isLatest(gen)) return@onPlayerThread media.release() // stale queued open
-            player.media = media
-            media.release() // MediaPlayer holds its own reference
-            player.play()
-            afterPlay(player)
-        }
-    }
+    /** ir7.17: see [VlcPlayerThread.open]. */
+    private fun openMedia(gen: Int, media: Media, afterPlay: (MediaPlayer) -> Unit = {}) =
+        playerThread.open(mediaPlayer, gen, media, afterPlay)
 
     /** ir7.17: a non-lifecycle command, queued behind any in-flight stop/open. */
     private fun command(block: (MediaPlayer) -> Unit) {
         val player = mediaPlayer
-        onPlayerThread { block(player) }
-    }
-
-    private fun onPlayerThread(block: () -> Unit) {
-        if (!playerThread.isShutdown) playerThread.execute(block) // no-op after release()
+        playerThread.run("command") { block(player) }
     }
 
     // While stale a stop may hold the input lock (time/length would block Main), or the
@@ -1097,6 +1076,64 @@ internal fun registerReconnectOnNetwork(
         DebugLogger.log("Failed to register network callback — ${e.message}", DebugLogger.Category.PLAYER)
     }
     return callback
+}
+
+/**
+ * The "vlc-player" thread (beads_adagio-ir7.17): every MediaPlayer/LibVLC command
+ * runs here, in order, so libVLC 3.x's synchronous stop() never blocks Main.
+ * Stop/open/shutdown are called from Main only. [toMain] must take the same hops
+ * as event delivery, so a stop's boundary lands after that stop's events.
+ */
+internal class VlcPlayerThread(private val toMain: (() -> Unit) -> Unit) {
+    val gens = PlayerGenerations()
+    private val executor = Executors.newSingleThreadExecutor { Thread(it, "vlc-player") }
+
+    /**
+     * Supersedes every earlier request, stops [player] then runs [afterStop] here.
+     * Events are stale (dropped) until the boundary posted after the stop lands on Main.
+     */
+    fun stop(player: MediaPlayer, rethrow: Boolean = true, afterStop: () -> Unit = {}): Int {
+        val gen = gens.request()
+        run("stop", rethrow) {
+            try {
+                player.stop()
+                afterStop()
+            } finally {
+                // Even on a throw: a missing boundary would drop every event forever
+                // (UI stuck in Buffering).
+                toMain { gens.reached(gen) }
+            }
+        }
+        return gen
+    }
+
+    /** Opens [media] after [gen]'s stop, unless a newer request superseded it while queued. */
+    fun open(player: MediaPlayer, gen: Int, media: Media, afterPlay: (MediaPlayer) -> Unit = {}) {
+        run("open") {
+            if (!gens.isLatest(gen)) return@run media.release() // stale queued open
+            player.media = media
+            media.release() // MediaPlayer holds its own reference
+            player.play()
+            afterPlay(player)
+        }
+    }
+
+    /** Queues [block]; a throw is logged with the submitting stack, then rethrown unless ![rethrow]. */
+    fun run(what: String, rethrow: Boolean = true, block: () -> Unit) {
+        if (executor.isShutdown) return // no-op after release()
+        val caller = Throwable("vlc-player $what submitted from")
+        executor.execute {
+            try {
+                block()
+            } catch (t: Throwable) {
+                t.addSuppressed(caller)
+                DebugLogger.log("vlc-player $what failed: ${DebugLogger.crashStack(t)}", DebugLogger.Category.PLAYER)
+                if (rethrow) throw t
+            }
+        }
+    }
+
+    fun shutdown() = executor.shutdown()
 }
 
 /**

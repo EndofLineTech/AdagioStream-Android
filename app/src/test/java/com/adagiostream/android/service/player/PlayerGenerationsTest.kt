@@ -1,9 +1,16 @@
 package com.adagiostream.android.service.player
 
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.videolan.libvlc.Media
+import org.videolan.libvlc.MediaPlayer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * beads_adagio-ir7.17: libVLC 3.x stop() is synchronous, so stop/open run on a
@@ -51,5 +58,34 @@ class PlayerGenerationsTest {
         assertTrue(gens.isStale)
         gens.reached(b)
         assertFalse(gens.isStale)
+    }
+
+    @Test
+    fun `the boundary is posted even when the stop throws`() {
+        val boundary = CountDownLatch(1)
+        val thread = VlcPlayerThread { it(); boundary.countDown() } // runs on vlc-player; fine for one stop
+        val player = mockk<MediaPlayer> { every { stop() } throws IllegalStateException("native stop failed") }
+        thread.stop(player, rethrow = false)
+        assertTrue("boundary never posted", boundary.await(5, TimeUnit.SECONDS))
+        assertFalse("a throwing stop must not leave events stale forever", thread.gens.isStale)
+        thread.shutdown()
+    }
+
+    @Test
+    fun `a superseded queued open never runs and releases its media`() {
+        val boundaries = CountDownLatch(2)
+        val thread = VlcPlayerThread { it(); boundaries.countDown() }
+        val player = mockk<MediaPlayer>(relaxed = true)
+        val stale = mockk<Media>(relaxed = true)
+        val slowStop = CountDownLatch(1)
+        thread.run("slow stop") { slowStop.await() } // holds vlc-player, like a dead-RTSP stop
+        val gen = thread.stop(player)
+        thread.open(player, gen, stale)
+        thread.stop(player) // next/stop while the open is still queued
+        slowStop.countDown()
+        assertTrue(boundaries.await(5, TimeUnit.SECONDS))
+        verify { stale.release() }
+        verify(exactly = 0) { player.setMedia(any()); player.play() }
+        thread.shutdown()
     }
 }

@@ -226,7 +226,16 @@ object PlaybackContract {
 }
 
 /** libVLC events that end the current input (beads_adagio-ir7.2). */
-enum class TerminalEvent { Stopped, EndReached, Error }
+enum class TerminalEvent {
+    /**
+     * Kept for safety, not expected on libVLC 3.x (ir7.17): Stopped only follows our
+     * own stop(), whose events the wrapper drops as stale, so the Stopped ->
+     * FailNeverPlayed/RetryZeroBytes mapping should never fire.
+     */
+    Stopped,
+    EndReached,
+    Error,
+}
 
 /** Outcome of [PlaybackContract.terminalEventAction]. */
 enum class TerminalAction {
