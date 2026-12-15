@@ -2,6 +2,7 @@ package com.adagiostream.android.service.player
 
 import androidx.media3.common.C
 import com.adagiostream.android.model.PlaybackState
+import com.adagiostream.android.util.UrlSanitizer
 
 // ============================================================================
 // PlaybackContract (baw.3.7 — DESIGN GATE)
@@ -129,6 +130,11 @@ object PlaybackContract {
      * deliberately not used: an unplayable source (MP4 with moov at the end, no
      * HTTP Range) decodes 0–1 blocks depending on timing. A null source is an
      * intentional stop() and is never a failure.
+     *
+     * beads_adagio-te9: a remote playlist (.m3u/.pls) ends right after libVLC 3.x
+     * parses it into [subItems] — playing nothing, so it looks never-played. Play
+     * its first entry instead, up to [MAX_PLAYLIST_EXPANSIONS] nested levels
+     * ([expansions] so far this play) so a self-referencing playlist still fails.
      */
     fun terminalEventAction(
         source: PlaybackSource?,
@@ -136,8 +142,14 @@ object PlaybackContract {
         readBytes: Long,
         playedAbuffers: Long,
         timeMs: Long,
+        subItems: Int = 0,
+        expansions: Int = 0,
     ): TerminalAction {
         val neverPlayed = playedAbuffers == 0L && timeMs <= 0L
+        // Only a parent that never played: an item that played and ended keeps normal end handling.
+        if (source != null && event == TerminalEvent.EndReached && neverPlayed && subItems > 0 && expansions < MAX_PLAYLIST_EXPANSIONS) {
+            return TerminalAction.PlaySubItem
+        }
         return when (source) {
             null -> TerminalAction.Default
             is PlaybackSource.Library, is PlaybackSource.Audiobook -> when {
@@ -156,6 +168,13 @@ object PlaybackContract {
             }
         }
     }
+
+    /**
+     * te9: a remote playlist picks the URL we open next, so its entry may only be a
+     * network stream. `file://` would expose app files, `fd://N` an arbitrary open
+     * descriptor (OkHttp sockets, cache files). A null URI is rejected too.
+     */
+    fun isPlayableSubItemUri(uri: String?): Boolean = uri != null && UrlSanitizer.isSharableStreamUrl(uri)
 
     /**
      * Gate before [terminalEventAction] (beads_adagio-ir7.2). Dedupe first:
@@ -261,7 +280,13 @@ enum class TerminalAction {
 
     /** Radio closed with 0 bytes (e.g. Icecast at its listener cap): retry via retryConnection. */
     RetryZeroBytes,
+
+    /** The input was a playlist libVLC expanded into sub-items (te9): play the first one. */
+    PlaySubItem,
 }
+
+/** Nested playlist levels followed per play (m3u -> pls -> stream is 2). */
+const val MAX_PLAYLIST_EXPANSIONS = 3
 
 const val NEVER_PLAYED_MESSAGE = "This stream couldn't be played."
 const val PLAYBACK_ERROR_MESSAGE = "Playback error"

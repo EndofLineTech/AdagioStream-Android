@@ -188,6 +188,65 @@ class PlaybackContractTest {
         )
     }
 
+    // ---- playlist expansion (beads_adagio-te9) -----------------------------
+
+    @Test
+    fun `EndReached on a parent that expanded to sub-items plays the sub-item, not a failure or retry`() {
+        // A remote .m3u: libVLC read the playlist bytes, played nothing, then EndReached.
+        for (source in listOf(radio, library(), book)) {
+            assertEquals(
+                "$source",
+                TerminalAction.PlaySubItem,
+                PlaybackContract.terminalEventAction(source, TerminalEvent.EndReached, 120, playedAbuffers = 0, timeMs = -1, subItems = 1),
+            )
+        }
+        // Without sub-items the same numbers are the existing never-played failure.
+        assertEquals(
+            TerminalAction.FailNeverPlayed,
+            PlaybackContract.terminalEventAction(radio, TerminalEvent.EndReached, 120, playedAbuffers = 0, timeMs = -1, subItems = 0),
+        )
+    }
+
+    @Test
+    fun `only EndReached expands - Error, Stopped and a user stop keep existing behaviour`() {
+        assertEquals(TerminalAction.Default,
+            PlaybackContract.terminalEventAction(radio, TerminalEvent.Error, 120, 0, -1, subItems = 1))
+        assertEquals(TerminalAction.FailNeverPlayed,
+            PlaybackContract.terminalEventAction(radio, TerminalEvent.Stopped, 120, 0, -1, subItems = 1))
+        assertEquals(TerminalAction.Default,
+            PlaybackContract.terminalEventAction(null, TerminalEvent.EndReached, 120, 0, -1, subItems = 1))
+    }
+
+    @Test
+    fun `nested expansion is capped so a self-referencing playlist fails instead of looping`() {
+        val below = PlaybackContract.terminalEventAction(radio, TerminalEvent.EndReached, 120, 0, -1,
+            subItems = 1, expansions = MAX_PLAYLIST_EXPANSIONS - 1)
+        val at = PlaybackContract.terminalEventAction(radio, TerminalEvent.EndReached, 120, 0, -1,
+            subItems = 1, expansions = MAX_PLAYLIST_EXPANSIONS)
+        assertEquals(TerminalAction.PlaySubItem, below)
+        assertEquals(TerminalAction.FailNeverPlayed, at)
+    }
+
+    @Test
+    fun `an item that played and then ended normally auto-advances even if it has sub-items`() {
+        // An on-demand file libVLC also exposes sub-items for (e.g. chapters) finished playing.
+        assertEquals(TerminalAction.Default,
+            PlaybackContract.terminalEventAction(library(), TerminalEvent.EndReached, 5_000_000, playedAbuffers = 900, timeMs = 180_000, subItems = 1))
+        assertEquals(TerminalAction.Default,
+            PlaybackContract.terminalEventAction(radio, TerminalEvent.EndReached, 5_000_000, playedAbuffers = 900, timeMs = 60_000, subItems = 1))
+    }
+
+    @Test
+    fun `a playlist entry may only open stream schemes, never local files or descriptors`() {
+        for (uri in listOf("http://a/s.mp3", "https://a/s", "rtsp://a/s", "rtmp://a/s", "mms://a/s", "HTTP://a/s")) {
+            assertTrue(uri, PlaybackContract.isPlayableSubItemUri(uri))
+        }
+        for (uri in listOf(null, "", "file:///data/data/com.adagiostream.android/cache/x.mp4", "fd://3",
+            "content://x/y", "/sdcard/x.mp3", "smb://h/x", "javascript:alert(1)", "not a uri")) {
+            assertFalse("$uri", PlaybackContract.isPlayableSubItemUri(uri))
+        }
+    }
+
     // ---- terminalGuard (beads_adagio-ir7.2 review S2) ---------------------
 
     private fun guard(
@@ -222,7 +281,7 @@ class PlaybackContractTest {
             when (a) {
                 TerminalAction.FailNeverPlayed, TerminalAction.FailPlaybackError -> isError = true
                 TerminalAction.RetryZeroBytes -> retryPending = true
-                TerminalAction.Default -> Unit
+                TerminalAction.Default, TerminalAction.PlaySubItem -> Unit
             }
             if (a != TerminalAction.Default) taken += a
         }
