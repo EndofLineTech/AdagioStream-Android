@@ -53,7 +53,7 @@ class NowPlayingViewModelTest {
     private val musicPlaybackCoordinator = mockk<MusicPlaybackCoordinator>(relaxed = true)
 
     private fun createViewModel(): NowPlayingViewModel {
-        return NowPlayingViewModel(vlcPlayer, accountManager, castManager, musicPlaybackCoordinator)
+        return NowPlayingViewModel(vlcPlayer, accountManager, castManager, musicPlaybackCoordinator, mockk(relaxed = true))
     }
 
     @Test

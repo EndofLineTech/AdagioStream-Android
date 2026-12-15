@@ -8,6 +8,8 @@ import com.adagiostream.android.model.ESPNGameInfo
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.model.TrackMetadata
 import com.adagiostream.android.service.account.AccountManager
+import com.adagiostream.android.service.audiobookshelf.AbsChapter
+import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
 import com.adagiostream.android.service.navidrome.Track
 import com.adagiostream.android.service.player.CastManager
 import com.adagiostream.android.service.player.MusicPlaybackCoordinator
@@ -28,7 +30,20 @@ class NowPlayingViewModel @Inject constructor(
     private val accountManager: AccountManager,
     private val castManager: CastManager,
     private val musicPlaybackCoordinator: MusicPlaybackCoordinator,
+    private val audiobookCoordinator: AudiobookPlaybackCoordinator,
 ) : ViewModel() {
+
+    // ---- Audiobook full player (beads_adagio-ir7.15.2) ----
+    // Position/chapter are plain reads polled by the sheet, like currentPositionMs.
+
+    val audiobookSpeed: StateFlow<Float> = audiobookCoordinator.speedFlow
+    fun setAudiobookSpeed(rate: Float) = audiobookCoordinator.setSpeed(rate)
+    fun audiobookPositionSeconds(): Double = audiobookCoordinator.globalPositionSeconds()
+    fun audiobookCurrentChapter(): AbsChapter? = audiobookCoordinator.currentChapter()
+    fun audiobookChapters(): List<AbsChapter> = audiobookCoordinator.chapters
+    fun audiobookSeekTo(globalSeconds: Double) = audiobookCoordinator.seekTo(globalSeconds)
+    fun audiobookNextChapter() = audiobookCoordinator.nextChapter()
+    fun audiobookPreviousChapter() = audiobookCoordinator.previousChapter()
 
     /** What the player is currently rendering — radio [Channel] or on-demand [PlaybackSource.Library]. */
     val playbackSource: StateFlow<PlaybackSource?> = vlcPlayer.playbackSource

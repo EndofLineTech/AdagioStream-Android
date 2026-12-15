@@ -295,13 +295,13 @@ internal fun showLiveButton(source: PlaybackSource, isTimeShifted: Boolean): Boo
     isTimeShifted && source is PlaybackSource.Radio
 
 /**
- * Whether the now-playing sheet is on screen (beads_adagio-b2m). It only exists
- * for radio and library (audiobook has none yet). When this is false while
- * [requested], MainScreen clears the flag so the sheet can't pop back up
- * unprompted on the next play.
+ * Whether the now-playing sheet is on screen (beads_adagio-b2m). Every source
+ * has one since ir7.15.2 (audiobook full player), so it's shown while a
+ * mini-player source exists. When this is false while [requested], MainScreen
+ * clears the flag so the sheet can't pop back up unprompted on the next play.
  */
 internal fun nowPlayingSheetShown(requested: Boolean, source: PlaybackSource?): Boolean =
-    requested && (source is PlaybackSource.Radio || source is PlaybackSource.Library)
+    requested && source != null
 
 /**
  * What the mini player shows, or null to hide it (beads_adagio-ir7.15.1, iOS

@@ -39,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +51,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.adagiostream.android.model.ArtworkDisplayMode
 import com.adagiostream.android.model.PlaybackState
+import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.ui.components.BaseballDiamond
 import com.adagiostream.android.ui.components.CastButton
 import com.adagiostream.android.ui.components.RetryableAsyncImage
@@ -86,6 +88,11 @@ fun NowPlayingSheet(
     // entire radio-oriented body below, which stays untouched.
     if (isLibrarySource) {
         LibraryNowPlayingSheet(onDismiss = onDismiss, viewModel = viewModel)
+        return
+    }
+    // beads_adagio-ir7.15.2: audiobook full player (iOS NowPlayingView audiobook mode).
+    (playbackSource as? PlaybackSource.Audiobook)?.let { book ->
+        AudiobookNowPlayingSheet(book = book, onDismiss = onDismiss, viewModel = viewModel)
         return
     }
 
@@ -442,10 +449,10 @@ private fun LibraryNowPlayingSheet(
             // seekable duration only exists for on-demand tracks (PlaybackContract).
             if (durationMs != null && durationMs!! > 0) {
                 Spacer(modifier = Modifier.height(8.dp))
-                LibrarySeekBar(
-                    viewModel = viewModel,
-                    isPlaying = playbackState is PlaybackState.Playing || playbackState is PlaybackState.CatchingUp,
+                PositionSeekBar(
+                    positionMs = viewModel::currentPositionMs,
                     durationMs = durationMs!!,
+                    onSeek = viewModel::seekTo,
                 )
             }
 
@@ -514,9 +521,10 @@ private fun LibraryNowPlayingSheet(
 }
 
 /**
- * Positional seek bar for library tracks (baw.9.5).
+ * Positional seek bar for library tracks (baw.9.5) and audiobooks (ir7.15.2,
+ * where [positionMs]/[onSeek] are chapter-relative).
  *
- * Polls [NowPlayingViewModel.currentPositionMs] every 500ms — the same
+ * Polls [positionMs] every 500ms — the same
  * ticker-in-a-`LaunchedEffect` pattern already used for the listening-time
  * clock ([com.adagiostream.android.util.rememberListeningTime]) — rather than
  * threading position through a StateFlow the wrapper would have to poll itself.
@@ -533,21 +541,23 @@ private fun LibraryNowPlayingSheet(
  * (covers a seek that never lands exactly, e.g. keyframe rounding).
  */
 @Composable
-private fun LibrarySeekBar(
-    viewModel: NowPlayingViewModel,
-    isPlaying: Boolean,
+internal fun PositionSeekBar(
+    positionMs: () -> Long,
     durationMs: Long,
+    onSeek: (Long) -> Unit,
 ) {
+    // The audiobook scope (current chapter) changes under a running poll loop.
+    val currentPositionMs by rememberUpdatedState(positionMs)
     var isDragging by remember { mutableStateOf(false) }
     var dragPositionMs by remember { mutableLongStateOf(0L) }
-    var livePositionMs by remember { mutableLongStateOf(viewModel.currentPositionMs()) }
+    var livePositionMs by remember { mutableLongStateOf(positionMs()) }
     var pendingSeekMs by remember { mutableStateOf<Long?>(null) }
     var pendingSeekDeadline by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(Unit) {
         while (true) {
             if (!isDragging) {
-                val polled = viewModel.currentPositionMs()
+                val polled = currentPositionMs()
                 val target = pendingSeekMs
                 livePositionMs = when {
                     target == null -> polled
@@ -577,7 +587,7 @@ private fun LibrarySeekBar(
                 dragPositionMs = (fraction * durationMs).toLong()
             },
             onValueChangeFinished = {
-                viewModel.seekTo(dragPositionMs)
+                onSeek(dragPositionMs)
                 livePositionMs = dragPositionMs
                 pendingSeekMs = dragPositionMs
                 pendingSeekDeadline = System.currentTimeMillis() + SEEK_SETTLE_TIMEOUT_MS
@@ -608,12 +618,7 @@ private const val SEEK_SETTLE_TOLERANCE_MS = 750L
 /** Longest we'll pin the display to the seek target before trusting the poll anyway (baw.16). */
 private const val SEEK_SETTLE_TIMEOUT_MS = 1_000L
 
-private fun formatTrackTime(ms: Long): String {
-    val totalSeconds = (ms / 1000L).coerceAtLeast(0L)
-    val m = totalSeconds / 60
-    val s = totalSeconds % 60
-    return "%d:%02d".format(m, s)
-}
+private fun formatTrackTime(ms: Long): String = formatPlaybackTime(ms / 1000L)
 
 /** Isolated Composable so bitrate changes only recompose this text, not the entire sheet. */
 @Composable

@@ -414,6 +414,9 @@ class AudiobookPlaybackCoordinator(
     /** The chapter at the current global position, or null. */
     fun currentChapter(): AbsChapter? = timeline?.chapterAt(globalPositionSeconds())
 
+    /** The active book's chapters, sorted by start (empty when idle or unchaptered). */
+    val chapters: List<AbsChapter> get() = timeline?.chapters.orEmpty()
+
     /**
      * Seeks to a book-global position, crossing file boundaries when needed,
      * then force-syncs (resetting the 20s throttle).
