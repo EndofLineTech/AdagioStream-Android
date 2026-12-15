@@ -31,9 +31,11 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.ui.components.AdagioSplashOverlay
 import com.adagiostream.android.ui.components.MiniPlayerBar
+import com.adagiostream.android.ui.components.miniPlayerSource
+import com.adagiostream.android.ui.components.nowPlayingSheetShown
+import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.ui.navigation.Screen
 import com.adagiostream.android.ui.navigation.bottomNavItems
 import com.adagiostream.android.ui.screens.accounts.AccountsScreen
@@ -79,6 +81,9 @@ fun MainScreen(
     val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
     val playbackState by nowPlayingViewModel.playbackState.collectAsStateWithLifecycle()
     val currentChannel by nowPlayingViewModel.currentChannel.collectAsStateWithLifecycle()
+    val playbackSource by nowPlayingViewModel.playbackSource.collectAsStateWithLifecycle()
+    val libraryArtworkUrl by nowPlayingViewModel.libraryArtworkUrl.collectAsStateWithLifecycle()
+    val libraryDurationMs by nowPlayingViewModel.libraryDurationMs.collectAsStateWithLifecycle()
     val listeningTimeMs by nowPlayingViewModel.listeningTimeMs.collectAsStateWithLifecycle()
     val trackMetadata by nowPlayingViewModel.currentTrackMetadata.collectAsStateWithLifecycle()
     val espnGame by nowPlayingViewModel.currentESPNGame.collectAsStateWithLifecycle()
@@ -104,7 +109,7 @@ fun MainScreen(
         val navController = rememberNavController()
         val navBackStackEntry by navController.currentBackStackEntryAsState()
         val currentDestination = navBackStackEntry?.destination
-        val showMiniPlayer = currentChannel != null && playbackState !is PlaybackState.Idle
+        val miniPlayerSource = miniPlayerSource(currentChannel, playbackSource, playbackState)
         val isOnSetup = currentDestination?.route == Screen.Setup.route
         // Pinned at first composition (settings load synchronously): a reactive
         // startDestination would rebuild the nav graph and clear the back stack
@@ -117,10 +122,13 @@ fun MainScreen(
             bottomBar = {
                 if (!isOnSetup) {
                     Column {
-                        if (showMiniPlayer && currentChannel != null) {
+                        miniPlayerSource?.let { source ->
                             MiniPlayerBar(
-                                channel = currentChannel!!,
+                                source = source,
                                 playbackState = playbackState,
+                                libraryArtworkUrl = libraryArtworkUrl,
+                                libraryDurationMs = libraryDurationMs,
+                                positionMs = nowPlayingViewModel::currentPositionMs,
                                 listeningTimeMs = listeningTimeMs,
                                 trackMetadata = trackMetadata,
                                 espnGame = espnGame,
@@ -131,7 +139,12 @@ fun MainScreen(
                                 onPlayPause = { nowPlayingViewModel.togglePlayPause() },
                                 onStop = { nowPlayingViewModel.stop() },
                                 onSeekToLive = { nowPlayingViewModel.seekToLive() },
-                                onClick = { showNowPlaying = true },
+                                onClick = {
+                                    // Radio and library share NowPlayingSheet (it branches to
+                                    // LibraryNowPlayingSheet). beads_adagio-ir7.15.2: open the
+                                    // audiobook full player here.
+                                    if (source !is PlaybackSource.Audiobook) showNowPlaying = true
+                                },
                             )
                         }
                         NavigationBar {
@@ -516,7 +529,11 @@ fun MainScreen(
             }
         }
 
-        if (showNowPlaying) {
+        // beads_adagio-b2m: playback stopped or moved to an audiobook (no sheet yet).
+        val nowPlayingShown = nowPlayingSheetShown(showNowPlaying, miniPlayerSource)
+        // Can't loop: clearing the flag keeps nowPlayingShown false, so the key doesn't change.
+        LaunchedEffect(nowPlayingShown) { if (!nowPlayingShown) showNowPlaying = false }
+        if (nowPlayingShown) {
             NowPlayingSheet(
                 onDismiss = { showNowPlaying = false },
                 artworkDisplayMode = settings.artworkDisplayMode,

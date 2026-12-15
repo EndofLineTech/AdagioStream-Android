@@ -222,6 +222,17 @@ object PlaybackContract {
     fun shouldReconnectOnNetwork(state: PlaybackState, switching: Boolean, casting: Boolean): Boolean =
         !switching && !casting && state is PlaybackState.Error
 
+    /**
+     * Time shift after a local resume (PR #38 review). Pausing live radio puts it
+     * behind the live edge by the pause length; on-demand has no live edge, so
+     * its shift never grows (a non-zero shift would show a dead LIVE button).
+     * [pausedAtMs] 0 = not paused.
+     */
+    fun timeShiftAfterResume(source: PlaybackSource?, shiftMs: Long, pausedAtMs: Long, nowMs: Long): Long = when {
+        pausedAtMs <= 0L || !isDynamic(source) -> shiftMs
+        else -> shiftMs + (nowMs - pausedAtMs)
+    }
+
     private const val MICROS_PER_SECOND = 1_000_000L
 }
 

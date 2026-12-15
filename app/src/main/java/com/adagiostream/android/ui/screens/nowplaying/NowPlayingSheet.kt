@@ -53,6 +53,7 @@ import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.ui.components.BaseballDiamond
 import com.adagiostream.android.ui.components.CastButton
 import com.adagiostream.android.ui.components.RetryableAsyncImage
+import com.adagiostream.android.ui.components.showLiveButton
 import com.adagiostream.android.util.BitrateFormatter
 import com.adagiostream.android.util.rememberListeningTime
 import kotlinx.coroutines.delay
@@ -76,6 +77,7 @@ fun NowPlayingSheet(
     val isCasting by viewModel.isCasting.collectAsStateWithLifecycle()
     val castDeviceName by viewModel.castDeviceName.collectAsStateWithLifecycle()
     val isLibrarySource by viewModel.isLibrarySource.collectAsStateWithLifecycle()
+    val playbackSource by viewModel.playbackSource.collectAsStateWithLifecycle()
 
     // Library (on-demand) playback is a fundamentally different surface from
     // live radio — no channel, no EPG/ESPN, a real seekable position, and a
@@ -327,7 +329,7 @@ fun NowPlayingSheet(
                 }
             }
 
-            if (isTimeShifted) {
+            if (playbackSource?.let { showLiveButton(it, isTimeShifted) } == true) {
                 Spacer(modifier = Modifier.height(12.dp))
                 TextButton(onClick = { viewModel.seekToLive() }) {
                     Text(
