@@ -1,16 +1,10 @@
 package com.adagiostream.android.service.download
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.content.Context
-import android.content.pm.ServiceInfo
-import android.os.Build
-import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
+import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import com.adagiostream.android.R
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApi
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiProvider
@@ -28,8 +22,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /**
- * Background audiobook download worker (beads_adagio-59p.1.6) — the book
- * counterpart of [DownloadWorker], one instance per BOOK.
+ * Queue-draining audiobook/episode download worker (beads_adagio-59p.1.6,
+ * rearchitected as a single drainer in beads_adagio-250 — the ABS mirror of
+ * [DownloadWorker]/beads_adagio-acq). ONE instance drains every QUEUED
+ * `audiobook_downloads` row via [AudiobookDownloadQueue], holding a single
+ * dataSync foreground notification for the whole batch.
  *
  * WorkManager survives process death; on re-run the persisted manifest lets
  * [AudiobookDownloader] skip files already on disk (file-granular resume).
@@ -39,6 +36,10 @@ import okhttp3.Request
  * through the same refresh mutex instead of racing the rotating refresh
  * token, and the provider never persists a cleared pair — a background
  * definitive failure can't brick the account.
+ *
+ * ponytail: books download sequentially (the old design ran one worker per
+ * book in parallel) — the trade for one coherent foreground notification,
+ * same as the Navidrome drainer.
  */
 class AudiobookDownloadWorker(
     appContext: Context,
@@ -53,52 +54,65 @@ class AudiobookDownloadWorker(
         fun okHttpClient(): OkHttpClient
         fun audiobookDownloadDao(): AudiobookDownloadDao
         fun fileStore(): DownloadFileStore
+        fun audiobookDownloadQueue(): AudiobookDownloadQueue
     }
 
     companion object {
-        private const val CHANNEL_ID = "downloads"
         private const val NOTIFICATION_ID = 4202
         private const val MAX_ATTEMPTS = 5
         private const val BUFFER_SIZE = 64 * 1024
     }
 
     override suspend fun doWork(): Result {
+        // Legacy per-book request (pre-drainer, input carries the item id) that
+        // survived an app update: running it would race the drainer on the same
+        // row/files. Its row is still QUEUED/DOWNLOADING/FAILED, so hand it to
+        // the drainer — this kick is the trigger that drains it.
+        if (inputData.getString(AudiobookDownloadManager.KEY_ITEM_ID) != null) {
+            AudiobookDownloadManager.kickDrainer(WorkManager.getInstance(applicationContext))
+            return Result.success()
+        }
+
         val deps = EntryPointAccessors.fromApplication(
             applicationContext,
             AudiobookDownloadWorkerEntryPoint::class.java,
         )
         val dao = deps.audiobookDownloadDao()
 
-        val itemId = inputData.getString(AudiobookDownloadManager.KEY_ITEM_ID) ?: return Result.failure()
-        // Present = podcast episode: itemId is the SHOW's library-item id (the
-        // /play + /file URLs use it), the manifest row is keyed by the composite.
-        val episodeId = inputData.getString(AudiobookDownloadManager.KEY_EPISODE_ID)
-        val recordId = if (episodeId != null) {
-            AudiobookDownloadManager.episodeRecordId(itemId, episodeId)
-        } else {
-            itemId
-        }
-        val accountId = inputData.getString(AudiobookDownloadManager.KEY_ACCOUNT_ID)
-            ?: return failRow(dao, recordId, "missing account id")
-
-        // Resolve accounts from disk (survives process death). The account must
-        // be the ACTIVE ABS account — the shared provider serves exactly that one.
+        // Resolve accounts from disk (survives process death). A row must belong
+        // to the ACTIVE ABS account — the shared provider serves exactly that one.
         val accounts = deps.persistenceService().loadAccounts()
-        val active = accounts.firstOrNull { it.isEnabled && it.type is AccountType.Audiobookshelf }
-        if (active?.id != accountId) {
-            return failRow(dao, recordId, "Audiobookshelf account not available")
-        }
+        val activeId = accounts.firstOrNull { it.isEnabled && it.type is AccountType.Audiobookshelf }?.id
         // B2: the SAME shared API instance the UI/coordinator use, so concurrent
         // 401s coalesce through one refresh mutex (no rotation race).
         val api = deps.audiobookshelfApiProvider().apiFrom(accounts)
-            ?: return failRow(dao, recordId, "Audiobookshelf account not available")
 
-        try {
-            setForeground(foregroundInfo("Starting…"))
-        } catch (_: Exception) {
-            // setForeground can fail when backgrounded; the download proceeds.
+        val anyFailed = deps.audiobookDownloadQueue().drain(
+            notify = { setForeground(foregroundInfo(it)) },
+        ) { row, progress ->
+            if (api == null || row.accountId != activeId) {
+                failRow(dao, row.id, "Audiobookshelf account not available")
+            } else {
+                downloadRecord(deps, api, row.id, row.accountId, progress)
+            }
         }
+        return when {
+            !anyFailed -> Result.success()
+            runAttemptCount + 1 < MAX_ATTEMPTS -> Result.retry()
+            else -> Result.failure()
+        }
+    }
 
+    private suspend fun downloadRecord(
+        deps: AudiobookDownloadWorkerEntryPoint,
+        api: AudiobookshelfApi,
+        recordId: String,
+        accountId: String,
+        progress: suspend (String) -> Unit,
+    ): AudiobookDownloader.Outcome {
+        // Episode: itemId is the SHOW's library-item id (the /play + /file URLs
+        // use it); the manifest row is keyed by the composite record id.
+        val (itemId, episodeId) = AudiobookDownloadManager.parseRecordId(recordId)
         val files = deps.fileStore()
         var fileCount = 0
         var fileDone = 0
@@ -115,7 +129,7 @@ class AudiobookDownloadWorker(
             },
             fetchFile = { file, dest ->
                 fileDone++
-                runCatching { setForeground(foregroundInfo("File $fileDone of ${maxOf(fileCount, fileDone)}")) }
+                progress("File $fileDone of ${maxOf(fileCount, fileDone)}")
                 streamToStore(api, api.fileDownloadUrl(itemId, file.ino)?.toString(), dest, files)
             },
             fetchCover = { dest ->
@@ -124,12 +138,7 @@ class AudiobookDownloadWorker(
                 streamPlain(deps.okHttpClient(), coverUrl, dest, files)
             },
         )
-
-        return when (downloader.download(recordId, accountId)) {
-            is AudiobookDownloader.Outcome.Complete -> Result.success()
-            is AudiobookDownloader.Outcome.Failed ->
-                if (runAttemptCount + 1 < MAX_ATTEMPTS) Result.retry() else Result.failure()
-        }
+        return downloader.download(recordId, accountId)
     }
 
     /**
@@ -242,42 +251,13 @@ class AudiobookDownloadWorker(
     }
 
     /** Marks the manifest row FAILED so a dead early-return never strands DOWNLOADING/QUEUED. */
-    private suspend fun failRow(dao: AudiobookDownloadDao, itemId: String, error: String): Result {
+    private suspend fun failRow(dao: AudiobookDownloadDao, itemId: String, error: String): AudiobookDownloader.Outcome {
         dao.getById(itemId)?.let {
             dao.upsert(it.copy(status = DownloadStatus.FAILED, error = error, updatedAt = System.currentTimeMillis()))
         }
-        return Result.failure()
+        return AudiobookDownloader.Outcome.Failed(IllegalStateException(error))
     }
 
-    private fun foregroundInfo(progressText: String): ForegroundInfo {
-        ensureChannel()
-        val notification: Notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
-            .setContentTitle("Downloading audiobook")
-            .setContentText(progressText)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
-
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ForegroundInfo(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            ForegroundInfo(NOTIFICATION_ID, notification)
-        }
-    }
-
-    private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = applicationContext.getSystemService(NotificationManager::class.java)
-            if (manager.getNotificationChannel(CHANNEL_ID) == null) {
-                manager.createNotificationChannel(
-                    NotificationChannel(
-                        CHANNEL_ID,
-                        "Downloads",
-                        NotificationManager.IMPORTANCE_LOW,
-                    ),
-                )
-            }
-        }
-    }
+    private fun foregroundInfo(progressText: String): ForegroundInfo =
+        downloadForegroundInfo(applicationContext, NOTIFICATION_ID, "Downloading audiobook", progressText)
 }

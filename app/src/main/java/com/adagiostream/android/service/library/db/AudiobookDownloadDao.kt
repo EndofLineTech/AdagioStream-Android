@@ -33,6 +33,10 @@ interface AudiobookDownloadDao {
     @Query("UPDATE audiobook_downloads SET currentTime = :seconds, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateCurrentTime(id: String, seconds: Double, updatedAt: Long)
 
+    /** UPDATE, not upsert: never resurrects a row deleted concurrently. */
+    @Query("UPDATE audiobook_downloads SET status = :status, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateStatus(id: String, status: String, updatedAt: Long)
+
     @Query("DELETE FROM audiobook_downloads WHERE id = :id")
     suspend fun deleteById(id: String)
 }

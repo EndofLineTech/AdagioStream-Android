@@ -7,7 +7,6 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
-import androidx.work.workDataOf
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.service.audiobookshelf.OfflineAudiobook
 import com.adagiostream.android.service.audiobookshelf.OfflineAudiobookSource
@@ -66,9 +65,11 @@ interface AudiobookDownloadActions {
 
 /**
  * Public entry point for audiobook offline downloads — the book counterpart of
- * [DownloadManager]. Enqueues one [AudiobookDownloadWorker] per BOOK (unique
- * work keyed by the library-item id; the worker iterates the book's files and
- * skips ones already on disk, so re-enqueue = file-granular resume).
+ * [DownloadManager]. Writes QUEUED manifest rows and kicks ONE unique
+ * queue-draining [AudiobookDownloadWorker] (beads_adagio-250, `APPEND_OR_REPLACE`
+ * like the Navidrome drainer — a running drainer gets a follow-up pass
+ * appended, so a row queued as the drainer finishes is never stranded). The
+ * worker skips files already on disk, so re-enqueue = file-granular resume.
  *
  * Also the [OfflineAudiobookSource] backing the playback coordinator's
  * offline path: timeline reconstruction from the manifest + position cache.
@@ -78,18 +79,40 @@ class AudiobookDownloadManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val dao: AudiobookDownloadDao,
     private val fileStore: DownloadFileStore,
+    private val queue: AudiobookDownloadQueue,
 ) : AudiobookDownloadActions, OfflineAudiobookSource {
 
     private val now: () -> Long = { System.currentTimeMillis() }
     private val workManager: WorkManager get() = WorkManager.getInstance(context)
 
     companion object {
+        /** Input key of legacy per-book work requests (pre-drainer); the drainer itself has no input. */
         const val KEY_ITEM_ID = "libraryItemId"
-        const val KEY_ACCOUNT_ID = "accountId"
-        const val KEY_EPISODE_ID = "episodeId"
-        private const val WORK_PREFIX = "absdownload:"
 
-        fun workName(recordId: String): String = "$WORK_PREFIX$recordId"
+        /** Single unique work name for the ABS queue drainer (beads_adagio-250). */
+        const val QUEUE_WORK_NAME = "absdownloads-queue"
+
+        fun kickDrainer(workManager: WorkManager) {
+            workManager.enqueueUniqueWork(
+                QUEUE_WORK_NAME,
+                ExistingWorkPolicy.APPEND_OR_REPLACE,
+                OneTimeWorkRequestBuilder<AudiobookDownloadWorker>()
+                    .setConstraints(
+                        Constraints.Builder()
+                            .setRequiredNetworkType(NetworkType.CONNECTED)
+                            .setRequiresStorageNotLow(true) // GB-scale books
+                            .build(),
+                    )
+                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
+                    .build(),
+            )
+        }
+
+        /** Inverse of [episodeRecordId]: (libraryItemId, episodeId?) — a book's record id is its item id. */
+        fun parseRecordId(recordId: String): Pair<String, String?> {
+            val parts = recordId.split(':')
+            return if (parts.size == 3 && parts[0] == "episode") parts[1] to parts[2] else recordId to null
+        }
 
         /**
          * Composite manifest/work id for a downloaded episode (bead .2.3, iOS
@@ -131,12 +154,11 @@ class AudiobookDownloadManager @Inject constructor(
                 updatedAt = now(),
             ),
         )
-        enqueueWork(libraryItemId, libraryItemId, account.id, episodeId = null)
+        kickDrainer(workManager)
     }
 
     override suspend fun delete(libraryItemId: String) {
-        workManager.cancelUniqueWork(workName(libraryItemId))
-        removeAudiobookDownload(libraryItemId, dao, fileStore)
+        queue.cancelAndRemove(libraryItemId) { removeAudiobookDownload(libraryItemId, dao, fileStore) }
     }
 
     override fun observeEpisode(showLibraryItemId: String, episodeId: String): Flow<AudiobookDownloadEntity?> =
@@ -169,38 +191,12 @@ class AudiobookDownloadManager @Inject constructor(
                 updatedAt = now(),
             ),
         )
-        // itemId = SHOW library-item id (the /play + /file URLs use it); the
-        // manifest row + work are keyed by the composite recordId.
-        enqueueWork(recordId, showLibraryItemId, account.id, episodeId = episodeId)
+        kickDrainer(workManager)
     }
 
     override suspend fun deleteEpisode(showLibraryItemId: String, episodeId: String) {
         val recordId = episodeRecordId(showLibraryItemId, episodeId)
-        workManager.cancelUniqueWork(workName(recordId))
-        removeAudiobookDownload(recordId, dao, fileStore)
-    }
-
-    /** Enqueues one unique download worker keyed by [recordId]. */
-    private fun enqueueWork(recordId: String, itemId: String, accountId: String, episodeId: String?) {
-        val data = if (episodeId != null) {
-            workDataOf(KEY_ITEM_ID to itemId, KEY_ACCOUNT_ID to accountId, KEY_EPISODE_ID to episodeId)
-        } else {
-            workDataOf(KEY_ITEM_ID to itemId, KEY_ACCOUNT_ID to accountId)
-        }
-        workManager.enqueueUniqueWork(
-            workName(recordId),
-            ExistingWorkPolicy.KEEP,
-            OneTimeWorkRequestBuilder<AudiobookDownloadWorker>()
-                .setInputData(data)
-                .setConstraints(
-                    Constraints.Builder()
-                        .setRequiredNetworkType(NetworkType.CONNECTED)
-                        .setRequiresStorageNotLow(true) // GB-scale books
-                        .build(),
-                )
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
-                .build(),
-        )
+        queue.cancelAndRemove(recordId) { removeAudiobookDownload(recordId, dao, fileStore) }
     }
 
     // ---- OfflineAudiobookSource -------------------------------------------
