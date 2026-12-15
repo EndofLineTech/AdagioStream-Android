@@ -21,8 +21,8 @@ android {
         minSdk = 26
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 149
-        versionName = "1.0(149)"
+        versionCode = 151
+        versionName = "1.0(151)"
         ndk {
             abiFilters += "arm64-v8a"
         }

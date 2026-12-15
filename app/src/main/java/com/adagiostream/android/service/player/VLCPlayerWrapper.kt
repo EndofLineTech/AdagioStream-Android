@@ -381,26 +381,33 @@ class VLCPlayerWrapper(
     /**
      * The ended media was a playlist (remote .m3u/.pls) that libVLC 3.x parsed into
      * sub-items without playing any (te9): play its first entry on the same player,
-     * as the VLC app does. The entry inherits the parent's options; the app's are
-     * added again anyway, so `:no-video` is the last word over any `#EXTVLCOPT:`.
+     * as the VLC app does. Only the entry's URI is used: the sub-item itself carries the
+     * playlist's `#EXTVLCOPT:` options, and libVLC applies the ones it marks safe, which
+     * include `sub-file` (opens any local path; beads_adagio-dr2). A fresh Media gets the
+     * app's options only.
      * Retry/network-reconnect re-open the channel URL, re-fetching the playlist.
      * ponytail: first entry only; trying the next mirror on failure would need a queue.
      */
     private fun playFirstSubItem() {
         val parent = mediaPlayer.media ?: return fail(NEVER_PLAYED_MESSAGE) // getMedia() retains
-        val sub = try {
-            parent.subItems().let { subs -> try { if (subs.count > 0) subs.getMediaAt(0) else null } finally { subs.release() } }
+        val uri = try {
+            parent.subItems().let { subs ->
+                try {
+                    if (subs.count > 0) subs.getMediaAt(0).let { try { it.uri } finally { it.release() } } else null
+                } finally {
+                    subs.release()
+                }
+            }
         } finally {
             parent.release()
-        } ?: return fail(NEVER_PLAYED_MESSAGE)
-        val uri = sub.uri?.toString()
-        if (uri == null || !PlaybackContract.isPlayableSubItemUri(uri)) {
-            DebugLogger.log("Playlist entry rejected (not a stream scheme): ${uri?.let(UrlSanitizer::redact)}", DebugLogger.Category.VLC)
-            sub.release()
+        }?.toString() ?: return fail(NEVER_PLAYED_MESSAGE)
+        if (!PlaybackContract.isPlayableSubItemUri(uri)) {
+            DebugLogger.log("Playlist entry rejected (not a stream scheme): ${UrlSanitizer.redact(uri)}", DebugLogger.Category.VLC)
             return fail(NEVER_PLAYED_MESSAGE)
         }
         playlistExpansions++
         DebugLogger.log("Playlist expanded — playing its first entry ${UrlSanitizer.redact(uri)}", DebugLogger.Category.VLC)
+        val sub = Media(libVLC, Uri.parse(uri))
         if (_playbackSource.value is PlaybackSource.Radio) applyLiveOptions(sub) else applyOnDemandOptions(sub)
         isSwitchingChannels = true // the ended parent's stop is ours, not a failure
         openMedia(stopPlayer(), sub)
@@ -1111,6 +1118,10 @@ class VLCPlayerWrapper(
     /** te9 test hook: the current media's stats (a non-blocking read, as bitrate polling does). */
     @VisibleForTesting
     internal fun testMediaStats(): IMedia.Stats? = mediaPlayer.media?.let { try { it.stats } finally { it.release() } }
+
+    /** dr2 test hook: SPU tracks on the current input (non-zero iff a subtitle file was opened). */
+    @VisibleForTesting
+    internal fun testSpuTracksCount(): Int = if (gens.isStale) 0 else mediaPlayer.spuTracksCount
 
     /** Whether the VLC player is currently playing audio. */
     val isPlaying: Boolean get() = playerIsPlaying()
