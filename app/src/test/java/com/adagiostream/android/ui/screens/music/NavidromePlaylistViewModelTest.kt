@@ -100,6 +100,7 @@ class NavidromePlaylistViewModelTest {
             ),
             persistenceService = fakePersistenceService,
         )
+        mainDispatcherRule.track(viewModel)
     }
 
     @After

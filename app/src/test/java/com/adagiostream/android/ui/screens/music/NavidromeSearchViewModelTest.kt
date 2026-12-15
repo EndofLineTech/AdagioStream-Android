@@ -97,6 +97,7 @@ class NavidromeSearchViewModelTest {
             ),
             persistenceService = fakePersistenceService,
         )
+        mainDispatcherRule.track(viewModel)
     }
 
     @After

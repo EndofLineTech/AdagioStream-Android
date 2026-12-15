@@ -127,6 +127,7 @@ class AudiobookDetailViewModelTest {
             downloadActions = fakeDownloadActions,
             savedStateHandle = SavedStateHandle(mapOf("itemId" to "bk1")),
         )
+        mainDispatcherRule.track(viewModel)
     }
 
     @After
