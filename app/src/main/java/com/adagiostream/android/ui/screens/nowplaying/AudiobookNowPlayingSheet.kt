@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Pause
@@ -79,6 +80,7 @@ internal fun AudiobookNowPlayingSheet(
     // Plain read: chapters only change with the book, and a new book recomposes via [book].
     val hasChapters = viewModel.audiobookChapters().isNotEmpty()
     val isActive = playbackState is PlaybackState.Playing || playbackState is PlaybackState.CatchingUp
+    var showChapters by remember { mutableStateOf(false) }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
@@ -168,6 +170,10 @@ internal fun AudiobookNowPlayingSheet(
                 IconButton(onClick = { viewModel.audiobookNextChapter() }, enabled = hasChapters) {
                     Icon(Icons.Default.SkipNext, contentDescription = "Next chapter", modifier = Modifier.size(36.dp))
                 }
+                // ir7.15.3: Android-only chapter list; disabled like prev/next for podcasts.
+                IconButton(onClick = { showChapters = true }, enabled = hasChapters) {
+                    Icon(Icons.AutoMirrored.Filled.List, contentDescription = "Chapters", modifier = Modifier.size(36.dp))
+                }
                 // Android sibling-sheet parity (LibraryNowPlayingSheet); iOS dismisses with "Done".
                 IconButton(onClick = { viewModel.stop() }) {
                     Icon(Icons.Default.Stop, contentDescription = "Stop", modifier = Modifier.size(36.dp))
@@ -188,6 +194,10 @@ internal fun AudiobookNowPlayingSheet(
 
             Spacer(modifier = Modifier.height(32.dp))
         }
+    }
+
+    if (showChapters) {
+        AudiobookChapterListSheet(viewModel = viewModel, onDismiss = { showChapters = false })
     }
 }
 
