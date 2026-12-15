@@ -1,14 +1,19 @@
 package com.adagiostream.android.util
 
 import java.net.URI
+import java.net.URLDecoder
 
 object UrlSanitizer {
 
     private val queryParamPattern = Regex(
-        """((?:username|password|passwd|pass|pwd|user|token|key|auth|api_key)=)[^&\s]+""",
+        """((?:username|password|passwd|pass|pwd|user|token|key|auth|api_key|sig|signature|jsessionid)=)[^&\s]+""",
         RegexOption.IGNORE_CASE,
     )
-    private val pathCredentialPattern = Regex("""/(?:live|movie|series)/[^/]+/[^/]+/""")
+    /**
+     * Xtream `/<kind>/<user>/<pass>`, with or without the stream id after it.
+     * ponytail: any /live/a/b is blanked, so a CDN path like /live/jazz/x.mp3 loses its two segments; accepted.
+     */
+    private val pathCredentialPattern = Regex("""/(live|movie|series|timeshift)/[^/\s]+/[^/\s?#]+""")
 
     /**
      * Bare Xtream path: http://host:port/<user>/<pass>/<id>[.ext]. Host and stream id are kept.
@@ -26,6 +31,16 @@ object UrlSanitizer {
      */
     private val userInfoPattern = Regex("""(?<![a-zA-Z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]*://)[^/?#\s]+@""")
 
+    /**
+     * Scheme-less `user:pass@host`. Must start a token (after start, whitespace, `=`, `,`, `;` or an opening
+     * quote/bracket) so `ssh deploy@host:path` and `Object@1a2b` are left alone. The password is capped at
+     * 256 chars so a long `(a:(a:...` run stays linear; greedy, so `@` inside the password is covered.
+     */
+    private val bareUserInfoPattern = Regex("""(?<![^\s=,;("'<\[])[\w.%~+-]+:[^\s/?#]{0,256}@(?=[\w\[])""")
+
+    /** Whitespace-delimited token, scanned for `%` in code: a regex like `\S*%\S*` is quadratic on long runs. */
+    private val tokenPattern = Regex("""\S+""")
+
     private val basicAuthHeaderPattern = Regex(
         """(Authorization:\s*Basic\s+)\S+""",
         RegexOption.IGNORE_CASE,
@@ -41,18 +56,42 @@ object UrlSanitizer {
      * The leading `[?&]` is captured in group 1 so it can be preserved in
      * the replacement output.
      */
-    private val subsonicAuthParamPattern = Regex("""([?&])(u|t|s|p)=([^&\s]*)""")
+    private val subsonicAuthParamPattern = Regex("""([?&])(u|t|s|p)=([^&\s]*)""", RegexOption.IGNORE_CASE)
 
     private val sharableStreamSchemes = setOf("http", "https", "rtsp", "rtmp", "mms")
 
-    fun redact(text: String): String {
+    /**
+     * Percent-encoding: decode-then-match. Plain patterns run first; then every token containing `%` is
+     * decoded and redacted again, and replaced by its decoded, redacted form only if that removed something.
+     * Matching encoded variants would double every pattern and still miss mixed encodings. Tokens without
+     * credentials keep their original encoding. Nested encodings are decoded up to [MAX_DECODE_DEPTH] deep.
+     */
+    fun redact(text: String): String = redact(text, 0)
+
+    private const val MAX_DECODE_DEPTH = 3
+
+    private fun redact(text: String, depth: Int): String {
+        val plain = redactPlain(text)
+        if (depth >= MAX_DECODE_DEPTH || '%' !in plain) return plain
+        return tokenPattern.replace(plain) { m ->
+            val token = m.value
+            val decoded = if ('%' in token) percentDecode(token) else token
+            if (decoded == token) return@replace token
+            val redacted = redact(decoded, depth + 1)
+            if (redacted == decoded) token else redacted
+        }
+    }
+
+    /** `+` is kept literal: these are URLs, not form bodies. Malformed escapes leave the token as-is. */
+    private fun percentDecode(s: String): String =
+        try { URLDecoder.decode(s.replace("+", "%2B"), "UTF-8") } catch (_: IllegalArgumentException) { s }
+
+    private fun redactPlain(text: String): String {
         var result = text
         result = userInfoPattern.replace(result) { "${it.groupValues[1]}****@" }
+        result = bareUserInfoPattern.replace(result, "****@")
         result = queryParamPattern.replace(result) { "${it.groupValues[1]}****" }
-        result = pathCredentialPattern.replace(result) {
-            val type = it.value.substringAfter("/").substringBefore("/")
-            "/$type/****/****/"
-        }
+        result = pathCredentialPattern.replace(result) { "/${it.groupValues[1]}/****/****" }
         result = barePathCredentialPattern.replace(result) {
             "${it.groupValues[1]}****/****/${it.groupValues[2]}"
         }

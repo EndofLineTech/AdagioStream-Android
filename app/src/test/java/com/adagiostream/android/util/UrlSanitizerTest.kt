@@ -322,6 +322,135 @@ class UrlSanitizerTest {
         assertEquals("http://h/x?pwd=****&passwd=****&a=1", UrlSanitizer.redact("http://h/x?pwd=s1&passwd=s2&a=1"))
     }
 
+    // --- n12 hardening: probes from the PR #40 review ---
+
+    @Test
+    fun `redact strips Xtream path credentials cut off before the stream id`() {
+        assertEquals("http://h/live/****/****", UrlSanitizer.redact("http://h/live/alice/s3cret"))
+        assertEquals("open http://h:8080/movie/****/**** failed", UrlSanitizer.redact("open http://h:8080/movie/alice/s3cret failed"))
+        assertEquals("http://h/series/****/****?x=1", UrlSanitizer.redact("http://h/series/alice/s3cret?x=1"))
+        // timeshift uses the same user/pass layout; the rest of the path stays visible
+        assertEquals(
+            "http://h/timeshift/****/****/120/2024-01-01:10-00/77.ts",
+            UrlSanitizer.redact("http://h/timeshift/alice/s3cret/120/2024-01-01:10-00/77.ts"),
+        )
+    }
+
+    @Test
+    fun `redact strips credentials from a fully percent-encoded URL`() {
+        val r = UrlSanitizer.redact("http%3A%2F%2Fh%2Flive%2Falice%2Fs3cret%2F1.ts")
+        assertNoSecrets(r, "alice", "s3cret")
+        assertEquals("http://h/live/****/****/1.ts", r)
+        // lowercase hex, embedded as a query value, and userinfo
+        assertNoSecrets(
+            UrlSanitizer.redact("GET http://proxy/x?url=http%3a%2f%2fh%2flive%2falice%2fs3cret%2f1.ts&b=2"),
+            "alice", "s3cret",
+        )
+        assertNoSecrets(UrlSanitizer.redact("https%3A%2F%2Falice%3Ahunter2%40h%2Fx"), "alice", "hunter2")
+        // double-encoded
+        assertNoSecrets(UrlSanitizer.redact("http%253A%252F%252Fh%252Flive%252Falice%252Fs3cret%252F1.ts"), "alice", "s3cret")
+    }
+
+    @Test
+    fun `redact leaves percent-encoded text without credentials untouched`() {
+        for (s in listOf(
+            "buffer 50% full",
+            "http://h/a%20b/c.mp3",
+            "https%3A%2F%2Fcdn.example.com%2Fradio.m3u",
+            "http://h/x?q=a%40b",
+            "bad %zz escape",
+        )) {
+            assertEquals(s, UrlSanitizer.redact(s))
+        }
+    }
+
+    @Test
+    fun `redact strips uppercase Subsonic auth params`() {
+        assertEquals("http://h/rest/ping.view?U=****&P=****", UrlSanitizer.redact("http://h/rest/ping.view?U=alice&P=pw"))
+        assertEquals("?U=****&T=****&S=****&v=1", UrlSanitizer.redact("?U=alice&T=tok&S=salt&v=1"))
+    }
+
+    @Test
+    fun `redact strips scheme-less userinfo`() {
+        assertEquals("****@h/stream", UrlSanitizer.redact("alice:s3cret@h/stream"))
+        assertEquals("connect ****@h.example:554/stream now", UrlSanitizer.redact("connect alice:s3cret@h.example:554/stream now"))
+        assertEquals("url=****@h/x", UrlSanitizer.redact("url=alice:p@ss@h/x"))
+        assertNoSecrets(UrlSanitizer.redact("(alice:s3cret@h)"), "alice", "s3cret")
+    }
+
+    @Test
+    fun `redact scheme-less userinfo leaves ordinary text alone`() {
+        for (s in listOf(
+            "mail bob@example.com",
+            "ssh deploy@example.com:org/repo.git",
+            "java.lang.Object@1a2b3c",
+            "at 12:34:56.789 ok",
+            "http://h:8080/x@y",
+        )) {
+            assertEquals(s, UrlSanitizer.redact(s))
+        }
+    }
+
+    @Test
+    fun `redact strips sig and jsessionid tokens`() {
+        assertEquals("http://h/x.m3u8?sig=****&e=1", UrlSanitizer.redact("http://h/x.m3u8?sig=abc123&e=1"))
+        assertEquals("http://h/x?signature=****", UrlSanitizer.redact("http://h/x?signature=abc123"))
+        assertEquals("http://h/x;jsessionid=****", UrlSanitizer.redact("http://h/x;jsessionid=0A1B2C3D"))
+        assertEquals("JSESSIONID=****", UrlSanitizer.redact("JSESSIONID=0A1B2C3D"))
+    }
+
+    /**
+     * Declined probe: `https://h/alice/s3cret/abc.ts`. Xtream stream ids are integers (XtreamCodesApi builds
+     * `/live/<user>/<pass>/<Long id>.<ext>`), and a host/a/b/name.ext path with a non-numeric name is the
+     * ordinary shape of radio and CDN URLs. Matching it would blank the useful directories of every such URL.
+     */
+    @Test
+    fun `redact bare path keeps non-numeric stream names visible`() {
+        for (url in listOf(
+            "https://radio.example.com/radio/8000/radio.mp3",
+            "https://cdn.example.com/hls/jazz/playlist.m3u8",
+            "https://h/alice/s3cret/abc.ts",
+        )) {
+            assertEquals(url, UrlSanitizer.redact(url))
+        }
+    }
+
+    // --- n12: already-handled shapes that must keep working ---
+
+    @Test
+    fun `redact keeps handling Xtream URLs in prose parens quotes and punctuation`() {
+        assertEquals("see (http://h/live/****/****/1.ts).", UrlSanitizer.redact("see (http://h/live/alice/s3cret/1.ts)."))
+        assertEquals("url=\"http://h/****/****/12.ts\",", UrlSanitizer.redact("url=\"http://h/alice/s3cret/12.ts\","))
+        assertNoSecrets(UrlSanitizer.redact("'http://h/live/alice/s3cret/1.ts'"), "alice", "s3cret")
+        assertNoSecrets(UrlSanitizer.redact("(http://h/alice/s3cret/12)"), "alice", "s3cret")
+    }
+
+    @Test
+    fun `redact keeps handling userinfo with percent-encoded at and access_token`() {
+        assertEquals("http://****@h/x", UrlSanitizer.redact("http://alice%40corp.com:pw@h/x"))
+        assertEquals("https://h/cb?access_token=****&x=1", UrlSanitizer.redact("https://h/cb?access_token=eyJ.abc&x=1"))
+        assertEquals("HTTP://****@h/x", UrlSanitizer.redact("HTTP://alice:pw@h/x"))
+    }
+
+    @Test
+    fun `redact stays fast on long pathological inputs`() {
+        val input = listOf(
+            "a".repeat(20_000),
+            "/live/".repeat(5_000),
+            "%41".repeat(10_000),
+            "%" + "25".repeat(10_000),
+            "=a:".repeat(10_000),
+            "(a:".repeat(10_000),
+            "a:" + "b".repeat(20_000),
+            "?u=".repeat(5_000),
+            "http://h/" + "x/".repeat(10_000),
+        ).joinToString(" ")
+        val start = System.nanoTime()
+        UrlSanitizer.redact(input)
+        val ms = (System.nanoTime() - start) / 1_000_000
+        assertTrue("took ${ms}ms", ms < 1_000)
+    }
+
     // --- isSharableStreamUrl() tests ---
 
     @Test
