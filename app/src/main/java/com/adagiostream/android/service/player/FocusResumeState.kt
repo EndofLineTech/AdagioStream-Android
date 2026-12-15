@@ -33,6 +33,19 @@ class FocusResumeState(private val clock: () -> Long = System::currentTimeMillis
     /** An opening-state capture stopped the player: VLC start events still queued are stale (S-1). */
     val holdsStoppedPlayer: Boolean get() = capture?.playerStopped == true
 
+    /**
+     * The sleep timer paused the book (ir7.15.4 L-a): no focus regain may resume
+     * it. A transient loss racing the timer's pause still captures (keeping
+     * [holdsStoppedPlayer] for an opening-state stop), but [onGain] drops the
+     * capture. Released only by an explicit user resume/play.
+     */
+    var sleepHold = false
+        private set
+
+    fun holdForSleep() { sleepHold = true }
+
+    fun releaseSleepHold() { sleepHold = false }
+
     fun duck() { isDucking = true }
 
     fun capture(source: PlaybackSource, streamUrl: String?, positionMs: Long, rate: Float, playerStopped: Boolean = false) {
@@ -43,7 +56,7 @@ class FocusResumeState(private val clock: () -> Long = System::currentTimeMillis
     fun cancel() { capture = null }
 
     /** Permanent loss / stop: nothing resumes and the duck is over. */
-    fun reset() { capture = null; isDucking = false }
+    fun reset() { capture = null; isDucking = false; sleepHold = false }
 
     /** User seek while interrupted — the restart must honour it. */
     fun updatePosition(positionMs: Long) { capture = capture?.copy(positionMs = positionMs) }
@@ -58,11 +71,16 @@ class FocusResumeState(private val clock: () -> Long = System::currentTimeMillis
         return PlaybackContract.focusResumePlan(c, current, clock(), restartAfterMs)
     }
 
-    /** AUDIOFOCUS_GAIN: un-duck if ducked AND resume any capture (a duck can precede a transient loss). */
+    /**
+     * AUDIOFOCUS_GAIN: un-duck if ducked AND resume any capture (a duck can
+     * precede a transient loss). Under [sleepHold] the capture is consumed but
+     * nothing resumes.
+     */
     fun onGain(current: PlaybackSource?, restartAfterMs: Long): FocusGain {
         val wasDucking = isDucking
         isDucking = false
-        return FocusGain(wasDucking, take(current, restartAfterMs))
+        val plan = take(current, restartAfterMs)
+        return FocusGain(wasDucking, if (sleepHold) null else plan)
     }
 }
 

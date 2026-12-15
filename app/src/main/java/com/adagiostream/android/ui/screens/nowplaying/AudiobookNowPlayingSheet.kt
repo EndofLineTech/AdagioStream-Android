@@ -9,10 +9,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -51,6 +53,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.service.audiobookshelf.AbsChapter
 import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
+import com.adagiostream.android.service.audiobookshelf.SleepTimer
 import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.ui.components.RetryableAsyncImage
 import com.adagiostream.android.util.rememberListeningTime
@@ -184,6 +187,8 @@ internal fun AudiobookNowPlayingSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
             SpeedMenu(speed = speed, onSelect = viewModel::setAudiobookSpeed)
+            Spacer(modifier = Modifier.height(8.dp))
+            SleepTimerMenu(hasChapters = hasChapters, viewModel = viewModel)
 
             rememberListeningTime(accumulatedMs = listeningTimeMs, isPlaying = isActive)?.let {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -276,7 +281,67 @@ private fun SpeedMenu(speed: Float, onSelect: (Float) -> Unit) {
     }
 }
 
+/**
+ * Sleep timer pill + menu (beads_adagio-ir7.15.4). Collects the per-second
+ * countdown itself so only this subtree recomposes each tick (review N1).
+ */
+@Composable
+private fun SleepTimerMenu(hasChapters: Boolean, viewModel: NowPlayingViewModel) {
+    val timer by viewModel.audiobookSleepTimer.collectAsStateWithLifecycle()
+    var expanded by remember { mutableStateOf(false) }
+    val label = sleepTimerLabel(timer)
+    Box {
+        FilledTonalButton(
+            onClick = { expanded = true },
+            modifier = Modifier.semantics {
+                contentDescription = if (timer == SleepTimer.Off) "Sleep timer off" else "Sleep timer $label"
+            },
+        ) {
+            Icon(Icons.Default.Bedtime, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(label)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            SleepTimerItem("Off", selected = timer == SleepTimer.Off) {
+                viewModel.cancelSleepTimer()
+                expanded = false
+            }
+            SleepTimer.MINUTE_OPTIONS.forEach { minutes ->
+                SleepTimerItem("$minutes minutes", selected = (timer as? SleepTimer.Countdown)?.minutes == minutes) {
+                    viewModel.startSleepTimer(minutes)
+                    expanded = false
+                }
+            }
+            if (hasChapters) {
+                SleepTimerItem("End of chapter", selected = timer is SleepTimer.EndOfChapter) {
+                    viewModel.startSleepTimerEndOfChapter()
+                    expanded = false
+                }
+            }
+        }
+    }
+}
+
+/** A sleep-timer row with SpeedMenu's leading check on the active option. */
+@Composable
+private fun SleepTimerItem(text: String, selected: Boolean, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(text) },
+        leadingIcon = if (selected) {
+            { Icon(Icons.Default.Check, contentDescription = "Selected") }
+        } else null,
+        onClick = onClick,
+    )
+}
+
 // ---- Pure logic (unit-tested in AudiobookNowPlayingLogicTest) ----------------
+
+/** Pill text: "Sleep timer" when off, the countdown rounded UP to whole seconds, or "End of chapter". */
+internal fun sleepTimerLabel(timer: SleepTimer): String = when (timer) {
+    SleepTimer.Off -> "Sleep timer"
+    is SleepTimer.Countdown -> formatPlaybackTime((timer.remainingMs + 999) / 1000)
+    is SleepTimer.EndOfChapter -> "End of chapter"
+}
 
 /** The span the scrubber covers, in book-global seconds. */
 internal data class ScrubScope(val startSeconds: Double, val durationSeconds: Double) {

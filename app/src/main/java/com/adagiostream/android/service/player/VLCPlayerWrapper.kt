@@ -666,6 +666,7 @@ class VLCPlayerWrapper(
         // Cancel any pending debounced play
         pendingPlayJob?.cancel()
         dropFocusCapture()
+        focus.releaseSleepHold()
 
         // Reset retry state for new channel
         retryCount = 0
@@ -768,6 +769,7 @@ class VLCPlayerWrapper(
         val gen = stopPlayer()
         stopBitratePolling()
         dropFocusCapture()
+        focus.releaseSleepHold()
         onDemandStreamUrl = streamUrl
         onDemandStartPositionMs = startPositionMs
         playlistExpansions = 0
@@ -843,6 +845,9 @@ class VLCPlayerWrapper(
         val gen = stopPlayer()
         stopBitratePolling()
         dropFocusCapture()
+        // A new load is a play; an auto-advance racing a sleep fire is re-held by
+        // the coordinator right after (AudiobookPlaybackCoordinator.loadFileAt).
+        focus.releaseSleepHold()
         onDemandStreamUrl = streamUrl
         onDemandStartPositionMs = startPositionMs
         playlistExpansions = 0
@@ -943,7 +948,30 @@ class VLCPlayerWrapper(
         }
     }
 
+    /**
+     * ir7.15.4 sleep timer: the coordinator ticks on IO; [pause] owns Main-thread
+     * state. Re-checks the source when the post runs (review L3) — music/radio may
+     * have taken the player since. A no-op pause (file still opening) is retried
+     * by the coordinator on its next Playing tick.
+     *
+     * Review L-a: the coordinator can't tell this pause's Paused from a focus
+     * loss's, so the wrapper holds the intent — a transient loss racing this
+     * pause (still queued on vlc-player, or a no-op on an opening file) must not
+     * resume on regain. Released only by [resume] and the play* entries.
+     * Order matters: [pause] -> dropFocusCapture() discards a capture taken by a
+     * focus loss that beat this post, so pause() must run before holdForSleep().
+     */
+    override fun pauseAudiobook() {
+        mainHandler.post {
+            if (_playbackSource.value is PlaybackSource.Audiobook) {
+                pause()
+                focus.holdForSleep()
+            }
+        }
+    }
+
     fun resume() {
+        focus.releaseSleepHold() // explicit user play from any surface (UI, session, notification, Auto)
         val channel = _currentChannel.value
         val route = PlaybackContract.resumeRoute(
             _playbackState.value, _playbackSource.value, castManager.isCasting.value,

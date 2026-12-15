@@ -227,4 +227,57 @@ class FocusResumePlanTest {
         state.cancel()
         assertFalse(state.holdsStoppedPlayer)
     }
+
+    // --- ir7.15.4 L-a: a sleep-timer pause is never undone by a focus regain ---
+
+    // Ordering 1: the timer's pause is still queued on vlc-player when a transient
+    // loss sees the book playing and captures it (ResumeInPlace without the hold).
+    @Test
+    fun `sleep hold then a transient loss of a playing book never resumes on gain`() {
+        state.holdForSleep()
+        transientLoss(book)
+        assertNull(state.onGain(book, threshold).plan)
+        assertNull(state.capture)
+    }
+
+    // Ordering 2: the timer's pause was a no-op on a still-opening file; the loss
+    // then stops it through the opening branch (Restart plan without the hold).
+    @Test
+    fun `sleep hold then an opening-state capture never restarts on gain`() {
+        state.holdForSleep()
+        state.capture(book, http, 42_000L, 1.0f, playerStopped = true)
+        assertNull(state.onGain(book, threshold).plan)
+    }
+
+    @Test
+    fun `sleep hold still restores a ducked volume on gain`() {
+        state.duck()
+        state.holdForSleep()
+        transientLoss(book)
+        assertEquals(FocusGain(restoreVolume = true, plan = null), state.onGain(book, threshold))
+    }
+
+    @Test
+    fun `the sleep hold outlives a gain until released`() {
+        state.holdForSleep()
+        transientLoss(book)
+        state.onGain(book, threshold)
+        transientLoss(book)
+        assertNull(state.onGain(book, threshold).plan)
+    }
+
+    @Test
+    fun `an explicit user play releases the sleep hold and focus resume works again`() {
+        state.holdForSleep()
+        state.releaseSleepHold()
+        transientLoss(book)
+        assertEquals(FocusResumePlan.ResumeInPlace, state.onGain(book, threshold).plan)
+    }
+
+    @Test
+    fun `reset clears the sleep hold`() {
+        state.holdForSleep()
+        state.reset()
+        assertFalse(state.sleepHold)
+    }
 }
