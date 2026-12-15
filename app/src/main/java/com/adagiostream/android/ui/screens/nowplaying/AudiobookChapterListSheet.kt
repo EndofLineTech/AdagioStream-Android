@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -18,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.selected
@@ -25,6 +27,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.adagiostream.android.service.audiobookshelf.AbsChapter
+import kotlinx.coroutines.launch
 
 /**
  * Audiobook chapter list (beads_adagio-ir7.15.3, Android-only — iOS has none).
@@ -45,10 +48,12 @@ internal fun AudiobookChapterListSheet(
     val currentIndex = remember(chapters) { currentChapterIndex(chapters, viewModel.audiobookCurrentChapter()) }
     // Opens with the current chapter near the top (a couple of rows of context above it).
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = ((currentIndex ?: 0) - 2).coerceAtLeast(0))
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = sheetState,
     ) {
         Text(
             text = "Chapters",
@@ -70,11 +75,14 @@ internal fun AudiobookChapterListSheet(
                             if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
                             else MaterialTheme.colorScheme.surface,
                         )
-                        .clickable {
+                        .clickable(onClickLabel = "Play from this chapter") {
                             viewModel.audiobookSeekTo(row.seekSeconds)
-                            onDismiss()
+                            // Animate the sheet out before removing it, like a swipe-dismiss.
+                            scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() }
                         }
                         .semantics { selected = isCurrent }
+                        // M3 list-item height; single-line rows were 44dp (< 48dp touch target).
+                        .heightIn(min = 56.dp)
                         .padding(horizontal = 24.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -96,7 +104,7 @@ internal fun AudiobookChapterListSheet(
                 }
             }
         }
-        Spacer(modifier = Modifier.padding(bottom = 16.dp))
+        Spacer(modifier = Modifier.height(16.dp))
     }
 }
 

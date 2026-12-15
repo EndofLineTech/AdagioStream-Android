@@ -80,7 +80,9 @@ internal fun AudiobookNowPlayingSheet(
     // Plain read: chapters only change with the book, and a new book recomposes via [book].
     val hasChapters = viewModel.audiobookChapters().isNotEmpty()
     val isActive = playbackState is PlaybackState.Playing || playbackState is PlaybackState.CatchingUp
-    var showChapters by remember { mutableStateOf(false) }
+    // Keyed on the book: a book change closes the list, so a tap can't seek book B
+    // to a chapter read from book A. (Chapter changes keep the same libraryItemId.)
+    var showChapters by remember(book.libraryItemId) { mutableStateOf(false) }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
