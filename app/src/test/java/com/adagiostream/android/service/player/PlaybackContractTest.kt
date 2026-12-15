@@ -188,6 +188,45 @@ class PlaybackContractTest {
         )
     }
 
+    // ---- playlist expansion (beads_adagio-te9) -----------------------------
+
+    @Test
+    fun `EndReached on a parent that expanded to sub-items plays the sub-item, not a failure or retry`() {
+        // A remote .m3u: libVLC read the playlist bytes, played nothing, then EndReached.
+        for (source in listOf(radio, library(), book)) {
+            assertEquals(
+                "$source",
+                TerminalAction.PlaySubItem,
+                PlaybackContract.terminalEventAction(source, TerminalEvent.EndReached, 120, playedAbuffers = 0, timeMs = -1, subItems = 1),
+            )
+        }
+        // Without sub-items the same numbers are the existing never-played failure.
+        assertEquals(
+            TerminalAction.FailNeverPlayed,
+            PlaybackContract.terminalEventAction(radio, TerminalEvent.EndReached, 120, playedAbuffers = 0, timeMs = -1, subItems = 0),
+        )
+    }
+
+    @Test
+    fun `only EndReached expands - Error, Stopped and a user stop keep existing behaviour`() {
+        assertEquals(TerminalAction.Default,
+            PlaybackContract.terminalEventAction(radio, TerminalEvent.Error, 120, 0, -1, subItems = 1))
+        assertEquals(TerminalAction.FailNeverPlayed,
+            PlaybackContract.terminalEventAction(radio, TerminalEvent.Stopped, 120, 0, -1, subItems = 1))
+        assertEquals(TerminalAction.Default,
+            PlaybackContract.terminalEventAction(null, TerminalEvent.EndReached, 120, 0, -1, subItems = 1))
+    }
+
+    @Test
+    fun `nested expansion is capped so a self-referencing playlist fails instead of looping`() {
+        val below = PlaybackContract.terminalEventAction(radio, TerminalEvent.EndReached, 120, 0, -1,
+            subItems = 1, expansions = MAX_PLAYLIST_EXPANSIONS - 1)
+        val at = PlaybackContract.terminalEventAction(radio, TerminalEvent.EndReached, 120, 0, -1,
+            subItems = 1, expansions = MAX_PLAYLIST_EXPANSIONS)
+        assertEquals(TerminalAction.PlaySubItem, below)
+        assertEquals(TerminalAction.FailNeverPlayed, at)
+    }
+
     // ---- terminalGuard (beads_adagio-ir7.2 review S2) ---------------------
 
     private fun guard(
@@ -222,7 +261,7 @@ class PlaybackContractTest {
             when (a) {
                 TerminalAction.FailNeverPlayed, TerminalAction.FailPlaybackError -> isError = true
                 TerminalAction.RetryZeroBytes -> retryPending = true
-                TerminalAction.Default -> Unit
+                TerminalAction.Default, TerminalAction.PlaySubItem -> Unit
             }
             if (a != TerminalAction.Default) taken += a
         }

@@ -129,6 +129,11 @@ object PlaybackContract {
      * deliberately not used: an unplayable source (MP4 with moov at the end, no
      * HTTP Range) decodes 0–1 blocks depending on timing. A null source is an
      * intentional stop() and is never a failure.
+     *
+     * beads_adagio-te9: a remote playlist (.m3u/.pls) ends right after libVLC 3.x
+     * parses it into [subItems] — playing nothing, so it looks never-played. Play
+     * its first entry instead, up to [MAX_PLAYLIST_EXPANSIONS] nested levels
+     * ([expansions] so far this play) so a self-referencing playlist still fails.
      */
     fun terminalEventAction(
         source: PlaybackSource?,
@@ -136,8 +141,13 @@ object PlaybackContract {
         readBytes: Long,
         playedAbuffers: Long,
         timeMs: Long,
+        subItems: Int = 0,
+        expansions: Int = 0,
     ): TerminalAction {
         val neverPlayed = playedAbuffers == 0L && timeMs <= 0L
+        if (source != null && event == TerminalEvent.EndReached && subItems > 0 && expansions < MAX_PLAYLIST_EXPANSIONS) {
+            return TerminalAction.PlaySubItem
+        }
         return when (source) {
             null -> TerminalAction.Default
             is PlaybackSource.Library, is PlaybackSource.Audiobook -> when {
@@ -250,7 +260,13 @@ enum class TerminalAction {
 
     /** Radio closed with 0 bytes (e.g. Icecast at its listener cap): retry via retryConnection. */
     RetryZeroBytes,
+
+    /** The input was a playlist libVLC expanded into sub-items (te9): play the first one. */
+    PlaySubItem,
 }
+
+/** Nested playlist levels followed per play (m3u -> pls -> stream is 2). */
+const val MAX_PLAYLIST_EXPANSIONS = 3
 
 const val NEVER_PLAYED_MESSAGE = "This stream couldn't be played."
 const val PLAYBACK_ERROR_MESSAGE = "Playback error"

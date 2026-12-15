@@ -13,30 +13,34 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import com.adagiostream.android.model.Channel
+import com.adagiostream.android.model.PlaybackState
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.interfaces.IMedia
 import java.io.File
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.Collections
 import kotlin.concurrent.thread
 
 /**
- * beads_adagio-ir7.16: a station's streamURL may itself be a remote .m3u whose
+ * beads_adagio-ir7.16 / te9: a station's streamURL may itself be a remote .m3u whose
  * `#EXTVLCOPT:` lines libVLC attaches to the sub-item. Can that re-enable video
  * decode past [VlcFactory]'s `--no-video`? On libVLC 3.7.8, no:
  *
- * 1. A [MediaPlayer] given the playlist only parses it into sub-items and ends;
- *    it never fetches or plays the entry, and the app never expands sub-items.
- * 2. If a sub-item is played anyway, it inherits the parent's `:no-video` (every
- *    media [VLCPlayerWrapper] builds sets it), which beats `#EXTVLCOPT:video`.
+ * 1. A bare [MediaPlayer] given the playlist only parses it into sub-items and ends
+ *    (also true on 4.0.0-eap24). [VLCPlayerWrapper] therefore plays the first
+ *    sub-item itself (te9); the production test drives that real path.
+ * 2. The played sub-item inherits the parent's `:no-video` and the wrapper adds it
+ *    again, which beats `#EXTVLCOPT:video`.
  *
  * The control shows the threat is real: with no `:no-video` on the parent, the
  * playlist's `#EXTVLCOPT:video` does decode video. Playlist options libVLC marks
- * unsafe (`sout`, file-writing ones) are dropped; that test has its own control,
- * where the same `sout` added by the app does write a file.
+ * unsafe (`sout`, `demuxdump`) are dropped; that test has its own control, where
+ * the same `sout` added by the app does write a file.
  *
  * Fixture and `decodedVideo` caveats: see [VlcAudioOnlyTest]. Served over loopback
  * HTTP so the playlist arrives the way a remote one does.
@@ -53,7 +57,8 @@ class VlcNestedPlaylistTest {
 
     @Before
     fun setUp() {
-        server = ServerSocket(0)
+        // Loopback only. Not getLoopbackAddress(): on Android that is ::1, and [base] is 127.0.0.1.
+        server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         files["/clip.mp4"] = instr.context.assets.open("video-av-fixture.mp4").use { it.readBytes() }
         files["/video.m3u"] = playlist("video")
         thread(isDaemon = true) {
@@ -68,18 +73,66 @@ class VlcNestedPlaylistTest {
 
     @After
     fun tearDown() {
-        libVLC.release()
         server.close()
+        if (::libVLC.isInitialized) libVLC.release()
     }
 
+    /**
+     * te9: the real [VLCPlayerWrapper.play] -> doPlay -> EndReached -> playFirstSubItem
+     * path plays the playlist's entry, with no video despite `#EXTVLCOPT:video`.
+     */
     @Test
-    fun playerParsesRemotePlaylistButNeverPlaysItsEntry() {
+    fun productionPlayerPlaysPlaylistEntryWithoutVideo() {
+        lateinit var wrapper: VLCPlayerWrapper
+        val surfaceTexture = SurfaceTexture(false).apply { setDefaultBufferSize(64, 48) }
+        instr.runOnMainSync {
+            wrapper = VLCPlayerWrapper(instr.targetContext, 1, CastManager(instr.targetContext))
+            // A real surface so a vout can open; else decodedVideo stays 0 even when video decodes.
+            wrapper.vlcPlayer.vlcVout.setVideoSurface(surfaceTexture)
+            wrapper.vlcPlayer.vlcVout.setWindowSize(64, 48)
+            wrapper.vlcPlayer.vlcVout.attachViews()
+            wrapper.play(Channel(id = "te9", name = "te9", streamURL = "$base/video.m3u", group = "test"))
+        }
+        val states = Collections.synchronizedList(mutableListOf<String>())
+        var stats: IMedia.Stats? = null
+        try {
+            var firstAudioAt = 0L
+            val deadline = SystemClock.elapsedRealtime() + DEADLINE_MS
+            while (SystemClock.elapsedRealtime() < deadline) {
+                wrapper.playbackState.value.toString().let { if (states.lastOrNull() != it) states += it }
+                wrapper.vlcPlayer.media?.let { m -> try { m.stats?.let { stats = it } } finally { m.release() } }
+                if (firstAudioAt == 0L && (stats?.decodedAudio ?: 0) > 0) firstAudioAt = SystemClock.elapsedRealtime()
+                // 2 s past first audio is ample for 10 fps video to decode
+                if (firstAudioAt > 0 && SystemClock.elapsedRealtime() - firstAudioAt > 2_000) break
+                if (wrapper.playbackState.value is PlaybackState.Error) break
+                SystemClock.sleep(100)
+            }
+            val s = stats
+            val diag = "states=${states.toList()} decodedAudio=${s?.decodedAudio} decodedVideo=${s?.decodedVideo} " +
+                "displayedPictures=${s?.displayedPictures} requests=${requests.toList()}"
+            Log.i(TAG, diag)
+            assertTrue("the entry must be fetched; $diag", requests.any { "/clip.mp4" in it })
+            assertTrue("audio must decode; $diag", (s?.decodedAudio ?: 0) > 0)
+            assertEquals("video must not decode; $diag", 0, s!!.decodedVideo)
+            assertTrue("must reach Playing, never Error; $diag", "Playing" in states && states.none { it.startsWith("Error") })
+        } finally {
+            instr.runOnMainSync {
+                wrapper.stop()
+                wrapper.vlcPlayer.vlcVout.detachViews()
+                wrapper.release()
+            }
+            surfaceTexture.release()
+        }
+    }
+
+    /** Why te9 was needed: a bare player stops after parsing; the app must play the sub-item itself. */
+    @Test
+    fun bareMediaPlayerParsesRemotePlaylistButNeverPlaysItsEntry() {
         val parent = radioMedia("$base/video.m3u")
         try {
             val (s, diag) = play(parent) { "EndReached" in it || "EncounteredError" in it }
             val subs = parent.subItems()
-            val count = subs.count
-            subs.release()
+            val count = try { subs.count } finally { subs.release() }
             assertEquals("the playlist must be parsed into one sub-item; $diag", 1, count)
             assertTrue("player must reach EndReached; $diag", "EndReached" in diag)
             assertFalse("the entry must never be fetched; $diag", requests.any { "/clip.mp4" in it })
@@ -94,12 +147,13 @@ class VlcNestedPlaylistTest {
     fun parentNoVideoOverridesExtvlcoptVideoOnSubItem() {
         val (s, diag) = playFirstSubItem(radioMedia("$base/video.m3u"))
         assertTrue("audio must decode; $diag", (s?.decodedAudio ?: 0) > 0)
+        assertTrue("positive control: the entry must be fetched; $diag", requests.any { "/clip.mp4" in it })
         assertEquals("video must not decode; $diag", 0, s!!.decodedVideo)
     }
 
     @Test
     fun controlExtvlcoptVideoDecodesVideoWithoutParentNoVideo() {
-        val (s, diag) = playFirstSubItem(Media(libVLC, Uri.parse("$base/video.m3u")))
+        val (s, diag) = playFirstSubItem(radioMedia("$base/video.m3u", noVideo = false))
         assertTrue("audio must decode; $diag", (s?.decodedAudio ?: 0) > 0)
         assertTrue("#EXTVLCOPT:video must reach the sub-item, else the guard above is vacuous; $diag", s!!.decodedVideo > 0)
     }
@@ -108,11 +162,12 @@ class VlcNestedPlaylistTest {
     fun playlistCannotInjectFileWritingOptions() {
         val sout = File(cache, "ir716-sout.ts")
         val dump = File(cache, "ir716-dump.bin")
-        val rec = File(cache, "ir716-rec").apply { mkdirs() }
+        // Stale artifacts from an earlier (killed) run would fail or mask the checks below.
+        sout.delete(); dump.delete()
+        // input-record-path is not covered: it writes nothing without a record action, so it can't fail here.
         val writers = listOf(
             listOf("sout=#std{access=file,mux=ts,dst=${sout.absolutePath}}"),
             listOf("demux=dump", "demuxdump-file=${dump.absolutePath}"),
-            listOf("input-record-path=${rec.absolutePath}", "sout-all"),
         )
         try {
             writers.forEachIndexed { i, opts ->
@@ -122,7 +177,6 @@ class VlcNestedPlaylistTest {
             }
             assertFalse("sout wrote a file", sout.exists())
             assertFalse("demuxdump wrote a file", dump.exists())
-            assertEquals("record wrote files", emptyList<String>(), rec.list()!!.toList())
 
             // Control: the same sout from the (trusted) app does write, so the check above can fail.
             val trusted = Media(libVLC, Uri.parse("$base/clip.mp4")).apply { addOption(":${writers[0][0]}") }
@@ -133,7 +187,7 @@ class VlcNestedPlaylistTest {
             }
             assertTrue("control: app-added :sout must write ${sout.name}", sout.length() > 0)
         } finally {
-            sout.delete(); dump.delete(); rec.deleteRecursively()
+            sout.delete(); dump.delete()
         }
     }
 
@@ -141,12 +195,12 @@ class VlcNestedPlaylistTest {
     private fun playlist(vararg opts: String): ByteArray =
         ("#EXTM3U\n#EXTINF:-1,clip\n" + opts.joinToString("") { "#EXTVLCOPT:$it\n" } + "$base/clip.mp4\n").toByteArray()
 
-    /** As VLCPlayerWrapper.doPlay builds a radio media. */
-    private fun radioMedia(url: String) = Media(libVLC, Uri.parse(url)).apply {
+    /** As VLCPlayerWrapper.applyLiveOptions; [noVideo] = false only for the control. */
+    private fun radioMedia(url: String, noVideo: Boolean = true) = Media(libVLC, Uri.parse(url)).apply {
         setHWDecoderEnabled(true, false)
         addOption(":network-caching=1000")
         addOption(":live-caching=1000")
-        addOption(":no-video")
+        if (noVideo) addOption(":no-video")
     }
 
     /** Plays [parent] to its end (which fills its sub-items), then plays the first sub-item. */
