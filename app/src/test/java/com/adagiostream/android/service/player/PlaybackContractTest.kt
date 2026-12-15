@@ -242,7 +242,9 @@ class PlaybackContractTest {
             assertTrue(uri, PlaybackContract.isPlayableSubItemUri(uri))
         }
         for (uri in listOf(null, "", "file:///data/data/com.adagiostream.android/cache/x.mp4", "fd://3",
-            "content://x/y", "/sdcard/x.mp3", "smb://h/x", "javascript:alert(1)", "not a uri")) {
+            "content://x/y", "/sdcard/x.mp3", "smb://h/x", "javascript:alert(1)", "not a uri",
+            // dr2 / PR #41 review N3: lookalike and case-variant schemes.
+            " http://a", "httpfoo://a", "http/file:///x", "vlc://quit", "FILE:///x")) {
             assertFalse("$uri", PlaybackContract.isPlayableSubItemUri(uri))
         }
     }

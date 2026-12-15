@@ -33,14 +33,15 @@ import kotlin.concurrent.thread
  *
  * 1. A bare [MediaPlayer] given the playlist only parses it into sub-items and ends
  *    (also true on 4.0.0-eap24). [VLCPlayerWrapper] therefore plays the first
- *    sub-item itself (te9); the production test drives that real path.
- * 2. The played sub-item inherits the parent's `:no-video` and the wrapper adds it
- *    again, which beats `#EXTVLCOPT:video`.
+ *    entry itself (te9); the production tests drive that real path.
+ * 2. A sub-item inherits the parent's `:no-video`, which beats `#EXTVLCOPT:video`.
+ *    The wrapper no longer plays the sub-item anyway: it plays a fresh Media of the
+ *    entry's URI with only the app's options (dr2, because of `sub-file` below).
  *
  * The control shows the threat is real: with no `:no-video` on the parent, the
  * playlist's `#EXTVLCOPT:video` does decode video. Playlist options libVLC marks
- * unsafe (`sout`, `demuxdump`) are dropped; that test has its own control, where
- * the same `sout` added by the app does write a file.
+ * unsafe (`sout`, `demuxdump`, `input-slave`) are dropped; safe `sub-file` is not,
+ * and opens a local file. Each of those tests has an app-added control.
  *
  * Fixture and `decodedVideo` caveats: see [VlcAudioOnlyTest]. Served over loopback
  * HTTP so the playlist arrives the way a remote one does.
@@ -226,6 +227,89 @@ class VlcNestedPlaylistTest {
         }
     }
 
+    /**
+     * dr2 probe: which `#EXTVLCOPT:` options can make libVLC open a local file through an
+     * allowed http entry? Only options VLC 3.0.x marks `change_safe()` survive untrusted
+     * input (src/misc/variables.c var_OptionParse). Of those, only `sub-file` takes a path
+     * (src/libvlc-module.c), and vlc_path2uri makes `fd://N` a relative path, so no fd.
+     * `input-slave` takes URIs (file://, fd://) but is not safe.
+     *
+     * Detection: the file is a valid SRT, so an SPU track appears iff libVLC opened it.
+     * Control per option: added by the app (trusted), the same option does load it.
+     * This plays the inherited sub-item as-is, so it pins libVLC's behaviour, not the
+     * app's; [productionPlayerIgnoresPlaylistSubFile] is the app-level guard.
+     */
+    @Test
+    fun extvlcoptSubFileOpensLocalFileButInputSlaveIsDropped() {
+        val srt = File(cache, "dr2.srt").apply { writeText(SRT) }
+        val options = mapOf("sub-file=${srt.absolutePath}" to true, "input-slave=file://${srt.absolutePath}" to false)
+        try {
+            val plain = radioMedia("$base/clip.mp4")
+            val (_, baseDiag, baseline) = try { play(plain, twoSecondsPastAudio(plain)) } finally { plain.release() }
+            Log.i(TAG, "dr2 baseline spu=$baseline; $baseDiag")
+            for ((opt, appliedFromPlaylist) in options) {
+                val trusted = radioMedia("$base/clip.mp4").apply { addOption(":$opt") }
+                val (_, ctlDiag, ctl) = try { play(trusted, twoSecondsPastAudio(trusted)) } finally { trusted.release() }
+                assertTrue("control: app-added $opt must load the SRT; $ctlDiag baseline=$baseline", ctl > baseline)
+
+                files["/dr2.m3u"] = playlist(opt)
+                val (s, diag, spu) = playFirstSubItem(radioMedia("$base/dr2.m3u"))
+                Log.i(TAG, "dr2 $opt: fromPlaylist spu=$spu baseline=$baseline control=$ctl")
+                assertTrue("entry must play; $diag", (s?.decodedAudio ?: 0) > 0)
+                assertEquals("#EXTVLCOPT:$opt applied? $diag baseline=$baseline", appliedFromPlaylist, spu > baseline)
+            }
+        } finally {
+            srt.delete()
+        }
+    }
+
+    /**
+     * dr2: the real wrapper path must not let a playlist's `#EXTVLCOPT:sub-file` open an
+     * app file. The probe above shows the inherited sub-item does open it, so this fails
+     * if [VLCPlayerWrapper] plays that sub-item (with its playlist options) again.
+     * The entry URL is escaped and has a query: the wrapper re-creates it from the
+     * sub-item's URI, which must round-trip byte for byte.
+     */
+    @Test
+    fun productionPlayerIgnoresPlaylistSubFile() {
+        val srt = File(cache, "dr2-prod.srt").apply { writeText(SRT) }
+        val entry = "/clip%20a.mp4?x=1&y=%2F"
+        files[entry] = files.getValue("/clip.mp4")
+        files["/subfile.m3u"] = "#EXTM3U\n#EXTINF:-1,clip\n#EXTVLCOPT:sub-file=${srt.absolutePath}\n$base$entry\n".toByteArray()
+        lateinit var wrapper: VLCPlayerWrapper
+        instr.runOnMainSync {
+            wrapper = VLCPlayerWrapper(instr.targetContext, 1, CastManager(instr.targetContext))
+            wrapper.play(Channel(id = "dr2", name = "dr2", streamURL = "$base/subfile.m3u", group = "test"))
+        }
+        val states = Collections.synchronizedList(mutableListOf<String>())
+        var decodedAudio = 0
+        var spu = 0
+        try {
+            var firstAudioAt = 0L
+            val deadline = SystemClock.elapsedRealtime() + DEADLINE_MS
+            while (SystemClock.elapsedRealtime() < deadline) {
+                wrapper.playbackState.value.toString().let { if (states.lastOrNull() != it) states += it }
+                wrapper.testMediaStats()?.let { decodedAudio = maxOf(decodedAudio, it.decodedAudio) }
+                spu = maxOf(spu, wrapper.testSpuTracksCount())
+                if (firstAudioAt == 0L && decodedAudio > 0) firstAudioAt = SystemClock.elapsedRealtime()
+                if (firstAudioAt > 0 && SystemClock.elapsedRealtime() - firstAudioAt > 2_000) break
+                if (wrapper.playbackState.value is PlaybackState.Error) break
+                SystemClock.sleep(100)
+            }
+            val diag = "states=${states.toList()} decodedAudio=$decodedAudio spuTracks=$spu requests=${requests.toList()}"
+            Log.i(TAG, diag)
+            assertTrue("the entry must be fetched as written; $diag", requests.any { it.startsWith("GET $entry ") })
+            assertTrue("the entry must play; $diag", decodedAudio > 0 && "Playing" in states)
+            assertEquals("the playlist's sub-file must not be opened; $diag", 0, spu)
+        } finally {
+            instr.runOnMainSync {
+                wrapper.stop()
+                wrapper.release()
+            }
+            srt.delete()
+        }
+    }
+
     /** `#EXTM3U` with one entry (the A/V clip), preceded by one `#EXTVLCOPT:` per option. */
     private fun playlist(vararg opts: String): ByteArray =
         ("#EXTM3U\n#EXTINF:-1,clip\n" + opts.joinToString("") { "#EXTVLCOPT:$it\n" } + "$base/clip.mp4\n").toByteArray()
@@ -239,7 +323,7 @@ class VlcNestedPlaylistTest {
     }
 
     /** Plays [parent] to its end (which fills its sub-items), then plays the first sub-item. */
-    private fun playFirstSubItem(parent: Media): Pair<IMedia.Stats?, String> {
+    private fun playFirstSubItem(parent: Media): Triple<IMedia.Stats?, String, Int> {
         try {
             play(parent) { "EndReached" in it || "EncounteredError" in it }
             val subs = parent.subItems()
@@ -247,12 +331,7 @@ class VlcNestedPlaylistTest {
                 assertEquals("playlist must yield one sub-item", 1, subs.count)
                 val sub = subs.getMediaAt(0)
                 try {
-                    var firstAudioAt = 0L
-                    return play(sub) { // 2 s past first audio is ample for 10 fps video to decode
-                        val decoded = (sub.stats?.decodedAudio ?: 0) > 0
-                        if (firstAudioAt == 0L && decoded) firstAudioAt = SystemClock.elapsedRealtime()
-                        firstAudioAt > 0 && SystemClock.elapsedRealtime() - firstAudioAt > 2_000
-                    }
+                    return play(sub, twoSecondsPastAudio(sub))
                 } finally {
                     sub.release()
                 }
@@ -264,8 +343,20 @@ class VlcNestedPlaylistTest {
         }
     }
 
-    /** Plays [media] on a [VlcFactory] player with an offscreen vout until [done] (or 30 s). */
-    private fun play(media: IMedia, done: (events: List<String>) -> Boolean): Pair<IMedia.Stats?, String> {
+    /** 2 s past [media]'s first decoded audio: ample for 10 fps video to decode and slaves to load. */
+    private fun twoSecondsPastAudio(media: IMedia): (List<String>) -> Boolean {
+        var firstAudioAt = 0L
+        return {
+            if (firstAudioAt == 0L && (media.stats?.decodedAudio ?: 0) > 0) firstAudioAt = SystemClock.elapsedRealtime()
+            firstAudioAt > 0 && SystemClock.elapsedRealtime() - firstAudioAt > 2_000
+        }
+    }
+
+    /**
+     * Plays [media] on a [VlcFactory] player with an offscreen vout until [done] (or 30 s).
+     * Returns the last stats, a diagnostic string, and the most SPU tracks seen (dr2).
+     */
+    private fun play(media: IMedia, done: (events: List<String>) -> Boolean): Triple<IMedia.Stats?, String, Int> {
         val player = VlcFactory.mediaPlayer(libVLC)
         val events = Collections.synchronizedList(mutableListOf<String>())
         player.setEventListener { e ->
@@ -284,19 +375,21 @@ class VlcNestedPlaylistTest {
         }
         player.media = media
         var stats: IMedia.Stats? = null
+        var spu = 0
         try {
             player.play()
             val deadline = SystemClock.elapsedRealtime() + DEADLINE_MS
             while (SystemClock.elapsedRealtime() < deadline) {
                 media.stats?.let { stats = it } // null once the input is gone; keep the last
+                spu = maxOf(spu, player.spuTracksCount)
                 if (done(events.toList())) break
                 SystemClock.sleep(100)
             }
             val s = stats
             val diag = "events=${events.toList()} decodedAudio=${s?.decodedAudio} decodedVideo=${s?.decodedVideo} " +
-                "displayedPictures=${s?.displayedPictures} requests=${requests.toList()}"
+                "displayedPictures=${s?.displayedPictures} spuTracks=$spu requests=${requests.toList()}"
             Log.i(TAG, diag)
-            return s to diag
+            return Triple(s, diag, spu)
         } finally {
             player.stop()
             instr.runOnMainSync { player.vlcVout.detachViews() }
@@ -322,5 +415,6 @@ class VlcNestedPlaylistTest {
     private companion object {
         const val TAG = "VlcNestedPlaylistTest"
         const val DEADLINE_MS = 30_000L
+        const val SRT = "1\n00:00:00,000 --> 00:00:30,000\ndr2\n"
     }
 }
