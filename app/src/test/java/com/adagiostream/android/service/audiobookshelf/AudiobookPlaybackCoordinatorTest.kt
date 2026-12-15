@@ -1176,6 +1176,42 @@ class AudiobookPlaybackCoordinatorTest {
     }
 
     @Test
+    fun `L-b an Error clears a pending fire so a deliberate play from Error is not re-paused`() = runTest {
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        c.startSleepTimer(minutes = 5)
+        nowMs = 300_000; c.onTick()
+        assertEquals(1, player.pauseCount)
+        playerState.value = PlaybackState.Error("boom")
+        playerState.value = PlaybackState.Playing // user hit play from Error
+        nowMs = 301_000; c.onTick()
+        assertEquals(1, player.pauseCount)
+    }
+
+    // L-a: the wrapper's sleep hold is released by every playAudiobookFile, so an
+    // auto-advance racing the fire must re-arm it after the next file's load.
+    @Test
+    fun `L-a an auto-advance after the fire re-issues the pause behind the new file load`() = runTest {
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        c.startSleepTimer(minutes = 5)
+        nowMs = 300_000; c.onTick()
+        assertEquals(1, player.pauseCount)
+        val loads = player.played.size
+        c.onFileEnded() // EndReached was already queued behind the fire
+        assertEquals(loads + 1, player.played.size)
+        assertEquals(2, player.pauseCount)
+    }
+
+    @Test
+    fun `an auto-advance with no pending fire does not pause`() = runTest {
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        c.onFileEnded()
+        assertEquals(0, player.pauseCount)
+    }
+
+    @Test
     fun `Off cancels a pending fire`() = runTest {
         val c = coordinator()
         c.playAudiobook(account, "book1")

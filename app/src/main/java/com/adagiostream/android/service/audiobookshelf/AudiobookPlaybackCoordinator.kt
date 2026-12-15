@@ -194,7 +194,14 @@ class AudiobookPlaybackCoordinator(
      * The timer fired but the pause hasn't taken effect yet: the posted pause
      * can land while a file boundary has the player opening the next file
      * (pause is a no-op then). Re-issued on every PLAYING tick until a real
-     * Paused arrives (see init) — never resumes anything.
+     * Paused (or Error) arrives (see init) — never resumes anything.
+     *
+     * Any Paused clears it, including one from a focus loss; the wrapper's sleep
+     * hold, not this flag, is what stops a focus regain resuming (review L-a).
+     * Known, accepted gaps: a USER pause landing in the microseconds before the
+     * fire is indistinguishable and is simply honoured; and [playerState] is a
+     * conflated StateFlow, so a Paused→Playing pair collected as just Playing
+     * leaves the flag set and the next Playing tick re-pauses once.
      */
     @Volatile
     private var sleepPausePending = false
@@ -207,7 +214,8 @@ class AudiobookPlaybackCoordinator(
             scope.launch {
                 var prev: PlaybackState? = null
                 flow.collect { state ->
-                    if (state is PlaybackState.Paused) sleepPausePending = false
+                    // Error too (review L-b): a deliberate play from Error must not be re-paused.
+                    if (state is PlaybackState.Paused || state is PlaybackState.Error) sleepPausePending = false
                     if (active) {
                         if (state is PlaybackState.Paused && prev is PlaybackState.Playing) {
                             scope.launch { syncNow() }
@@ -786,6 +794,9 @@ class AudiobookPlaybackCoordinator(
         _nowPlaying.value = source
         // Rate is passed per load — libVLC resets it on every media change.
         player.playAudiobookFile(url, source, (location.fileOffset * 1000).toLong(), speed)
+        // An auto-advance racing a sleep fire: the load released the wrapper's
+        // sleep hold (review L-a), so re-arm it before the new file can play.
+        if (sleepPausePending) player.pauseAudiobook()
     }
 
     private fun buildSource(globalSeconds: Double): PlaybackSource.Audiobook =
