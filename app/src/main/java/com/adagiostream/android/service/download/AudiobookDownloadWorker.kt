@@ -2,6 +2,7 @@ package com.adagiostream.android.service.download
 
 import android.content.Context
 import androidx.work.CoroutineWorker
+import androidx.work.Data
 import androidx.work.ForegroundInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -9,7 +10,6 @@ import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApi
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiProvider
 import com.adagiostream.android.service.library.db.AudiobookDownloadDao
-import com.adagiostream.android.service.library.db.DownloadStatus
 import com.adagiostream.android.service.persistence.PersistenceService
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
@@ -61,6 +61,17 @@ class AudiobookDownloadWorker(
         private const val NOTIFICATION_ID = 4202
         private const val MAX_ATTEMPTS = 5
         private const val BUFFER_SIZE = 64 * 1024
+
+        /** Legacy per-book request (pre-drainer): its input carries the item id. */
+        internal fun isLegacyRequest(input: Data): Boolean =
+            input.getString(AudiobookDownloadManager.KEY_ITEM_ID) != null
+
+        /** Retry a pass with failures, bounded by [MAX_ATTEMPTS] per chain. */
+        internal fun resultFor(anyFailed: Boolean, runAttemptCount: Int): Result = when {
+            !anyFailed -> Result.success()
+            runAttemptCount + 1 < MAX_ATTEMPTS -> Result.retry()
+            else -> Result.failure()
+        }
     }
 
     override suspend fun doWork(): Result {
@@ -68,7 +79,7 @@ class AudiobookDownloadWorker(
         // survived an app update: running it would race the drainer on the same
         // row/files. Its row is still QUEUED/DOWNLOADING/FAILED, so hand it to
         // the drainer — this kick is the trigger that drains it.
-        if (inputData.getString(AudiobookDownloadManager.KEY_ITEM_ID) != null) {
+        if (isLegacyRequest(inputData)) {
             AudiobookDownloadManager.kickDrainer(WorkManager.getInstance(applicationContext))
             return Result.success()
         }
@@ -91,16 +102,12 @@ class AudiobookDownloadWorker(
             notify = { setForeground(foregroundInfo(it)) },
         ) { row, progress ->
             if (api == null || row.accountId != activeId) {
-                failRow(dao, row.id, "Audiobookshelf account not available")
+                failAccountUnavailable(dao, row.id)
             } else {
                 downloadRecord(deps, api, row.id, row.accountId, progress)
             }
         }
-        return when {
-            !anyFailed -> Result.success()
-            runAttemptCount + 1 < MAX_ATTEMPTS -> Result.retry()
-            else -> Result.failure()
-        }
+        return resultFor(anyFailed, runAttemptCount)
     }
 
     private suspend fun downloadRecord(
@@ -246,16 +253,9 @@ class AudiobookDownloadWorker(
             coroutineContext.ensureActive()
             val read = input.read(buffer)
             if (read < 0) break
+            coroutineContext.ensureActive() // cancelled during the blocking read (review L1)
             if (read > 0) files.append(dest, buffer, read)
         }
-    }
-
-    /** Marks the manifest row FAILED so a dead early-return never strands DOWNLOADING/QUEUED. */
-    private suspend fun failRow(dao: AudiobookDownloadDao, itemId: String, error: String): AudiobookDownloader.Outcome {
-        dao.getById(itemId)?.let {
-            dao.upsert(it.copy(status = DownloadStatus.FAILED, error = error, updatedAt = System.currentTimeMillis()))
-        }
-        return AudiobookDownloader.Outcome.Failed(IllegalStateException(error))
     }
 
     private fun foregroundInfo(progressText: String): ForegroundInfo =

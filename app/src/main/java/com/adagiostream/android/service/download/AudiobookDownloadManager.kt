@@ -13,6 +13,7 @@ import com.adagiostream.android.service.audiobookshelf.OfflineAudiobookSource
 import com.adagiostream.android.service.library.db.AudiobookDownloadDao
 import com.adagiostream.android.service.library.db.AudiobookDownloadEntity
 import com.adagiostream.android.service.library.db.DownloadStatus
+import com.adagiostream.android.util.DebugLogger
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -85,6 +86,9 @@ class AudiobookDownloadManager @Inject constructor(
     private val now: () -> Long = { System.currentTimeMillis() }
     private val workManager: WorkManager get() = WorkManager.getInstance(context)
 
+    /** Drainer kick — a seam so tests run without WorkManager. */
+    internal var kick: () -> Unit = { kickDrainer(workManager) }
+
     companion object {
         /** Input key of legacy per-book work requests (pre-drainer); the drainer itself has no input. */
         const val KEY_ITEM_ID = "libraryItemId"
@@ -154,7 +158,20 @@ class AudiobookDownloadManager @Inject constructor(
                 updatedAt = now(),
             ),
         )
-        kickDrainer(workManager)
+        kick()
+    }
+
+    /**
+     * Kicks the drainer if any row is still pending (review M2, the ABS mirror
+     * of [DownloadManager.resumePendingOnStartup] / beads_adagio-0wj). Called
+     * once at app startup: heals rows stranded after a chain ended in
+     * `Result.failure()`, rows appended behind a failing retry, and
+     * process-death leftovers — nothing else would kick the drainer for them.
+     */
+    suspend fun resumePendingOnStartup() {
+        val pending = dao.getAll().count { it.isPendingDownload() }
+        DebugLogger.log("Startup: $pending pending ABS download rows", DebugLogger.Category.DOWNLOAD)
+        if (pending > 0) kick()
     }
 
     override suspend fun delete(libraryItemId: String) {
@@ -191,7 +208,7 @@ class AudiobookDownloadManager @Inject constructor(
                 updatedAt = now(),
             ),
         )
-        kickDrainer(workManager)
+        kick()
     }
 
     override suspend fun deleteEpisode(showLibraryItemId: String, episodeId: String) {

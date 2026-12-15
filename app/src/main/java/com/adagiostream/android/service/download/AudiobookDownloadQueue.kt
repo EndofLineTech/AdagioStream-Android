@@ -9,6 +9,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -53,10 +54,16 @@ class AudiobookDownloadQueue @Inject constructor(
      * Cancels [recordId]'s transfer if it's in flight, waits for it to unwind,
      * then runs [remove] (files THEN row). Under the pick lock, so the drainer
      * can't pick the row between the cancel and the removal.
+     *
+     * NonCancellable (review M1): callers run in viewModelScope — a screen
+     * closed mid-join must not skip [remove], or the row stays DOWNLOADING with
+     * its files and the next pass re-downloads the deleted book.
      */
-    suspend fun cancelAndRemove(recordId: String, remove: suspend () -> Unit) = lock.withLock {
-        inFlight[recordId]?.cancelAndJoin()
-        remove()
+    suspend fun cancelAndRemove(recordId: String, remove: suspend () -> Unit) = withContext(NonCancellable) {
+        lock.withLock {
+            inFlight[recordId]?.cancelAndJoin()
+            remove()
+        }
     }
 
     /**
@@ -91,9 +98,10 @@ class AudiobookDownloadQueue @Inject constructor(
         // Only one drainer chain runs, so any DOWNLOADING row is stale (process
         // death, network loss). FAILED rows get one fresh attempt per pass —
         // this is what makes the worker's Result.retry() re-attempt them.
+        // Terminal failures (hostile id, inactive account) are left alone.
         dao.getAll().forEach { row ->
             val requeue = row.status == DownloadStatus.DOWNLOADING ||
-                (row.status == DownloadStatus.FAILED && DownloadPaths.isSafeRecordId(row.id))
+                (row.status == DownloadStatus.FAILED && !row.isTerminallyFailed())
             if (requeue) dao.updateStatus(row.id, DownloadStatus.QUEUED, System.currentTimeMillis())
         }
 
@@ -123,11 +131,14 @@ class AudiobookDownloadQueue @Inject constructor(
                 AudiobookDownloader.Outcome.Failed(e)
             } finally {
                 job.complete()
-                inFlight.remove(row.id)
+                // By identity (review L1): an overlapping drainer may have
+                // registered its own job for this row — don't drop its handle.
+                inFlight.remove(row.id, job)
             }
             when (outcome) {
                 is AudiobookDownloader.Outcome.Failed -> {
-                    anyFailed = true
+                    // A terminal failure (review L2) would only burn retries.
+                    if (dao.getById(row.id)?.isTerminallyFailed() != true) anyFailed = true
                     DebugLogger.log("ABS download failed: ${row.id} — ${outcome.cause.message}", DebugLogger.Category.DOWNLOAD)
                 }
                 null -> DebugLogger.log("ABS download cancelled: ${row.id}", DebugLogger.Category.DOWNLOAD)
@@ -137,4 +148,28 @@ class AudiobookDownloadQueue @Inject constructor(
         DebugLogger.log("ABS drainer done: attempted=${attempted.size} anyFailed=$anyFailed", DebugLogger.Category.DOWNLOAD)
         return anyFailed
     }
+}
+
+/** [AudiobookDownloadEntity.error] when the row's account isn't the active ABS account — never retried automatically. */
+const val ACCOUNT_UNAVAILABLE_ERROR = "Audiobookshelf account not available"
+
+/**
+ * A row that can never download on its own: hostile id, or its account isn't
+ * active (re-tapping Download re-queues it). The drainer, its retry mapping
+ * and the startup kick all ignore it (review L2).
+ */
+fun AudiobookDownloadEntity.isTerminallyFailed(): Boolean =
+    !DownloadPaths.isSafeRecordId(id) || error == ACCOUNT_UNAVAILABLE_ERROR
+
+/** Work the drainer still owes this row — what the startup kick looks for (beads_adagio-0wj). */
+fun AudiobookDownloadEntity.isPendingDownload(): Boolean =
+    status == DownloadStatus.QUEUED || status == DownloadStatus.DOWNLOADING ||
+        (status == DownloadStatus.FAILED && !isTerminallyFailed())
+
+/** Marks [recordId] terminally FAILED: its account isn't the active ABS account. */
+internal suspend fun failAccountUnavailable(dao: AudiobookDownloadDao, recordId: String): AudiobookDownloader.Outcome {
+    dao.getById(recordId)?.let {
+        dao.upsert(it.copy(status = DownloadStatus.FAILED, error = ACCOUNT_UNAVAILABLE_ERROR, updatedAt = System.currentTimeMillis()))
+    }
+    return AudiobookDownloader.Outcome.Failed(IllegalStateException(ACCOUNT_UNAVAILABLE_ERROR))
 }

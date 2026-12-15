@@ -3,6 +3,7 @@ package com.adagiostream.android
 import android.app.Application
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import com.adagiostream.android.service.download.AudiobookDownloadManager
 import com.adagiostream.android.service.download.DownloadManager
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.player.CastManager
@@ -27,6 +28,9 @@ class AdagioStreamApp : Application(), SingletonImageLoader.Factory {
     lateinit var downloadManager: DownloadManager
 
     @Inject
+    lateinit var audiobookDownloadManager: AudiobookDownloadManager
+
+    @Inject
     lateinit var persistenceService: PersistenceService
 
     override fun onCreate() {
@@ -40,10 +44,11 @@ class AdagioStreamApp : Application(), SingletonImageLoader.Factory {
         castManager.initialize()
         // Re-kick the download drainer for rows stranded across an app update
         // or process death (beads_adagio-0wj). Fire-and-forget: the drainer
-        // no-ops fast when nothing is actually pending.
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            downloadManager.resumePendingOnStartup()
-        }
+        // no-ops fast when nothing is actually pending. Same for the ABS drainer
+        // (beads_adagio-250) — separate launches so one failing can't skip the other.
+        val startup = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        startup.launch { downloadManager.resumePendingOnStartup() }
+        startup.launch { audiobookDownloadManager.resumePendingOnStartup() }
     }
 
     private fun installCrashHandler() {

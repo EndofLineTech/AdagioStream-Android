@@ -1,15 +1,22 @@
 package com.adagiostream.android.service.download
 
 import androidx.room.Room
+import androidx.work.Data
+import androidx.work.ListenableWorker.Result
 import com.adagiostream.android.service.library.db.AudiobookDownloadDao
 import com.adagiostream.android.service.library.db.AudiobookDownloadEntity
 import com.adagiostream.android.service.library.db.DownloadStatus
 import com.adagiostream.android.service.library.db.NavidromeCacheDatabase
 import java.io.IOException
+import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -47,12 +54,13 @@ class AudiobookDownloadQueueTest {
     @After
     fun tearDown() = db.close()
 
-    private suspend fun seed(id: String, status: String, createdAt: Long) = dao.upsert(
+    private suspend fun seed(id: String, status: String, createdAt: Long, error: String? = null) = dao.upsert(
         AudiobookDownloadEntity(
             id = id,
             accountId = "acc",
             title = "Title $id",
             status = status,
+            error = error,
             createdAt = createdAt,
             updatedAt = createdAt,
         ),
@@ -206,6 +214,187 @@ class AudiobookDownloadQueueTest {
         queue.drain(notify = {}) { _, _ -> calls++; AudiobookDownloader.Outcome.Complete }
 
         assertEquals(1, calls)
+    }
+
+    // ---- review fixes (PR #48) ------------------------------------------
+
+    @Test
+    fun `M1 - cancelAndRemove still removes the row when its caller is cancelled mid-join`() = runTest {
+        seed("a", DownloadStatus.QUEUED, createdAt = 1)
+        val aStarted = CompletableDeferred<Unit>()
+        val unwound = CompletableDeferred<Unit>()
+        val drain = async {
+            queue.drain(notify = {}) { row, _ ->
+                dao.updateStatus(row.id, DownloadStatus.DOWNLOADING, 0)
+                aStarted.complete(Unit)
+                try {
+                    awaitCancellation()
+                } finally {
+                    withContext(NonCancellable) { unwound.await() } // slow unwind
+                }
+            }
+        }
+        aStarted.await()
+        // Delete tapped from viewModelScope...
+        val caller = launch { queue.cancelAndRemove("a") { dao.deleteById("a") } }
+        runCurrent() // caller is now suspended in cancelAndJoin()
+        caller.cancel() // ...then Back: ViewModel cleared mid-join
+        unwound.complete(Unit)
+        drain.await()
+        caller.join()
+
+        assertNull(dao.getById("a"))
+    }
+
+    @Test
+    fun `a download that writes its row while unwinding cannot resurrect a deleted book`() = runTest {
+        seed("a", DownloadStatus.QUEUED, createdAt = 1)
+        val aStarted = CompletableDeferred<Unit>()
+        val drain = async {
+            queue.drain(notify = {}) { row, _ ->
+                aStarted.complete(Unit)
+                try {
+                    awaitCancellation()
+                } finally {
+                    // Late progress upsert from the cancelled transfer.
+                    withContext(NonCancellable) { dao.upsert(row.copy(status = DownloadStatus.DOWNLOADING)) }
+                }
+            }
+        }
+        aStarted.await()
+        queue.cancelAndRemove("a") { dao.deleteById("a") }
+
+        assertFalse(drain.await())
+        assertNull(dao.getById("a"))
+    }
+
+    @Test
+    fun `deleting a QUEUED row that is not in flight means it is never picked`() = runTest {
+        seed("a", DownloadStatus.QUEUED, createdAt = 1)
+        seed("b", DownloadStatus.QUEUED, createdAt = 2)
+        val order = mutableListOf<String>()
+
+        queue.drain(notify = {}) { row, _ ->
+            order += row.id
+            if (row.id == "a") queue.cancelAndRemove("b") { dao.deleteById("b") }
+            completeRow(row.id)
+        }
+
+        assertEquals(listOf("a"), order)
+        assertNull(dao.getById("b"))
+    }
+
+    @Test
+    fun `L1 - an overlapping drainer finishing a row does not drop the other drainer's cancel handle`() = runTest {
+        seed("a", DownloadStatus.QUEUED, createdAt = 1)
+        val firstStarted = CompletableDeferred<Unit>()
+        val secondStarted = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        var secondCancelled = false
+        var calls = 0
+        val download: suspend (AudiobookDownloadEntity, suspend (String) -> Unit) -> AudiobookDownloader.Outcome =
+            { row, _ ->
+                if (++calls == 1) {
+                    dao.updateStatus(row.id, DownloadStatus.DOWNLOADING, 0)
+                    firstStarted.complete(Unit)
+                    releaseFirst.await()
+                    AudiobookDownloader.Outcome.Complete
+                } else {
+                    secondStarted.complete(Unit)
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        secondCancelled = true
+                    }
+                }
+            }
+        val first = async { queue.drain(notify = {}, downloadOne = download) }
+        firstStarted.await()
+        // A second drainer re-queues the "stale" DOWNLOADING row and picks it.
+        val second = async { queue.drain(notify = {}, downloadOne = download) }
+        secondStarted.await()
+        releaseFirst.complete(Unit)
+        first.await() // its finally must not remove the second drainer's handle
+
+        queue.cancelAndRemove("a") {
+            assertTrue("second drainer's transfer was cancelled and joined", secondCancelled)
+            dao.deleteById("a")
+        }
+        second.cancel() // never hang the test on the mutant
+        assertNull(dao.getById("a"))
+    }
+
+    @Test
+    fun `L2 - account-unavailable failures are terminal - no retry and never re-queued`() = runTest {
+        seed("orphan", DownloadStatus.QUEUED, createdAt = 1)
+        seed("ok", DownloadStatus.QUEUED, createdAt = 2)
+        var orphanCalls = 0
+        val download: suspend (AudiobookDownloadEntity, suspend (String) -> Unit) -> AudiobookDownloader.Outcome =
+            { row, _ ->
+                if (row.id == "orphan") {
+                    orphanCalls++
+                    failAccountUnavailable(dao, row.id)
+                } else {
+                    completeRow(row.id)
+                }
+            }
+
+        assertFalse(queue.drain(notify = {}, downloadOne = download))
+        assertFalse(queue.drain(notify = {}, downloadOne = download))
+
+        assertEquals(1, orphanCalls)
+        val orphan = dao.getById("orphan")!!
+        assertEquals(DownloadStatus.FAILED, orphan.status)
+        assertTrue(orphan.isTerminallyFailed())
+    }
+
+    @Test
+    fun `pending rows are QUEUED, DOWNLOADING and retryable FAILED only`() = runTest {
+        fun row(id: String, status: String, error: String? = null) =
+            AudiobookDownloadEntity(id = id, accountId = "acc", title = "t", status = status, error = error, createdAt = 1, updatedAt = 1)
+        assertTrue(row("a", DownloadStatus.QUEUED).isPendingDownload())
+        assertTrue(row("a", DownloadStatus.DOWNLOADING).isPendingDownload())
+        assertTrue(row("a", DownloadStatus.FAILED, "HTTP 500").isPendingDownload())
+        assertTrue(row("episode:s:e", DownloadStatus.FAILED).isPendingDownload())
+        assertFalse(row("a", DownloadStatus.COMPLETED).isPendingDownload())
+        assertFalse(row("a", DownloadStatus.FAILED, ACCOUNT_UNAVAILABLE_ERROR).isPendingDownload())
+        assertFalse(row("../evil", DownloadStatus.FAILED).isPendingDownload())
+    }
+
+    @Test
+    fun `M2 - startup kicks the drainer only when a row is pending`() = runTest {
+        val manager = AudiobookDownloadManager(mockk(), dao, mockk(), queue)
+        var kicks = 0
+        manager.kick = { kicks++ }
+        seed("done", DownloadStatus.COMPLETED, createdAt = 1)
+        seed("orphan", DownloadStatus.FAILED, createdAt = 2, error = ACCOUNT_UNAVAILABLE_ERROR)
+        seed("../evil", DownloadStatus.FAILED, createdAt = 3)
+
+        manager.resumePendingOnStartup()
+        assertEquals(0, kicks)
+
+        // Stranded behind a chain that ended in Result.failure().
+        seed("stranded", DownloadStatus.FAILED, createdAt = 4, error = "HTTP 500")
+        manager.resumePendingOnStartup()
+        assertEquals(1, kicks)
+    }
+
+    @Test
+    fun `worker result maps failures to bounded retries`() {
+        assertEquals(Result.success(), AudiobookDownloadWorker.resultFor(anyFailed = false, runAttemptCount = 9))
+        assertEquals(Result.retry(), AudiobookDownloadWorker.resultFor(anyFailed = true, runAttemptCount = 0))
+        assertEquals(Result.retry(), AudiobookDownloadWorker.resultFor(anyFailed = true, runAttemptCount = 3))
+        assertEquals(Result.failure(), AudiobookDownloadWorker.resultFor(anyFailed = true, runAttemptCount = 4))
+    }
+
+    @Test
+    fun `legacy per-book requests are recognised by their item id input`() {
+        assertTrue(
+            AudiobookDownloadWorker.isLegacyRequest(
+                Data.Builder().putString(AudiobookDownloadManager.KEY_ITEM_ID, "book1").build(),
+            ),
+        )
+        assertFalse(AudiobookDownloadWorker.isLegacyRequest(Data.EMPTY))
     }
 
     @Test
