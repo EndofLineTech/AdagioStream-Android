@@ -531,6 +531,7 @@ fun MainScreen(
 
         // beads_adagio-b2m: playback stopped or moved to an audiobook (no sheet yet).
         val nowPlayingShown = nowPlayingSheetShown(showNowPlaying, miniPlayerSource)
+        // Can't loop: clearing the flag keeps nowPlayingShown false, so the key doesn't change.
         LaunchedEffect(nowPlayingShown) { if (!nowPlayingShown) showNowPlaying = false }
         if (nowPlayingShown) {
             NowPlayingSheet(
