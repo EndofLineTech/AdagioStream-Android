@@ -5,9 +5,12 @@ import org.robolectric.RuntimeEnvironment
 import com.adagiostream.android.service.library.db.DownloadDao
 import com.adagiostream.android.service.library.db.DownloadStatus
 import com.adagiostream.android.service.library.db.NavidromeCacheDatabase
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -238,5 +241,32 @@ class TrackDownloaderTest {
 
         assertTrue(outcome is DownloadOutcome.AlreadyComplete)
         assertTrue(source.offsets.isEmpty())
+    }
+
+    @Test
+    fun `cancelled during a blocking read - no append and the row is not FAILED`() = runTest {
+        val payload = ByteArray(2000) { it.toByte() }
+        lateinit var job: Job
+        val source = FakeDownloader(payload) { _, _ ->
+            object : RangeResponse {
+                override val totalBytes: Long? = 2000
+                override val partial = false
+                var served = false
+                override fun read(buffer: ByteArray): Int {
+                    if (served) return -1
+                    served = true
+                    job.cancel() // delete-mid-download lands while the read blocks
+                    payload.copyInto(buffer, endIndex = minOf(buffer.size, payload.size))
+                    return minOf(buffer.size, payload.size)
+                }
+                override fun close() {}
+            }
+        }
+        job = launch { downloader(payload, source = source).download("t1", "http://x/download?id=t1") }
+        job.join()
+
+        assertTrue(job.isCancelled)
+        assertEquals(0L, files.sizeOf("/dl/t1"))
+        assertNotEquals(DownloadStatus.FAILED, dao.getById("t1")!!.status)
     }
 }

@@ -10,6 +10,7 @@ import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApi
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiProvider
 import com.adagiostream.android.service.library.db.AudiobookDownloadDao
+import com.adagiostream.android.service.library.db.AudiobookDownloadEntity
 import com.adagiostream.android.service.persistence.PersistenceService
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
@@ -72,6 +73,48 @@ class AudiobookDownloadWorker(
             runAttemptCount + 1 < MAX_ATTEMPTS -> Result.retry()
             else -> Result.failure()
         }
+
+        /**
+         * Drains the queue for the active ABS account (PR #48 review R3).
+         * [loadAccounts][PersistenceService.loadAccounts] returns an empty list
+         * on ANY error (Keystore/decrypt, I/O), so a null [activeId]/[api] is
+         * not proof the account is gone: retry (bounded) WITHOUT draining, so
+         * no row is re-queued or terminally failed. A row is marked terminal
+         * only when the mismatch is certain — another account is active.
+         */
+        internal suspend fun drainActive(
+            activeId: String?,
+            api: AudiobookshelfApi?,
+            queue: AudiobookDownloadQueue,
+            dao: AudiobookDownloadDao,
+            runAttemptCount: Int,
+            notify: suspend (String) -> Unit,
+            download: suspend (AudiobookDownloadEntity, AudiobookshelfApi, suspend (String) -> Unit) -> AudiobookDownloader.Outcome,
+        ): Result {
+            if (activeId == null || api == null) return resultFor(anyFailed = true, runAttemptCount)
+            val anyFailed = queue.drain(notify) { row, progress ->
+                if (row.accountId != activeId) {
+                    failAccountUnavailable(dao, row.id)
+                } else {
+                    download(row, api, progress)
+                }
+            }
+            return resultFor(anyFailed, runAttemptCount)
+        }
+
+        internal suspend fun copyBody(input: java.io.InputStream, dest: String, files: DownloadFileStore) {
+            files.delete(dest)
+            val buffer = ByteArray(BUFFER_SIZE)
+            while (true) {
+                // Delete-mid-download cancels this worker — stop writing at the next
+                // chunk so a cancelled book can't resurrect files after cleanup.
+                coroutineContext.ensureActive()
+                val read = input.read(buffer)
+                if (read < 0) break
+                coroutineContext.ensureActive() // cancelled during the blocking read (review L1)
+                if (read > 0) files.append(dest, buffer, read)
+            }
+        }
     }
 
     override suspend fun doWork(): Result {
@@ -98,16 +141,16 @@ class AudiobookDownloadWorker(
         // 401s coalesce through one refresh mutex (no rotation race).
         val api = deps.audiobookshelfApiProvider().apiFrom(accounts)
 
-        val anyFailed = deps.audiobookDownloadQueue().drain(
+        return drainActive(
+            activeId = activeId,
+            api = api,
+            queue = deps.audiobookDownloadQueue(),
+            dao = dao,
+            runAttemptCount = runAttemptCount,
             notify = { setForeground(foregroundInfo(it)) },
-        ) { row, progress ->
-            if (api == null || row.accountId != activeId) {
-                failAccountUnavailable(dao, row.id)
-            } else {
-                downloadRecord(deps, api, row.id, row.accountId, progress)
-            }
+        ) { row, activeApi, progress ->
+            downloadRecord(deps, activeApi, row.id, row.accountId, progress)
         }
-        return resultFor(anyFailed, runAttemptCount)
     }
 
     private suspend fun downloadRecord(
@@ -241,20 +284,6 @@ class AudiobookDownloadWorker(
         client.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
             if (resp.code !in 200..299) throw IOException("HTTP ${resp.code}")
             copyBody(resp.body.byteStream(), dest, files)
-        }
-    }
-
-    private suspend fun copyBody(input: java.io.InputStream, dest: String, files: DownloadFileStore) {
-        files.delete(dest)
-        val buffer = ByteArray(BUFFER_SIZE)
-        while (true) {
-            // Delete-mid-download cancels this worker — stop writing at the next
-            // chunk so a cancelled book can't resurrect files after cleanup.
-            coroutineContext.ensureActive()
-            val read = input.read(buffer)
-            if (read < 0) break
-            coroutineContext.ensureActive() // cancelled during the blocking read (review L1)
-            if (read > 0) files.append(dest, buffer, read)
         }
     }
 

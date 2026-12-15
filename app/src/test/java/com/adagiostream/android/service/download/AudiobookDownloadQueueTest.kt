@@ -380,6 +380,55 @@ class AudiobookDownloadQueueTest {
     }
 
     @Test
+    fun `R3 - unresolved active account (transient load failure) retries and touches no rows`() = runTest {
+        seed("q", DownloadStatus.QUEUED, createdAt = 1)
+        seed("stale", DownloadStatus.DOWNLOADING, createdAt = 2)
+        seed("f", DownloadStatus.FAILED, createdAt = 3)
+        val before = dao.getAll().sortedBy { it.id }
+        var calls = 0
+
+        // No active id is never proof of a mismatch, with or without an api.
+        for (api in listOf<com.adagiostream.android.service.audiobookshelf.AudiobookshelfApi?>(null, mockk())) {
+            val result = AudiobookDownloadWorker.drainActive(
+                activeId = null, api = api, queue = queue, dao = dao, runAttemptCount = 0, notify = {},
+            ) { _, _, _ -> calls++; AudiobookDownloader.Outcome.Complete }
+            assertEquals(Result.retry(), result)
+        }
+
+        assertEquals(0, calls)
+        assertEquals(before, dao.getAll().sortedBy { it.id })
+        assertTrue(dao.getAll().none { it.isTerminallyFailed() })
+    }
+
+    @Test
+    fun `R3 - a row of a definitely different active account goes terminal`() = runTest {
+        seed("other", DownloadStatus.QUEUED, createdAt = 1) // accountId = "acc"
+        var calls = 0
+
+        val result = AudiobookDownloadWorker.drainActive(
+            activeId = "someone-else", api = mockk(), queue = queue, dao = dao, runAttemptCount = 0, notify = {},
+        ) { _, _, _ -> calls++; AudiobookDownloader.Outcome.Complete }
+
+        assertEquals(Result.success(), result)
+        assertEquals(0, calls)
+        val row = dao.getById("other")!!
+        assertEquals(DownloadStatus.FAILED, row.status)
+        assertTrue(row.isTerminallyFailed())
+    }
+
+    @Test
+    fun `R3 - a row of the active account is downloaded`() = runTest {
+        seed("mine", DownloadStatus.QUEUED, createdAt = 1)
+
+        val result = AudiobookDownloadWorker.drainActive(
+            activeId = "acc", api = mockk(), queue = queue, dao = dao, runAttemptCount = 0, notify = {},
+        ) { row, _, _ -> completeRow(row.id) }
+
+        assertEquals(Result.success(), result)
+        assertEquals(DownloadStatus.COMPLETED, dao.getById("mine")!!.status)
+    }
+
+    @Test
     fun `worker result maps failures to bounded retries`() {
         assertEquals(Result.success(), AudiobookDownloadWorker.resultFor(anyFailed = false, runAttemptCount = 9))
         assertEquals(Result.retry(), AudiobookDownloadWorker.resultFor(anyFailed = true, runAttemptCount = 0))
