@@ -385,4 +385,32 @@ class PlaybackContractTest {
     fun `resume - Error with no channel and no source falls back to local resume`() {
         assertEquals(ResumeRoute.ResumeLocal, route(PlaybackState.Error("x"), null))
     }
+
+    // ---- timeShiftAfterResume (PR #38 review) ------------------------------
+
+    @Test
+    fun `time shift - radio resume adds the pause to the shift (live behaviour unchanged)`() {
+        assertEquals(7_000L, PlaybackContract.timeShiftAfterResume(radio, shiftMs = 2_000L, pausedAtMs = 10_000L, nowMs = 15_000L))
+        // null = conservative live default, like the rest of the contract.
+        assertEquals(5_000L, PlaybackContract.timeShiftAfterResume(null, shiftMs = 0L, pausedAtMs = 10_000L, nowMs = 15_000L))
+    }
+
+    @Test
+    fun `time shift - on-demand resume never accumulates a shift`() {
+        assertEquals(0L, PlaybackContract.timeShiftAfterResume(library(), shiftMs = 0L, pausedAtMs = 10_000L, nowMs = 15_000L))
+        assertEquals(0L, PlaybackContract.timeShiftAfterResume(book, shiftMs = 0L, pausedAtMs = 10_000L, nowMs = 15_000L))
+        // Nonzero incoming shift passes through unchanged, so "always 0" can't satisfy this test.
+        assertEquals(3_000L, PlaybackContract.timeShiftAfterResume(library(), shiftMs = 3_000L, pausedAtMs = 10_000L, nowMs = 15_000L))
+        assertEquals(3_000L, PlaybackContract.timeShiftAfterResume(book, shiftMs = 3_000L, pausedAtMs = 10_000L, nowMs = 15_000L))
+    }
+
+    @Test
+    fun `time shift - not paused leaves the shift alone`() {
+        assertEquals(2_000L, PlaybackContract.timeShiftAfterResume(radio, shiftMs = 2_000L, pausedAtMs = 0L, nowMs = 15_000L))
+    }
+
+    @Test
+    fun `time shift - not paused on-demand leaves the shift alone`() {
+        assertEquals(2_000L, PlaybackContract.timeShiftAfterResume(library(), shiftMs = 2_000L, pausedAtMs = 0L, nowMs = 15_000L))
+    }
 }
