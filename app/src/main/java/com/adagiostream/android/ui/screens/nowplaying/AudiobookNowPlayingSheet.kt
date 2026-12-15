@@ -76,17 +76,8 @@ internal fun AudiobookNowPlayingSheet(
     val speed by viewModel.audiobookSpeed.collectAsStateWithLifecycle()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    // Polled like PositionSeekBar: the coordinator exposes position/chapter as plain reads.
-    var globalSeconds by remember { mutableDoubleStateOf(viewModel.audiobookPositionSeconds()) }
-    var chapter by remember { mutableStateOf(viewModel.audiobookCurrentChapter()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            globalSeconds = viewModel.audiobookPositionSeconds()
-            chapter = viewModel.audiobookCurrentChapter()
-            delay(500L)
-        }
-    }
-    val scope = audiobookScrubScope(chapter, book.totalDurationSeconds)
+    // Plain read: chapters only change with the book, and a new book recomposes via [book].
+    val hasChapters = viewModel.audiobookChapters().isNotEmpty()
     val isActive = playbackState is PlaybackState.Playing || playbackState is PlaybackState.CatchingUp
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -154,26 +145,7 @@ internal fun AudiobookNowPlayingSheet(
                 )
             }
 
-            // Scrubbing stays enabled for audiobooks (PO decision).
-            val durationMs = (scope.durationSeconds * 1000).toLong()
-            if (durationMs > 0) {
-                Spacer(modifier = Modifier.height(8.dp))
-                // key: restart the seek bar's drag/snap-back state when the chapter changes.
-                key(scope.startSeconds) {
-                    PositionSeekBar(
-                        positionMs = { (scope.positionOf(viewModel.audiobookPositionSeconds()) * 1000).toLong() },
-                        durationMs = durationMs,
-                        onSeek = { ms -> viewModel.audiobookSeekTo(scope.globalOf(ms / 1000.0)) },
-                    )
-                }
-            }
-            bookProgressCaption(viewModel.audiobookChapters(), chapter, globalSeconds, book.totalDurationSeconds)?.let {
-                Text(
-                    text = it,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            AudiobookScrubber(totalSeconds = book.totalDurationSeconds, viewModel = viewModel)
 
             Spacer(modifier = Modifier.height(24.dp))
 
@@ -182,7 +154,8 @@ internal fun AudiobookNowPlayingSheet(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = { viewModel.audiobookPreviousChapter() }) {
+                // Podcasts have no chapters: disabled rather than silently doing nothing.
+                IconButton(onClick = { viewModel.audiobookPreviousChapter() }, enabled = hasChapters) {
                     Icon(Icons.Default.SkipPrevious, contentDescription = "Previous chapter", modifier = Modifier.size(36.dp))
                 }
                 FilledIconButton(onClick = { viewModel.togglePlayPause() }, modifier = Modifier.size(64.dp)) {
@@ -192,7 +165,7 @@ internal fun AudiobookNowPlayingSheet(
                         modifier = Modifier.size(36.dp),
                     )
                 }
-                IconButton(onClick = { viewModel.audiobookNextChapter() }) {
+                IconButton(onClick = { viewModel.audiobookNextChapter() }, enabled = hasChapters) {
                     Icon(Icons.Default.SkipNext, contentDescription = "Next chapter", modifier = Modifier.size(36.dp))
                 }
                 // Android sibling-sheet parity (LibraryNowPlayingSheet); iOS dismisses with "Done".
@@ -214,6 +187,51 @@ internal fun AudiobookNowPlayingSheet(
             }
 
             Spacer(modifier = Modifier.height(32.dp))
+        }
+    }
+}
+
+/**
+ * Scrubber + "Chapter X of Y" caption. Owns the 500 ms position/chapter poll so
+ * only this subtree recomposes each tick, not the whole sheet (and not an open
+ * speed menu) — same isolation as LibraryNowPlayingSheet's BitrateDisplay.
+ */
+@Composable
+private fun AudiobookScrubber(totalSeconds: Double, viewModel: NowPlayingViewModel) {
+    // Polled like PositionSeekBar: the coordinator exposes position/chapter as plain reads.
+    var globalSeconds by remember { mutableDoubleStateOf(viewModel.audiobookPositionSeconds()) }
+    var chapter by remember { mutableStateOf(viewModel.audiobookCurrentChapter()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            globalSeconds = viewModel.audiobookPositionSeconds()
+            chapter = viewModel.audiobookCurrentChapter()
+            delay(500L)
+        }
+    }
+    val scope = audiobookScrubScope(chapter, totalSeconds)
+
+    Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        // Scrubbing stays enabled for audiobooks (PO decision).
+        val durationMs = (scope.durationSeconds * 1000).toLong()
+        // ponytail: a zero-length chapter hides the scrubber; iOS shows "--:--" instead.
+        // Add a placeholder if such chapters turn up in real books.
+        if (durationMs > 0) {
+            Spacer(modifier = Modifier.height(8.dp))
+            // key: restart the seek bar's drag/snap-back state when the chapter changes.
+            key(scope.startSeconds) {
+                PositionSeekBar(
+                    positionMs = { (scope.positionOf(viewModel.audiobookPositionSeconds()) * 1000).toLong() },
+                    durationMs = durationMs,
+                    onSeek = { ms -> viewModel.audiobookSeekTo(scope.globalOf(ms / 1000.0)) },
+                )
+            }
+        }
+        bookProgressCaption(viewModel.audiobookChapters(), chapter, globalSeconds, totalSeconds)?.let {
+            Text(
+                text = it,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

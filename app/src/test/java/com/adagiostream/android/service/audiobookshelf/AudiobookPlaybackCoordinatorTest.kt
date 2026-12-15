@@ -319,6 +319,16 @@ class AudiobookPlaybackCoordinatorTest {
         assertEquals(90_000L, player.lastPlay!!.startPositionMs)
     }
 
+    @Test
+    fun `chapters getter is sorted by start even when the session lists them out of order`() = runTest {
+        coEvery { api.openPlaybackSession(any(), any(), any(), any()) } returns
+            session().copy(chapters = listOf(chapters[2], chapters[0], chapters[1]))
+        val c = coordinator()
+        assertTrue(c.chapters.isEmpty()) // idle
+        c.playAudiobook(account, "book1")
+        assertEquals(chapters, c.chapters)
+    }
+
     // ---- file chaining -----------------------------------------------------
 
     @Test

@@ -1,6 +1,7 @@
 package com.adagiostream.android.ui.screens.nowplaying
 
 import com.adagiostream.android.service.audiobookshelf.AbsChapter
+import com.adagiostream.android.service.audiobookshelf.AudiobookTimeline
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -74,6 +75,17 @@ class AudiobookNowPlayingLogicTest {
             "Chapter 3 of 3 • 0:00 left in book",
             bookProgressCaption(chapters, ch3, globalSeconds = 4000.0, totalSeconds = 3600.0),
         )
+    }
+
+    @Test
+    fun `position past the last chapter's end stays in the last chapter, clamped`() {
+        // Timeline.chapterAt falls back to the last chapter that started (book shorter than its chapters claim).
+        val past = 4000.0
+        val current = AudiobookTimeline(emptyList(), chapters.reversed()).chapterAt(past)
+        assertEquals(ch3, current)
+        val scope = audiobookScrubScope(current, totalSeconds = 3600.0)
+        assertEquals(2100.0, scope.positionOf(past), 0.0) // pinned to the chapter end
+        assertEquals("Chapter 3 of 3 • 0:00 left in book", bookProgressCaption(chapters, current, past, 3600.0))
     }
 
     @Test
