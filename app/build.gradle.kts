@@ -88,6 +88,21 @@ base {
     archivesName = "AdagioStream-$safeVersion"
 }
 
+// beads_adagio-j1g: Gradle (cached + retried) downloads Robolectric's android-all jar; Robolectric
+// then runs offline against it instead of doing its own un-retried Maven fetch at test time.
+val robolectricRuntime by configurations.creating
+val robolectricJarDir = layout.buildDirectory.dir("robolectric-jars").get().asFile
+val syncRobolectricJars by tasks.registering(Sync::class) {
+    from(robolectricRuntime)
+    into(robolectricJarDir)
+}
+tasks.withType<Test>().configureEach {
+    // Input (not just dependsOn) so a pin bump re-runs tests instead of reporting UP-TO-DATE.
+    inputs.files(syncRobolectricJars).withPropertyName("robolectricJars").withNormalizer(ClasspathNormalizer::class.java)
+    systemProperty("robolectric.offline", "true")
+    systemProperty("robolectric.dependency.dir", robolectricJarDir.path)
+}
+
 dependencies {
     // Compose
     implementation(platform(libs.compose.bom))
@@ -156,6 +171,7 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.turbine)
     testImplementation(libs.robolectric)
+    robolectricRuntime(libs.robolectric.android.all)
     testImplementation(libs.mockwebserver)
     testImplementation(libs.room.testing)
     androidTestImplementation(platform(libs.compose.bom))
