@@ -2,6 +2,7 @@ package com.adagiostream.android.service.player
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.SurfaceTexture
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -12,6 +13,7 @@ import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import androidx.annotation.VisibleForTesting
 import androidx.core.content.ContextCompat
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.PlaybackState
@@ -28,7 +30,10 @@ import okhttp3.OkHttpClient
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.interfaces.IMedia
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class VLCPlayerWrapper(
@@ -82,6 +87,8 @@ class VLCPlayerWrapper(
     private var bitrateJob: Job? = null
     private var peakBitrateKbps: Float = 0f
     private var isSwitchingChannels: Boolean = false
+    // Playlist levels expanded this play (te9); reset by every play entry point.
+    private var playlistExpansions = 0
 
     // beads_adagio-ir7.17 threading rule. libVLC 3.x stop()/release() join the input
     // thread (up to ~5 s on a dead RTSP host), so EVERY MediaPlayer/LibVLC command
@@ -308,7 +315,7 @@ class VLCPlayerWrapper(
                     TerminalAction.FailNeverPlayed -> fail(NEVER_PLAYED_MESSAGE)
                     TerminalAction.FailPlaybackError -> fail(PLAYBACK_ERROR_MESSAGE)
                     TerminalAction.RetryZeroBytes -> retryOrFail("Stream ended", ZERO_BYTES_MESSAGE)
-                    TerminalAction.Default, null -> Unit
+                    TerminalAction.Default, TerminalAction.PlaySubItem, null -> Unit
                 }
             }
             MediaPlayer.Event.EndReached -> when (terminalAction(TerminalEvent.EndReached)) {
@@ -317,6 +324,7 @@ class VLCPlayerWrapper(
                 // Radio 0 bytes (e.g. Icecast at its listener cap). The guard has
                 // already excluded switching and the time-shift buffer.
                 TerminalAction.RetryZeroBytes -> retryOrFail("Stream ended", ZERO_BYTES_MESSAGE)
+                TerminalAction.PlaySubItem -> playFirstSubItem()
                 TerminalAction.Default -> handleEndReached()
                 null -> Unit
             }
@@ -350,7 +358,8 @@ class VLCPlayerWrapper(
             TerminalGuard.Default -> return TerminalAction.Default.also { media?.release() }
             TerminalGuard.Evaluate -> Unit
         }
-        val stats = media!!.stats.also { media.release() }
+        val subItems = media!!.subItems().let { try { it.count } finally { it.release() } }
+        val stats = media.stats.also { media.release() }
         val timeMs = playerTimeMs()
         // libVLC 3.x stats are 32-bit ints: read unsigned so a >2 GiB stream never goes negative.
         val readBytes = stats?.readBytes?.toUInt()?.toLong() ?: 0L
@@ -360,11 +369,55 @@ class VLCPlayerWrapper(
             readBytes = readBytes,
             playedAbuffers = playedAbuffers,
             timeMs = timeMs,
+            subItems = subItems,
+            expansions = playlistExpansions,
         )
         if (action != TerminalAction.Default) {
-            DebugLogger.log("$event → $action (readBytes=$readBytes, playedAbuffers=$playedAbuffers, time=$timeMs)", DebugLogger.Category.VLC)
+            DebugLogger.log("$event → $action (readBytes=$readBytes, playedAbuffers=$playedAbuffers, time=$timeMs, subItems=$subItems, expansions=$playlistExpansions)", DebugLogger.Category.VLC)
         }
         return action
+    }
+
+    /**
+     * The ended media was a playlist (remote .m3u/.pls) that libVLC 3.x parsed into
+     * sub-items without playing any (te9): play its first entry on the same player,
+     * as the VLC app does. The entry inherits the parent's options; the app's are
+     * added again anyway, so `:no-video` is the last word over any `#EXTVLCOPT:`.
+     * Retry/network-reconnect re-open the channel URL, re-fetching the playlist.
+     * ponytail: first entry only; trying the next mirror on failure would need a queue.
+     */
+    private fun playFirstSubItem() {
+        val parent = mediaPlayer.media ?: return fail(NEVER_PLAYED_MESSAGE) // getMedia() retains
+        val sub = try {
+            parent.subItems().let { subs -> try { if (subs.count > 0) subs.getMediaAt(0) else null } finally { subs.release() } }
+        } finally {
+            parent.release()
+        } ?: return fail(NEVER_PLAYED_MESSAGE)
+        val uri = sub.uri?.toString()
+        if (uri == null || !PlaybackContract.isPlayableSubItemUri(uri)) {
+            DebugLogger.log("Playlist entry rejected (not a stream scheme): ${uri?.let(UrlSanitizer::redact)}", DebugLogger.Category.VLC)
+            sub.release()
+            return fail(NEVER_PLAYED_MESSAGE)
+        }
+        playlistExpansions++
+        DebugLogger.log("Playlist expanded — playing its first entry ${UrlSanitizer.redact(uri)}", DebugLogger.Category.VLC)
+        if (_playbackSource.value is PlaybackSource.Radio) applyLiveOptions(sub) else applyOnDemandOptions(sub)
+        isSwitchingChannels = true // the ended parent's stop is ours, not a failure
+        openMedia(stopPlayer(), sub)
+    }
+
+    /** Per-media options for a live stream ([doPlay] and its playlist entries). */
+    private fun applyLiveOptions(media: IMedia) {
+        val cachingMs = (bufferDurationSeconds * 1000).toString()
+        media.setHWDecoderEnabled(true, false)
+        media.addOption(":network-caching=$cachingMs")
+        media.addOption(":live-caching=$cachingMs")
+        media.addOption(":no-video")
+    }
+
+    private fun applyOnDemandOptions(media: IMedia) {
+        media.setHWDecoderEnabled(true, false)
+        media.addOption(":no-video")
     }
 
     /** On-demand failure: halt, tell the user, never auto-advance. */
@@ -646,6 +699,7 @@ class VLCPlayerWrapper(
         stopBitratePolling()
         dropFocusCapture()
         onDemandStreamUrl = null
+        playlistExpansions = 0
 
         _currentChannel.value = channel
         _playbackSource.value = PlaybackSource.Radio(channel)
@@ -675,12 +729,8 @@ class VLCPlayerWrapper(
             return
         }
 
-        val cachingMs = (bufferDurationSeconds * 1000).toString()
         val media = Media(libVLC, Uri.parse(channel.streamURL))
-        media.setHWDecoderEnabled(true, false)
-        media.addOption(":network-caching=$cachingMs")
-        media.addOption(":live-caching=$cachingMs")
-        media.addOption(":no-video")
+        applyLiveOptions(media)
         openMedia(gen, media)
     }
 
@@ -720,6 +770,7 @@ class VLCPlayerWrapper(
         dropFocusCapture()
         onDemandStreamUrl = streamUrl
         onDemandStartPositionMs = startPositionMs
+        playlistExpansions = 0
 
         // Library, not radio: clear the channel so live-only logic (network
         // reconnect, EndReached-as-error, XM polling) stays dormant.
@@ -746,8 +797,7 @@ class VLCPlayerWrapper(
         }
 
         val media = Media(libVLC, Uri.parse(streamUrl))
-        media.setHWDecoderEnabled(true, false)
-        media.addOption(":no-video")
+        applyOnDemandOptions(media)
         if (startPositionMs > 0) {
             media.addOption(":start-time=${startPositionMs / 1000.0}")
         }
@@ -795,6 +845,7 @@ class VLCPlayerWrapper(
         dropFocusCapture()
         onDemandStreamUrl = streamUrl
         onDemandStartPositionMs = startPositionMs
+        playlistExpansions = 0
         onDemandRate = rate
 
         // On-demand, not radio: clear the channel so live-only logic stays dormant.
@@ -821,8 +872,7 @@ class VLCPlayerWrapper(
         }
 
         val media = Media(libVLC, Uri.parse(streamUrl))
-        media.setHWDecoderEnabled(true, false)
-        media.addOption(":no-video")
+        applyOnDemandOptions(media)
         if (startPositionMs > 0) {
             media.addOption(":start-time=${startPositionMs / 1000.0}")
         }
@@ -1007,6 +1057,33 @@ class VLCPlayerWrapper(
         play(channel)
     }
 
+    /**
+     * te9 test hook: attaches a vout to [surface] (null detaches) on the player thread,
+     * queued like any command, and waits for it, so an instrumented test can see video decode.
+     */
+    @VisibleForTesting
+    internal fun attachTestVout(surface: SurfaceTexture?) {
+        val done = CountDownLatch(1)
+        command { player ->
+            try {
+                if (surface == null) {
+                    player.vlcVout.detachViews()
+                } else {
+                    player.vlcVout.setVideoSurface(surface)
+                    player.vlcVout.setWindowSize(64, 48)
+                    player.vlcVout.attachViews()
+                }
+            } finally {
+                done.countDown()
+            }
+        }
+        check(done.await(10, TimeUnit.SECONDS)) { "vout command timed out" }
+    }
+
+    /** te9 test hook: the current media's stats (a non-blocking read, as bitrate polling does). */
+    @VisibleForTesting
+    internal fun testMediaStats(): IMedia.Stats? = mediaPlayer.media?.let { try { it.stats } finally { it.release() } }
+
     /** Whether the VLC player is currently playing audio. */
     val isPlaying: Boolean get() = playerIsPlaying()
 
@@ -1015,7 +1092,7 @@ class VLCPlayerWrapper(
         playerThread.stop(mediaPlayer, rethrow, afterStop)
 
     /** ir7.17: see [VlcPlayerThread.open]. */
-    private fun openMedia(gen: Int, media: Media, afterPlay: (MediaPlayer) -> Unit = {}) =
+    private fun openMedia(gen: Int, media: IMedia, afterPlay: (MediaPlayer) -> Unit = {}) =
         playerThread.open(mediaPlayer, gen, media, afterPlay)
 
     /** ir7.17: a non-lifecycle command, queued behind any in-flight stop/open. */
@@ -1109,7 +1186,7 @@ internal class VlcPlayerThread(private val toMain: (() -> Unit) -> Unit) {
     }
 
     /** Opens [media] after [gen]'s stop, unless a newer request superseded it while queued. */
-    fun open(player: MediaPlayer, gen: Int, media: Media, afterPlay: (MediaPlayer) -> Unit = {}) {
+    fun open(player: MediaPlayer, gen: Int, media: IMedia, afterPlay: (MediaPlayer) -> Unit = {}) {
         run("open") {
             if (!gens.isLatest(gen)) return@run media.release() // stale queued open
             player.media = media
