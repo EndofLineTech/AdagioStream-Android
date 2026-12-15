@@ -88,8 +88,7 @@ object UrlSanitizer {
     /**
      * Lenient: valid `%XX` runs are UTF-8 decoded, anything else (a stray `%`, `%zz`, a cut-off `%2`) stays
      * literal, so one bad escape cannot shield the rest of the token. `+` is kept literal: these are URLs, not
-     * form bodies. Never throws. Decoded control chars and invalid UTF-8 are neutralised so a `%0A` cannot
-     * forge a log line.
+     * form bodies. Never throws. Decoded control chars are escaped so a `%0A` cannot forge a log line.
      */
     private fun percentDecode(s: String): String {
         val out = StringBuilder(s.length)
@@ -118,11 +117,16 @@ object UrlSanitizer {
 
     private const val HEX = "0123456789abcdef"
 
+    /**
+     * Escapes are built only from `\`, `u` and hex digits: no pattern delimiter (`/ ? # @ : & =`, whitespace),
+     * so a neutralised byte cannot cut a credential match short. Invalid UTF-8 decodes to U+FFFD, which is
+     * printable and kept as is.
+     */
     private fun neutralise(c: Char): String = when {
         c == '\n' -> "\\n"
         c == '\r' -> "\\r"
         c == '\t' -> "\\t"
-        c.isISOControl() || c == '\uFFFD' -> "?"
+        c.isISOControl() -> "\\u%04x".format(c.code)
         else -> c.toString()
     }
 

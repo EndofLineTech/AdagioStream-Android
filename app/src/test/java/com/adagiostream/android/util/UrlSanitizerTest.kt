@@ -385,9 +385,53 @@ class UrlSanitizerTest {
     fun `redact never writes decoded control characters into the log`() {
         val r = UrlSanitizer.redact("x%0Aforged%3Ftoken%3Dz")
         assertEquals("x\\nforged?token=****", r)
-        val r2 = UrlSanitizer.redact("a%0D%00%1B%FF?token%3Dz")
-        assertFalse(r2, r2.any { it < ' ' || it == '\uFFFD' })
-        assertTrue(r2, r2.endsWith("token=****"))
+        val r2 = UrlSanitizer.redact("a%0D%00%1B%C2%85%7F%FF?token%3Dz")
+        assertFalse(r2, r2.any { it.isISOControl() })
+        assertEquals("a\\r\\u0000\\u001b\\u0085\\u007f\uFFFD?token=****", r2)
+    }
+
+    // Neutralised bytes must not become a pattern delimiter (`?` used to), or the match stops short and leaks.
+    @Test
+    fun `redact strips Xtream path with an invalid byte before the password`() {
+        assertEquals("/live/****/****/1.ts", UrlSanitizer.redact("%2Flive%2Falice%2F%FFs3cret%2F1.ts"))
+    }
+
+    @Test
+    fun `redact strips Xtream path with a NUL before the password`() {
+        assertEquals("/live/****/****", UrlSanitizer.redact("%2Flive%2Falice%2F%00s3cret"))
+    }
+
+    @Test
+    fun `redact strips Xtream path with a C1 control before the password`() {
+        assertEquals("/live/****/****", UrlSanitizer.redact("%2Flive%2Falice%2F%C2%85s3cret"))
+    }
+
+    @Test
+    fun `redact strips userinfo with a NUL before the user`() {
+        assertEquals("http://****@h/x", UrlSanitizer.redact("http%3A%2F%2F%00alice%3Apw%40h%2Fx"))
+    }
+
+    @Test
+    fun `redact strips userinfo with an invalid byte in the password`() {
+        assertEquals("http://****@h/x", UrlSanitizer.redact("http%3A%2F%2Falice%3Apw%FF%40h%2Fx"))
+    }
+
+    @Test
+    fun `redact strips userinfo with a truncated multi-byte sequence`() {
+        assertEquals("http://****@h/x", UrlSanitizer.redact("http%3A%2F%2F%E2alice%3Apw%40h%2Fx"))
+    }
+
+    @Test
+    fun `redact strips credentials holding multi-byte UTF-8`() {
+        val r = UrlSanitizer.redact("http%3A%2F%2Fh%2Flive%2Fal%C3%A9x%2Fs3cr%C3%A9t%2F1.ts")
+        assertEquals("http://h/live/****/****/1.ts", r)
+        assertEquals("http://****@h/x", UrlSanitizer.redact("http%3A%2F%2Fal%C3%A9x%3Apw%C3%A9%40h%2Fx"))
+    }
+
+    @Test
+    fun `redact strips credentials holding a multi-byte sequence split by a literal char`() {
+        assertEquals("/live/****/****/1.ts", UrlSanitizer.redact("%2Flive%2Falice%2Fs3%C3x%A9cret%2F1.ts"))
+        assertEquals("http://****@h/x", UrlSanitizer.redact("http%3A%2F%2Falice%3Apw%C3x%A9%40h%2Fx"))
     }
 
     @Test
