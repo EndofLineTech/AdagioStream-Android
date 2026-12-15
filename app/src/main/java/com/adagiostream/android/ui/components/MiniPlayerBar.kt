@@ -1,16 +1,22 @@
 package com.adagiostream.android.ui.components
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Stop
@@ -21,6 +27,11 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,13 +43,18 @@ import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.ESPNGameInfo
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.model.TrackMetadata
+import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.ui.theme.glassBackground
 import com.adagiostream.android.util.rememberListeningTime
+import kotlinx.coroutines.delay
 
 @Composable
 fun MiniPlayerBar(
-    channel: Channel,
+    source: PlaybackSource,
     playbackState: PlaybackState,
+    libraryArtworkUrl: String? = null,
+    libraryDurationMs: Long? = null,
+    positionMs: () -> Long = { 0L },
     listeningTimeMs: Long = 0L,
     trackMetadata: TrackMetadata? = null,
     espnGame: ESPNGameInfo? = null,
@@ -67,93 +83,103 @@ fun MiniPlayerBar(
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val imageUrl = if (artworkDisplayMode == ArtworkDisplayMode.COVER_ART) {
-                    trackMetadata?.albumArtURL ?: channel.logoURL
-                } else {
-                    channel.logoURL
-                }
-                if (imageUrl != null) {
-                    RetryableAsyncImage(
-                        model = imageUrl,
-                        contentDescription = channel.name,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(6.dp)),
-                        contentScale = if (trackMetadata?.albumArtURL != null) ContentScale.Crop else ContentScale.Fit,
+                val lines = onDemandMiniPlayerLines(source, playbackState)
+                if (lines != null) {
+                    OnDemandInfo(
+                        lines = lines,
+                        artworkUrl = (source as? PlaybackSource.Audiobook)?.coverUrl ?: libraryArtworkUrl,
+                        isAudiobook = source is PlaybackSource.Audiobook,
                     )
                 } else {
-                    Icon(
-                        imageVector = Icons.Default.Radio,
-                        contentDescription = null,
-                        modifier = Modifier.size(40.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(12.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = channel.name,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val isActive = playbackState is PlaybackState.Playing || playbackState is PlaybackState.CatchingUp
-                    val listeningTime = rememberListeningTime(accumulatedMs = listeningTimeMs, isPlaying = isActive)
-                    if (playbackState is PlaybackState.Error) {
-                        // beads_adagio-ir7.3 (iOS evf): the error replaces the subtitle.
-                        Text(
-                            text = playbackState.message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    } else if (trackMetadata != null) {
-                        Text(
-                            text = "${trackMetadata.artist} \u2013 ${trackMetadata.title}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    } else if (espnGame != null) {
-                        Text(
-                            text = espnGame.displayText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (espnGame.state == ESPNGameInfo.GameState.LIVE) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                    val channel = (source as PlaybackSource.Radio).channel
+                    val imageUrl = if (artworkDisplayMode == ArtworkDisplayMode.COVER_ART) {
+                        trackMetadata?.albumArtURL ?: channel.logoURL
+                    } else {
+                        channel.logoURL
+                    }
+                    if (imageUrl != null) {
+                        RetryableAsyncImage(
+                            model = imageUrl,
+                            contentDescription = channel.name,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(6.dp)),
+                            contentScale = if (trackMetadata?.albumArtURL != null) ContentScale.Crop else ContentScale.Fit,
                         )
                     } else {
-                        val castPrefix = if (isCasting && castDeviceName != null) "Casting to $castDeviceName" else null
-                        val statusText = when {
-                            castPrefix != null && playbackState is PlaybackState.Playing -> castPrefix
-                            castPrefix != null -> "$castPrefix \u00B7 ${when (playbackState) {
-                                is PlaybackState.Buffering -> "Buffering..."
-                                is PlaybackState.Paused -> "Paused"
-                                else -> ""
-                            }}"
-                            playbackState is PlaybackState.Buffering -> "Buffering..."
-                            playbackState is PlaybackState.Playing -> if (listeningTime != null) "Playing \u00B7 $listeningTime" else "Playing"
-                            playbackState is PlaybackState.Paused -> if (listeningTime != null) "Paused \u00B7 $listeningTime" else "Paused"
-                            playbackState is PlaybackState.CatchingUp -> "Catching up..."
-                            else -> ""
-                        }
-                        Text(
-                            text = statusText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Icon(
+                            imageVector = Icons.Default.Radio,
+                            contentDescription = null,
+                            modifier = Modifier.size(40.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+
+                    Spacer(modifier = Modifier.width(12.dp))
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = channel.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val isActive = playbackState is PlaybackState.Playing || playbackState is PlaybackState.CatchingUp
+                        val listeningTime = rememberListeningTime(accumulatedMs = listeningTimeMs, isPlaying = isActive)
+                        if (playbackState is PlaybackState.Error) {
+                            // beads_adagio-ir7.3 (iOS evf): the error replaces the subtitle.
+                            Text(
+                                text = playbackState.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        } else if (trackMetadata != null) {
+                            Text(
+                                text = "${trackMetadata.artist} \u2013 ${trackMetadata.title}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        } else if (espnGame != null) {
+                            Text(
+                                text = espnGame.displayText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (espnGame.state == ESPNGameInfo.GameState.LIVE) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        } else {
+                            val castPrefix = if (isCasting && castDeviceName != null) "Casting to $castDeviceName" else null
+                            val statusText = when {
+                                castPrefix != null && playbackState is PlaybackState.Playing -> castPrefix
+                                castPrefix != null -> "$castPrefix \u00B7 ${when (playbackState) {
+                                    is PlaybackState.Buffering -> "Buffering..."
+                                    is PlaybackState.Paused -> "Paused"
+                                    else -> ""
+                                }}"
+                                playbackState is PlaybackState.Buffering -> "Buffering..."
+                                playbackState is PlaybackState.Playing -> if (listeningTime != null) "Playing \u00B7 $listeningTime" else "Playing"
+                                playbackState is PlaybackState.Paused -> if (listeningTime != null) "Paused \u00B7 $listeningTime" else "Paused"
+                                playbackState is PlaybackState.CatchingUp -> "Catching up..."
+                                else -> ""
+                            }
+                            Text(
+                                text = statusText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
 
-                CastButton(modifier = Modifier.size(36.dp))
+                if (source is PlaybackSource.Radio) CastButton(modifier = Modifier.size(36.dp))
 
                 if (isTimeShifted) {
                     TextButton(
@@ -183,5 +209,106 @@ fun MiniPlayerBar(
                     )
                 }
             }
+            // iOS d6q.6: 2dp determinate progress hairline, library tracks only.
+            if (source is PlaybackSource.Library) {
+                LibraryProgressHairline(durationMs = libraryDurationMs, positionMs = positionMs)
+            }
         }
     }
+
+/** Artwork + title/subtitle for library tracks and audiobooks (beads_adagio-ir7.15.1). */
+@Composable
+private fun RowScope.OnDemandInfo(lines: MiniPlayerLines, artworkUrl: String?, isAudiobook: Boolean) {
+    if (artworkUrl != null) {
+        RetryableAsyncImage(
+            model = artworkUrl,
+            contentDescription = lines.title,
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(6.dp)),
+            contentScale = ContentScale.Crop,
+        )
+    } else {
+        Icon(
+            imageVector = if (isAudiobook) Icons.AutoMirrored.Filled.MenuBook else Icons.Default.MusicNote,
+            contentDescription = null,
+            modifier = Modifier.size(40.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+
+    Spacer(modifier = Modifier.width(12.dp))
+
+    Column(modifier = Modifier.weight(1f)) {
+        Text(
+            text = lines.title,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (lines.subtitle != null) {
+            Text(
+                text = lines.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (lines.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * Polls [positionMs] every 500ms, the same pattern as LibrarySeekBar
+ * (NowPlayingSheet.kt), and draws the elapsed fraction.
+ */
+@Composable
+private fun LibraryProgressHairline(durationMs: Long?, positionMs: () -> Long) {
+    var fraction by remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(durationMs) {
+        while (true) {
+            fraction = progressFraction(positionMs(), durationMs)
+            delay(500L)
+        }
+    }
+    val f = fraction ?: return
+    Box(
+        modifier = Modifier
+            .fillMaxWidth(f)
+            .height(2.dp)
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)),
+    )
+}
+
+/**
+ * What the mini player shows, or null to hide it (beads_adagio-ir7.15.1, iOS
+ * `hasActivePlayback`). A set [channel] wins over [source]: a debounced
+ * play(channel) sets the channel before doPlay() swaps the source.
+ */
+internal fun miniPlayerSource(channel: Channel?, source: PlaybackSource?, state: PlaybackState): PlaybackSource? {
+    if (state is PlaybackState.Idle) return null
+    return channel?.let { PlaybackSource.Radio(it) } ?: source
+}
+
+internal data class MiniPlayerLines(val title: String, val subtitle: String?, val isError: Boolean)
+
+/**
+ * Title/subtitle for on-demand sources; null for radio, which keeps its own
+ * branch. An error replaces the subtitle, as it does for radio (iOS j41/evf).
+ */
+internal fun onDemandMiniPlayerLines(source: PlaybackSource, state: PlaybackState): MiniPlayerLines? {
+    val (title, subtitle) = when (source) {
+        is PlaybackSource.Radio -> return null
+        is PlaybackSource.Library -> source.currentTrack.title to source.currentTrack.artist
+        // iOS yu8.4: chapter primary, book secondary.
+        is PlaybackSource.Audiobook -> (source.chapterTitle ?: source.bookTitle) to source.bookTitle
+    }
+    return if (state is PlaybackState.Error) MiniPlayerLines(title, state.message, isError = true)
+    else MiniPlayerLines(title, subtitle, isError = false)
+}
+
+/** Library progress hairline fill, or null when the duration is unknown. */
+internal fun progressFraction(positionMs: Long, durationMs: Long?): Float? {
+    if (durationMs == null || durationMs <= 0) return null
+    return (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+}
