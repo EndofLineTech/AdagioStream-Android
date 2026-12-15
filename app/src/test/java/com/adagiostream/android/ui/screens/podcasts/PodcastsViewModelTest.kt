@@ -82,6 +82,7 @@ class PodcastsViewModelTest {
                 factory = factory,
             ),
         )
+        mainDispatcherRule.track(viewModel)
     }
 
     @After

@@ -121,6 +121,7 @@ class NavidromeLibraryViewModelTest {
                 every { apiFrom(any()) } returns null
             },
         )
+        mainDispatcherRule.track(viewModel)
     }
 
     @After
