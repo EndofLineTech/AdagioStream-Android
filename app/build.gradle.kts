@@ -97,7 +97,8 @@ val syncRobolectricJars by tasks.registering(Sync::class) {
     into(robolectricJarDir)
 }
 tasks.withType<Test>().configureEach {
-    dependsOn(syncRobolectricJars)
+    // Input (not just dependsOn) so a pin bump re-runs tests instead of reporting UP-TO-DATE.
+    inputs.files(syncRobolectricJars).withPropertyName("robolectricJars").withNormalizer(ClasspathNormalizer::class.java)
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.dependency.dir", robolectricJarDir.path)
 }
