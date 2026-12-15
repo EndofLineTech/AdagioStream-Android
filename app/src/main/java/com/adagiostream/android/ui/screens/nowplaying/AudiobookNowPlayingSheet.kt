@@ -290,24 +290,36 @@ private fun SleepTimerMenu(hasChapters: Boolean, viewModel: NowPlayingViewModel)
             Text(label)
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            DropdownMenuItem(text = { Text("Off") }, onClick = {
+            SleepTimerItem("Off", selected = timer == SleepTimer.Off) {
                 viewModel.cancelSleepTimer()
                 expanded = false
-            })
+            }
             SleepTimer.MINUTE_OPTIONS.forEach { minutes ->
-                DropdownMenuItem(text = { Text("$minutes minutes") }, onClick = {
+                SleepTimerItem("$minutes minutes", selected = (timer as? SleepTimer.Countdown)?.minutes == minutes) {
                     viewModel.startSleepTimer(minutes)
                     expanded = false
-                })
+                }
             }
             if (hasChapters) {
-                DropdownMenuItem(text = { Text("End of chapter") }, onClick = {
+                SleepTimerItem("End of chapter", selected = timer is SleepTimer.EndOfChapter) {
                     viewModel.startSleepTimerEndOfChapter()
                     expanded = false
-                })
+                }
             }
         }
     }
+}
+
+/** A sleep-timer row with SpeedMenu's leading check on the active option. */
+@Composable
+private fun SleepTimerItem(text: String, selected: Boolean, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(text) },
+        leadingIcon = if (selected) {
+            { Icon(Icons.Default.Check, contentDescription = "Selected") }
+        } else null,
+        onClick = onClick,
+    )
 }
 
 // ---- Pure logic (unit-tested in AudiobookNowPlayingLogicTest) ----------------

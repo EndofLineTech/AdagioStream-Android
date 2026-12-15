@@ -11,18 +11,18 @@ class SleepTimerTest {
 
     @Test
     fun `countdown subtracts elapsed wall time while playing`() {
-        assertEquals(Countdown(4_000), SleepTimer.advance(Countdown(5_000), 1_000, playing = true, positionSeconds = 0.0))
+        assertEquals(Countdown(4_000, 5), SleepTimer.advance(Countdown(5_000, 5), 1_000, playing = true, positionSeconds = 0.0))
     }
 
     @Test
     fun `countdown is frozen while paused`() {
-        assertEquals(Countdown(5_000), SleepTimer.advance(Countdown(5_000), 60_000, playing = false, positionSeconds = 0.0))
+        assertEquals(Countdown(5_000, 5), SleepTimer.advance(Countdown(5_000, 5), 60_000, playing = false, positionSeconds = 0.0))
     }
 
     @Test
     fun `countdown reaching zero turns Off - the fire signal`() {
-        assertEquals(Off, SleepTimer.advance(Countdown(1_000), 1_000, playing = true, positionSeconds = 0.0))
-        assertEquals(Off, SleepTimer.advance(Countdown(500), 1_000, playing = true, positionSeconds = 0.0))
+        assertEquals(Off, SleepTimer.advance(Countdown(1_000, 5), 1_000, playing = true, positionSeconds = 0.0))
+        assertEquals(Off, SleepTimer.advance(Countdown(500, 5), 1_000, playing = true, positionSeconds = 0.0))
     }
 
     @Test
@@ -35,5 +35,18 @@ class SleepTimerTest {
     @Test
     fun `Off stays Off`() {
         assertEquals(Off, SleepTimer.advance(Off, 1_000, true, 1_000.0))
+    }
+
+    @Test
+    fun `end of chapter stays armed until the player is actually playing`() {
+        // H1: one-file-per-chapter — at the boundary the next file is still
+        // opening (Buffering, position = its pending start = chapter end).
+        assertEquals(EndOfChapter(100.0), SleepTimer.advance(EndOfChapter(100.0), 1_000, playing = false, positionSeconds = 100.0))
+        assertEquals(Off, SleepTimer.advance(EndOfChapter(100.0), 1_000, playing = true, positionSeconds = 100.3))
+    }
+
+    @Test
+    fun `countdown keeps the chosen minutes - the menu check mark`() {
+        assertEquals(Countdown(4_000, 5), SleepTimer.advance(Countdown(5_000, 5), 1_000, playing = true, positionSeconds = 0.0))
     }
 }

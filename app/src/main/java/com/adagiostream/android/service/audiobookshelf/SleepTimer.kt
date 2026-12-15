@@ -9,8 +9,8 @@ package com.adagiostream.android.service.audiobookshelf
 sealed interface SleepTimer {
     data object Off : SleepTimer
 
-    /** Pauses after [remainingMs] more milliseconds of PLAYING wall-clock time. */
-    data class Countdown(val remainingMs: Long) : SleepTimer
+    /** Pauses after [remainingMs] more milliseconds of PLAYING real time; [minutes] = the chosen option. */
+    data class Countdown(val remainingMs: Long, val minutes: Int) : SleepTimer
 
     /** Pauses once the book-global position reaches [chapterEnd] seconds. */
     data class EndOfChapter(val chapterEnd: Double) : SleepTimer
@@ -20,7 +20,7 @@ sealed interface SleepTimer {
         val MINUTE_OPTIONS = listOf(5, 10, 15, 30, 45, 60)
 
         /**
-         * One tick: [elapsedMs] wall-clock since the previous tick. A non-Off
+         * One tick: [elapsedMs] (monotonic) since the previous tick. A non-Off
          * timer returning [Off] means "fire" (pause now).
          *
          * Countdown only counts while [playing] (PO-facing choice: a manual
@@ -32,9 +32,12 @@ sealed interface SleepTimer {
                 is Countdown -> when {
                     !playing -> timer
                     timer.remainingMs - elapsedMs <= 0 -> Off
-                    else -> Countdown(timer.remainingMs - elapsedMs)
+                    else -> timer.copy(remainingMs = timer.remainingMs - elapsedMs)
                 }
-                is EndOfChapter -> if (positionSeconds >= timer.chapterEnd) Off else timer
+                // H1: only while PLAYING — at a one-file-per-chapter boundary the
+                // next file is still opening (position = its pending start =
+                // chapterEnd) and a pause there is a no-op, so stay armed.
+                is EndOfChapter -> if (playing && positionSeconds >= timer.chapterEnd) Off else timer
             }
     }
 }

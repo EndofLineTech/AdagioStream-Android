@@ -943,9 +943,14 @@ class VLCPlayerWrapper(
         }
     }
 
-    /** ir7.15.4 sleep timer: the coordinator ticks on IO; [pause] owns Main-thread state. */
+    /**
+     * ir7.15.4 sleep timer: the coordinator ticks on IO; [pause] owns Main-thread
+     * state. Re-checks the source when the post runs (review L3) — music/radio may
+     * have taken the player since. A no-op pause (file still opening) is retried
+     * by the coordinator on its next Playing tick.
+     */
     override fun pauseAudiobook() {
-        mainHandler.post { pause() }
+        mainHandler.post { if (_playbackSource.value is PlaybackSource.Audiobook) pause() }
     }
 
     fun resume() {

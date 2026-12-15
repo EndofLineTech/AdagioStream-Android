@@ -1,5 +1,6 @@
 package com.adagiostream.android.service.audiobookshelf
 
+import android.os.SystemClock
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.PlaybackState
@@ -16,6 +17,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
 import javax.inject.Singleton
@@ -67,6 +69,8 @@ class AudiobookPlaybackCoordinator(
     private val offlineBooks: OfflineAudiobookSource? = null,
     internal val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     internal val clock: () -> Long = System::currentTimeMillis,
+    /** Monotonic ms for the sleep-timer countdown — immune to wall-clock changes. */
+    private val elapsedClock: () -> Long = SystemClock::elapsedRealtime,
 ) {
 
     companion object {
@@ -182,8 +186,18 @@ class AudiobookPlaybackCoordinator(
      */
     val sleepTimer: StateFlow<SleepTimer> = _sleepTimer.asStateFlow()
 
-    /** [clock] at the previous sleep-timer tick — the countdown's elapsed basis. */
+    /** [elapsedClock] at the previous sleep-timer tick — the countdown's elapsed basis. */
+    @Volatile
     private var sleepLastTickMs = 0L
+
+    /**
+     * The timer fired but the pause hasn't taken effect yet: the posted pause
+     * can land while a file boundary has the player opening the next file
+     * (pause is a no-op then). Re-issued on every PLAYING tick until a real
+     * Paused arrives (see init) — never resumes anything.
+     */
+    @Volatile
+    private var sleepPausePending = false
 
     init {
         // Forced sync on pause + finalize on stop, regardless of which surface
@@ -193,6 +207,7 @@ class AudiobookPlaybackCoordinator(
             scope.launch {
                 var prev: PlaybackState? = null
                 flow.collect { state ->
+                    if (state is PlaybackState.Paused) sleepPausePending = false
                     if (active) {
                         if (state is PlaybackState.Paused && prev is PlaybackState.Playing) {
                             scope.launch { syncNow() }
@@ -449,8 +464,11 @@ class AudiobookPlaybackCoordinator(
         lastChapterTitle = tl.chapterAt(target)?.title
         // "End of chapter" means the chapter you're now in — a scrub or chapter
         // skip re-targets it instead of firing at once / far too late.
-        if (_sleepTimer.value is SleepTimer.EndOfChapter) {
-            tl.chapterAt(target)?.let { _sleepTimer.value = SleepTimer.EndOfChapter(it.end) }
+        // Atomic: a tick firing in between must not be revived (review L1). In
+        // a gap between chapters there is no "this chapter" — cancel rather
+        // than keep the old end, which would fire at once.
+        _sleepTimer.update {
+            if (it is SleepTimer.EndOfChapter) chapterEndAhead(tl, target)?.let(SleepTimer::EndOfChapter) ?: SleepTimer.Off else it
         }
         if (location.file == currentFile) {
             player.seekToPositionMs((location.fileOffset * 1000).toLong())
@@ -487,19 +505,30 @@ class AudiobookPlaybackCoordinator(
     /** Pause after [minutes] of playback. Ignored with no active book. */
     fun startSleepTimer(minutes: Int) {
         if (!active) return
-        sleepLastTickMs = clock()
-        _sleepTimer.value = SleepTimer.Countdown(minutes * 60_000L)
+        sleepPausePending = false
+        sleepLastTickMs = elapsedClock()
+        _sleepTimer.value = SleepTimer.Countdown(minutes * 60_000L, minutes)
     }
 
-    /** Pause at the end of the current chapter. Ignored with no book or no chapters. */
+    /** Pause at the end of the current chapter. Ignored with no book, no chapters, or in a gap between chapters. */
     fun startSleepTimerEndOfChapter() {
         if (!active) return
-        val end = currentChapter()?.end ?: return
+        val end = timeline?.let { chapterEndAhead(it, globalPositionSeconds()) } ?: return
+        sleepPausePending = false
         _sleepTimer.value = SleepTimer.EndOfChapter(end)
     }
 
+    /**
+     * End of the chapter actually CONTAINING [global], or null. [AudiobookTimeline.chapterAt]
+     * falls back to the previous chapter in an inter-chapter gap — its end is
+     * already behind us and would fire at once.
+     */
+    private fun chapterEndAhead(tl: AudiobookTimeline, global: Double): Double? =
+        tl.chapterAt(global)?.end?.takeIf { it > global }
+
     /** The "Off" option. */
     fun cancelSleepTimer() {
+        sleepPausePending = false
         _sleepTimer.value = SleepTimer.Off
     }
 
@@ -632,8 +661,9 @@ class AudiobookPlaybackCoordinator(
      * Granularity is the 1s tick: end-of-chapter may overshoot by ≤1s × speed.
      */
     private fun tickSleepTimer(playing: Boolean, global: Double) {
-        val now = clock()
-        val elapsed = now - sleepLastTickMs
+        if (sleepPausePending && playing) player.pauseAudiobook() // the last one lost a race
+        val now = elapsedClock()
+        val elapsed = (now - sleepLastTickMs).coerceAtLeast(0)
         sleepLastTickMs = now
         val before = _sleepTimer.value
         val after = SleepTimer.advance(before, elapsed, playing, global)
@@ -642,6 +672,7 @@ class AudiobookPlaybackCoordinator(
         if (!_sleepTimer.compareAndSet(before, after)) return
         if (before != SleepTimer.Off && after == SleepTimer.Off) {
             DebugLogger.log("ABS sleep timer fired — pausing", DebugLogger.Category.PLAYER)
+            sleepPausePending = true
             player.pauseAudiobook()
         }
     }
@@ -845,6 +876,7 @@ class AudiobookPlaybackCoordinator(
         active = false
         tickerJob?.cancel()
         _sleepTimer.value = SleepTimer.Off // stop / source switch / new book cancel it
+        sleepPausePending = false
         val api = this.api
         val itemId = libraryItemId
         val epId = episodeId
