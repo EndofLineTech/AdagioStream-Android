@@ -135,4 +135,20 @@ class MiniPlayerContentTest {
         assertFalse(showLiveButton(library, isTimeShifted = true))
         assertFalse(showLiveButton(book, isTimeShifted = true))
     }
+
+    // --- now-playing sheet (beads_adagio-b2m) ---
+
+    @Test
+    fun `sheet shows when requested for radio or library`() {
+        assertTrue(nowPlayingSheetShown(requested = true, source = PlaybackSource.Radio(channel)))
+        assertTrue(nowPlayingSheetShown(requested = true, source = library))
+        assertFalse(nowPlayingSheetShown(requested = false, source = library))
+    }
+
+    @Test
+    fun `sheet is not shown once playback stops or switches to an audiobook`() {
+        // Not shown => MainScreen clears the flag, so it can't pop back on the next play.
+        assertFalse(nowPlayingSheetShown(requested = true, source = null))
+        assertFalse(nowPlayingSheetShown(requested = true, source = book))
+    }
 }

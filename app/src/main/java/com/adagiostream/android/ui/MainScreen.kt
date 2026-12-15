@@ -34,6 +34,7 @@ import androidx.navigation.navArgument
 import com.adagiostream.android.ui.components.AdagioSplashOverlay
 import com.adagiostream.android.ui.components.MiniPlayerBar
 import com.adagiostream.android.ui.components.miniPlayerSource
+import com.adagiostream.android.ui.components.nowPlayingSheetShown
 import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.ui.navigation.Screen
 import com.adagiostream.android.ui.navigation.bottomNavItems
@@ -528,7 +529,10 @@ fun MainScreen(
             }
         }
 
-        if (showNowPlaying) {
+        // beads_adagio-b2m: playback stopped or moved to an audiobook (no sheet yet).
+        val nowPlayingShown = nowPlayingSheetShown(showNowPlaying, miniPlayerSource)
+        LaunchedEffect(nowPlayingShown) { if (!nowPlayingShown) showNowPlaying = false }
+        if (nowPlayingShown) {
             NowPlayingSheet(
                 onDismiss = { showNowPlaying = false },
                 artworkDisplayMode = settings.artworkDisplayMode,
