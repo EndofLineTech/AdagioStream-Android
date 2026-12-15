@@ -926,8 +926,9 @@ class VLCPlayerWrapper(
     private fun resumeLocal() {
         listeningSegmentStartTime = System.currentTimeMillis()
         if (pausedAtSystemTime > 0L) {
-            val pauseDuration = System.currentTimeMillis() - pausedAtSystemTime
-            _timeShiftMs.value += pauseDuration
+            _timeShiftMs.value = PlaybackContract.timeShiftAfterResume(
+                _playbackSource.value, _timeShiftMs.value, pausedAtSystemTime, System.currentTimeMillis(),
+            )
             pausedAtSystemTime = 0L
             DebugLogger.log("Resuming with time-shift: ${_timeShiftMs.value}ms behind live", DebugLogger.Category.TIMESHIFT)
         }

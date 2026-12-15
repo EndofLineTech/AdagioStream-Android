@@ -5,7 +5,9 @@ import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.service.navidrome.Track
 import com.adagiostream.android.service.player.PlaybackSource
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** beads_adagio-ir7.15.1: one mini player for radio, library and audiobook (iOS MiniPlayerView parity). */
@@ -122,5 +124,15 @@ class MiniPlayerContentTest {
     fun `unknown duration has no progress`() {
         assertNull(progressFraction(30_000L, null))
         assertNull(progressFraction(30_000L, 0L))
+    }
+
+    // --- LIVE button (PR #38 review) ---
+
+    @Test
+    fun `LIVE button shows only for time-shifted radio`() {
+        assertTrue(showLiveButton(PlaybackSource.Radio(channel), isTimeShifted = true))
+        assertFalse(showLiveButton(PlaybackSource.Radio(channel), isTimeShifted = false))
+        assertFalse(showLiveButton(library, isTimeShifted = true))
+        assertFalse(showLiveButton(book, isTimeShifted = true))
     }
 }

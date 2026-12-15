@@ -31,6 +31,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +39,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.adagiostream.android.model.ArtworkDisplayMode
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.ESPNGameInfo
@@ -181,7 +185,7 @@ fun MiniPlayerBar(
 
                 if (source is PlaybackSource.Radio) CastButton(modifier = Modifier.size(36.dp))
 
-                if (isTimeShifted) {
+                if (showLiveButton(source, isTimeShifted)) {
                     TextButton(
                         onClick = onSeekToLive,
                         colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
@@ -259,26 +263,36 @@ private fun RowScope.OnDemandInfo(lines: MiniPlayerLines, artworkUrl: String?, i
 }
 
 /**
- * Polls [positionMs] every 500ms, the same pattern as LibrarySeekBar
- * (NowPlayingSheet.kt), and draws the elapsed fraction.
+ * Polls [positionMs] every 500ms while STARTED (it is a JNI call on Main, so
+ * not while backgrounded) and draws the elapsed fraction. The 2dp is always
+ * reserved so the bar height doesn't jump when the duration is unknown.
  */
 @Composable
 private fun LibraryProgressHairline(durationMs: Long?, positionMs: () -> Long) {
     var fraction by remember { mutableStateOf<Float?>(null) }
-    LaunchedEffect(durationMs) {
-        while (true) {
-            fraction = progressFraction(positionMs(), durationMs)
-            delay(500L)
+    val currentPositionMs by rememberUpdatedState(positionMs)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(durationMs, lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                fraction = progressFraction(currentPositionMs(), durationMs)
+                delay(500L)
+            }
         }
     }
-    val f = fraction ?: return
-    Box(
-        modifier = Modifier
-            .fillMaxWidth(f)
-            .height(2.dp)
-            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)),
-    )
+    Box(modifier = Modifier.fillMaxWidth().height(2.dp)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(fraction ?: 0f)
+                .height(2.dp)
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)),
+        )
+    }
 }
+
+/** LIVE (seek-to-live-edge) only makes sense for radio; on-demand has no live edge. */
+internal fun showLiveButton(source: PlaybackSource, isTimeShifted: Boolean): Boolean =
+    isTimeShifted && source is PlaybackSource.Radio
 
 /**
  * What the mini player shows, or null to hide it (beads_adagio-ir7.15.1, iOS
