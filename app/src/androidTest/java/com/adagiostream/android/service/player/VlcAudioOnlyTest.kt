@@ -24,7 +24,7 @@ import java.util.Collections
  *  -c:v libx264 -pix_fmt yuv420p -c:a aac -b:a 32k -shortest -movflags +faststart`.
  *
  * `decodedVideo` is the signal. On libVLC 4 Android it only counts frames that
- * reach a vout, hence the offscreen surface below.
+ * reach a vout (3.x untested without one), hence the offscreen surface below.
  * The audio-only test gives the media no options, so the instance flags alone are tested.
  * The negative control adds `:video` to the media: per-media options override instance
  * flags, so video decodes. That proves the stat really counts frames, and documents
@@ -37,7 +37,7 @@ class VlcAudioOnlyTest {
     fun factoryPlayerDecodesAudioButNotVideo() {
         val (s, diag) = playFixture(mediaOptions = emptyList())
         assertTrue("audio must decode; $diag", (s?.decodedAudio ?: 0) > 0)
-        assertEquals("video must not decode; $diag", 0L, s!!.decodedVideo)
+        assertEquals("video must not decode; $diag", 0, s!!.decodedVideo)
     }
 
     @Test
@@ -53,8 +53,9 @@ class VlcAudioOnlyTest {
         val fixture = File(instr.targetContext.cacheDir, "video-av-fixture.mp4")
         instr.context.assets.open("video-av-fixture.mp4").use { i -> fixture.outputStream().use { i.copyTo(it) } }
 
-        // adummy discards samples, so the test never depends on the emulator's audio HAL.
-        val libVLC = VlcFactory.libVLC(instr.targetContext, listOf("--aout=adummy"))
+        // Default aout (android_audiotrack). No null sink works here: the build has no adummy, and
+        // amem without play callbacks fails to open and falls back to audiotrack (verified with -vvv).
+        val libVLC = VlcFactory.libVLC(instr.targetContext, emptyList())
         val player = VlcFactory.mediaPlayer(libVLC)
         val events = Collections.synchronizedList(mutableListOf<String>())
         player.setEventListener { e ->

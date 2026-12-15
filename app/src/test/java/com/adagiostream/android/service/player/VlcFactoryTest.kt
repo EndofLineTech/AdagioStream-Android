@@ -16,7 +16,7 @@ class VlcFactoryTest {
 
     @Test
     fun `options always end with the audio-only flags, caller options kept in order`() {
-        for (extra in listOf(emptyList(), listOf("--aout=aaudio", "--clock-synchro=0"))) {
+        for (extra in listOf(emptyList(), listOf("--clock-synchro=0", "--no-audio-time-stretch"))) {
             val opts = VlcFactory.options(extra)
             assertEquals(extra, opts.take(extra.size))
             assertEquals(FORCED, opts.takeLast(FORCED.size))

@@ -167,7 +167,7 @@ app/src/main/java/com/adagiostream/android/
 
 ## Dependencies
 
-- **[libVLC](https://www.videolan.org/vlc/libvlc.html)** 4.0.0-eap24 — LibVLC-based audio playback (LGPL 2.1)
+- **[libVLC](https://www.videolan.org/vlc/libvlc.html)** 3.7.8 — LibVLC-based audio playback (LGPL 2.1)
 - **[AndroidX Media3](https://developer.android.com/jetpack/androidx/releases/media3)** 1.10.0 — `MediaLibraryService` for Android Auto and media session
 - **[Jetpack Compose](https://developer.android.com/jetpack/compose)** (BOM 2026.03.00) — UI toolkit
 - **[Hilt](https://dagger.dev/hilt/)** 2.59.2 — Dependency injection

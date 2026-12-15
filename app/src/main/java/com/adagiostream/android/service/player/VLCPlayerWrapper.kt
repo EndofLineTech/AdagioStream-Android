@@ -10,6 +10,8 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import androidx.core.content.ContextCompat
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.PlaybackState
@@ -26,6 +28,8 @@ import okhttp3.OkHttpClient
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 class VLCPlayerWrapper(
     private val context: Context,
@@ -78,6 +82,18 @@ class VLCPlayerWrapper(
     private var bitrateJob: Job? = null
     private var peakBitrateKbps: Float = 0f
     private var isSwitchingChannels: Boolean = false
+
+    // beads_adagio-ir7.17 threading rule. libVLC 3.x stop()/release() join the input
+    // thread (up to ~5 s on a dead RTSP host), so EVERY MediaPlayer/LibVLC command
+    // (stop, setMedia, play, pause, setTime, setRate, setVolume, release) runs on
+    // [playerThread], in submission order. Main owns all state and only does
+    // non-blocking reads: isPlaying (state lock), getMedia (Java monitor) + stats
+    // (item lock). time/length take the input lock a stop holds, so they go through
+    // [playerTimeMs]/[playerLengthMs], which skip the native read while stale.
+    // Boundaries take the same Handler + Dispatchers.Main hops as events (attachEventListener).
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val playerThread = VlcPlayerThread { mainHandler.post { scope.launch { it() } } }
+    private val gens = playerThread.gens
 
     // Time-shift tracking
     private val _timeShiftMs = kotlinx.coroutines.flow.MutableStateFlow(0L)
@@ -167,7 +183,9 @@ class VLCPlayerWrapper(
                     DebugLogger.log("Cast connected — transferring ${channel.name} to Cast", DebugLogger.Category.PLAYER)
                     // Stop local VLC playback but keep current channel
                     isSwitchingChannels = true
-                    mediaPlayer.stop()
+                    // The stop runs on vlc-player, outside this try: log a failure there
+                    // instead of crashing, as before ir7.17 — Cast takes over regardless.
+                    stopPlayer(rethrow = false)
                     stopBitratePolling()
                     accumulateListeningSegment()
                     audioManager.abandonAudioFocusRequest(audioFocusRequest)
@@ -217,10 +235,11 @@ class VLCPlayerWrapper(
     private fun buildLibVLC(): LibVLC {
         val cachingMs = (bufferDurationSeconds * 1000).toString()
         DebugLogger.log("Building LibVLC with caching=${cachingMs}ms (${bufferDurationSeconds}s)", DebugLogger.Category.VLC)
-        // VlcFactory appends --no-video --no-spu.
+        // VlcFactory appends --no-video --no-spu. No --aout: libVLC 3.x has no aaudio
+        // module, and libvlcjni picks opensles/audiotrack per device when none is forced.
         return VlcFactory.libVLC(
             context,
-            listOf("--aout=aaudio", "--clock-synchro=0", "--no-audio-time-stretch"),
+            listOf("--clock-synchro=0", "--no-audio-time-stretch"),
         )
     }
 
@@ -233,6 +252,9 @@ class VLCPlayerWrapper(
     }
 
     private fun handleEvent(event: MediaPlayer.Event) {
+        // ir7.17: anything emitted before the latest stop finished is from superseded
+        // media (a switch, stop, capture or rebuild already set state on Main).
+        if (gens.isStale) return
         // S-1: an opening-state capture stopped the player; start events still
         // queued from before the stop must not overwrite Paused.
         if (focus.holdsStoppedPlayer && event.type in START_EVENTS) return
@@ -275,6 +297,9 @@ class VLCPlayerWrapper(
                 stopBitratePolling()
                 accumulateListeningSegment()
             }
+            // libVLC 3.x (ir7.17): Stopped only follows our own stop(), so it always
+            // arrives while stale and is dropped above; natural ends send EndReached /
+            // EncounteredError. The terminal mapping is kept for safety, not expected to fire.
             MediaPlayer.Event.Stopped -> {
                 DebugLogger.log("Stopped", DebugLogger.Category.VLC)
                 stopBitratePolling()
@@ -326,15 +351,18 @@ class VLCPlayerWrapper(
             TerminalGuard.Evaluate -> Unit
         }
         val stats = media!!.stats.also { media.release() }
-        val timeMs = mediaPlayer.time
+        val timeMs = playerTimeMs()
+        // libVLC 3.x stats are 32-bit ints: read unsigned so a >2 GiB stream never goes negative.
+        val readBytes = stats?.readBytes?.toUInt()?.toLong() ?: 0L
+        val playedAbuffers = stats?.playedAbuffers?.toUInt()?.toLong() ?: 0L
         val action = PlaybackContract.terminalEventAction(
             _playbackSource.value, event,
-            readBytes = stats?.readBytes ?: 0L,
-            playedAbuffers = stats?.playedAbuffers ?: 0L,
+            readBytes = readBytes,
+            playedAbuffers = playedAbuffers,
             timeMs = timeMs,
         )
         if (action != TerminalAction.Default) {
-            DebugLogger.log("$event → $action (readBytes=${stats?.readBytes}, playedAbuffers=${stats?.playedAbuffers}, time=$timeMs)", DebugLogger.Category.VLC)
+            DebugLogger.log("$event → $action (readBytes=$readBytes, playedAbuffers=$playedAbuffers, time=$timeMs)", DebugLogger.Category.VLC)
         }
         return action
     }
@@ -343,7 +371,7 @@ class VLCPlayerWrapper(
     private fun fail(message: String) {
         stopBitratePolling()
         // Mid-track error: Retry re-opens at onDemandStartPositionMs, so keep our place.
-        onDemandStartPositionMs = failurePositionMs(hasReceivedPlayingEvent, mediaPlayer.time, onDemandStartPositionMs)
+        onDemandStartPositionMs = failurePositionMs(hasReceivedPlayingEvent, playerTimeMs(), onDemandStartPositionMs)
         // S-A: un-played again, so currentPositionMs() reports the failure point
         // (not the dead player's -1 -> 0) to library save / audiobook sync.
         hasReceivedPlayingEvent = false
@@ -409,10 +437,11 @@ class VLCPlayerWrapper(
             var lastTimestamp: Long = 0L
             while (true) {
                 delay(5_000L)
-                val media = mediaPlayer.media ?: continue
-                val stats = media.stats ?: continue
+                val media = mediaPlayer.media ?: continue // getMedia() retains; release on every path
+                val stats = try { media.stats } finally { media.release() } ?: continue
                 val now = System.currentTimeMillis()
-                val readBytes = stats.readBytes
+                // 32-bit counter in libVLC 3.x: a wrap gives a negative delta, which the peak check ignores.
+                val readBytes = stats.readBytes.toUInt().toLong()
                 if (lastReadBytes >= 0 && lastTimestamp > 0) {
                     val elapsedMs = now - lastTimestamp
                     if (elapsedMs > 0) {
@@ -445,9 +474,10 @@ class VLCPlayerWrapper(
         val currentCh = _currentChannel.value
 
         stopBitratePolling()
-        mediaPlayer.stop()
-        mediaPlayer.release()
-        libVLC.release()
+        val oldPlayer = mediaPlayer
+        val oldLib = libVLC
+        oldPlayer.setEventListener(null)
+        stopPlayer { oldPlayer.release(); oldLib.release() } // Main only ever sees the new player
 
         libVLC = buildLibVLC()
         mediaPlayer = VlcFactory.mediaPlayer(libVLC)
@@ -469,7 +499,7 @@ class VLCPlayerWrapper(
                 DebugLogger.log("Audio focus gained", DebugLogger.Category.AUDIO)
                 // Un-duck AND resume: a duck can be followed by a transient loss.
                 val gain = focus.onGain(_playbackSource.value, restartAfterMs())
-                if (gain.restoreVolume) mediaPlayer.setVolume(100)
+                if (gain.restoreVolume) command { it.setVolume(100) }
                 gain.plan?.let(::applyFocusResumePlan)
             }
             AudioManager.AUDIOFOCUS_LOSS -> {
@@ -482,14 +512,15 @@ class VLCPlayerWrapper(
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 DebugLogger.log("Audio focus lost transiently", DebugLogger.Category.AUDIO)
                 val source = _playbackSource.value
-                val opening = isOpeningOnDemand(source, _playbackState.value, mediaPlayer.isPlaying, hasReceivedPlayingEvent)
-                if (source != null && (mediaPlayer.isPlaying || opening)) {
+                val playing = playerIsPlaying()
+                val opening = isOpeningOnDemand(source, _playbackState.value, playing, hasReceivedPlayingEvent)
+                if (source != null && (playing || opening)) {
                     val positionMs = currentPositionMs() // pending start while opening
                     val rate = onDemandRate
                     pause() // before capturing: pause() drops any pending capture
                     if (opening) {
                         isSwitchingChannels = true // ignore the stop's stale events
-                        mediaPlayer.stop()
+                        stopPlayer()
                         _playbackState.value = PlaybackState.Paused
                     }
                     focus.capture(source, onDemandStreamUrl, positionMs, rate, playerStopped = opening)
@@ -503,9 +534,9 @@ class VLCPlayerWrapper(
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                 DebugLogger.log("Audio focus ducking", DebugLogger.Category.AUDIO)
-                if (mediaPlayer.isPlaying) {
+                if (playerIsPlaying()) {
                     focus.duck()
-                    mediaPlayer.setVolume(40)
+                    command { it.setVolume(40) }
                 }
             }
         }
@@ -568,14 +599,12 @@ class VLCPlayerWrapper(
         _playbackState.value = PlaybackState.CatchingUp
 
         isSwitchingChannels = true
-        mediaPlayer.stop()
+        val gen = stopPlayer()
 
         val media = Media(libVLC, Uri.parse(file.absolutePath))
         media.setHWDecoderEnabled(true, false)
         media.addOption(":no-video")
-        mediaPlayer.media = media
-        media.release()
-        mediaPlayer.play()
+        openMedia(gen, media)
     }
 
     fun play(channel: Channel) {
@@ -613,7 +642,7 @@ class VLCPlayerWrapper(
     private fun doPlay(channel: Channel) {
         // Guard against stale VLC events FIRST, before updating channel/state
         isSwitchingChannels = true
-        mediaPlayer.stop()
+        val gen = stopPlayer()
         stopBitratePolling()
         dropFocusCapture()
         onDemandStreamUrl = null
@@ -652,10 +681,7 @@ class VLCPlayerWrapper(
         media.addOption(":network-caching=$cachingMs")
         media.addOption(":live-caching=$cachingMs")
         media.addOption(":no-video")
-
-        mediaPlayer.media = media
-        media.release() // MediaPlayer holds its own reference
-        mediaPlayer.play()
+        openMedia(gen, media)
     }
 
     /**
@@ -689,7 +715,7 @@ class VLCPlayerWrapper(
 
         // Guard against stale VLC events FIRST, before updating state.
         isSwitchingChannels = true
-        mediaPlayer.stop()
+        val gen = stopPlayer()
         stopBitratePolling()
         dropFocusCapture()
         onDemandStreamUrl = streamUrl
@@ -725,9 +751,7 @@ class VLCPlayerWrapper(
         if (startPositionMs > 0) {
             media.addOption(":start-time=${startPositionMs / 1000.0}")
         }
-        mediaPlayer.media = media
-        media.release()
-        mediaPlayer.play()
+        openMedia(gen, media)
     }
 
     /**
@@ -766,7 +790,7 @@ class VLCPlayerWrapper(
 
         // Guard against stale VLC events FIRST, before updating state.
         isSwitchingChannels = true
-        mediaPlayer.stop()
+        val gen = stopPlayer()
         stopBitratePolling()
         dropFocusCapture()
         onDemandStreamUrl = streamUrl
@@ -802,12 +826,8 @@ class VLCPlayerWrapper(
         if (startPositionMs > 0) {
             media.addOption(":start-time=${startPositionMs / 1000.0}")
         }
-        mediaPlayer.media = media
-        media.release()
-        mediaPlayer.play()
-        if (rate != 1.0f) {
-            mediaPlayer.rate = rate
-        }
+        // libVLC resets the rate on every media change: apply after play().
+        openMedia(gen, media) { if (rate != 1.0f) it.rate = rate }
     }
 
     /** Refreshes audiobook metadata (chapter change) without restarting playback. */
@@ -820,13 +840,13 @@ class VLCPlayerWrapper(
     override fun setRate(rate: Float) {
         DebugLogger.log("setRate($rate)", DebugLogger.Category.PLAYER)
         onDemandRate = rate
-        mediaPlayer.rate = rate
+        command { it.rate = rate }
         focus.updateRate(rate)
     }
 
     /** Current playback position in milliseconds (library scrubber; baw.3.6). */
     override fun currentPositionMs(): Long = reportedPositionMs(
-        _playbackSource.value, hasReceivedPlayingEvent, mediaPlayer.time,
+        _playbackSource.value, hasReceivedPlayingEvent, playerTimeMs(),
         pendingStartMs = focus.capture?.positionMs ?: onDemandStartPositionMs,
     )
 
@@ -836,10 +856,10 @@ class VLCPlayerWrapper(
      * per [PlaybackContract].
      */
     override fun seekToPositionMs(positionMs: Long) {
-        val durationMs = mediaPlayer.length // -1 when unknown
+        val durationMs = playerLengthMs() // -1 when unknown
         val target = clampSeekMs(positionMs, durationMs)
         DebugLogger.log("seekToPositionMs(): requested=$positionMs, clamped=$target, len=$durationMs", DebugLogger.Category.PLAYER)
-        mediaPlayer.time = target
+        command { it.time = target }
         focus.updatePosition(target)
         // Not yet playing (opening, or stopped by an opening capture): the seek
         // is the new pending start — reported position and any re-open honour it.
@@ -866,10 +886,10 @@ class VLCPlayerWrapper(
             castManager.pause()
             return
         }
-        if (mediaPlayer.isPlaying) {
+        if (playerIsPlaying()) {
             pausedAtSystemTime = System.currentTimeMillis()
             accumulateListeningSegment()
-            mediaPlayer.pause()
+            command { it.pause() }
         }
     }
 
@@ -911,7 +931,7 @@ class VLCPlayerWrapper(
             pausedAtSystemTime = 0L
             DebugLogger.log("Resuming with time-shift: ${_timeShiftMs.value}ms behind live", DebugLogger.Category.TIMESHIFT)
         }
-        mediaPlayer.play()
+        command { it.play() }
     }
 
     fun seekToLive() {
@@ -950,7 +970,7 @@ class VLCPlayerWrapper(
         if (castManager.isCasting.value) {
             castManager.stop()
         }
-        mediaPlayer.stop()
+        stopPlayer()
         stopBitratePolling()
         _playbackState.value = PlaybackState.Idle
         _bitrateKbps.value = 0f
@@ -987,7 +1007,27 @@ class VLCPlayerWrapper(
     }
 
     /** Whether the VLC player is currently playing audio. */
-    val isPlaying: Boolean get() = mediaPlayer.isPlaying
+    val isPlaying: Boolean get() = playerIsPlaying()
+
+    /** ir7.17: see [VlcPlayerThread.stop]. Returns the generation for [openMedia]. */
+    private fun stopPlayer(rethrow: Boolean = true, afterStop: () -> Unit = {}): Int =
+        playerThread.stop(mediaPlayer, rethrow, afterStop)
+
+    /** ir7.17: see [VlcPlayerThread.open]. */
+    private fun openMedia(gen: Int, media: Media, afterPlay: (MediaPlayer) -> Unit = {}) =
+        playerThread.open(mediaPlayer, gen, media, afterPlay)
+
+    /** ir7.17: a non-lifecycle command, queued behind any in-flight stop/open. */
+    private fun command(block: (MediaPlayer) -> Unit) {
+        val player = mediaPlayer
+        playerThread.run("command") { block(player) }
+    }
+
+    // While stale a stop may hold the input lock (time/length would block Main), or the
+    // player is released; the old media's values are meaningless either way.
+    private fun playerTimeMs(): Long = if (gens.isStale) -1L else mediaPlayer.time
+    private fun playerLengthMs(): Long = if (gens.isStale) -1L else mediaPlayer.length
+    private fun playerIsPlaying(): Boolean = !gens.isStale && mediaPlayer.isPlaying
 
     private fun accumulateListeningSegment() {
         if (listeningSegmentStartTime > 0L) {
@@ -1003,8 +1043,12 @@ class VLCPlayerWrapper(
         try { connectivityManager.unregisterNetworkCallback(networkCallback) } catch (_: Exception) {}
         scope.cancel()
         audioManager.abandonAudioFocusRequest(audioFocusRequest)
-        mediaPlayer.release()
-        libVLC.release()
+        val player = mediaPlayer
+        val lib = libVLC
+        player.setEventListener(null)
+        // scope is cancelled, so this boundary never lands: stays stale, reads never touch the released player.
+        stopPlayer { player.release(); lib.release() }
+        playerThread.shutdown()
         _playbackState.value = PlaybackState.Idle
         _bitrateKbps.value = 0f
     }
@@ -1032,4 +1076,83 @@ internal fun registerReconnectOnNetwork(
         DebugLogger.log("Failed to register network callback — ${e.message}", DebugLogger.Category.PLAYER)
     }
     return callback
+}
+
+/**
+ * The "vlc-player" thread (beads_adagio-ir7.17): every MediaPlayer/LibVLC command
+ * runs here, in order, so libVLC 3.x's synchronous stop() never blocks Main.
+ * Stop/open/shutdown are called from Main only. [toMain] must take the same hops
+ * as event delivery, so a stop's boundary lands after that stop's events.
+ */
+internal class VlcPlayerThread(private val toMain: (() -> Unit) -> Unit) {
+    val gens = PlayerGenerations()
+    private val executor = Executors.newSingleThreadExecutor { Thread(it, "vlc-player") }
+
+    /**
+     * Supersedes every earlier request, stops [player] then runs [afterStop] here.
+     * Events are stale (dropped) until the boundary posted after the stop lands on Main.
+     */
+    fun stop(player: MediaPlayer, rethrow: Boolean = true, afterStop: () -> Unit = {}): Int {
+        val gen = gens.request()
+        run("stop", rethrow) {
+            try {
+                player.stop()
+                afterStop()
+            } finally {
+                // Even on a throw: a missing boundary would drop every event forever
+                // (UI stuck in Buffering).
+                toMain { gens.reached(gen) }
+            }
+        }
+        return gen
+    }
+
+    /** Opens [media] after [gen]'s stop, unless a newer request superseded it while queued. */
+    fun open(player: MediaPlayer, gen: Int, media: Media, afterPlay: (MediaPlayer) -> Unit = {}) {
+        run("open") {
+            if (!gens.isLatest(gen)) return@run media.release() // stale queued open
+            player.media = media
+            media.release() // MediaPlayer holds its own reference
+            player.play()
+            afterPlay(player)
+        }
+    }
+
+    /** Queues [block]; a throw is logged with the submitting stack, then rethrown unless ![rethrow]. */
+    fun run(what: String, rethrow: Boolean = true, block: () -> Unit) {
+        if (executor.isShutdown) return // no-op after release()
+        val caller = Throwable("vlc-player $what submitted from")
+        executor.execute {
+            try {
+                block()
+            } catch (t: Throwable) {
+                t.addSuppressed(caller)
+                DebugLogger.log("vlc-player $what failed: ${DebugLogger.crashStack(t)}", DebugLogger.Category.PLAYER)
+                if (rethrow) throw t
+            }
+        }
+    }
+
+    fun shutdown() = executor.shutdown()
+}
+
+/**
+ * Request generations for the player thread (beads_adagio-ir7.17). Main calls
+ * [request] for every stop/open; the player thread opens only [isLatest] requests,
+ * so rapid next/stop spam never opens a superseded stream. Events are [isStale]
+ * until the latest request's stop boundary is [reached] (Main only).
+ */
+internal class PlayerGenerations {
+    private val latest = AtomicInteger()
+    private var pending = 0 // Main only
+
+    fun request(): Int = latest.incrementAndGet().also { pending = it }
+
+    fun isLatest(gen: Int): Boolean = gen == latest.get()
+
+    fun reached(gen: Int) {
+        if (gen == pending) pending = 0
+    }
+
+    val isStale: Boolean get() = pending != 0
 }
