@@ -227,6 +227,26 @@ class PlaybackContractTest {
         assertEquals(TerminalAction.FailNeverPlayed, at)
     }
 
+    @Test
+    fun `an item that played and then ended normally auto-advances even if it has sub-items`() {
+        // An on-demand file libVLC also exposes sub-items for (e.g. chapters) finished playing.
+        assertEquals(TerminalAction.Default,
+            PlaybackContract.terminalEventAction(library(), TerminalEvent.EndReached, 5_000_000, playedAbuffers = 900, timeMs = 180_000, subItems = 1))
+        assertEquals(TerminalAction.Default,
+            PlaybackContract.terminalEventAction(radio, TerminalEvent.EndReached, 5_000_000, playedAbuffers = 900, timeMs = 60_000, subItems = 1))
+    }
+
+    @Test
+    fun `a playlist entry may only open stream schemes, never local files or descriptors`() {
+        for (uri in listOf("http://a/s.mp3", "https://a/s", "rtsp://a/s", "rtmp://a/s", "mms://a/s", "HTTP://a/s")) {
+            assertTrue(uri, PlaybackContract.isPlayableSubItemUri(uri))
+        }
+        for (uri in listOf(null, "", "file:///data/data/com.adagiostream.android/cache/x.mp4", "fd://3",
+            "content://x/y", "/sdcard/x.mp3", "smb://h/x", "javascript:alert(1)", "not a uri")) {
+            assertFalse("$uri", PlaybackContract.isPlayableSubItemUri(uri))
+        }
+    }
+
     // ---- terminalGuard (beads_adagio-ir7.2 review S2) ---------------------
 
     private fun guard(

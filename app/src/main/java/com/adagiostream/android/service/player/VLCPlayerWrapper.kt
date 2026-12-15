@@ -2,6 +2,7 @@ package com.adagiostream.android.service.player
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.SurfaceTexture
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -30,7 +31,9 @@ import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.interfaces.IMedia
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class VLCPlayerWrapper(
@@ -384,14 +387,20 @@ class VLCPlayerWrapper(
      * ponytail: first entry only; trying the next mirror on failure would need a queue.
      */
     private fun playFirstSubItem() {
-        val parent = mediaPlayer.media ?: return // getMedia() retains
+        val parent = mediaPlayer.media ?: return fail(NEVER_PLAYED_MESSAGE) // getMedia() retains
         val sub = try {
             parent.subItems().let { subs -> try { if (subs.count > 0) subs.getMediaAt(0) else null } finally { subs.release() } }
         } finally {
             parent.release()
-        } ?: return
+        } ?: return fail(NEVER_PLAYED_MESSAGE)
+        val uri = sub.uri?.toString()
+        if (uri == null || !PlaybackContract.isPlayableSubItemUri(uri)) {
+            DebugLogger.log("Playlist entry rejected (not a stream scheme): ${uri?.let(UrlSanitizer::redact)}", DebugLogger.Category.VLC)
+            sub.release()
+            return fail(NEVER_PLAYED_MESSAGE)
+        }
         playlistExpansions++
-        DebugLogger.log("Playlist expanded — playing its first entry ${UrlSanitizer.redact(sub.uri.toString())}", DebugLogger.Category.VLC)
+        DebugLogger.log("Playlist expanded — playing its first entry ${UrlSanitizer.redact(uri)}", DebugLogger.Category.VLC)
         if (_playbackSource.value is PlaybackSource.Radio) applyLiveOptions(sub) else applyOnDemandOptions(sub)
         isSwitchingChannels = true // the ended parent's stop is ours, not a failure
         openMedia(stopPlayer(), sub)
@@ -1047,9 +1056,32 @@ class VLCPlayerWrapper(
         play(channel)
     }
 
-    /** The live MediaPlayer, so an instrumented test can attach a vout (te9). */
+    /**
+     * te9 test hook: attaches a vout to [surface] (null detaches) on the player thread,
+     * queued like any command, and waits for it, so an instrumented test can see video decode.
+     */
     @VisibleForTesting
-    internal val vlcPlayer: MediaPlayer get() = mediaPlayer
+    internal fun attachTestVout(surface: SurfaceTexture?) {
+        val done = CountDownLatch(1)
+        command { player ->
+            try {
+                if (surface == null) {
+                    player.vlcVout.detachViews()
+                } else {
+                    player.vlcVout.setVideoSurface(surface)
+                    player.vlcVout.setWindowSize(64, 48)
+                    player.vlcVout.attachViews()
+                }
+            } finally {
+                done.countDown()
+            }
+        }
+        check(done.await(10, TimeUnit.SECONDS)) { "vout command timed out" }
+    }
+
+    /** te9 test hook: the current media's stats (a non-blocking read, as bitrate polling does). */
+    @VisibleForTesting
+    internal fun testMediaStats(): IMedia.Stats? = mediaPlayer.media?.let { try { it.stats } finally { it.release() } }
 
     /** Whether the VLC player is currently playing audio. */
     val isPlaying: Boolean get() = playerIsPlaying()

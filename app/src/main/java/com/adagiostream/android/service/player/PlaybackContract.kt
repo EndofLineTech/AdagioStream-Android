@@ -2,6 +2,7 @@ package com.adagiostream.android.service.player
 
 import androidx.media3.common.C
 import com.adagiostream.android.model.PlaybackState
+import com.adagiostream.android.util.UrlSanitizer
 
 // ============================================================================
 // PlaybackContract (baw.3.7 — DESIGN GATE)
@@ -145,7 +146,8 @@ object PlaybackContract {
         expansions: Int = 0,
     ): TerminalAction {
         val neverPlayed = playedAbuffers == 0L && timeMs <= 0L
-        if (source != null && event == TerminalEvent.EndReached && subItems > 0 && expansions < MAX_PLAYLIST_EXPANSIONS) {
+        // Only a parent that never played: an item that played and ended keeps normal end handling.
+        if (source != null && event == TerminalEvent.EndReached && neverPlayed && subItems > 0 && expansions < MAX_PLAYLIST_EXPANSIONS) {
             return TerminalAction.PlaySubItem
         }
         return when (source) {
@@ -166,6 +168,13 @@ object PlaybackContract {
             }
         }
     }
+
+    /**
+     * te9: a remote playlist picks the URL we open next, so its entry may only be a
+     * network stream. `file://` would expose app files, `fd://N` an arbitrary open
+     * descriptor (OkHttp sockets, cache files). A null URI is rejected too.
+     */
+    fun isPlayableSubItemUri(uri: String?): Boolean = uri != null && UrlSanitizer.isSharableStreamUrl(uri)
 
     /**
      * Gate before [terminalEventAction] (beads_adagio-ir7.2). Dedupe first:

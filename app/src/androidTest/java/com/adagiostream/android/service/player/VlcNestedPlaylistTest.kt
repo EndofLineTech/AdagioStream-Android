@@ -85,14 +85,10 @@ class VlcNestedPlaylistTest {
     fun productionPlayerPlaysPlaylistEntryWithoutVideo() {
         lateinit var wrapper: VLCPlayerWrapper
         val surfaceTexture = SurfaceTexture(false).apply { setDefaultBufferSize(64, 48) }
-        instr.runOnMainSync {
-            wrapper = VLCPlayerWrapper(instr.targetContext, 1, CastManager(instr.targetContext))
-            // A real surface so a vout can open; else decodedVideo stays 0 even when video decodes.
-            wrapper.vlcPlayer.vlcVout.setVideoSurface(surfaceTexture)
-            wrapper.vlcPlayer.vlcVout.setWindowSize(64, 48)
-            wrapper.vlcPlayer.vlcVout.attachViews()
-            wrapper.play(Channel(id = "te9", name = "te9", streamURL = "$base/video.m3u", group = "test"))
-        }
+        instr.runOnMainSync { wrapper = VLCPlayerWrapper(instr.targetContext, 1, CastManager(instr.targetContext)) }
+        // A real surface so a vout can open; else decodedVideo stays 0 even when video decodes.
+        wrapper.attachTestVout(surfaceTexture)
+        instr.runOnMainSync { wrapper.play(Channel(id = "te9", name = "te9", streamURL = "$base/video.m3u", group = "test")) }
         val states = Collections.synchronizedList(mutableListOf<String>())
         var stats: IMedia.Stats? = null
         try {
@@ -100,7 +96,7 @@ class VlcNestedPlaylistTest {
             val deadline = SystemClock.elapsedRealtime() + DEADLINE_MS
             while (SystemClock.elapsedRealtime() < deadline) {
                 wrapper.playbackState.value.toString().let { if (states.lastOrNull() != it) states += it }
-                wrapper.vlcPlayer.media?.let { m -> try { m.stats?.let { stats = it } } finally { m.release() } }
+                wrapper.testMediaStats()?.let { stats = it }
                 if (firstAudioAt == 0L && (stats?.decodedAudio ?: 0) > 0) firstAudioAt = SystemClock.elapsedRealtime()
                 // 2 s past first audio is ample for 10 fps video to decode
                 if (firstAudioAt > 0 && SystemClock.elapsedRealtime() - firstAudioAt > 2_000) break
@@ -116,12 +112,51 @@ class VlcNestedPlaylistTest {
             assertEquals("video must not decode; $diag", 0, s!!.decodedVideo)
             assertTrue("must reach Playing, never Error; $diag", "Playing" in states && states.none { it.startsWith("Error") })
         } finally {
+            instr.runOnMainSync { wrapper.stop() }
+            wrapper.attachTestVout(null)
+            instr.runOnMainSync { wrapper.release() }
+            surfaceTexture.release()
+        }
+    }
+
+    /**
+     * te9 security: a remote playlist must not make the app open a local file (or an
+     * `fd://` descriptor). The entry is a real, playable app file, so if the scheme
+     * check is removed it plays and this fails.
+     */
+    @Test
+    fun productionPlayerRefusesPlaylistEntryThatIsALocalFile() {
+        val local = File(cache, "te9-local.mp4").apply { writeBytes(files.getValue("/clip.mp4")) }
+        files["/local.m3u"] = "#EXTM3U\n#EXTINF:-1,local\nfile://${local.absolutePath}\n".toByteArray()
+        lateinit var wrapper: VLCPlayerWrapper
+        instr.runOnMainSync {
+            wrapper = VLCPlayerWrapper(instr.targetContext, 1, CastManager(instr.targetContext))
+            wrapper.play(Channel(id = "te9-file", name = "te9-file", streamURL = "$base/local.m3u", group = "test"))
+        }
+        val states = Collections.synchronizedList(mutableListOf<String>())
+        var decodedAudio = 0
+        try {
+            val deadline = SystemClock.elapsedRealtime() + DEADLINE_MS
+            var errorAt = 0L
+            while (SystemClock.elapsedRealtime() < deadline) {
+                wrapper.playbackState.value.toString().let { if (states.lastOrNull() != it) states += it }
+                wrapper.testMediaStats()?.let { decodedAudio = maxOf(decodedAudio, it.decodedAudio) }
+                if (errorAt == 0L && wrapper.playbackState.value is PlaybackState.Error) errorAt = SystemClock.elapsedRealtime()
+                // Keep watching 2 s past Error: a late open of the file would show up as decoded audio.
+                if (errorAt > 0 && SystemClock.elapsedRealtime() - errorAt > 2_000) break
+                SystemClock.sleep(100)
+            }
+            val diag = "states=${states.toList()} decodedAudio=$decodedAudio requests=${requests.toList()}"
+            Log.i(TAG, diag)
+            assertTrue("positive control: the playlist must be fetched; $diag", requests.any { "/local.m3u" in it })
+            assertEquals("the local file must never be opened; $diag", 0, decodedAudio)
+            assertTrue("must end in Error; $diag", wrapper.playbackState.value is PlaybackState.Error)
+        } finally {
             instr.runOnMainSync {
                 wrapper.stop()
-                wrapper.vlcPlayer.vlcVout.detachViews()
                 wrapper.release()
             }
-            surfaceTexture.release()
+            local.delete()
         }
     }
 
