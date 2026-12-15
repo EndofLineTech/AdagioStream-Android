@@ -15,7 +15,11 @@ import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -49,6 +53,7 @@ class AudiobookPlaybackCoordinatorTest {
         val seeks = mutableListOf<Long>()
         val rates = mutableListOf<Float>()
         var stopCount = 0
+        var pauseCount = 0
         var positionMs = 0L
         var lastSourceUpdate: PlaybackSource.Audiobook? = null
 
@@ -74,6 +79,10 @@ class AudiobookPlaybackCoordinatorTest {
 
         override fun stop() {
             stopCount++
+        }
+
+        override fun pauseAudiobook() {
+            pauseCount++
         }
 
         val lastPlay: Play? get() = played.lastOrNull()
@@ -959,5 +968,148 @@ class AudiobookPlaybackCoordinatorTest {
         c.onFileEnded() // context was built from the fetch — auto-advance works
         coVerify(exactly = 1) { api.openPlaybackSession("show1", "ep2", any(), any()) }
         coVerify(exactly = 1) { api.getItem("show1") } // and never refetched
+    }
+
+    // ---- sleep timer (beads_adagio-ir7.15.4) --------------------------------
+
+    @Test
+    fun `minutes timer pauses after N minutes via the production ticker on virtual time`() {
+        val ts = TestScope(StandardTestDispatcher())
+        val c = AudiobookPlaybackCoordinator(
+            player = player, queue = queue, apiFactory = { _, _, _, _, _ -> api },
+            playerState = playerState, playbackSource = sourceFlow,
+            scope = ts, clock = { ts.testScheduler.currentTime },
+        )
+        ts.launch { c.playAudiobook(account, "book1") }
+        ts.runCurrent()
+        c.startSleepTimer(minutes = 5)
+
+        ts.advanceTimeBy(5 * 60_000L - 1_000L)
+        ts.runCurrent()
+        assertEquals(0, player.pauseCount)
+        assertEquals(SleepTimer.Countdown(1_000), c.sleepTimer.value)
+
+        ts.advanceTimeBy(1_000L)
+        ts.runCurrent()
+        assertEquals(1, player.pauseCount)
+        assertEquals(SleepTimer.Off, c.sleepTimer.value)
+        assertEquals(0, player.stopCount) // pause, never stop
+        c.stop() // ends the infinite ticker so the scope can be dropped
+        ts.runCurrent()
+    }
+
+    @Test
+    fun `minutes timer does not count time spent paused`() = runTest {
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        c.startSleepTimer(minutes = 5)
+        nowMs = 60_000; c.onTick()
+        playerState.value = PlaybackState.Paused
+        nowMs = 3_600_000; c.onTick() // an hour paused
+        playerState.value = PlaybackState.Playing
+        nowMs = 3_601_000; c.onTick()
+        assertEquals(SleepTimer.Countdown(4 * 60_000L - 1_000L), c.sleepTimer.value)
+        assertEquals(0, player.pauseCount)
+    }
+
+    @Test
+    fun `a fired timer pauses and the pause sync records the position`() = runTest {
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        c.startSleepTimer(minutes = 5)
+        nowMs = 300_000; player.positionMs = 80_000
+        c.onTick()
+        assertEquals(1, player.pauseCount)
+        // The wrapper's pause surfaces as Playing -> Paused, which forces a sync.
+        playerState.value = PlaybackState.Paused
+        coVerify { api.syncSession("sess1", currentTime = 80.0, timeListened = any(), duration = 400.0) }
+        coVerify(exactly = 0) { api.closeSession(any()) } // session kept for resume
+    }
+
+    @Test
+    fun `end of chapter fires when the position crosses the current chapter end`() = runTest {
+        val c = coordinator()
+        c.playAudiobook(account, "book1", resumeOverride = 80.0) // chapter 0 ends at 90
+        c.startSleepTimerEndOfChapter()
+        assertEquals(SleepTimer.EndOfChapter(90.0), c.sleepTimer.value)
+        nowMs = 1_000; player.positionMs = 89_000; c.onTick()
+        assertEquals(0, player.pauseCount)
+        nowMs = 2_000; player.positionMs = 90_500; c.onTick()
+        assertEquals(1, player.pauseCount)
+        assertEquals(SleepTimer.Off, c.sleepTimer.value)
+    }
+
+    @Test
+    fun `end of chapter follows a chapter skip to the new chapter`() = runTest {
+        val c = coordinator()
+        c.playAudiobook(account, "book1", resumeOverride = 10.0)
+        c.startSleepTimerEndOfChapter()
+        c.nextChapter() // -> chapter 1 [90, 260)
+        assertEquals(SleepTimer.EndOfChapter(260.0), c.sleepTimer.value)
+    }
+
+    @Test
+    fun `end of chapter is ignored for a book without chapters`() = runTest {
+        coEvery { api.openPlaybackSession(any(), any(), any(), any()) } returns
+            session().copy(chapters = emptyList())
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        c.startSleepTimerEndOfChapter()
+        assertEquals(SleepTimer.Off, c.sleepTimer.value)
+    }
+
+    @Test
+    fun `manual stop cancels the timer`() = runTest {
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        c.startSleepTimer(minutes = 10)
+        c.stop()
+        assertEquals(SleepTimer.Off, c.sleepTimer.value)
+    }
+
+    @Test
+    fun `switching to library cancels the timer`() = runTest {
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        c.startSleepTimer(minutes = 10)
+        sourceFlow.value = PlaybackSource.Library(listOf(TestFixtures.makeTrack()), 0)
+        assertEquals(SleepTimer.Off, c.sleepTimer.value)
+    }
+
+    @Test
+    fun `switching to radio cancels the timer`() = runTest {
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        c.startSleepTimer(minutes = 10)
+        sourceFlow.value = PlaybackSource.Radio(TestFixtures.makeChannel())
+        assertEquals(SleepTimer.Off, c.sleepTimer.value)
+    }
+
+    @Test
+    fun `manual pause does not cancel the timer`() = runTest {
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        c.startSleepTimer(minutes = 10)
+        playerState.value = PlaybackState.Paused
+        nowMs = 5_000; c.onTick()
+        assertEquals(SleepTimer.Countdown(600_000), c.sleepTimer.value)
+    }
+
+    @Test
+    fun `Off cancels the timer and nothing fires`() = runTest {
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        c.startSleepTimer(minutes = 5)
+        c.cancelSleepTimer()
+        nowMs = 600_000; c.onTick()
+        assertEquals(SleepTimer.Off, c.sleepTimer.value)
+        assertEquals(0, player.pauseCount)
+    }
+
+    @Test
+    fun `a timer cannot be started with no active book`() {
+        val c = coordinator()
+        c.startSleepTimer(minutes = 5)
+        assertEquals(SleepTimer.Off, c.sleepTimer.value)
     }
 }

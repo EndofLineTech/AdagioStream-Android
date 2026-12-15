@@ -43,4 +43,10 @@ interface AudiobookFilePlayer {
 
     /** Stops playback entirely. */
     fun stop()
+
+    /**
+     * Pauses through the normal user-pause path (sleep timer, ir7.15.4). Safe
+     * to call from any thread; never stops or clears the session.
+     */
+    fun pauseAudiobook()
 }

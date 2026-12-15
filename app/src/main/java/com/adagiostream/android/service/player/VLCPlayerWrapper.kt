@@ -943,6 +943,11 @@ class VLCPlayerWrapper(
         }
     }
 
+    /** ir7.15.4 sleep timer: the coordinator ticks on IO; [pause] owns Main-thread state. */
+    override fun pauseAudiobook() {
+        mainHandler.post { pause() }
+    }
+
     fun resume() {
         val channel = _currentChannel.value
         val route = PlaybackContract.resumeRoute(

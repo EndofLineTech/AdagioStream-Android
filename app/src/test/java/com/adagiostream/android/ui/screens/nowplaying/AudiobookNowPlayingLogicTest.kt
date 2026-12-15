@@ -2,6 +2,7 @@ package com.adagiostream.android.ui.screens.nowplaying
 
 import com.adagiostream.android.service.audiobookshelf.AbsChapter
 import com.adagiostream.android.service.audiobookshelf.AudiobookTimeline
+import com.adagiostream.android.service.audiobookshelf.SleepTimer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -127,5 +128,18 @@ class AudiobookNowPlayingLogicTest {
     fun `the selected speed step tolerates float noise`() {
         assertTrue(isSelectedSpeed(1.25f, 1.2500001f))
         assertFalse(isSelectedSpeed(1.25f, 1.5f))
+    }
+
+    // --- sleep timer (ir7.15.4) ---
+
+    @Test
+    fun `sleep timer label rounds the countdown up to whole seconds`() {
+        assertEquals("Sleep timer", sleepTimerLabel(SleepTimer.Off))
+        assertEquals("End of chapter", sleepTimerLabel(SleepTimer.EndOfChapter(90.0)))
+        assertEquals("5:00", sleepTimerLabel(SleepTimer.Countdown(300_000)))
+        assertEquals("5:00", sleepTimerLabel(SleepTimer.Countdown(299_001)))
+        assertEquals("4:59", sleepTimerLabel(SleepTimer.Countdown(299_000)))
+        assertEquals("0:01", sleepTimerLabel(SleepTimer.Countdown(1)))
+        assertEquals("1:00:00", sleepTimerLabel(SleepTimer.Countdown(3_600_000)))
     }
 }

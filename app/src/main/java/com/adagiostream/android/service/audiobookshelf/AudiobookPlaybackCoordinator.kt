@@ -172,6 +172,19 @@ class AudiobookPlaybackCoordinator(
     /** The active book snapshot (null when no audiobook is playing) — for UI surfaces. */
     val nowPlaying: StateFlow<PlaybackSource.Audiobook?> = _nowPlaying.asStateFlow()
 
+    private val _sleepTimer = MutableStateFlow<SleepTimer>(SleepTimer.Off)
+
+    /**
+     * Sleep timer (ir7.15.4). Lives here, not in the UI, so it keeps running
+     * with the sheet closed / app backgrounded. Advanced by [onTick]; reset to
+     * Off by every finalize path (stop, Idle, radio/library takeover, a new
+     * book). A manual pause does NOT cancel it — a countdown just freezes.
+     */
+    val sleepTimer: StateFlow<SleepTimer> = _sleepTimer.asStateFlow()
+
+    /** [clock] at the previous sleep-timer tick — the countdown's elapsed basis. */
+    private var sleepLastTickMs = 0L
+
     init {
         // Forced sync on pause + finalize on stop, regardless of which surface
         // (UI, notification, Auto, audio-focus loss) drove the transition —
@@ -434,6 +447,11 @@ class AudiobookPlaybackCoordinator(
         val location = tl.locate(target) ?: return
         lastObservedGlobal = target
         lastChapterTitle = tl.chapterAt(target)?.title
+        // "End of chapter" means the chapter you're now in — a scrub or chapter
+        // skip re-targets it instead of firing at once / far too late.
+        if (_sleepTimer.value is SleepTimer.EndOfChapter) {
+            tl.chapterAt(target)?.let { _sleepTimer.value = SleepTimer.EndOfChapter(it.end) }
+        }
         if (location.file == currentFile) {
             player.seekToPositionMs((location.fileOffset * 1000).toLong())
             publishSource(target)
@@ -464,6 +482,25 @@ class AudiobookPlaybackCoordinator(
         _speed.value = clamped
         player.setRate(clamped)
         persistSpeed(clamped)
+    }
+
+    /** Pause after [minutes] of playback. Ignored with no active book. */
+    fun startSleepTimer(minutes: Int) {
+        if (!active) return
+        sleepLastTickMs = clock()
+        _sleepTimer.value = SleepTimer.Countdown(minutes * 60_000L)
+    }
+
+    /** Pause at the end of the current chapter. Ignored with no book or no chapters. */
+    fun startSleepTimerEndOfChapter() {
+        if (!active) return
+        val end = currentChapter()?.end ?: return
+        _sleepTimer.value = SleepTimer.EndOfChapter(end)
+    }
+
+    /** The "Off" option. */
+    fun cancelSleepTimer() {
+        _sleepTimer.value = SleepTimer.Off
     }
 
     /** Advances to the next entry in [SPEED_STEPS] (wrapping) — the one-button UX. */
@@ -585,6 +622,27 @@ class AudiobookPlaybackCoordinator(
         val playing = playerState?.value is PlaybackState.Playing || playerState == null
         if (playing && clock() - lastSyncAtMs >= SYNC_INTERVAL_MS) {
             scope.launch { syncNow(global) }
+        }
+        tickSleepTimer(playing, global)
+    }
+
+    /**
+     * Fires by PAUSING through the wrapper's normal pause path — the
+     * Playing→Paused transition then forces the progress sync (see init).
+     * Granularity is the 1s tick: end-of-chapter may overshoot by ≤1s × speed.
+     */
+    private fun tickSleepTimer(playing: Boolean, global: Double) {
+        val now = clock()
+        val elapsed = now - sleepLastTickMs
+        sleepLastTickMs = now
+        val before = _sleepTimer.value
+        val after = SleepTimer.advance(before, elapsed, playing, global)
+        // CAS: the tick runs on IO while the sheet sets/cancels on Main — a user
+        // change in between wins rather than being overwritten by a stale step.
+        if (!_sleepTimer.compareAndSet(before, after)) return
+        if (before != SleepTimer.Off && after == SleepTimer.Off) {
+            DebugLogger.log("ABS sleep timer fired — pausing", DebugLogger.Category.PLAYER)
+            player.pauseAudiobook()
         }
     }
 
@@ -786,6 +844,7 @@ class AudiobookPlaybackCoordinator(
         if (!active) return null
         active = false
         tickerJob?.cancel()
+        _sleepTimer.value = SleepTimer.Off // stop / source switch / new book cancel it
         val api = this.api
         val itemId = libraryItemId
         val epId = episodeId

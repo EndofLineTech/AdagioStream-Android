@@ -10,6 +10,7 @@ import com.adagiostream.android.model.TrackMetadata
 import com.adagiostream.android.service.account.AccountManager
 import com.adagiostream.android.service.audiobookshelf.AbsChapter
 import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
+import com.adagiostream.android.service.audiobookshelf.SleepTimer
 import com.adagiostream.android.service.navidrome.Track
 import com.adagiostream.android.service.player.CastManager
 import com.adagiostream.android.service.player.MusicPlaybackCoordinator
@@ -44,6 +45,12 @@ class NowPlayingViewModel @Inject constructor(
     fun audiobookSeekTo(globalSeconds: Double) = audiobookCoordinator.seekTo(globalSeconds)
     fun audiobookNextChapter() = audiobookCoordinator.nextChapter()
     fun audiobookPreviousChapter() = audiobookCoordinator.previousChapter()
+
+    // Sleep timer (beads_adagio-ir7.15.4) — owned by the coordinator, not the sheet.
+    val audiobookSleepTimer: StateFlow<SleepTimer> = audiobookCoordinator.sleepTimer
+    fun startSleepTimer(minutes: Int) = audiobookCoordinator.startSleepTimer(minutes)
+    fun startSleepTimerEndOfChapter() = audiobookCoordinator.startSleepTimerEndOfChapter()
+    fun cancelSleepTimer() = audiobookCoordinator.cancelSleepTimer()
 
     /** What the player is currently rendering — radio [Channel] or on-demand [PlaybackSource.Library]. */
     val playbackSource: StateFlow<PlaybackSource?> = vlcPlayer.playbackSource
