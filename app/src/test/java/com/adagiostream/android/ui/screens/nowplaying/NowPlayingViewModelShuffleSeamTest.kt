@@ -75,7 +75,7 @@ class NowPlayingViewModelShuffleSeamTest {
     fun `moveQueueItem leaves the canonical queue untouched while shuffle is on`() = runTest {
         val queue = MusicQueueManager()
         val coordinator = MusicPlaybackCoordinator(queue, vlcPlayer)
-        val vm = NowPlayingViewModel(vlcPlayer, accountManager, castManager, coordinator)
+        val vm = NowPlayingViewModel(vlcPlayer, accountManager, castManager, coordinator, mockk(relaxed = true))
 
         val tracks = TestFixtures.makeTracks(5)
         coordinator.setShuffle(true)

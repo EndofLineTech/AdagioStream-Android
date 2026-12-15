@@ -35,7 +35,6 @@ import com.adagiostream.android.ui.components.AdagioSplashOverlay
 import com.adagiostream.android.ui.components.MiniPlayerBar
 import com.adagiostream.android.ui.components.miniPlayerSource
 import com.adagiostream.android.ui.components.nowPlayingSheetShown
-import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.ui.navigation.Screen
 import com.adagiostream.android.ui.navigation.bottomNavItems
 import com.adagiostream.android.ui.screens.accounts.AccountsScreen
@@ -139,12 +138,9 @@ fun MainScreen(
                                 onPlayPause = { nowPlayingViewModel.togglePlayPause() },
                                 onStop = { nowPlayingViewModel.stop() },
                                 onSeekToLive = { nowPlayingViewModel.seekToLive() },
-                                onClick = {
-                                    // Radio and library share NowPlayingSheet (it branches to
-                                    // LibraryNowPlayingSheet). beads_adagio-ir7.15.2: open the
-                                    // audiobook full player here.
-                                    if (source !is PlaybackSource.Audiobook) showNowPlaying = true
-                                },
+                                // NowPlayingSheet branches per source: radio, library,
+                                // audiobook (beads_adagio-ir7.15.2).
+                                onClick = { showNowPlaying = true },
                             )
                         }
                         NavigationBar {
@@ -529,7 +525,7 @@ fun MainScreen(
             }
         }
 
-        // beads_adagio-b2m: playback stopped or moved to an audiobook (no sheet yet).
+        // beads_adagio-b2m: drop the sheet once playback stops.
         val nowPlayingShown = nowPlayingSheetShown(showNowPlaying, miniPlayerSource)
         // Can't loop: clearing the flag keeps nowPlayingShown false, so the key doesn't change.
         LaunchedEffect(nowPlayingShown) { if (!nowPlayingShown) showNowPlaying = false }

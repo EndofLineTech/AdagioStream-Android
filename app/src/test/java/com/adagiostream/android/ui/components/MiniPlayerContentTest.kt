@@ -139,16 +139,20 @@ class MiniPlayerContentTest {
     // --- now-playing sheet (beads_adagio-b2m) ---
 
     @Test
-    fun `sheet shows when requested for radio or library`() {
+    fun `sheet shows when requested for radio, library or audiobook`() {
         assertTrue(nowPlayingSheetShown(requested = true, source = PlaybackSource.Radio(channel)))
         assertTrue(nowPlayingSheetShown(requested = true, source = library))
+        // beads_adagio-ir7.15.2: audiobooks now have a full player.
+        assertTrue(nowPlayingSheetShown(requested = true, source = book))
         assertFalse(nowPlayingSheetShown(requested = false, source = library))
+        assertFalse(nowPlayingSheetShown(requested = false, source = book))
     }
 
     @Test
-    fun `sheet is not shown once playback stops or switches to an audiobook`() {
+    fun `sheet is not shown once playback stops`() {
         // Not shown => MainScreen clears the flag, so it can't pop back on the next play.
         assertFalse(nowPlayingSheetShown(requested = true, source = null))
-        assertFalse(nowPlayingSheetShown(requested = true, source = book))
+        // A stopped (Idle) audiobook yields no mini-player source, which drops the sheet too.
+        assertFalse(nowPlayingSheetShown(requested = true, source = miniPlayerSource(null, book, PlaybackState.Idle)))
     }
 }
