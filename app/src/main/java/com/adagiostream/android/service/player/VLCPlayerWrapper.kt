@@ -1120,6 +1120,7 @@ class VLCPlayerWrapper(
     internal fun testMediaStats(): IMedia.Stats? = mediaPlayer.media?.let { try { it.stats } finally { it.release() } }
 
     /** dr2 test hook: SPU tracks on the current input (non-zero iff a subtitle file was opened). */
+    // Runs on the test thread, racy by design, polled by tests: never copy this into production.
     @VisibleForTesting
     internal fun testSpuTracksCount(): Int = if (gens.isStale) 0 else mediaPlayer.spuTracksCount
 
