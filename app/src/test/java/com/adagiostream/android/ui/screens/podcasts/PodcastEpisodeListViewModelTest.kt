@@ -149,7 +149,7 @@ class PodcastEpisodeListViewModelTest {
                 every { observeAll() } returns kotlinx.coroutines.flow.flowOf(emptyList())
             },
             savedStateHandle = SavedStateHandle(mapOf("itemId" to "show1")),
-        )
+        ).also { mainDispatcherRule.track(it) }
     }
 
     private fun setAbsAccount() {

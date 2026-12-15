@@ -153,6 +153,7 @@ class PodcastLibraryViewModelTest {
             },
             savedStateHandle = SavedStateHandle(mapOf("libraryId" to "lib1")),
         )
+        mainDispatcherRule.track(viewModel)
     }
 
     @After

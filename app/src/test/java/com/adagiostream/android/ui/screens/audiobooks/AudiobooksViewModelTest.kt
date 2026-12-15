@@ -87,6 +87,7 @@ class AudiobooksViewModelTest {
                 factory = factory,
             ),
         )
+        mainDispatcherRule.track(viewModel)
     }
 
     @After
