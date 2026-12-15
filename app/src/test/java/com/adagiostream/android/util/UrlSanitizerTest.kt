@@ -365,6 +365,39 @@ class UrlSanitizerTest {
     }
 
     @Test
+    fun `redact decodes credentials in tokens that also hold a stray percent`() {
+        for (s in listOf(
+            "url=http%3A%2F%2Fh%2Flive%2Falice%2Fs3cret%2F1.ts%",
+            "http%3A%2F%2Fh%2Flive%2Falice%2Fs3cret%2F1.ts&pct=50%",
+            "{\"u\":\"http%3A%2F%2Fh%2Flive%2Falice%2Fs3cret\",\"p\":\"5%\"}",
+            "bad %zz http%3A%2F%2Fh%2Flive%2Falice%2Fs3cret%2F1.ts%zz",
+            "http%3A%2F%2Falice%3Ahunter2%40h%2Fx%2",
+        )) {
+            assertNoSecrets(UrlSanitizer.redact(s), "alice", "s3cret", "hunter2")
+        }
+        assertEquals(
+            "http://h/live/****/****/1.ts&pct=50%",
+            UrlSanitizer.redact("http%3A%2F%2Fh%2Flive%2Falice%2Fs3cret%2F1.ts&pct=50%"),
+        )
+    }
+
+    @Test
+    fun `redact never writes decoded control characters into the log`() {
+        val r = UrlSanitizer.redact("x%0Aforged%3Ftoken%3Dz")
+        assertEquals("x\\nforged?token=****", r)
+        val r2 = UrlSanitizer.redact("a%0D%00%1B%FF?token%3Dz")
+        assertFalse(r2, r2.any { it < ' ' || it == '\uFFFD' })
+        assertTrue(r2, r2.endsWith("token=****"))
+    }
+
+    @Test
+    fun `redact strips Xtream path credentials in any case and with repeated slashes`() {
+        assertEquals("http://h/LIVE/****/****/1.ts", UrlSanitizer.redact("http://h/LIVE/alice/s3cret/1.ts"))
+        assertEquals("http://h/Movie/****/****/2.mkv", UrlSanitizer.redact("http://h/Movie/alice/s3cret/2.mkv"))
+        assertNoSecrets(UrlSanitizer.redact("http://h//live//alice//s3cret//1.ts"), "alice", "s3cret")
+    }
+
+    @Test
     fun `redact strips uppercase Subsonic auth params`() {
         assertEquals("http://h/rest/ping.view?U=****&P=****", UrlSanitizer.redact("http://h/rest/ping.view?U=alice&P=pw"))
         assertEquals("?U=****&T=****&S=****&v=1", UrlSanitizer.redact("?U=alice&T=tok&S=salt&v=1"))
@@ -444,6 +477,8 @@ class UrlSanitizerTest {
             "a:" + "b".repeat(20_000),
             "?u=".repeat(5_000),
             "http://h/" + "x/".repeat(10_000),
+            "/live//".repeat(5_000),
+            "%" + "%0".repeat(10_000),
         ).joinToString(" ")
         val start = System.nanoTime()
         UrlSanitizer.redact(input)

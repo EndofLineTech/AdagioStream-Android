@@ -1,7 +1,7 @@
 package com.adagiostream.android.util
 
 import java.net.URI
-import java.net.URLDecoder
+import java.io.ByteArrayOutputStream
 
 object UrlSanitizer {
 
@@ -13,7 +13,10 @@ object UrlSanitizer {
      * Xtream `/<kind>/<user>/<pass>`, with or without the stream id after it.
      * ponytail: any /live/a/b is blanked, so a CDN path like /live/jazz/x.mp3 loses its two segments; accepted.
      */
-    private val pathCredentialPattern = Regex("""/(live|movie|series|timeshift)/[^/\s]+/[^/\s?#]+""")
+    private val pathCredentialPattern = Regex(
+        """/(live|movie|series|timeshift)/+[^/\s]+/+[^/\s?#]+""",
+        RegexOption.IGNORE_CASE,
+    )
 
     /**
      * Bare Xtream path: http://host:port/<user>/<pass>/<id>[.ext]. Host and stream id are kept.
@@ -82,9 +85,46 @@ object UrlSanitizer {
         }
     }
 
-    /** `+` is kept literal: these are URLs, not form bodies. Malformed escapes leave the token as-is. */
-    private fun percentDecode(s: String): String =
-        try { URLDecoder.decode(s.replace("+", "%2B"), "UTF-8") } catch (_: IllegalArgumentException) { s }
+    /**
+     * Lenient: valid `%XX` runs are UTF-8 decoded, anything else (a stray `%`, `%zz`, a cut-off `%2`) stays
+     * literal, so one bad escape cannot shield the rest of the token. `+` is kept literal: these are URLs, not
+     * form bodies. Never throws. Decoded control chars and invalid UTF-8 are neutralised so a `%0A` cannot
+     * forge a log line.
+     */
+    private fun percentDecode(s: String): String {
+        val out = StringBuilder(s.length)
+        val bytes = ByteArrayOutputStream()
+        fun flush() {
+            if (bytes.size() == 0) return
+            for (c in String(bytes.toByteArray(), Charsets.UTF_8)) out.append(neutralise(c))
+            bytes.reset()
+        }
+        var i = 0
+        while (i < s.length) {
+            val hi = if (s[i] == '%' && i + 2 < s.length) HEX.indexOf(s[i + 1].lowercaseChar()) else -1
+            val lo = if (hi >= 0) HEX.indexOf(s[i + 2].lowercaseChar()) else -1
+            if (lo >= 0) {
+                bytes.write(hi * 16 + lo)
+                i += 3
+            } else {
+                flush()
+                out.append(s[i])
+                i++
+            }
+        }
+        flush()
+        return out.toString()
+    }
+
+    private const val HEX = "0123456789abcdef"
+
+    private fun neutralise(c: Char): String = when {
+        c == '\n' -> "\\n"
+        c == '\r' -> "\\r"
+        c == '\t' -> "\\t"
+        c.isISOControl() || c == '\uFFFD' -> "?"
+        else -> c.toString()
+    }
 
     private fun redactPlain(text: String): String {
         var result = text
