@@ -273,4 +273,11 @@ class FocusResumePlanTest {
         transientLoss(book)
         assertEquals(FocusResumePlan.ResumeInPlace, state.onGain(book, threshold).plan)
     }
+
+    @Test
+    fun `reset clears the sleep hold`() {
+        state.holdForSleep()
+        state.reset()
+        assertFalse(state.sleepHold)
+    }
 }

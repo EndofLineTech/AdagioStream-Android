@@ -590,6 +590,9 @@ class AudiobookPlaybackCoordinator(
             stop()
             return
         }
+        // Read before playPodcastEpisode's finalize clears it: the fire's pause
+        // landed on an ended player (no-op), so auto-play would outrun the timer.
+        val sleepFired = sleepPausePending
         scope.launch {
             val settings = persistenceService?.loadSettings()
             // Auto-delete (bead .2.3): episode finished NATURALLY (this is the
@@ -613,7 +616,7 @@ class AudiobookPlaybackCoordinator(
             // in that window. Both mutate episodeId, so this one guard covers
             // "don't resurrect playback" AND "don't override the user's tap".
             if (episodeId != epId) return@launch
-            if (next != null) {
+            if (next != null && !sleepFired) {
                 DebugLogger.log("ABS podcast: episode $epId ended — auto-playing ${next.id}", DebugLogger.Category.PLAYER)
                 playPodcastEpisode(account, ctx.libraryItemId, next.id, ctx)
             } else {

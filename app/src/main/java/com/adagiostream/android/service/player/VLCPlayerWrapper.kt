@@ -958,6 +958,8 @@ class VLCPlayerWrapper(
      * loss's, so the wrapper holds the intent — a transient loss racing this
      * pause (still queued on vlc-player, or a no-op on an opening file) must not
      * resume on regain. Released only by [resume] and the play* entries.
+     * Order matters: [pause] -> dropFocusCapture() discards a capture taken by a
+     * focus loss that beat this post, so pause() must run before holdForSleep().
      */
     override fun pauseAudiobook() {
         mainHandler.post {

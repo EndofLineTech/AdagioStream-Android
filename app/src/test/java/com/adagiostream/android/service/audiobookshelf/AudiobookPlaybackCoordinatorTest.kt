@@ -56,9 +56,12 @@ class AudiobookPlaybackCoordinatorTest {
         var pauseCount = 0
         var positionMs = 0L
         var lastSourceUpdate: PlaybackSource.Audiobook? = null
+        val calls = mutableListOf<String>() // play/pause order
+
 
         override fun playAudiobookFile(streamUrl: String, source: PlaybackSource.Audiobook, startPositionMs: Long, rate: Float) {
             played += Play(streamUrl, source, startPositionMs, rate)
+            calls += "play"
             positionMs = startPositionMs
         }
 
@@ -83,6 +86,7 @@ class AudiobookPlaybackCoordinatorTest {
 
         override fun pauseAudiobook() {
             pauseCount++
+            calls += "pause"
         }
 
         val lastPlay: Play? get() = played.lastOrNull()
@@ -1201,6 +1205,26 @@ class AudiobookPlaybackCoordinatorTest {
         c.onFileEnded() // EndReached was already queued behind the fire
         assertEquals(loads + 1, player.played.size)
         assertEquals(2, player.pauseCount)
+        assertEquals(listOf("play", "pause"), player.calls.takeLast(2)) // pause re-armed AFTER the load
+    }
+
+    // L1: a pending fire must survive into the podcast end path — playPodcastEpisode's
+    // finalize would clear it and the next episode would play past the timer.
+    @Test
+    fun `L1 a podcast episode ending after the fire stops instead of auto-playing the next`() = runTest {
+        stubEpisodeSessions()
+        val c = coordinator()
+        c.playPodcastEpisode(account, "show1", "ep1", podcastContext())
+        c.startSleepTimer(minutes = 5)
+        nowMs = 300_000; c.onTick()
+        assertEquals(1, player.pauseCount)
+        player.positionMs = 1_800_000
+
+        c.onFileEnded() // the posted pause landed on an ended player — no Paused event
+
+        coVerify(exactly = 0) { api.openPlaybackSession("show1", "ep2", any(), any()) }
+        assertEquals(1, player.played.size)
+        assertTrue(player.stopCount > 0)
     }
 
     @Test

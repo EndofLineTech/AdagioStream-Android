@@ -56,7 +56,7 @@ class FocusResumeState(private val clock: () -> Long = System::currentTimeMillis
     fun cancel() { capture = null }
 
     /** Permanent loss / stop: nothing resumes and the duck is over. */
-    fun reset() { capture = null; isDucking = false }
+    fun reset() { capture = null; isDucking = false; sleepHold = false }
 
     /** User seek while interrupted — the restart must honour it. */
     fun updatePosition(positionMs: Long) { capture = capture?.copy(positionMs = positionMs) }
