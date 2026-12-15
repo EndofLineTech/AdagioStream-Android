@@ -5,6 +5,7 @@ import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.model.TrackMetadata
 import com.adagiostream.android.util.DebugLogger
+import com.adagiostream.android.util.UrlSanitizer
 import com.google.android.gms.cast.MediaInfo
 import com.google.android.gms.cast.MediaLoadRequestData
 import com.google.android.gms.cast.MediaMetadata
@@ -147,7 +148,7 @@ class CastManager(private val context: Context) {
             DebugLogger.log("Cast: loading ${channel.name}", DebugLogger.Category.PLAYER)
         } catch (e: Exception) {
             DebugLogger.log("Cast: loadMedia error — ${e.message}", DebugLogger.Category.PLAYER)
-            _remotePlaybackState.value = PlaybackState.Error("Cast error: ${e.message}")
+            _remotePlaybackState.value = PlaybackState.Error(castErrorMessage(e))
         }
     }
 
@@ -207,3 +208,6 @@ class CastManager(private val context: Context) {
         }
     }
 }
+
+/** User-visible Cast load error. The exception text can embed the credentialed stream URL. */
+internal fun castErrorMessage(e: Throwable): String = "Cast error: ${UrlSanitizer.redact(e.message ?: "Unknown error")}"
