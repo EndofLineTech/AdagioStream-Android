@@ -39,6 +39,11 @@ class MusicLibraryRepository @Inject constructor(
     private val downloadDao: DownloadDao,
 ) {
 
+    companion object {
+        /** Fallback title for a synthesised album row when the track has no album name. */
+        const val UNKNOWN_ALBUM = "Unknown Album"
+    }
+
     // -------------------------------------------------------------------------
     // Caching
     // -------------------------------------------------------------------------
@@ -62,17 +67,28 @@ class MusicLibraryRepository @Inject constructor(
      * Minimal cache for a single track being downloaded (e.g. from a playlist):
      * synthesises artist + album rows so the FK chain holds and the track shows up
      * in the offline library.
+     *
+     * The album row is titled from the Subsonic `album` name. Rows written by the
+     * old bug (title = artist name, or blank) are healed in place when a track
+     * carrying the real name is cached again (beads_adagio-44g).
      */
     suspend fun cacheTrackForDownload(track: Track) {
         ensureArtist(track.artistId, track.artist)
-        if (libraryDao.getAlbum(track.albumId) == null) {
+        val existing = libraryDao.getAlbum(track.albumId)
+        if (existing == null) {
             libraryDao.upsertAlbum(
                 AlbumEntity(
                     id = track.albumId,
                     artistId = track.artistId,
-                    title = track.artist ?: "",
+                    title = track.album ?: UNKNOWN_ALBUM,
                 ),
             )
+        } else if (track.album != null && existing.title != track.album &&
+            (existing.title.isBlank() || existing.title == track.artist || existing.title == UNKNOWN_ALBUM)
+        ) {
+            // ponytail: bug signature is title == artist; a self-titled album whose
+            // track reports a different album name would be renamed — vanishingly rare.
+            libraryDao.upsertAlbum(existing.copy(title = track.album))
         }
         libraryDao.upsertTrack(track.toEntity())
     }

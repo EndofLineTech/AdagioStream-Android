@@ -369,6 +369,9 @@ class NavidromeApiBrowseTest {
         val titles = tracks.map { it.title }
         assertTrue(titles.contains("Creep"))
         assertTrue(titles.contains("Karma Police"))
+        // Subsonic "album" (name) is decoded (beads_adagio-44g); absent → null.
+        assertEquals("Pablo Honey", tracks.first { it.id == "t10" }.album)
+        assertEquals(null, tracks.first { it.id == "t11" }.album)
     }
 
     @Test
@@ -630,7 +633,7 @@ class NavidromeApiBrowseTest {
                 "version": "1.16.1",
                 "songsByGenre": {
                   "song": [
-                    {"id": "t10", "albumId": "al10", "artistId": "ar10", "title": "Creep",        "track": 1, "duration": 238},
+                    {"id": "t10", "albumId": "al10", "artistId": "ar10", "title": "Creep",        "track": 1, "duration": 238, "album": "Pablo Honey"},
                     {"id": "t11", "albumId": "al11", "artistId": "ar11", "title": "Karma Police", "track": 3, "duration": 261}
                   ]
                 }

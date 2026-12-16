@@ -65,8 +65,13 @@ fun ArtistDetailScreen(
     // NOT available here (beads_adagio-bkd).
     val artistIdArg = backStackEntry?.arguments?.getString("artistId")
 
-    LaunchedEffect(api, artistIdArg) {
-        if (api == null || artistIdArg == null) return@LaunchedEffect
+    val offlineMode by viewModel.offlineMode.collectAsStateWithLifecycle()
+
+    // No api gate here: the VM decides (network when online, download cache when
+    // offline). Gating on `api` — which ignores offline mode — left the state at
+    // Idle, rendered as an endless spinner (beads_adagio-qz2).
+    LaunchedEffect(api, offlineMode, artistIdArg) {
+        if (artistIdArg == null) return@LaunchedEffect
         viewModel.loadAlbums(artistIdArg)
     }
 
@@ -104,7 +109,11 @@ fun ArtistDetailScreen(
             NavidromeLibraryViewModel.LoadState.Empty -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        text = "${selectedArtist?.name ?: "This artist"} has no albums in your library.",
+                        text = if (offlineMode) {
+                            "No downloaded albums for ${selectedArtist?.name ?: "this artist"}."
+                        } else {
+                            "${selectedArtist?.name ?: "This artist"} has no albums in your library."
+                        },
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(32.dp),
@@ -134,7 +143,8 @@ fun ArtistDetailScreen(
             NavidromeLibraryViewModel.LoadState.Loaded -> {
                 AlbumGrid(
                     albums = artistAlbums,
-                    api = api,
+                    // Cover art is a network fetch — suppressed offline (mirrors MusicPlaybackCoordinator).
+                    api = api.takeIf { !offlineMode },
                     onAlbumClick = onAlbumClick,
                 )
             }

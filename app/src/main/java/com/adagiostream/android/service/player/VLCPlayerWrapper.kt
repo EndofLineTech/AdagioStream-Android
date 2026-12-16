@@ -89,6 +89,11 @@ class VLCPlayerWrapper(
     private var isSwitchingChannels: Boolean = false
     // Playlist levels expanded this play (te9); reset by every play entry point.
     private var playlistExpansions = 0
+    // Entry the last te9 expansion opened, reset with [playlistExpansions] (beads_adagio-4f3):
+    // time-shift and Cast use it instead of the playlist URL, via [liveStreamUrl]. Bound to the
+    // channel URL it was resolved for, so it never leaks onto another station (e.g. during the
+    // play() debounce, where _currentChannel already moved on): first = channel URL, second = entry.
+    private var resolvedStreamUrl: Pair<String, String>? = null
 
     // beads_adagio-ir7.17 threading rule. libVLC 3.x stop()/release() join the input
     // thread (up to ~5 s on a dead RTSP host), so EVERY MediaPlayer/LibVLC command
@@ -199,7 +204,7 @@ class VLCPlayerWrapper(
                     dropFocusCapture()
                     focus.reset()
                     // Send to Cast
-                    castManager.loadMedia(channel)
+                    castManager.loadMedia(channel, liveStreamUrl(channel))
                 }
             } catch (e: Exception) {
                 DebugLogger.log("Cast session transfer error — ${e.message}", DebugLogger.Category.PLAYER)
@@ -406,12 +411,15 @@ class VLCPlayerWrapper(
             return fail(NEVER_PLAYED_MESSAGE)
         }
         playlistExpansions++
+        resolvedStreamUrl = (_playbackSource.value as? PlaybackSource.Radio)?.let { it.channel.streamURL to uri }
         DebugLogger.log("Playlist expanded — playing its first entry ${UrlSanitizer.redact(uri)}", DebugLogger.Category.VLC)
         val sub = Media(libVLC, Uri.parse(uri))
         if (_playbackSource.value is PlaybackSource.Radio) applyLiveOptions(sub) else applyOnDemandOptions(sub)
         isSwitchingChannels = true // the ended parent's stop is ours, not a failure
         openMedia(stopPlayer(), sub)
     }
+
+    private fun liveStreamUrl(channel: Channel) = PlaybackContract.liveStreamUrl(channel.streamURL, resolvedStreamUrl?.first, resolvedStreamUrl?.second)
 
     /** Per-media options for a live stream ([doPlay] and its playlist entries). */
     private fun applyLiveOptions(media: IMedia) {
@@ -587,7 +595,7 @@ class VLCPlayerWrapper(
                     val channel = _currentChannel.value
                     if (channel != null) {
                         timeShiftCaptureJob = scope.launch {
-                            timeShiftBuffer.startCapture(channel)
+                            timeShiftBuffer.startCapture(channel, liveStreamUrl(channel))
                         }
                     }
                 }
@@ -708,6 +716,7 @@ class VLCPlayerWrapper(
         dropFocusCapture()
         onDemandStreamUrl = null
         playlistExpansions = 0
+        resolvedStreamUrl = null
 
         _currentChannel.value = channel
         _playbackSource.value = PlaybackSource.Radio(channel)
@@ -726,7 +735,10 @@ class VLCPlayerWrapper(
 
         if (castManager.isCasting.value) {
             DebugLogger.log("doPlay(): casting ${channel.name} to Cast device", DebugLogger.Category.PLAYER)
-            castManager.loadMedia(channel)
+            // Casting from the start: VLC never opens the playlist, so the receiver gets the
+            // channel URL as before (ponytail: a .pls/.m3u station won't play on Cast until
+            // it was played locally first; resolving it here would need our own fetch+parse).
+            castManager.loadMedia(channel, liveStreamUrl(channel))
             return
         }
 
@@ -780,6 +792,7 @@ class VLCPlayerWrapper(
         onDemandStreamUrl = streamUrl
         onDemandStartPositionMs = startPositionMs
         playlistExpansions = 0
+        resolvedStreamUrl = null
 
         // Library, not radio: clear the channel so live-only logic (network
         // reconnect, EndReached-as-error, XM polling) stays dormant.
@@ -858,6 +871,7 @@ class VLCPlayerWrapper(
         onDemandStreamUrl = streamUrl
         onDemandStartPositionMs = startPositionMs
         playlistExpansions = 0
+        resolvedStreamUrl = null
         onDemandRate = rate
 
         // On-demand, not radio: clear the channel so live-only logic stays dormant.

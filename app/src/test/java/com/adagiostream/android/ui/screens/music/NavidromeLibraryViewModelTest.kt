@@ -58,9 +58,11 @@ class NavidromeLibraryViewModelTest {
 
     // Records what the browse→play bridge would start (baw.3.8).
     private val playedSources = mutableListOf<PlaybackSource.Library>()
+    private val playedUrls = mutableListOf<String>()
     private val fakeTrackPlayer = object : LibraryTrackPlayer {
         override fun playLibraryTrack(streamUrl: String, source: PlaybackSource.Library, startPositionMs: Long) {
             playedSources += source
+            playedUrls += streamUrl
         }
         override fun stop() {}
     }
@@ -77,6 +79,9 @@ class NavidromeLibraryViewModelTest {
         every { settings } returns settingsFlow
         every { loadSettingsSync() } answers { settingsFlow.value }
     }
+
+    // Track id -> local file, for the coordinator's local-first lookup.
+    private val localPaths = mutableMapOf<String, String>()
 
     // Download index feed — drives the offline downloaded-tracks listing (baw.12).
     private val completedDownloadsFlow = MutableStateFlow<List<DownloadEntity>>(emptyList())
@@ -109,6 +114,7 @@ class NavidromeLibraryViewModelTest {
             musicPlaybackCoordinator = MusicPlaybackCoordinator(
                 MusicQueueManager(),
                 fakeTrackPlayer,
+                downloadLocator = { localPaths[it] },
                 persistenceService = fakePersistenceService,
             ),
             persistenceService = fakePersistenceService,
@@ -960,9 +966,88 @@ class NavidromeLibraryViewModelTest {
         assertEquals(NavidromeLibraryViewModel.LoadState.Idle, viewModel.artistsState.value)
         assertEquals(NavidromeLibraryViewModel.LoadState.Idle, viewModel.genresState.value)
         assertEquals(NavidromeLibraryViewModel.LoadState.Idle, viewModel.albumBrowseState.value)
-        assertEquals(NavidromeLibraryViewModel.LoadState.Idle, viewModel.albumsState.value)
-        assertEquals(NavidromeLibraryViewModel.LoadState.Idle, viewModel.tracksState.value)
         assertEquals(NavidromeLibraryViewModel.LoadState.Idle, viewModel.genreTracksState.value)
+        // Album/track detail settle from the download cache instead of sticking at
+        // Idle (= infinite spinner) — beads_adagio-qz2, covered below.
+    }
+
+    // beads_adagio-qz2: offline detail screens used to stay Idle forever.
+
+    @Test
+    fun `offline loadAlbums settles to cached albums that have downloads without a request`() = runTest {
+        setSubsonicAccount()
+        settingsFlow.value = AppSettings(offlineMode = true)
+        val beatles = com.adagiostream.android.service.navidrome.Artist(id = "ar1", name = "Beatles", updatedAt = 0)
+        coEvery { fakeLibraryRepository.cachedArtists() } returns listOf(beatles)
+        coEvery { fakeLibraryRepository.cachedAlbumsForArtist("ar1") } returns listOf(
+            com.adagiostream.android.service.navidrome.Album(id = "al1", artistId = "ar1", title = "Abbey Road", updatedAt = 0),
+            com.adagiostream.android.service.navidrome.Album(id = "al2", artistId = "ar1", title = "Help!", updatedAt = 0),
+        )
+        coEvery { fakeLibraryRepository.downloadedTracks() } returns listOf(
+            com.adagiostream.android.testutil.TestFixtures.makeTrack(id = "d1", albumId = "al1", artistId = "ar1"),
+        )
+
+        viewModel.albumsState.test(timeout = 10.seconds) {
+            assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
+            viewModel.loadAlbums("ar1")
+            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitSettled(NavidromeLibraryViewModel.LoadState.Loading))
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(listOf("al1"), viewModel.artistAlbums.value.map { it.id })
+        assertEquals("Beatles", viewModel.selectedArtist.value?.name)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `offline loadAlbums with nothing downloaded settles to Empty not Idle`() = runTest {
+        settingsFlow.value = AppSettings(offlineMode = true)
+        coEvery { fakeLibraryRepository.cachedArtists() } returns emptyList()
+        coEvery { fakeLibraryRepository.cachedAlbumsForArtist("ar1") } returns emptyList()
+
+        viewModel.albumsState.test(timeout = 10.seconds) {
+            assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
+            // No account at all: offline browse must still settle (baw.17 — downloads need no account).
+            viewModel.loadAlbums("ar1")
+            assertEquals(NavidromeLibraryViewModel.LoadState.Empty, awaitSettled(NavidromeLibraryViewModel.LoadState.Loading))
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `offline loadTracks settles to the album's downloaded tracks without a request`() = runTest {
+        setSubsonicAccount()
+        settingsFlow.value = AppSettings(offlineMode = true)
+        coEvery { fakeLibraryRepository.cachedAlbum("al1") } returns
+            com.adagiostream.android.service.navidrome.Album(id = "al1", artistId = "ar1", title = "Abbey Road", updatedAt = 0)
+        coEvery { fakeLibraryRepository.downloadedTracks() } returns listOf(
+            com.adagiostream.android.testutil.TestFixtures.makeTrack(id = "d2", albumId = "al1", artist = "Beatles", trackNumber = 2),
+            com.adagiostream.android.testutil.TestFixtures.makeTrack(id = "dx", albumId = "other"),
+            com.adagiostream.android.testutil.TestFixtures.makeTrack(id = "d1", albumId = "al1", artist = "Beatles", trackNumber = 1),
+        )
+
+        viewModel.tracksState.test(timeout = 10.seconds) {
+            assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
+            viewModel.loadTracks("al1")
+            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitSettled(NavidromeLibraryViewModel.LoadState.Loading))
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(listOf("d1", "d2"), viewModel.albumTracks.value.map { it.id })
+        assertEquals("Abbey Road", viewModel.selectedAlbum.value?.title)
+        assertEquals("Beatles", viewModel.selectedAlbumArtistName.value)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `offline loadTracks with nothing downloaded settles to Empty not Idle`() = runTest {
+        settingsFlow.value = AppSettings(offlineMode = true)
+        coEvery { fakeLibraryRepository.cachedAlbum("al1") } returns null
+
+        viewModel.tracksState.test(timeout = 10.seconds) {
+            assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
+            viewModel.loadTracks("al1")
+            assertEquals(NavidromeLibraryViewModel.LoadState.Empty, awaitSettled(NavidromeLibraryViewModel.LoadState.Loading))
+            cancelAndIgnoreRemainingEvents()
+        }
     }
 
     @Test
@@ -1000,6 +1085,124 @@ class NavidromeLibraryViewModelTest {
         completedDownloadsFlow.value = listOf(mockk(relaxed = true))
 
         assertEquals(listOf("d1", "d2"), viewModel.downloadedTracks.value.map { it.id })
+    }
+
+    // M1 (PR #53 review): offline is part of the detail-load cache key — an
+    // already-Loaded list must be re-fetched when offline mode flips.
+
+    @Test
+    fun `loadTracks reloads downloads-only after flipping offline and full list after flipping back`() = runTest {
+        setSubsonicAccount()
+        server.enqueue(mockOk(ALBUM_DETAIL_FIXTURE))
+        server.enqueue(mockOk(ALBUM_DETAIL_FIXTURE))
+        coEvery { fakeLibraryRepository.cachedAlbum("al1") } returns
+            com.adagiostream.android.service.navidrome.Album(id = "al1", artistId = "ar1", title = "OK Computer", updatedAt = 0)
+        coEvery { fakeLibraryRepository.downloadedTracks() } returns listOf(
+            com.adagiostream.android.testutil.TestFixtures.makeTrack(id = "t1", albumId = "al1"),
+        )
+
+        viewModel.albumTracks.test(timeout = 10.seconds) {
+            assertEquals(emptyList<com.adagiostream.android.service.navidrome.Track>(), awaitItem())
+            viewModel.loadTracks("al1")
+            while (awaitItem().size != 3) Unit // online: whole album
+
+            settingsFlow.value = AppSettings(offlineMode = true)
+            viewModel.offlineMode.first { it }
+            viewModel.loadTracks("al1")
+            assertEquals(listOf("t1"), awaitItem().map { it.id })
+            assertEquals("offline reload must not hit the network", 1, server.requestCount)
+
+            settingsFlow.value = AppSettings(offlineMode = false)
+            viewModel.offlineMode.first { !it }
+            viewModel.tracksState.first { it == NavidromeLibraryViewModel.LoadState.Loaded } // offline load settled
+            viewModel.loadTracks("al1")
+            while (awaitItem().size != 3) Unit // back online: whole album again
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `loadAlbums reloads downloads-only after flipping offline`() = runTest {
+        setSubsonicAccount()
+        server.enqueue(mockOk(ARTIST_DETAIL_FIXTURE))
+        coEvery { fakeLibraryRepository.cachedArtists() } returns emptyList()
+        coEvery { fakeLibraryRepository.cachedAlbumsForArtist("ar1") } returns listOf(
+            com.adagiostream.android.service.navidrome.Album(id = "al1", artistId = "ar1", title = "OK Computer", updatedAt = 0),
+            com.adagiostream.android.service.navidrome.Album(id = "al2", artistId = "ar1", title = "Kid A", updatedAt = 0),
+        )
+        coEvery { fakeLibraryRepository.downloadedTracks() } returns listOf(
+            com.adagiostream.android.testutil.TestFixtures.makeTrack(id = "t1", albumId = "al1"),
+        )
+
+        viewModel.artistAlbums.test(timeout = 10.seconds) {
+            assertEquals(emptyList<com.adagiostream.android.service.navidrome.Album>(), awaitItem())
+            viewModel.loadAlbums("ar1")
+            while (awaitItem().size != 2) Unit // online: both albums
+
+            settingsFlow.value = AppSettings(offlineMode = true)
+            viewModel.offlineMode.first { it }
+            viewModel.loadAlbums("ar1")
+            assertEquals(listOf("al1"), awaitItem().map { it.id })
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(1, server.requestCount)
+    }
+
+    // qz2 LOW: an online load with no account must not flip the cache key, or the
+    // downloads-only list survives once an account is configured.
+    @Test
+    fun `loadTracks refetches after going online with no account then adding one`() = runTest {
+        settingsFlow.value = AppSettings(offlineMode = true)
+        viewModel.offlineMode.first { it }
+        coEvery { fakeLibraryRepository.cachedAlbum("al1") } returns
+            com.adagiostream.android.service.navidrome.Album(id = "al1", artistId = "ar1", title = "OK Computer", updatedAt = 0)
+        coEvery { fakeLibraryRepository.downloadedTracks() } returns listOf(
+            com.adagiostream.android.testutil.TestFixtures.makeTrack(id = "t1", albumId = "al1"),
+        )
+        server.enqueue(mockOk(ALBUM_DETAIL_FIXTURE))
+
+        viewModel.albumTracks.test(timeout = 10.seconds) {
+            assertEquals(emptyList<com.adagiostream.android.service.navidrome.Track>(), awaitItem())
+            viewModel.loadTracks("al1")
+            assertEquals(listOf("t1"), awaitItem().map { it.id })
+            viewModel.tracksState.first { it == NavidromeLibraryViewModel.LoadState.Loaded }
+
+            settingsFlow.value = AppSettings(offlineMode = false)
+            viewModel.offlineMode.first { !it }
+            viewModel.loadTracks("al1") // no account yet: no-op
+            assertEquals(0, server.requestCount)
+
+            setSubsonicAccount()
+            viewModel.loadTracks("al1")
+            while (awaitItem().size != 3) Unit // full album fetched
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(1, server.requestCount)
+    }
+
+    // T1: offline playTrack with no account plays the local file, no network.
+    @Test
+    fun `offline playTrack without an account plays the local file with no request`() = runTest {
+        settingsFlow.value = AppSettings(offlineMode = true)
+        viewModel.offlineMode.first { it }
+        localPaths["d1"] = "/data/music/downloads/d1.mp3"
+        coEvery { fakeLibraryRepository.cachedAlbum("al1") } returns null
+        coEvery { fakeLibraryRepository.downloadedTracks() } returns listOf(
+            com.adagiostream.android.testutil.TestFixtures.makeTrack(id = "d1", albumId = "al1"),
+        )
+        viewModel.tracksState.test(timeout = 10.seconds) {
+            assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
+            viewModel.loadTracks("al1")
+            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitSettled(NavidromeLibraryViewModel.LoadState.Loading))
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        viewModel.playTrack(viewModel.albumTracks.value.single())
+
+        assertEquals("d1", playedSources.single().currentTrack.id)
+        assertTrue(playedUrls.single().let { it.startsWith("file:") && it.endsWith("d1.mp3") })
+        assertEquals(0, server.requestCount)
     }
 
     @Test

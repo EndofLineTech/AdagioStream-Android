@@ -127,4 +127,57 @@ class MusicLibraryRepositoryTest {
         )
         assertEquals(listOf("t9"), repo.downloadedTracks().map { it.id })
     }
+
+    // beads_adagio-44g: the synthesised album row used to take track.artist as its title.
+
+    @Test
+    fun `cacheTrackForDownload titles the synthesised album from the track's album name`() = runTest {
+        val track = TestFixtures.makeTrack(id = "t9", albumId = "alX", artistId = "arX", artist = "Beatles")
+            .copy(album = "Abbey Road")
+        repo.cacheTrackForDownload(track)
+        assertEquals("Abbey Road", repo.cachedAlbum("alX")?.title)
+    }
+
+    @Test
+    fun `cacheTrackForDownload heals an album row previously titled with the artist name`() = runTest {
+        // Row as the old bug wrote it.
+        db.libraryDao().upsertArtist(com.adagiostream.android.service.library.db.ArtistEntity(id = "arX", name = "Beatles"))
+        db.libraryDao().upsertAlbum(
+            com.adagiostream.android.service.library.db.AlbumEntity(id = "alX", artistId = "arX", title = "Beatles", year = 1969),
+        )
+        val track = TestFixtures.makeTrack(id = "t9", albumId = "alX", artistId = "arX", artist = "Beatles")
+            .copy(album = "Abbey Road")
+        repo.cacheTrackForDownload(track)
+        val healed = repo.cachedAlbum("alX")
+        assertEquals("Abbey Road", healed?.title)
+        assertEquals("other columns survive the heal", 1969, healed?.year)
+    }
+
+    @Test
+    fun `cacheTrackForDownload heals an Unknown Album fallback row`() = runTest {
+        repo.cacheTrackForDownload(TestFixtures.makeTrack(id = "t8", albumId = "alX", artistId = "arX", artist = "Beatles"))
+        assertEquals(MusicLibraryRepository.UNKNOWN_ALBUM, repo.cachedAlbum("alX")?.title)
+        repo.cacheTrackForDownload(
+            TestFixtures.makeTrack(id = "t9", albumId = "alX", artistId = "arX", artist = "Beatles").copy(album = "Abbey Road"),
+        )
+        assertEquals("Abbey Road", repo.cachedAlbum("alX")?.title)
+    }
+
+    @Test
+    fun `cacheTrackForDownload leaves a properly titled album row alone`() = runTest {
+        repo.cacheAlbum(Album(id = "alX", artistId = "arX", title = "Abbey Road", updatedAt = 0), "Beatles", emptyList())
+        val track = TestFixtures.makeTrack(id = "t9", albumId = "alX", artistId = "arX", artist = "Beatles")
+            .copy(album = "Abbey Road (Remastered)")
+        repo.cacheTrackForDownload(track)
+        assertEquals("Abbey Road", repo.cachedAlbum("alX")?.title)
+    }
+
+    @Test
+    fun `cacheTrackForDownload keeps a self-titled album's title`() = runTest {
+        repo.cacheAlbum(Album(id = "alX", artistId = "arX", title = "Weezer", updatedAt = 0), "Weezer", emptyList())
+        val track = TestFixtures.makeTrack(id = "t9", albumId = "alX", artistId = "arX", artist = "Weezer")
+            .copy(album = "Weezer")
+        repo.cacheTrackForDownload(track)
+        assertEquals("Weezer", repo.cachedAlbum("alX")?.title)
+    }
 }

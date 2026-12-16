@@ -117,6 +117,11 @@ data class Track(
     val artist: String? = null,
     val trackNumber: Int? = null,
     val discNumber: Int = 1,
+    /**
+     * Album display name from the Subsonic `"album"` field. Not persisted on the
+     * track row — used to title a synthesised album row (beads_adagio-44g).
+     */
+    val album: String? = null,
     val duration: Int? = null,
     val genre: String? = null,
     val bitRate: Int? = null,
@@ -505,6 +510,8 @@ data class SubsonicTrackDto(
     val title: String,
     /** Human-readable artist display name from the Subsonic `"artist"` field. */
     @SerialName("artist") val artistName: String? = null,
+    /** Album display name from the Subsonic `"album"` field (beads_adagio-44g). */
+    val album: String? = null,
     /** Track number from the Subsonic `"track"` field. */
     @SerialName("track") val trackNumber: Int? = null,
     val discNumber: Int? = null,
@@ -528,6 +535,7 @@ data class SubsonicTrackDto(
         artistId = artistId,
         title = title,
         artist = artistName,
+        album = album,
         trackNumber = trackNumber,
         discNumber = discNumber ?: 1,
         duration = duration,

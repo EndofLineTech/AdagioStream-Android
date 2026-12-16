@@ -115,7 +115,8 @@ class CastManager(private val context: Context) {
         }
     }
 
-    fun loadMedia(channel: Channel, trackMetadata: TrackMetadata? = null) {
+    /** [streamUrl]: the resolved stream (beads_adagio-4f3), see [PlaybackContract.liveStreamUrl]. */
+    fun loadMedia(channel: Channel, streamUrl: String, trackMetadata: TrackMetadata? = null) {
         val client = remoteMediaClient
         if (client == null) {
             DebugLogger.log("Cast: loadMedia failed — no RemoteMediaClient", DebugLogger.Category.PLAYER)
@@ -133,7 +134,7 @@ class CastManager(private val context: Context) {
                 }
             }
 
-            val mediaInfo = MediaInfo.Builder(channel.streamURL)
+            val mediaInfo = MediaInfo.Builder(streamUrl)
                 .setStreamType(MediaInfo.STREAM_TYPE_LIVE)
                 .setContentType("audio/*")
                 .setMetadata(metadata)
