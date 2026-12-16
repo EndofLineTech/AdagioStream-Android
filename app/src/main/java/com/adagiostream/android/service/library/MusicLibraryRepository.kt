@@ -39,6 +39,11 @@ class MusicLibraryRepository @Inject constructor(
     private val downloadDao: DownloadDao,
 ) {
 
+    companion object {
+        /** Fallback title for a synthesised album row when the track has no album name. */
+        const val UNKNOWN_ALBUM = "Unknown Album"
+    }
+
     // -------------------------------------------------------------------------
     // Caching
     // -------------------------------------------------------------------------
@@ -75,11 +80,11 @@ class MusicLibraryRepository @Inject constructor(
                 AlbumEntity(
                     id = track.albumId,
                     artistId = track.artistId,
-                    title = track.album ?: "Unknown Album",
+                    title = track.album ?: UNKNOWN_ALBUM,
                 ),
             )
         } else if (track.album != null && existing.title != track.album &&
-            (existing.title.isBlank() || existing.title == track.artist)
+            (existing.title.isBlank() || existing.title == track.artist || existing.title == UNKNOWN_ALBUM)
         ) {
             // ponytail: bug signature is title == artist; a self-titled album whose
             // track reports a different album name would be renamed — vanishingly rare.

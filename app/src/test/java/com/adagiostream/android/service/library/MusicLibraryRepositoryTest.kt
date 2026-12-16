@@ -154,6 +154,16 @@ class MusicLibraryRepositoryTest {
     }
 
     @Test
+    fun `cacheTrackForDownload heals an Unknown Album fallback row`() = runTest {
+        repo.cacheTrackForDownload(TestFixtures.makeTrack(id = "t8", albumId = "alX", artistId = "arX", artist = "Beatles"))
+        assertEquals(MusicLibraryRepository.UNKNOWN_ALBUM, repo.cachedAlbum("alX")?.title)
+        repo.cacheTrackForDownload(
+            TestFixtures.makeTrack(id = "t9", albumId = "alX", artistId = "arX", artist = "Beatles").copy(album = "Abbey Road"),
+        )
+        assertEquals("Abbey Road", repo.cachedAlbum("alX")?.title)
+    }
+
+    @Test
     fun `cacheTrackForDownload leaves a properly titled album row alone`() = runTest {
         repo.cacheAlbum(Album(id = "alX", artistId = "arX", title = "Abbey Road", updatedAt = 0), "Beatles", emptyList())
         val track = TestFixtures.makeTrack(id = "t9", albumId = "alX", artistId = "arX", artist = "Beatles")

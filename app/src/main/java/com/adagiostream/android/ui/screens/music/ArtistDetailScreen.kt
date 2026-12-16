@@ -143,7 +143,8 @@ fun ArtistDetailScreen(
             NavidromeLibraryViewModel.LoadState.Loaded -> {
                 AlbumGrid(
                     albums = artistAlbums,
-                    api = api,
+                    // Cover art is a network fetch — suppressed offline (mirrors MusicPlaybackCoordinator).
+                    api = api.takeIf { !offlineMode },
                     onAlbumClick = onAlbumClick,
                 )
             }

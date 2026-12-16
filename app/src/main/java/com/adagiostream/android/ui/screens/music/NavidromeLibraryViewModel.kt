@@ -238,6 +238,9 @@ class NavidromeLibraryViewModel @Inject constructor(
     /** Last artistId passed to [loadAlbums] — retained so [retryAlbums] works even when the fetch failed before [selectedArtist] was populated. */
     private var requestedArtistId: String? = null
 
+    /** Offline mode the current [artistAlbums] were loaded under. */
+    private var albumsLoadedOffline = false
+
     /**
      * Loads albums for [artistId] from `getArtist`.
      *
@@ -251,8 +254,13 @@ class NavidromeLibraryViewModel @Inject constructor(
      */
     fun loadAlbums(artistId: String) {
         // Skip if already loaded for this artist
-        if (_selectedArtist.value?.id == artistId && _albumsState.value == LoadState.Loaded) return
+        // Mode is part of the cache key: an online list must not survive a flip to
+        // offline (non-downloaded rows would stream) and vice versa.
+        if (_selectedArtist.value?.id == artistId && _albumsState.value == LoadState.Loaded &&
+            albumsLoadedOffline == _offlineMode.value
+        ) return
         if (_albumsState.value is LoadState.Loading) return
+        albumsLoadedOffline = _offlineMode.value
         if (_offlineMode.value) {
             // Offline: settle from the download cache instead of no-opping at Idle,
             // which the screen renders as an endless spinner (beads_adagio-qz2).
@@ -322,6 +330,9 @@ class NavidromeLibraryViewModel @Inject constructor(
     /** Last albumId passed to [loadTracks] — retained so [retryTracks] works even when the fetch failed before [selectedAlbum] was populated. */
     private var requestedAlbumId: String? = null
 
+    /** Offline mode the current [albumTracks] were loaded under. */
+    private var tracksLoadedOffline = false
+
     /**
      * Loads tracks for [albumId] from `getAlbum`.
      *
@@ -333,8 +344,11 @@ class NavidromeLibraryViewModel @Inject constructor(
      * No-ops if this album is already loaded.  Guards against concurrent loads.
      */
     fun loadTracks(albumId: String) {
-        if (_selectedAlbum.value?.id == albumId && _tracksState.value == LoadState.Loaded) return
+        if (_selectedAlbum.value?.id == albumId && _tracksState.value == LoadState.Loaded &&
+            tracksLoadedOffline == _offlineMode.value
+        ) return
         if (_tracksState.value is LoadState.Loading) return
+        tracksLoadedOffline = _offlineMode.value
         if (_offlineMode.value) {
             // Offline: only downloaded tracks are playable (beads_adagio-qz2).
             requestedAlbumId = albumId
