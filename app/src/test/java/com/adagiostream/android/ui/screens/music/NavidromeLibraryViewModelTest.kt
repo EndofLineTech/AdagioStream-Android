@@ -17,6 +17,8 @@ import com.adagiostream.android.service.player.MusicPlaybackCoordinator
 import com.adagiostream.android.service.player.MusicQueueManager
 import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.testutil.MainDispatcherRule
+import com.adagiostream.android.testutil.awaitSettled
+import com.adagiostream.android.testutil.mockSlow
 import com.adagiostream.android.testutil.testHttpClient
 import io.mockk.coEvery
 import io.mockk.every
@@ -34,7 +36,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import java.util.concurrent.TimeUnit
 
 /**
  * NavidromeLibraryViewModel state-machine tests using Turbine (baw.2.3).
@@ -151,29 +152,6 @@ class NavidromeLibraryViewModelTest {
     private fun mockOk(body: String): MockResponse =
         MockResponse.Builder().code(200).body(body).build()
 
-    /**
-     * Response with delayed headers, for tests that must reliably observe the
-     * in-flight Loading state (strict transition tests, no-op-while-Loading
-     * tests). Without the delay, MockWebServer can answer before Turbine's
-     * collector runs — see [awaitTerminal].
-     */
-    private fun mockSlow(body: String): MockResponse =
-        MockResponse.Builder().code(200).body(body).headersDelay(1, TimeUnit.SECONDS).build()
-
-    /**
-     * Awaits the terminal state of a load (Loaded/Empty/Error), tolerating a
-     * conflated-away Loading: the LoadState flows are StateFlows, so when
-     * MockWebServer answers before Turbine's collector runs, the terminal
-     * value overwrites Loading and only one emission arrives (beads_adagio-k77,
-     * CI run 30729788362).
-     */
-    private suspend fun app.cash.turbine.ReceiveTurbine<NavidromeLibraryViewModel.LoadState>.awaitTerminal(): NavidromeLibraryViewModel.LoadState {
-        while (true) {
-            val state = awaitItem()
-            if (state != NavidromeLibraryViewModel.LoadState.Loading) return state
-        }
-    }
-
     // -------------------------------------------------------------------------
     // Initial state
     // -------------------------------------------------------------------------
@@ -263,7 +241,7 @@ class NavidromeLibraryViewModelTest {
         viewModel.artistsState.test(timeout = 10.seconds) {
             assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
             viewModel.loadArtists()
-            val result = awaitTerminal()
+            val result = awaitSettled(NavidromeLibraryViewModel.LoadState.Loading)
             assertEquals(NavidromeLibraryViewModel.LoadState.Empty, result)
             cancelAndIgnoreRemainingEvents()
         }
@@ -279,7 +257,7 @@ class NavidromeLibraryViewModelTest {
         viewModel.artistsState.test(timeout = 10.seconds) {
             assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
             viewModel.loadArtists()
-            val result = awaitTerminal()
+            val result = awaitSettled(NavidromeLibraryViewModel.LoadState.Loading)
             assertTrue("Expected Error state", result is NavidromeLibraryViewModel.LoadState.Error)
             cancelAndIgnoreRemainingEvents()
         }
@@ -340,7 +318,7 @@ class NavidromeLibraryViewModelTest {
         viewModel.albumsState.test(timeout = 10.seconds) {
             assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
             viewModel.loadAlbums(fakeArtist.id)
-            val result = awaitTerminal()
+            val result = awaitSettled(NavidromeLibraryViewModel.LoadState.Loading)
             assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, result)
             cancelAndIgnoreRemainingEvents()
         }
@@ -360,7 +338,7 @@ class NavidromeLibraryViewModelTest {
         viewModel.albumsState.test(timeout = 10.seconds) {
             assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
             viewModel.loadAlbums(fakeArtist.id)
-            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitTerminal())
+            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitSettled(NavidromeLibraryViewModel.LoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
 
@@ -386,7 +364,7 @@ class NavidromeLibraryViewModelTest {
         viewModel.tracksState.test(timeout = 10.seconds) {
             assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
             viewModel.loadTracks(fakeAlbum.id)
-            val result = awaitTerminal()
+            val result = awaitSettled(NavidromeLibraryViewModel.LoadState.Loading)
             assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, result)
             cancelAndIgnoreRemainingEvents()
         }
@@ -411,7 +389,7 @@ class NavidromeLibraryViewModelTest {
         viewModel.tracksState.test(timeout = 10.seconds) {
             assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
             viewModel.loadTracks(fakeAlbum.id)
-            assertEquals(NavidromeLibraryViewModel.LoadState.Empty, awaitTerminal())
+            assertEquals(NavidromeLibraryViewModel.LoadState.Empty, awaitSettled(NavidromeLibraryViewModel.LoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
 
@@ -437,7 +415,7 @@ class NavidromeLibraryViewModelTest {
         viewModel.tracksState.test(timeout = 10.seconds) {
             assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
             viewModel.loadTracks(fakeAlbum.id)
-            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitTerminal())
+            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitSettled(NavidromeLibraryViewModel.LoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
 
@@ -478,7 +456,7 @@ class NavidromeLibraryViewModelTest {
         viewModel.artistsState.test(timeout = 10.seconds) {
             assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
             viewModel.loadArtists()
-            val errorState = awaitTerminal()
+            val errorState = awaitSettled(NavidromeLibraryViewModel.LoadState.Loading)
             assertTrue("Should be Error state", errorState is NavidromeLibraryViewModel.LoadState.Error)
             cancelAndIgnoreRemainingEvents()
         }
@@ -514,7 +492,7 @@ class NavidromeLibraryViewModelTest {
         viewModel.albumsState.test(timeout = 10.seconds) {
             assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
             viewModel.loadAlbums("ar1")
-            assertTrue(awaitTerminal() is NavidromeLibraryViewModel.LoadState.Error)
+            assertTrue(awaitSettled(NavidromeLibraryViewModel.LoadState.Loading) is NavidromeLibraryViewModel.LoadState.Error)
             cancelAndIgnoreRemainingEvents()
         }
         assertNull(viewModel.selectedArtist.value)
@@ -546,7 +524,7 @@ class NavidromeLibraryViewModelTest {
         viewModel.tracksState.test(timeout = 10.seconds) {
             assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
             viewModel.loadTracks("al1")
-            assertTrue(awaitTerminal() is NavidromeLibraryViewModel.LoadState.Error)
+            assertTrue(awaitSettled(NavidromeLibraryViewModel.LoadState.Loading) is NavidromeLibraryViewModel.LoadState.Error)
             cancelAndIgnoreRemainingEvents()
         }
         assertNull(viewModel.selectedAlbum.value)
@@ -607,7 +585,7 @@ class NavidromeLibraryViewModelTest {
         viewModel.albumBrowseState.test(timeout = 10.seconds) {
             assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
             viewModel.loadAlbumBrowseList()
-            assertEquals(NavidromeLibraryViewModel.LoadState.Empty, awaitTerminal())
+            assertEquals(NavidromeLibraryViewModel.LoadState.Empty, awaitSettled(NavidromeLibraryViewModel.LoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
     }
@@ -632,7 +610,7 @@ class NavidromeLibraryViewModelTest {
         viewModel.albumBrowseState.test(timeout = 10.seconds) {
             assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
             viewModel.loadAlbumBrowseList()
-            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitTerminal())
+            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitSettled(NavidromeLibraryViewModel.LoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
 
@@ -692,7 +670,7 @@ class NavidromeLibraryViewModelTest {
         viewModel.genresState.test(timeout = 10.seconds) {
             assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
             viewModel.loadGenres()
-            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitTerminal())
+            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitSettled(NavidromeLibraryViewModel.LoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
 
@@ -712,7 +690,7 @@ class NavidromeLibraryViewModelTest {
         viewModel.genresState.test(timeout = 10.seconds) {
             assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
             viewModel.loadGenres()
-            assertEquals(NavidromeLibraryViewModel.LoadState.Empty, awaitTerminal())
+            assertEquals(NavidromeLibraryViewModel.LoadState.Empty, awaitSettled(NavidromeLibraryViewModel.LoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
     }
@@ -727,7 +705,7 @@ class NavidromeLibraryViewModelTest {
         viewModel.genresState.test(timeout = 10.seconds) {
             assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
             viewModel.loadGenres()
-            val result = awaitTerminal()
+            val result = awaitSettled(NavidromeLibraryViewModel.LoadState.Loading)
             assertTrue("Expected Error state", result is NavidromeLibraryViewModel.LoadState.Error)
             cancelAndIgnoreRemainingEvents()
         }
@@ -774,7 +752,7 @@ class NavidromeLibraryViewModelTest {
         viewModel.genresState.test(timeout = 10.seconds) {
             assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
             viewModel.loadGenres()
-            val errorState = awaitTerminal()
+            val errorState = awaitSettled(NavidromeLibraryViewModel.LoadState.Loading)
             assertTrue("Should be Error state", errorState is NavidromeLibraryViewModel.LoadState.Error)
             cancelAndIgnoreRemainingEvents()
         }
@@ -808,7 +786,7 @@ class NavidromeLibraryViewModelTest {
         viewModel.genreTracksState.test(timeout = 10.seconds) {
             assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
             viewModel.loadSongsByGenre(fakeGenre)
-            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitTerminal())
+            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitSettled(NavidromeLibraryViewModel.LoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
 
@@ -827,7 +805,7 @@ class NavidromeLibraryViewModelTest {
         viewModel.genreTracksState.test(timeout = 10.seconds) {
             assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
             viewModel.loadSongsByGenre(fakeGenre)
-            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitTerminal())
+            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitSettled(NavidromeLibraryViewModel.LoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
 
@@ -850,7 +828,7 @@ class NavidromeLibraryViewModelTest {
         viewModel.genreTracksState.test(timeout = 10.seconds) {
             assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
             viewModel.loadSongsByGenre(fakeGenre)
-            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitTerminal())
+            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitSettled(NavidromeLibraryViewModel.LoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
 
@@ -874,7 +852,7 @@ class NavidromeLibraryViewModelTest {
         viewModel.genreTracksState.test(timeout = 10.seconds) {
             assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
             viewModel.loadSongsByGenre(fakeGenre)
-            assertEquals(NavidromeLibraryViewModel.LoadState.Empty, awaitTerminal())
+            assertEquals(NavidromeLibraryViewModel.LoadState.Empty, awaitSettled(NavidromeLibraryViewModel.LoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
     }
@@ -892,7 +870,7 @@ class NavidromeLibraryViewModelTest {
         viewModel.genreTracksState.test(timeout = 10.seconds) {
             assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
             viewModel.loadSongsByGenre(fakeGenre)
-            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitTerminal())
+            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitSettled(NavidromeLibraryViewModel.LoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
 
@@ -935,7 +913,7 @@ class NavidromeLibraryViewModelTest {
         viewModel.genreTracksState.test(timeout = 10.seconds) {
             assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
             viewModel.loadSongsByGenre(fakeGenre)
-            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitTerminal())
+            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitSettled(NavidromeLibraryViewModel.LoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
 
@@ -1000,7 +978,7 @@ class NavidromeLibraryViewModelTest {
         viewModel.artistsState.test(timeout = 10.seconds) {
             assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
             viewModel.loadArtists()
-            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitTerminal())
+            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitSettled(NavidromeLibraryViewModel.LoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
     }

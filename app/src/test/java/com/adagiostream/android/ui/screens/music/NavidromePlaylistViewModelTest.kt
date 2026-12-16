@@ -17,6 +17,7 @@ import com.adagiostream.android.service.player.PlaybackSource
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.testutil.MainDispatcherRule
 import com.adagiostream.android.testutil.awaitSettled
+import com.adagiostream.android.testutil.mockSlow
 import com.adagiostream.android.testutil.testHttpClient
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,7 +31,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import java.util.concurrent.TimeUnit
 
 /**
  * NavidromePlaylistViewModel tests (baw.4.2, baw.4.3).
@@ -170,14 +170,16 @@ class NavidromePlaylistViewModelTest {
     @Test
     fun `loadPlaylists transitions Idle then Loading then Loaded`() = runTest {
         setSubsonicAccount()
-        server.enqueue(mockOk(PLAYLISTS_OK_FIXTURE))
+        // Delayed headers hold Loading open so Turbine reliably sees it (beads_adagio-bku).
+        server.enqueue(mockSlow(PLAYLISTS_OK_FIXTURE))
 
         viewModel.playlistsState.test(timeout = 10.seconds) {
             assertEquals(NavidromePlaylistViewModel.LoadState.Idle, awaitItem())
 
             viewModel.loadPlaylists()
 
-            assertEquals(NavidromePlaylistViewModel.LoadState.Loaded, awaitSettled(NavidromePlaylistViewModel.LoadState.Loading))
+            assertEquals(NavidromePlaylistViewModel.LoadState.Loading, awaitItem())
+            assertEquals(NavidromePlaylistViewModel.LoadState.Loaded, awaitItem())
 
             cancelAndIgnoreRemainingEvents()
         }
@@ -246,9 +248,7 @@ class NavidromePlaylistViewModelTest {
         setSubsonicAccount()
         // Only ONE response queued — proves the second loadPlaylists() was a no-op.
         // Delayed headers hold Loading open so Turbine reliably sees it (beads_adagio-bku).
-        server.enqueue(
-            MockResponse.Builder().code(200).body(PLAYLISTS_OK_FIXTURE).headersDelay(1, TimeUnit.SECONDS).build(),
-        )
+        server.enqueue(mockSlow(PLAYLISTS_OK_FIXTURE))
 
         viewModel.playlistsState.test(timeout = 10.seconds) {
             assertEquals(NavidromePlaylistViewModel.LoadState.Idle, awaitItem())

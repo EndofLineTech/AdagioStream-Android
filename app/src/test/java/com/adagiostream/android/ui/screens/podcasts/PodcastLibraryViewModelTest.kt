@@ -283,6 +283,7 @@ class PodcastLibraryViewModelTest {
             assertEquals(AbsLoadState.Loaded, awaitItem())
             viewModel.retryRecent()
             assertEquals(AbsLoadState.Idle, awaitItem())
+            // Loading is observable on this cached path only because loadRecentEpisodes suspends at the async fan-out under coroutineScope.
             assertEquals(AbsLoadState.Loading, awaitItem())
             assertEquals(AbsLoadState.Loaded, awaitItem())
             cancelAndIgnoreRemainingEvents()

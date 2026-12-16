@@ -1,5 +1,6 @@
 package com.adagiostream.android.testutil
 
+import mockwebserver3.MockResponse
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -17,3 +18,12 @@ fun testHttpClient(): OkHttpClient = OkHttpClient.Builder()
     .connectTimeout(30, TimeUnit.SECONDS)
     .readTimeout(30, TimeUnit.SECONDS)
     .build()
+
+/**
+ * 200 response with 1 s delayed headers, for tests whose subject is the
+ * in-flight `Loading` state (strict transitions, no-op-while-Loading). The
+ * delay holds the window open so Turbine reliably observes `Loading` before
+ * the result overwrites it; see [awaitSettled].
+ */
+fun mockSlow(body: String): MockResponse =
+    MockResponse.Builder().code(200).body(body).headersDelay(1, TimeUnit.SECONDS).build()

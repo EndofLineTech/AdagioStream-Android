@@ -15,6 +15,7 @@ import com.adagiostream.android.service.player.MusicQueueManager
 import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.testutil.MainDispatcherRule
 import com.adagiostream.android.testutil.awaitSettled
+import com.adagiostream.android.testutil.mockSlow
 import com.adagiostream.android.testutil.testHttpClient
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,7 +30,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import java.util.concurrent.TimeUnit
 
 /**
  * NavidromeSearchViewModel state + debounce tests (baw.4.1).
@@ -257,9 +257,7 @@ class NavidromeSearchViewModelTest {
     fun `non-blank query transitions to Loading then Loaded`() = runTest {
         setSubsonicAccount()
         // Delayed headers hold Loading open so Turbine reliably sees it (beads_adagio-bku).
-        server.enqueue(
-            MockResponse.Builder().code(200).body(SEARCH_OK_FIXTURE).headersDelay(1, TimeUnit.SECONDS).build(),
-        )
+        server.enqueue(mockSlow(SEARCH_OK_FIXTURE))
 
         viewModel.searchState.test(timeout = 10.seconds) {
             assertEquals(NavidromeSearchViewModel.SearchState.Idle, awaitItem())
