@@ -46,7 +46,8 @@ interface AudiobookFilePlayer {
 
     /**
      * Pauses through the normal user-pause path (sleep timer, ir7.15.4). Safe
-     * to call from any thread; never stops or clears the session.
+     * to call from any thread; never stops or clears the session. A no-op
+     * unless [libraryItemId] is still the loaded book when the pause runs.
      */
-    fun pauseAudiobook()
+    fun pauseAudiobook(libraryItemId: String)
 }

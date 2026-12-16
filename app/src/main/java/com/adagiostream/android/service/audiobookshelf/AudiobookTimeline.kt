@@ -46,6 +46,15 @@ class AudiobookTimeline(
          * on a chapter boundary doesn't "skip" zero seconds.
          */
         const val BOUNDARY_TOLERANCE_SECONDS = 0.5
+
+        /**
+         * beads_adagio-93r: positions round-trip through whole player milliseconds
+         * (`toLong` truncation + file-offset float noise), so seeking to a chapter
+         * start of 100.1 reads back as 100.099. [chapterAt] treats anything this
+         * close below a start as that chapter — one fix for every caller (seek,
+         * tick caption, chapter list, prev/next, end-of-chapter timer).
+         */
+        const val CHAPTER_START_TOLERANCE_SECONDS = 0.01
     }
 
     /**
@@ -76,11 +85,14 @@ class AudiobookTimeline(
      * The chapter containing the global position (`start <= t < end`), falling
      * back to the last chapter whose start is ≤ t (covers a position sitting
      * exactly at the final chapter's end). Null before the first chapter or
-     * when the book has no chapters.
+     * when the book has no chapters. Within [CHAPTER_START_TOLERANCE_SECONDS]
+     * of a start counts as that chapter.
      */
-    fun chapterAt(globalSeconds: Double): AbsChapter? =
-        chapters.firstOrNull { globalSeconds >= it.start && globalSeconds < it.end }
-            ?: chapters.lastOrNull { globalSeconds >= it.start }
+    fun chapterAt(globalSeconds: Double): AbsChapter? {
+        val t = globalSeconds + CHAPTER_START_TOLERANCE_SECONDS
+        return chapters.firstOrNull { t >= it.start && t < it.end }
+            ?: chapters.lastOrNull { t >= it.start }
+    }
 
     /**
      * Global start of the first chapter beginning after [after] (+ the 0.5s
