@@ -127,6 +127,7 @@ class AudiobookTimelineTest {
         assertEquals(1, timeline.chapterAt(89.999)!!.id)
         assertEquals(1, timeline.chapterAt(90.0 - 0.0009999999)!!.id)
         assertEquals(0, timeline.chapterAt(89.9)!!.id) // a real 100ms earlier is still chapter 0
+        assertEquals(0, timeline.chapterAt(90.0 - 0.011)!!.id) // just past the 10ms tolerance
     }
 
     @Test

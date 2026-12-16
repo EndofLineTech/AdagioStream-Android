@@ -84,8 +84,11 @@ class AudiobookPlaybackCoordinatorTest {
             stopCount++
         }
 
-        override fun pauseAudiobook() {
+        val pausedItemIds = mutableListOf<String>()
+
+        override fun pauseAudiobook(libraryItemId: String) {
             pauseCount++
+            pausedItemIds += libraryItemId
             calls += "pause"
         }
 
@@ -1017,6 +1020,7 @@ class AudiobookPlaybackCoordinatorTest {
         ts.advanceTimeBy(1_000L)
         ts.runCurrent()
         assertEquals(1, player.pauseCount)
+        assertEquals(listOf("book1"), player.pausedItemIds) // the wrapper drops a pause for any other book
         assertEquals(SleepTimer.Off, c.sleepTimer.value)
         assertEquals(0, player.stopCount) // pause, never stop
         c.stop() // ends the infinite ticker so the scope can be dropped
