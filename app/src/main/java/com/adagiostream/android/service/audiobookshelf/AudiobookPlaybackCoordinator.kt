@@ -122,6 +122,7 @@ class AudiobookPlaybackCoordinator(
     private var sessionId: String? = null
     private var timeline: AudiobookTimeline? = null
     private var currentFile: AbsAudioTrack? = null
+    @Volatile // read by the IO sleep tick (ir7.15.6)
     private var libraryItemId: String? = null
     private var bookTitle: String = ""
     private var author: String? = null
@@ -672,7 +673,10 @@ class AudiobookPlaybackCoordinator(
      * Granularity is the 1s tick: end-of-chapter may overshoot by ≤1s × speed.
      */
     private fun tickSleepTimer(playing: Boolean, global: Double) {
-        if (sleepPausePending && playing) player.pauseAudiobook() // the last one lost a race
+        // Read BEFORE the timer (ir7.15.6 L): a book switch on Main resets the timer
+        // before setting the new id, so seeing B here means the CAS below sees B's timer.
+        val itemId = libraryItemId.orEmpty() // as buildSource stamps it
+        if (sleepPausePending && playing) player.pauseAudiobook(itemId) // the last one lost a race
         val now = elapsedClock()
         val elapsed = (now - sleepLastTickMs).coerceAtLeast(0)
         sleepLastTickMs = now
@@ -684,7 +688,7 @@ class AudiobookPlaybackCoordinator(
         if (before != SleepTimer.Off && after == SleepTimer.Off) {
             DebugLogger.log("ABS sleep timer fired — pausing", DebugLogger.Category.PLAYER)
             sleepPausePending = true
-            player.pauseAudiobook()
+            player.pauseAudiobook(itemId)
         }
     }
 
@@ -799,7 +803,7 @@ class AudiobookPlaybackCoordinator(
         player.playAudiobookFile(url, source, (location.fileOffset * 1000).toLong(), speed)
         // An auto-advance racing a sleep fire: the load released the wrapper's
         // sleep hold (review L-a), so re-arm it before the new file can play.
-        if (sleepPausePending) player.pauseAudiobook()
+        if (sleepPausePending) player.pauseAudiobook(source.libraryItemId)
     }
 
     private fun buildSource(globalSeconds: Double): PlaybackSource.Audiobook =

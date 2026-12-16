@@ -177,6 +177,15 @@ object PlaybackContract {
     fun isPlayableSubItemUri(uri: String?): Boolean = uri != null && UrlSanitizer.isSharableStreamUrl(uri)
 
     /**
+     * beads_adagio-4f3: the URL the time-shift capture and Cast use for a station: the
+     * playlist entry VLC resolved ([resolvedEntry], set by a te9 expansion of [resolvedFor]),
+     * else the channel URL. Only when [resolvedFor] is this channel's URL, so a stale entry
+     * never crosses stations. http(s) only: OkHttp and the Cast receiver speak nothing else.
+     */
+    fun liveStreamUrl(channelUrl: String, resolvedFor: String?, resolvedEntry: String?): String =
+        resolvedEntry?.takeIf { resolvedFor == channelUrl && UrlSanitizer.isHttpUrl(it) } ?: channelUrl
+
+    /**
      * Gate before [terminalEventAction] (beads_adagio-ir7.2). Dedupe first:
      * libVLC can send EndReached AND Stopped (or Error AND Stopped) for one
      * failure, and once a retry is pending or Error is shown the rest are
@@ -215,6 +224,17 @@ object PlaybackContract {
      * transport stays local even while a cast session is connected (ir7.3 #1).
      */
     fun castOwnsTransport(isCasting: Boolean, hasChannel: Boolean) = isCasting && hasChannel
+
+    /**
+     * Whether a sleep-timer pause posted for book [postedItemId] may still pause + hold
+     * (ir7.15.6). Keyed to the book, not the player generation: a focus-loss stop of an
+     * opening file bumps the generation but must not void the pause (review M).
+     * ponytail: a same-id reload (restart, another episode of the show) inside the post's
+     * ms window gets paused too — redundant, never an auto-resume; key to a per-load
+     * counter captured on Main if that ever matters.
+     */
+    internal fun sleepPauseApplies(current: PlaybackSource?, postedItemId: String): Boolean =
+        (current as? PlaybackSource.Audiobook)?.libraryItemId == postedItemId
 
     /** What resume() does — every play (in-app, session, AA, headset) routes here (ir7.3 #1/#2). */
     fun resumeRoute(
