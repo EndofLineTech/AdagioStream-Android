@@ -1149,6 +1149,38 @@ class NavidromeLibraryViewModelTest {
         assertEquals(1, server.requestCount)
     }
 
+    // qz2 LOW: an online load with no account must not flip the cache key, or the
+    // downloads-only list survives once an account is configured.
+    @Test
+    fun `loadTracks refetches after going online with no account then adding one`() = runTest {
+        settingsFlow.value = AppSettings(offlineMode = true)
+        viewModel.offlineMode.first { it }
+        coEvery { fakeLibraryRepository.cachedAlbum("al1") } returns
+            com.adagiostream.android.service.navidrome.Album(id = "al1", artistId = "ar1", title = "OK Computer", updatedAt = 0)
+        coEvery { fakeLibraryRepository.downloadedTracks() } returns listOf(
+            com.adagiostream.android.testutil.TestFixtures.makeTrack(id = "t1", albumId = "al1"),
+        )
+        server.enqueue(mockOk(ALBUM_DETAIL_FIXTURE))
+
+        viewModel.albumTracks.test(timeout = 10.seconds) {
+            assertEquals(emptyList<com.adagiostream.android.service.navidrome.Track>(), awaitItem())
+            viewModel.loadTracks("al1")
+            assertEquals(listOf("t1"), awaitItem().map { it.id })
+            viewModel.tracksState.first { it == NavidromeLibraryViewModel.LoadState.Loaded }
+
+            settingsFlow.value = AppSettings(offlineMode = false)
+            viewModel.offlineMode.first { !it }
+            viewModel.loadTracks("al1") // no account yet: no-op
+            assertEquals(0, server.requestCount)
+
+            setSubsonicAccount()
+            viewModel.loadTracks("al1")
+            while (awaitItem().size != 3) Unit // full album fetched
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(1, server.requestCount)
+    }
+
     // T1: offline playTrack with no account plays the local file, no network.
     @Test
     fun `offline playTrack without an account plays the local file with no request`() = runTest {

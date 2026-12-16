@@ -260,8 +260,8 @@ class NavidromeLibraryViewModel @Inject constructor(
             albumsLoadedOffline == _offlineMode.value
         ) return
         if (_albumsState.value is LoadState.Loading) return
-        albumsLoadedOffline = _offlineMode.value
         if (_offlineMode.value) {
+            albumsLoadedOffline = true
             // Offline: settle from the download cache instead of no-opping at Idle,
             // which the screen renders as an endless spinner (beads_adagio-qz2).
             requestedArtistId = artistId
@@ -277,6 +277,8 @@ class NavidromeLibraryViewModel @Inject constructor(
             return
         }
         val api = browseApi() ?: return
+        // Only flip once a load actually starts; else a stale offline list would satisfy the cache check.
+        albumsLoadedOffline = false
         requestedArtistId = artistId
 
         viewModelScope.launch {
@@ -348,8 +350,8 @@ class NavidromeLibraryViewModel @Inject constructor(
             tracksLoadedOffline == _offlineMode.value
         ) return
         if (_tracksState.value is LoadState.Loading) return
-        tracksLoadedOffline = _offlineMode.value
         if (_offlineMode.value) {
+            tracksLoadedOffline = true
             // Offline: only downloaded tracks are playable (beads_adagio-qz2).
             requestedAlbumId = albumId
             loadOffline(_tracksState) {
@@ -364,6 +366,8 @@ class NavidromeLibraryViewModel @Inject constructor(
             return
         }
         val api = browseApi() ?: return
+        // Only flip once a load actually starts; else a stale offline list would satisfy the cache check.
+        tracksLoadedOffline = false
         requestedAlbumId = albumId
 
         viewModelScope.launch {
