@@ -1,16 +1,15 @@
 package com.adagiostream.android.service.metadata
 
+import com.adagiostream.android.testutil.testHttpClient
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
-import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 import java.time.Instant
-import java.util.concurrent.TimeUnit
 
 /**
  * Covers beads_adagio-q5a: time-shift catch-up must show the track that was
@@ -28,10 +27,7 @@ class XMPlaylistApiHistoryTest {
     fun setUp() {
         server = MockWebServer()
         server.start()
-        val client = OkHttpClient.Builder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .build()
+        val client = testHttpClient()
         api = XMPlaylistApi(client, baseUrl = server.url("/").toString().trimEnd('/'))
     }
 

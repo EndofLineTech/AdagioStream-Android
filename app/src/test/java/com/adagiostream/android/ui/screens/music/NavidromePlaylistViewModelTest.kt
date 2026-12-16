@@ -16,13 +16,14 @@ import com.adagiostream.android.service.navidrome.Track
 import com.adagiostream.android.service.player.PlaybackSource
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.testutil.MainDispatcherRule
+import com.adagiostream.android.testutil.awaitSettled
+import com.adagiostream.android.testutil.testHttpClient
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
-import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -77,10 +78,7 @@ class NavidromePlaylistViewModelTest {
         server = MockWebServer()
         server.start()
 
-        val client = OkHttpClient.Builder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .build()
+        val client = testHttpClient()
 
         api = NavidromeApi(
             client = client,
@@ -179,8 +177,7 @@ class NavidromePlaylistViewModelTest {
 
             viewModel.loadPlaylists()
 
-            assertEquals(NavidromePlaylistViewModel.LoadState.Loading, awaitItem())
-            assertEquals(NavidromePlaylistViewModel.LoadState.Loaded, awaitItem())
+            assertEquals(NavidromePlaylistViewModel.LoadState.Loaded, awaitSettled(NavidromePlaylistViewModel.LoadState.Loading))
 
             cancelAndIgnoreRemainingEvents()
         }
@@ -194,8 +191,7 @@ class NavidromePlaylistViewModelTest {
         viewModel.playlistsState.test(timeout = 10.seconds) {
             assertEquals(NavidromePlaylistViewModel.LoadState.Idle, awaitItem())
             viewModel.loadPlaylists()
-            awaitItem() // Loading
-            assertEquals(NavidromePlaylistViewModel.LoadState.Loaded, awaitItem())
+            assertEquals(NavidromePlaylistViewModel.LoadState.Loaded, awaitSettled(NavidromePlaylistViewModel.LoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
 
@@ -214,8 +210,7 @@ class NavidromePlaylistViewModelTest {
         viewModel.playlistsState.test(timeout = 10.seconds) {
             assertEquals(NavidromePlaylistViewModel.LoadState.Idle, awaitItem())
             viewModel.loadPlaylists()
-            awaitItem() // Loading
-            assertEquals(NavidromePlaylistViewModel.LoadState.Empty, awaitItem())
+            assertEquals(NavidromePlaylistViewModel.LoadState.Empty, awaitSettled(NavidromePlaylistViewModel.LoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
     }
@@ -230,8 +225,7 @@ class NavidromePlaylistViewModelTest {
         viewModel.playlistsState.test(timeout = 10.seconds) {
             assertEquals(NavidromePlaylistViewModel.LoadState.Idle, awaitItem())
             viewModel.loadPlaylists()
-            awaitItem() // Loading
-            val result = awaitItem()
+            val result = awaitSettled(NavidromePlaylistViewModel.LoadState.Loading)
             assertTrue("Expected Error state", result is NavidromePlaylistViewModel.LoadState.Error)
             cancelAndIgnoreRemainingEvents()
         }
@@ -251,7 +245,10 @@ class NavidromePlaylistViewModelTest {
     fun `loadPlaylists is no-op while already Loading`() = runTest {
         setSubsonicAccount()
         // Only ONE response queued — proves the second loadPlaylists() was a no-op.
-        server.enqueue(mockOk(PLAYLISTS_OK_FIXTURE))
+        // Delayed headers hold Loading open so Turbine reliably sees it (beads_adagio-bku).
+        server.enqueue(
+            MockResponse.Builder().code(200).body(PLAYLISTS_OK_FIXTURE).headersDelay(1, TimeUnit.SECONDS).build(),
+        )
 
         viewModel.playlistsState.test(timeout = 10.seconds) {
             assertEquals(NavidromePlaylistViewModel.LoadState.Idle, awaitItem())
@@ -289,8 +286,7 @@ class NavidromePlaylistViewModelTest {
         viewModel.playlistDetailState.test(timeout = 10.seconds) {
             assertEquals(NavidromePlaylistViewModel.LoadState.Idle, awaitItem())
             viewModel.loadPlaylistDetail(fakePlaylist)
-            awaitItem() // Loading
-            assertEquals(NavidromePlaylistViewModel.LoadState.Loaded, awaitItem())
+            assertEquals(NavidromePlaylistViewModel.LoadState.Loaded, awaitSettled(NavidromePlaylistViewModel.LoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
 
@@ -309,8 +305,7 @@ class NavidromePlaylistViewModelTest {
         viewModel.playlistDetailState.test(timeout = 10.seconds) {
             assertEquals(NavidromePlaylistViewModel.LoadState.Idle, awaitItem())
             viewModel.loadPlaylistDetail(fakePlaylist)
-            awaitItem() // Loading
-            awaitItem() // Loaded
+            awaitSettled(NavidromePlaylistViewModel.LoadState.Loading) // Loaded
             cancelAndIgnoreRemainingEvents()
         }
 
@@ -337,8 +332,7 @@ class NavidromePlaylistViewModelTest {
         viewModel.playlistDetailState.test(timeout = 10.seconds) {
             assertEquals(NavidromePlaylistViewModel.LoadState.Idle, awaitItem())
             viewModel.loadPlaylistDetail(fakePlaylist)
-            awaitItem() // Loading
-            awaitItem() // Loaded
+            awaitSettled(NavidromePlaylistViewModel.LoadState.Loading) // Loaded
             cancelAndIgnoreRemainingEvents()
         }
 
@@ -379,8 +373,7 @@ class NavidromePlaylistViewModelTest {
         viewModel.playlistDetailState.test(timeout = 10.seconds) {
             assertEquals(NavidromePlaylistViewModel.LoadState.Idle, awaitItem())
             viewModel.loadPlaylistDetail(fakePlaylist)
-            awaitItem() // Loading
-            assertEquals(NavidromePlaylistViewModel.LoadState.Loaded, awaitItem())
+            assertEquals(NavidromePlaylistViewModel.LoadState.Loaded, awaitSettled(NavidromePlaylistViewModel.LoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
 
@@ -428,8 +421,7 @@ class NavidromePlaylistViewModelTest {
         viewModel.playlistDetailState.test(timeout = 10.seconds) {
             assertEquals(NavidromePlaylistViewModel.LoadState.Idle, awaitItem())
             viewModel.loadPlaylistDetail(fakePlaylist)
-            awaitItem() // Loading
-            assertEquals(NavidromePlaylistViewModel.LoadState.Loaded, awaitItem())
+            assertEquals(NavidromePlaylistViewModel.LoadState.Loaded, awaitSettled(NavidromePlaylistViewModel.LoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
 
@@ -466,8 +458,7 @@ class NavidromePlaylistViewModelTest {
         viewModel.playlistDetailState.test(timeout = 10.seconds) {
             assertEquals(NavidromePlaylistViewModel.LoadState.Idle, awaitItem())
             viewModel.loadPlaylistDetail(fakePlaylist)
-            awaitItem() // Loading
-            assertEquals(NavidromePlaylistViewModel.LoadState.Loaded, awaitItem())
+            assertEquals(NavidromePlaylistViewModel.LoadState.Loaded, awaitSettled(NavidromePlaylistViewModel.LoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
 
@@ -488,8 +479,7 @@ class NavidromePlaylistViewModelTest {
         viewModel.playlistDetailState.test(timeout = 10.seconds) {
             assertEquals(NavidromePlaylistViewModel.LoadState.Idle, awaitItem())
             viewModel.loadPlaylistDetail(fakePlaylist)
-            awaitItem() // Loading
-            assertEquals(NavidromePlaylistViewModel.LoadState.Loaded, awaitItem())
+            assertEquals(NavidromePlaylistViewModel.LoadState.Loaded, awaitSettled(NavidromePlaylistViewModel.LoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
         assertEquals(3, viewModel.playlistTracks.value.size)
@@ -534,8 +524,7 @@ class NavidromePlaylistViewModelTest {
         viewModel.playlistsState.test(timeout = 10.seconds) {
             assertEquals(NavidromePlaylistViewModel.LoadState.Idle, awaitItem())
             viewModel.loadPlaylists()
-            awaitItem() // Loading
-            awaitItem() // Loaded
+            awaitSettled(NavidromePlaylistViewModel.LoadState.Loading) // Loaded
             cancelAndIgnoreRemainingEvents()
         }
         assertEquals(2, viewModel.playlists.value.size)
@@ -545,18 +534,20 @@ class NavidromePlaylistViewModelTest {
         server.enqueue(statusOk())  // createPlaylist response
         server.enqueue(mockOk(PLAYLISTS_AFTER_CREATE_FIXTURE)) // getPlaylists refresh
 
-        // Start collecting BEFORE calling createPlaylist so we observe the full
-        // Loading → Loaded transition that comes from the internal refresh.
-        viewModel.playlistsState.test(timeout = 10.seconds) {
-            awaitItem() // consume current Loaded state from the first load
-
+        // Observe the list, not the state: the refresh goes Loaded → Loading →
+        // Loaded, and if the StateFlow conflates Loading away the state
+        // collector sees nothing new and times out (beads_adagio-bku).
+        viewModel.playlists.test(timeout = 10.seconds) {
+            assertEquals(2, awaitItem().size)
             viewModel.createPlaylist("Brand New Mix")
-
-            // createPlaylist launches a coroutine that calls the API then
-            // calls loadPlaylistsInternal, which sets Loading → Loaded.
-            awaitItem() // Loading (refresh started)
-            awaitItem() // Loaded  (refresh completed with 3 playlists)
-
+            assertEquals(3, awaitItem().size)
+            cancelAndIgnoreRemainingEvents()
+        }
+        viewModel.playlistsState.test(timeout = 10.seconds) {
+            assertEquals(
+                NavidromePlaylistViewModel.LoadState.Loaded,
+                awaitSettled(NavidromePlaylistViewModel.LoadState.Loading),
+            )
             cancelAndIgnoreRemainingEvents()
         }
 
@@ -575,8 +566,7 @@ class NavidromePlaylistViewModelTest {
         viewModel.playlistsState.test(timeout = 10.seconds) {
             assertEquals(NavidromePlaylistViewModel.LoadState.Idle, awaitItem())
             viewModel.loadPlaylists()
-            awaitItem() // Loading
-            awaitItem() // Loaded
+            awaitSettled(NavidromePlaylistViewModel.LoadState.Loading) // Loaded
             cancelAndIgnoreRemainingEvents()
         }
 
@@ -607,8 +597,7 @@ class NavidromePlaylistViewModelTest {
         viewModel.playlistsState.test(timeout = 10.seconds) {
             assertEquals(NavidromePlaylistViewModel.LoadState.Idle, awaitItem())
             viewModel.loadPlaylists()
-            awaitItem() // Loading
-            awaitItem() // Loaded
+            awaitSettled(NavidromePlaylistViewModel.LoadState.Loading) // Loaded
             cancelAndIgnoreRemainingEvents()
         }
 
@@ -651,8 +640,7 @@ class NavidromePlaylistViewModelTest {
         viewModel.playlistsState.test(timeout = 10.seconds) {
             assertEquals(NavidromePlaylistViewModel.LoadState.Idle, awaitItem())
             viewModel.loadPlaylists()
-            awaitItem() // Loading
-            awaitItem() // Loaded
+            awaitSettled(NavidromePlaylistViewModel.LoadState.Loading) // Loaded
             cancelAndIgnoreRemainingEvents()
         }
 
@@ -681,8 +669,7 @@ class NavidromePlaylistViewModelTest {
         viewModel.playlistsState.test(timeout = 10.seconds) {
             assertEquals(NavidromePlaylistViewModel.LoadState.Idle, awaitItem())
             viewModel.loadPlaylists()
-            awaitItem() // Loading
-            awaitItem() // Loaded
+            awaitSettled(NavidromePlaylistViewModel.LoadState.Loading) // Loaded
             cancelAndIgnoreRemainingEvents()
         }
 

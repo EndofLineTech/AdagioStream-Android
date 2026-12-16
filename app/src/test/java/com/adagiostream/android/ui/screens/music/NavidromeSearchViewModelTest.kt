@@ -14,6 +14,8 @@ import com.adagiostream.android.service.player.MusicPlaybackCoordinator
 import com.adagiostream.android.service.player.MusicQueueManager
 import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.testutil.MainDispatcherRule
+import com.adagiostream.android.testutil.awaitSettled
+import com.adagiostream.android.testutil.testHttpClient
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,7 +23,6 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
-import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -74,10 +75,7 @@ class NavidromeSearchViewModelTest {
         server = MockWebServer()
         server.start()
 
-        val client = OkHttpClient.Builder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .build()
+        val client = testHttpClient()
 
         api = NavidromeApi(
             client = client,
@@ -258,7 +256,10 @@ class NavidromeSearchViewModelTest {
     @Test
     fun `non-blank query transitions to Loading then Loaded`() = runTest {
         setSubsonicAccount()
-        server.enqueue(mockOk(SEARCH_OK_FIXTURE))
+        // Delayed headers hold Loading open so Turbine reliably sees it (beads_adagio-bku).
+        server.enqueue(
+            MockResponse.Builder().code(200).body(SEARCH_OK_FIXTURE).headersDelay(1, TimeUnit.SECONDS).build(),
+        )
 
         viewModel.searchState.test(timeout = 10.seconds) {
             assertEquals(NavidromeSearchViewModel.SearchState.Idle, awaitItem())
@@ -282,8 +283,7 @@ class NavidromeSearchViewModelTest {
         viewModel.searchState.test(timeout = 10.seconds) {
             assertEquals(NavidromeSearchViewModel.SearchState.Idle, awaitItem())
             viewModel.onQueryChanged("radiohead")
-            awaitItem() // Loading
-            val loaded = awaitItem()
+            val loaded = awaitSettled(NavidromeSearchViewModel.SearchState.Loading)
             assertTrue(loaded is NavidromeSearchViewModel.SearchState.Loaded)
             cancelAndIgnoreRemainingEvents()
         }
@@ -304,8 +304,7 @@ class NavidromeSearchViewModelTest {
         viewModel.searchState.test(timeout = 10.seconds) {
             assertEquals(NavidromeSearchViewModel.SearchState.Idle, awaitItem())
             viewModel.onQueryChanged("zzz")
-            awaitItem() // Loading
-            assertEquals(NavidromeSearchViewModel.SearchState.Empty, awaitItem())
+            assertEquals(NavidromeSearchViewModel.SearchState.Empty, awaitSettled(NavidromeSearchViewModel.SearchState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
     }
@@ -320,8 +319,7 @@ class NavidromeSearchViewModelTest {
         viewModel.searchState.test(timeout = 10.seconds) {
             assertEquals(NavidromeSearchViewModel.SearchState.Idle, awaitItem())
             viewModel.onQueryChanged("test")
-            awaitItem() // Loading
-            val result = awaitItem()
+            val result = awaitSettled(NavidromeSearchViewModel.SearchState.Loading)
             assertTrue("Expected Error state", result is NavidromeSearchViewModel.SearchState.Error)
             cancelAndIgnoreRemainingEvents()
         }
@@ -353,8 +351,7 @@ class NavidromeSearchViewModelTest {
         viewModel.searchState.test(timeout = 10.seconds) {
             assertEquals(NavidromeSearchViewModel.SearchState.Idle, awaitItem())
             viewModel.onQueryChanged("radiohead")
-            awaitItem() // Loading
-            awaitItem() // Loaded
+            awaitSettled(NavidromeSearchViewModel.SearchState.Loading) // Loaded
             cancelAndIgnoreRemainingEvents()
         }
 

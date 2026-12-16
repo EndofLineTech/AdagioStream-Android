@@ -18,6 +18,8 @@ import com.adagiostream.android.service.audiobookshelf.PodcastEpisodeOrder
 import com.adagiostream.android.service.audiobookshelf.PodcastPlaybackContext
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.testutil.MainDispatcherRule
+import com.adagiostream.android.testutil.awaitSettled
+import com.adagiostream.android.testutil.testHttpClient
 import com.adagiostream.android.ui.screens.audiobooks.AbsLoadState
 import io.mockk.coEvery
 import io.mockk.every
@@ -29,14 +31,12 @@ import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
-import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -114,10 +114,7 @@ class PodcastLibraryViewModelTest {
             }
         }
 
-        val client = OkHttpClient.Builder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .build()
+        val client = testHttpClient()
 
         val factory = AudiobookshelfApiFactory { host, username, password, tokens, onTokensChanged ->
             AudiobookshelfApi(
@@ -186,8 +183,7 @@ class PodcastLibraryViewModelTest {
         viewModel.showsState.test(timeout = 10.seconds) {
             assertEquals(AbsLoadState.Idle, awaitItem())
             viewModel.load()
-            assertEquals(AbsLoadState.Loading, awaitItem())
-            assertEquals(AbsLoadState.Loaded, awaitItem())
+            assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
         assertEquals(listOf("showA", "showB"), viewModel.shows.value.map { it.id })
@@ -226,8 +222,7 @@ class PodcastLibraryViewModelTest {
         viewModel.showsState.test(timeout = 10.seconds) {
             assertEquals(AbsLoadState.Idle, awaitItem())
             viewModel.load()
-            assertEquals(AbsLoadState.Loading, awaitItem())
-            assertEquals(AbsLoadState.Loaded, awaitItem())
+            assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
         assertEquals(emptyList<Any>(), viewModel.continueListening.value)
@@ -239,16 +234,14 @@ class PodcastLibraryViewModelTest {
         viewModel.showsState.test(timeout = 10.seconds) {
             assertEquals(AbsLoadState.Idle, awaitItem())
             viewModel.load()
-            assertEquals(AbsLoadState.Loading, awaitItem())
-            assertEquals(AbsLoadState.Loaded, awaitItem())
+            assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
 
         viewModel.recentState.test(timeout = 10.seconds) {
             assertEquals(AbsLoadState.Idle, awaitItem())
             viewModel.setBrowseMode(PodcastLibraryViewModel.BrowseMode.RECENT)
-            assertEquals(AbsLoadState.Loading, awaitItem())
-            assertEquals(AbsLoadState.Loaded, awaitItem())
+            assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
         // Grouped by show (A then B); within A newest-first. A true cross-show
@@ -269,18 +262,25 @@ class PodcastLibraryViewModelTest {
         viewModel.showsState.test(timeout = 10.seconds) {
             assertEquals(AbsLoadState.Idle, awaitItem())
             viewModel.load()
-            assertEquals(AbsLoadState.Loading, awaitItem())
-            assertEquals(AbsLoadState.Loaded, awaitItem())
+            assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
 
         viewModel.recentState.test(timeout = 10.seconds) {
             assertEquals(AbsLoadState.Idle, awaitItem())
             viewModel.setBrowseMode(PodcastLibraryViewModel.BrowseMode.RECENT)
-            assertEquals(AbsLoadState.Loading, awaitItem())
-            assertEquals(AbsLoadState.Loaded, awaitItem())
+            assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
+            cancelAndIgnoreRemainingEvents()
+        }
 
-            // Explicit reload (retry path) — details come from the cache.
+        // Explicit reload (retry path) — details come from the cache, so the
+        // whole Idle → Loading → Loaded cycle runs synchronously on this
+        // thread. It needs a fresh collector (beads_adagio-bku): the one above
+        // received Loaded on the IO thread and may still be mid-loop there; it
+        // would then read the StateFlow after the cycle, see Loaded again, and
+        // emit nothing (CI runs 49675071201, 49676545514).
+        viewModel.recentState.test(timeout = 10.seconds) {
+            assertEquals(AbsLoadState.Loaded, awaitItem())
             viewModel.retryRecent()
             assertEquals(AbsLoadState.Idle, awaitItem())
             assertEquals(AbsLoadState.Loading, awaitItem())
@@ -307,8 +307,7 @@ class PodcastLibraryViewModelTest {
         viewModel.showsState.test(timeout = 10.seconds) {
             assertEquals(AbsLoadState.Idle, awaitItem())
             viewModel.load()
-            assertEquals(AbsLoadState.Loading, awaitItem())
-            assertEquals(AbsLoadState.Loaded, awaitItem())
+            assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
 
@@ -327,15 +326,13 @@ class PodcastLibraryViewModelTest {
         viewModel.showsState.test(timeout = 10.seconds) {
             assertEquals(AbsLoadState.Idle, awaitItem())
             viewModel.load()
-            assertEquals(AbsLoadState.Loading, awaitItem())
-            assertEquals(AbsLoadState.Loaded, awaitItem())
+            assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
         viewModel.recentState.test(timeout = 10.seconds) {
             assertEquals(AbsLoadState.Idle, awaitItem())
             viewModel.setBrowseMode(PodcastLibraryViewModel.BrowseMode.RECENT)
-            assertEquals(AbsLoadState.Loading, awaitItem())
-            assertEquals(AbsLoadState.Loaded, awaitItem())
+            assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
 
