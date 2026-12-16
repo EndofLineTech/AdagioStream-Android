@@ -982,9 +982,9 @@ class VLCPlayerWrapper(
      * Order matters: [pause] -> dropFocusCapture() discards a capture taken by a
      * focus loss that beat this post, so pause() must run before holdForSleep().
      */
-    override fun pauseAudiobook() {
+    override fun pauseAudiobook(libraryItemId: String) {
         mainHandler.post {
-            if (_playbackSource.value is PlaybackSource.Audiobook) {
+            if (PlaybackContract.sleepPauseApplies(_playbackSource.value, libraryItemId)) {
                 pause()
                 focus.holdForSleep()
             }

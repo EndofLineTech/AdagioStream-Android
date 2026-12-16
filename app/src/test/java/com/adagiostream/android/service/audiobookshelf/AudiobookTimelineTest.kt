@@ -122,6 +122,15 @@ class AudiobookTimelineTest {
     }
 
     @Test
+    fun `chapterAt treats a ms-truncated position as the chapter it was seeked to (93r)`() {
+        // Seeking to 90.0 can read back as 89.999 after the ms round-trip.
+        assertEquals(1, timeline.chapterAt(89.999)!!.id)
+        assertEquals(1, timeline.chapterAt(90.0 - 0.0009999999)!!.id)
+        assertEquals(0, timeline.chapterAt(89.9)!!.id) // a real 100ms earlier is still chapter 0
+        assertEquals(0, timeline.chapterAt(90.0 - 0.011)!!.id) // just past the 10ms tolerance
+    }
+
+    @Test
     fun `chapterAt at the book end falls back to the last chapter`() {
         assertEquals(2, timeline.chapterAt(400.0)!!.id)
     }
