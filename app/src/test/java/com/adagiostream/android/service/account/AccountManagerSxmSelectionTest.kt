@@ -76,6 +76,7 @@ class AccountManagerSxmSelectionTest {
             sxmMetadataService = metadataService,
             espnScoreService = espn,
             customPlaylistManager = customManager,
+            audiobookDownloads = io.mockk.mockk(relaxed = true),
         )
     }
 

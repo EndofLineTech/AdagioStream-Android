@@ -13,6 +13,7 @@ import com.adagiostream.android.model.SxmChannelGroupPolicy
 import com.adagiostream.android.model.SortMode
 import com.adagiostream.android.model.TrackMetadata
 import com.adagiostream.android.model.ESPNGameInfo
+import com.adagiostream.android.service.download.AudiobookDownloadActions
 import com.adagiostream.android.service.metadata.ESPNScoreService
 import com.adagiostream.android.service.metadata.SXMMetadataService
 import com.adagiostream.android.service.metadata.SxmAdHold
@@ -53,6 +54,7 @@ class AccountManager @Inject constructor(
     private val sxmMetadataService: SXMMetadataService,
     private val espnScoreService: ESPNScoreService,
     private val customPlaylistManager: CustomPlaylistManager,
+    private val audiobookDownloads: AudiobookDownloadActions,
 ) : AccountRepository {
     companion object {
         /**
@@ -413,6 +415,7 @@ class AccountManager @Inject constructor(
         val updated = _accounts.value.filter { it.id != accountId }
         _accounts.value = updated
         persistenceService.saveAccounts(updated)
+        audiobookDownloads.deleteAllForAccount(accountId) // beads_adagio-295
         loadAllChannels()
     }
 

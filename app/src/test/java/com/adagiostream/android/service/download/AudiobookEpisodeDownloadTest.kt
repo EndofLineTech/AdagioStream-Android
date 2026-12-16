@@ -163,4 +163,30 @@ class AudiobookEpisodeDownloadTest {
         // The same-show book row is untouched.
         assertEquals("A Book", dao.getById("show1")!!.title)
     }
+
+    @Test
+    fun `295 - deleteAllForAccount removes only that account's rows and files`() = runTest {
+        seedEpisode("show1", "ep1") // accountId = "acct"
+        files.append("/dl/book1.m4b", byteArrayOf(1), 1)
+        dao.upsert(
+            AudiobookDownloadEntity(
+                id = "book1", accountId = "acct", title = "Queued", status = DownloadStatus.QUEUED,
+                filesJson = encodeManifestFiles(listOf(AudiobookDownloadFile(0, "9", 0.0, 1.0, "m4b", "/dl/book1.m4b"))),
+                createdAt = 1, updatedAt = 1,
+            ),
+        )
+        files.append("/dl/other.m4b", byteArrayOf(1), 1)
+        dao.upsert(
+            AudiobookDownloadEntity(
+                id = "book2", accountId = "other", title = "Other", status = DownloadStatus.QUEUED,
+                filesJson = encodeManifestFiles(listOf(AudiobookDownloadFile(0, "9", 0.0, 1.0, "m4b", "/dl/other.m4b"))),
+                createdAt = 1, updatedAt = 1,
+            ),
+        )
+
+        manager.deleteAllForAccount("acct")
+
+        assertEquals(listOf("book2"), dao.getAll().map { it.id })
+        assertEquals(setOf("/dl/other.m4b"), files.data.keys)
+    }
 }

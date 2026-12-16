@@ -80,6 +80,7 @@ class AudiobookDetailViewModelTest {
             author: String?,
         ) = Unit
         override suspend fun deleteEpisode(showLibraryItemId: String, episodeId: String) = Unit
+        override suspend fun deleteAllForAccount(accountId: String) = Unit
     }
 
     @Before

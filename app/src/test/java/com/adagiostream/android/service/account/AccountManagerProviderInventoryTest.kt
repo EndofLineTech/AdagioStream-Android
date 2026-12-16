@@ -3,6 +3,7 @@ package com.adagiostream.android.service.account
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AppSettings
+import com.adagiostream.android.service.download.AudiobookDownloadActions
 import com.adagiostream.android.service.metadata.ESPNScoreService
 import com.adagiostream.android.service.metadata.SXMMetadataService
 import com.adagiostream.android.service.persistence.PersistenceService
@@ -55,6 +56,7 @@ class AccountManagerProviderInventoryTest {
         every { isLoaded } returns MutableStateFlow(true)
         every { loadError } returns MutableStateFlow(null)
     }
+    private val audiobookDownloads = mockk<AudiobookDownloadActions>(relaxed = true)
     private var storedSettings = AppSettings(sxmChannelGroups = null)
 
     @Before
@@ -110,6 +112,7 @@ class AccountManagerProviderInventoryTest {
             sxmMetadataService = metadata,
             espnScoreService = espn,
             customPlaylistManager = custom,
+            audiobookDownloads = audiobookDownloads,
         )
     }
 
@@ -253,6 +256,20 @@ class AccountManagerProviderInventoryTest {
         verify(exactly = 0) { espn.matchChannels(any(), any()) }
         verify(exactly = 0) { metadata.matchChannels(any(), any(), any()) }
         io.mockk.coVerify(exactly = 0) { persistence.updateSettings(any()) }
+    }
+
+    @Test
+    fun `295 - deleteAccount removes that account's audiobook downloads`() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = response(m3u("G"))
+        }
+        val manager = manager(listOf(account("abs", "/a.m3u"), account("keep", "/k.m3u")))
+        manager.awaitInitialLoad()
+
+        manager.deleteAccount("abs")
+
+        io.mockk.coVerify(exactly = 1) { audiobookDownloads.deleteAllForAccount("abs") }
+        assertEquals(listOf("keep"), manager.accounts.value.map { it.id })
     }
 
     private fun response(body: String) = MockResponse.Builder().code(200).body(body).build()

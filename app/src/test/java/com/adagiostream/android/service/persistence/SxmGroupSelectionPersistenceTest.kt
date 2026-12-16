@@ -139,7 +139,7 @@ class SxmGroupSelectionPersistenceTest {
         val espn = mockk<ESPNScoreService>(relaxed = true) {
             every { gamesByChannel } returns MutableStateFlow(emptyMap())
         }
-        val manager = AccountManager(service, okhttp3.OkHttpClient(), metadata, espn, customManager)
+        val manager = AccountManager(service, okhttp3.OkHttpClient(), metadata, espn, customManager, io.mockk.mockk(relaxed = true))
 
         manager.awaitInitialLoad()
         runCurrent()

@@ -168,6 +168,10 @@ class AudiobookDownloader(
  * Deletes a downloaded book's files + cover + manifest row (files FIRST, then
  * the row — same crash-ordering rationale as [DownloadManager.delete]).
  * Shared by [AudiobookDownloadManager.delete] and tests.
+ *
+ * Also deletes each file's and the cover's deterministic name (beads_adagio-8no):
+ * a cancel between `fetchFile` returning and the per-file upsert, or during the
+ * cover fetch, leaves a file the row doesn't point at.
  */
 suspend fun removeAudiobookDownload(
     libraryItemId: String,
@@ -175,7 +179,11 @@ suspend fun removeAudiobookDownload(
     files: DownloadFileStore,
 ) {
     val row = dao.getById(libraryItemId) ?: return
-    row.manifestFiles().forEach { f -> f.localPath?.let { files.delete(it) } }
-    row.coverPath?.let { files.delete(it) }
+    val unrecorded = row.manifestFiles().map { f ->
+        runCatching { DownloadPaths.audiobookFileName(libraryItemId, f.ino, f.ext) }.getOrNull()
+    } + runCatching { DownloadPaths.audiobookCoverFileName(libraryItemId) }.getOrNull()
+    (row.manifestFiles().map { it.localPath } + row.coverPath + unrecorded)
+        .filterNotNull()
+        .forEach { files.delete(it) }
     dao.deleteById(libraryItemId)
 }

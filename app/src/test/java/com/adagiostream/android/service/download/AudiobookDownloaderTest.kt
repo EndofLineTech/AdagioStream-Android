@@ -193,6 +193,65 @@ class AudiobookDownloaderTest {
     }
 
     @Test
+    fun `8no - remove deletes a file whose manifest upsert was cancelled`() = runTest {
+        lateinit var job: Job
+        // In-memory Room doesn't hit a cancellation check here; on device the
+        // upsert's dispatcher hop does — model that with a yield.
+        val cancellableDao = object : AudiobookDownloadDao by dao {
+            override suspend fun upsert(record: com.adagiostream.android.service.library.db.AudiobookDownloadEntity) {
+                kotlinx.coroutines.yield()
+                dao.upsert(record)
+            }
+        }
+        val d = AudiobookDownloader(
+            dao = cancellableDao,
+            files = files,
+            fetchPlan = { plan },
+            fetchFile = { file, dest ->
+                files.append(dest, ByteArray(64) { 1 }, 64)
+                // Lands after fetchFile returns, before the per-file manifest upsert.
+                if (file.ino == "11") job.cancel()
+            },
+            now = { clock },
+        )
+        job = launch { d.download("book1", "acct1") }
+        job.join()
+        // Precondition: file 11 is whole on disk but the manifest doesn't point at it.
+        assertNull(dao.getById("book1")!!.manifestFiles()[1].localPath)
+        assertEquals(2, files.data.size)
+
+        removeAudiobookDownload("book1", dao, files)
+        assertNull(dao.getById("book1"))
+        assertTrue(files.data.keys.toString(), files.data.isEmpty())
+    }
+
+    @Test
+    fun `8no - remove deletes a partial cover left by a cancel mid-fetch`() = runTest {
+        lateinit var job: Job
+        val d = AudiobookDownloader(
+            dao = dao,
+            files = files,
+            fetchPlan = { plan },
+            fetchFile = { _, dest -> files.append(dest, ByteArray(64) { 1 }, 64) },
+            fetchCover = { dest ->
+                files.append(dest, ByteArray(4) { 2 }, 4)
+                job.cancel()
+                kotlinx.coroutines.yield() // cancelled mid-transfer
+            },
+            now = { clock },
+        )
+        job = launch { d.download("book1", "acct1") }
+        job.join()
+        // Precondition: a partial cover on disk, never recorded on the row.
+        assertNull(dao.getById("book1")!!.coverPath)
+        assertEquals(1, files.data.size)
+
+        removeAudiobookDownload("book1", dao, files)
+        assertNull(dao.getById("book1"))
+        assertTrue(files.data.keys.toString(), files.data.isEmpty())
+    }
+
+    @Test
     fun `worker copyBody - cancelled during a blocking read appends nothing`() = runTest {
         val files = FakeFileStore()
         lateinit var job: Job
