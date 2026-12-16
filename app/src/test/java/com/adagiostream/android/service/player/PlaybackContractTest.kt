@@ -249,6 +249,18 @@ class PlaybackContractTest {
         }
     }
 
+    @Test
+    fun `time-shift and Cast use the resolved playlist entry once known, http(s) only (beads_adagio-4f3)`() {
+        val station = "http://radio.example/station.pls"
+        assertEquals(station, PlaybackContract.liveStreamUrl(station, null))
+        assertEquals("https://cdn.example/live.mp3", PlaybackContract.liveStreamUrl(station, "https://cdn.example/live.mp3"))
+        assertEquals("http://cdn.example/live", PlaybackContract.liveStreamUrl(station, "http://cdn.example/live"))
+        // Cast and OkHttp speak only http(s): a non-http entry falls back to the channel URL.
+        for (entry in listOf("rtsp://a/s", "mms://a/s", "file:///x", "fd://3", "")) {
+            assertEquals(entry, station, PlaybackContract.liveStreamUrl(station, entry))
+        }
+    }
+
     // ---- terminalGuard (beads_adagio-ir7.2 review S2) ---------------------
 
     private fun guard(

@@ -26,7 +26,7 @@ class TimeShiftBuffer(
     private val maxDurationMs = 30L * 60 * 1000 // 30 minutes
     private val timeshiftDir = File(cacheDir, "timeshift").also { it.mkdirs() }
 
-    suspend fun startCapture(channel: Channel) {
+    suspend fun startCapture(channel: Channel, streamUrl: String) {
         if (isCapturing) return
         isCapturing = true
         capturedBytes = 0L
@@ -39,7 +39,7 @@ class TimeShiftBuffer(
         withContext(Dispatchers.IO) {
             try {
                 val request = Request.Builder()
-                    .url(channel.streamURL)
+                    .url(streamUrl)
                     .build()
                 val response = client.newCall(request).execute()
                 val body = response.body
