@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -25,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -45,6 +47,23 @@ fun AccountsScreen(
     viewModel: AccountsViewModel = hiltViewModel(),
 ) {
     val accounts by viewModel.accounts.collectAsStateWithLifecycle()
+    val pendingDelete by viewModel.pendingDelete.collectAsStateWithLifecycle()
+
+    pendingDelete?.let { account ->
+        AlertDialog(
+            onDismissRequest = viewModel::cancelDelete,
+            title = { Text("Delete Account?") },
+            text = { Text(deleteAccountMessage(account), style = MaterialTheme.typography.bodyMedium) },
+            confirmButton = {
+                TextButton(onClick = viewModel::confirmDelete) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::cancelDelete) { Text("Cancel") }
+            },
+        )
+    }
 
     Scaffold(
         floatingActionButton = {
@@ -106,7 +125,7 @@ fun AccountsScreen(
                         AccountCard(
                             account = account,
                             onEdit = { onEditAccount(account.id) },
-                            onDelete = { viewModel.deleteAccount(account.id) },
+                            onDelete = { viewModel.requestDelete(account) },
                             onToggleEnabled = { viewModel.toggleAccountEnabled(account.id) },
                         )
                     }
@@ -123,6 +142,14 @@ fun AccountsScreen(
         }
     }
 }
+
+/** Deleting an ABS account also removes its downloads (beads_adagio-295 PO decision), so say so. */
+internal fun deleteAccountMessage(account: Account): String =
+    if (account.type is AccountType.Audiobookshelf) {
+        "\"${account.name}\" will be removed. Its downloaded audiobooks and podcast episodes will also be removed from this device."
+    } else {
+        "\"${account.name}\" will be removed."
+    }
 
 @Composable
 private fun AccountCard(
@@ -180,7 +207,7 @@ private fun AccountCard(
             IconButton(onClick = onDelete) {
                 Icon(
                     Icons.Default.Delete,
-                    contentDescription = "Delete",
+                    contentDescription = "Delete ${account.name}",
                     tint = MaterialTheme.colorScheme.error,
                 )
             }
