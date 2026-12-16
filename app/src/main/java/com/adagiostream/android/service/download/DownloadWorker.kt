@@ -1,16 +1,9 @@
 package com.adagiostream.android.service.download
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.content.Context
-import android.content.pm.ServiceInfo
-import android.os.Build
-import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
-import com.adagiostream.android.R
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.service.library.MusicLibraryRepository
 import com.adagiostream.android.service.library.db.DownloadDao
@@ -70,7 +63,6 @@ class DownloadWorker(
     }
 
     companion object {
-        private const val CHANNEL_ID = "downloads"
         private const val NOTIFICATION_ID = 4201
         private const val MAX_ATTEMPTS = 5
         private const val PROGRESS_UPDATE_BYTES = 1_048_576L // ~1 MB
@@ -275,35 +267,6 @@ class DownloadWorker(
             StorageAccounting.formatSize(written)
         }
 
-    private fun foregroundInfo(progressText: String): ForegroundInfo {
-        ensureChannel()
-        val notification: Notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
-            .setContentTitle("Downloading music")
-            .setContentText(progressText)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
-
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ForegroundInfo(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            ForegroundInfo(NOTIFICATION_ID, notification)
-        }
-    }
-
-    private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = applicationContext.getSystemService(NotificationManager::class.java)
-            if (manager.getNotificationChannel(CHANNEL_ID) == null) {
-                manager.createNotificationChannel(
-                    NotificationChannel(
-                        CHANNEL_ID,
-                        "Downloads",
-                        NotificationManager.IMPORTANCE_LOW,
-                    ),
-                )
-            }
-        }
-    }
+    private fun foregroundInfo(progressText: String): ForegroundInfo =
+        downloadForegroundInfo(applicationContext, NOTIFICATION_ID, "Downloading music", progressText)
 }

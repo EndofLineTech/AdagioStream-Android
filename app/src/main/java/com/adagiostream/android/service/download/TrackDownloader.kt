@@ -4,6 +4,8 @@ import com.adagiostream.android.service.library.db.DownloadDao
 import com.adagiostream.android.service.library.db.DownloadEntity
 import com.adagiostream.android.service.library.db.DownloadStatus
 import java.io.IOException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /**
  * The pure download state-machine driver (baw.6.1).
@@ -91,6 +93,8 @@ class TrackDownloader(
                 while (true) {
                     val read = response.read(buffer)
                     if (read < 0) break
+                    // Don't append once cancelled mid-read (PR #48 review L1).
+                    currentCoroutineContext().ensureActive()
                     if (read > 0) {
                         files.append(path, buffer, read)
                         written += read

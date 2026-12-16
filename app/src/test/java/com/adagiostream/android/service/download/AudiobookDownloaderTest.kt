@@ -6,6 +6,8 @@ import com.adagiostream.android.service.library.db.AudiobookDownloadDao
 import com.adagiostream.android.service.library.db.NavidromeCacheDatabase
 import com.adagiostream.android.service.library.db.DownloadStatus
 import java.io.IOException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -188,5 +190,26 @@ class AudiobookDownloaderTest {
         removeAudiobookDownload("book1", dao, files)
         assertNull(dao.getById("book1"))
         assertTrue(files.data.isEmpty())
+    }
+
+    @Test
+    fun `worker copyBody - cancelled during a blocking read appends nothing`() = runTest {
+        val files = FakeFileStore()
+        lateinit var job: Job
+        val input = object : java.io.InputStream() {
+            override fun read(): Int = throw UnsupportedOperationException()
+            var served = false
+            override fun read(b: ByteArray): Int {
+                if (served) return -1
+                served = true
+                job.cancel() // delete-mid-download lands while the read blocks
+                return 1024
+            }
+        }
+        job = launch { AudiobookDownloadWorker.copyBody(input, "book/0.m4b", files) }
+        job.join()
+
+        assertTrue(job.isCancelled)
+        assertFalse(files.exists("book/0.m4b"))
     }
 }

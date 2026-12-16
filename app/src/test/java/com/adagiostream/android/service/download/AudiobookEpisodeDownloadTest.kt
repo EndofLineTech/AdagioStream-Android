@@ -43,7 +43,7 @@ class AudiobookEpisodeDownloadTest {
         ).allowMainThreadQueries().build()
         dao = db.audiobookDownloadDao()
         files = FakeFileStore()
-        manager = AudiobookDownloadManager(mockk<Context>(), dao, files)
+        manager = AudiobookDownloadManager(mockk<Context>(), dao, files, AudiobookDownloadQueue(dao))
     }
 
     @After
