@@ -18,7 +18,9 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
 
 /**
  * Download/delete surface for audiobook offline copies (beads_adagio-59p.1.6).
@@ -62,6 +64,9 @@ interface AudiobookDownloadActions {
 
     /** Cancels any in-flight episode work and removes its files + manifest row. */
     suspend fun deleteEpisode(showLibraryItemId: String, episodeId: String)
+
+    /** Cancels and removes every book/episode download of [accountId] — the account is being deleted. */
+    suspend fun deleteAllForAccount(accountId: String)
 }
 
 /**
@@ -214,6 +219,14 @@ class AudiobookDownloadManager @Inject constructor(
     override suspend fun deleteEpisode(showLibraryItemId: String, episodeId: String) {
         val recordId = episodeRecordId(showLibraryItemId, episodeId)
         queue.cancelAndRemove(recordId) { removeAudiobookDownload(recordId, dao, fileStore) }
+    }
+
+    // beads_adagio-295: otherwise its rows stay QUEUED forever with no account to drain them.
+    // NonCancellable like cancelAndRemove (review M1): the account is already gone, a half-done loop strands rows.
+    override suspend fun deleteAllForAccount(accountId: String) = withContext(NonCancellable) {
+        dao.getAll().filter { it.accountId == accountId }.forEach { row ->
+            queue.cancelAndRemove(row.id) { removeAudiobookDownload(row.id, dao, fileStore) }
+        }
     }
 
     // ---- OfflineAudiobookSource -------------------------------------------
