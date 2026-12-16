@@ -84,8 +84,11 @@ class AudiobookPlaybackCoordinatorTest {
             stopCount++
         }
 
-        override fun pauseAudiobook() {
+        val pausedItemIds = mutableListOf<String>()
+
+        override fun pauseAudiobook(libraryItemId: String) {
             pauseCount++
+            pausedItemIds += libraryItemId
             calls += "pause"
         }
 
@@ -310,6 +313,22 @@ class AudiobookPlaybackCoordinatorTest {
         assertEquals(50_000L, play.startPositionMs)
         // Position was 0 at seek time — the jumped span is NOT listened time.
         coVerify { api.syncSession("sess1", currentTime = 300.0, timeListened = 0.0, duration = 400.0) }
+    }
+
+    @Test
+    fun `93r seeking to a fractional chapter start shows that chapter while paused`() = runTest {
+        // File 1 starts at 100.0: 100.1 - 100.0 = 0.0999..., which truncates to 99ms
+        // and reads back as 100.099 — before the chapter start.
+        coEvery { api.openPlaybackSession(any(), any(), any(), any()) } returns session().copy(
+            chapters = listOf(AbsChapter(0, "Chapter 0", 0.0, 100.1), AbsChapter(1, "Chapter 1", 100.1, 400.0)),
+        )
+        playerState.value = PlaybackState.Paused
+        val c = coordinator()
+        c.playAudiobook(account, "book1", resumeOverride = 120.0)
+        c.seekTo(100.1)
+        assertEquals(1, c.currentChapter()!!.id)
+        c.onTick() // the paused tick must not flip the caption back
+        assertEquals("Chapter 1", c.nowPlaying.value!!.chapterTitle)
     }
 
     // ---- chapter skip ------------------------------------------------------
@@ -1001,6 +1020,7 @@ class AudiobookPlaybackCoordinatorTest {
         ts.advanceTimeBy(1_000L)
         ts.runCurrent()
         assertEquals(1, player.pauseCount)
+        assertEquals(listOf("book1"), player.pausedItemIds) // the wrapper drops a pause for any other book
         assertEquals(SleepTimer.Off, c.sleepTimer.value)
         assertEquals(0, player.stopCount) // pause, never stop
         c.stop() // ends the infinite ticker so the scope can be dropped

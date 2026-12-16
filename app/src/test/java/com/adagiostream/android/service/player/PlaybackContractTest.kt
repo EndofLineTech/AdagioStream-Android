@@ -5,6 +5,7 @@ import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.testutil.TestFixtures
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -414,5 +415,37 @@ class PlaybackContractTest {
     @Test
     fun `time shift - not paused on-demand leaves the shift alone`() {
         assertEquals(2_000L, PlaybackContract.timeShiftAfterResume(library(), shiftMs = 2_000L, pausedAtMs = 0L, nowMs = 15_000L))
+    }
+
+    // ---- sleep-timer pause post (ir7.15.6) -------------------------------
+
+    @Test
+    fun `a sleep pause posted for one book does not hold a book started before it ran`() {
+        // A's timer fires (pause queued on Main); user starts book B before the post runs.
+        val bookB = PlaybackSource.Audiobook("book-2", "Other", null, null, 3600.0, null)
+        assertFalse(PlaybackContract.sleepPauseApplies(bookB, book.libraryItemId))
+    }
+
+    // Review M (ir7.15.6): a transient loss while the file opens stops the player
+    // (a generation bump) and captures it; the queued sleep pause must still drop
+    // that capture and hold, or focus regain resumes the book past the sleep timer.
+    @Test
+    fun `a sleep pause survives a focus-loss stop while the file opens`() {
+        val focus = FocusResumeState()
+        // sleep pause queued on Main; then the focus loss's opening branch stops + captures
+        focus.capture(book, "http://x", 0L, 1.0f, playerStopped = true)
+        if (PlaybackContract.sleepPauseApplies(book, book.libraryItemId)) { // the post runs
+            focus.cancel() // pause() drops the capture
+            focus.holdForSleep()
+        }
+        assertTrue(focus.sleepHold)
+        assertNull(focus.onGain(book, restartAfterMs = 0L).plan) // regain must not resume
+    }
+
+    @Test
+    fun `a sleep pause posted for the playing book applies`() {
+        assertTrue(PlaybackContract.sleepPauseApplies(book, book.libraryItemId))
+        assertFalse(PlaybackContract.sleepPauseApplies(radio, book.libraryItemId)) // music/radio took over
+        assertFalse(PlaybackContract.sleepPauseApplies(null, book.libraryItemId))
     }
 }
