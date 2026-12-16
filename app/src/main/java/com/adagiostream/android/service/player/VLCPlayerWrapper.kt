@@ -90,8 +90,10 @@ class VLCPlayerWrapper(
     // Playlist levels expanded this play (te9); reset by every play entry point.
     private var playlistExpansions = 0
     // Entry the last te9 expansion opened, reset with [playlistExpansions] (beads_adagio-4f3):
-    // time-shift and Cast use it instead of the playlist URL, via [liveStreamUrl].
-    private var resolvedStreamUrl: String? = null
+    // time-shift and Cast use it instead of the playlist URL, via [liveStreamUrl]. Bound to the
+    // channel URL it was resolved for, so it never leaks onto another station (e.g. during the
+    // play() debounce, where _currentChannel already moved on): first = channel URL, second = entry.
+    private var resolvedStreamUrl: Pair<String, String>? = null
 
     // beads_adagio-ir7.17 threading rule. libVLC 3.x stop()/release() join the input
     // thread (up to ~5 s on a dead RTSP host), so EVERY MediaPlayer/LibVLC command
@@ -409,7 +411,7 @@ class VLCPlayerWrapper(
             return fail(NEVER_PLAYED_MESSAGE)
         }
         playlistExpansions++
-        resolvedStreamUrl = uri
+        resolvedStreamUrl = (_playbackSource.value as? PlaybackSource.Radio)?.let { it.channel.streamURL to uri }
         DebugLogger.log("Playlist expanded — playing its first entry ${UrlSanitizer.redact(uri)}", DebugLogger.Category.VLC)
         val sub = Media(libVLC, Uri.parse(uri))
         if (_playbackSource.value is PlaybackSource.Radio) applyLiveOptions(sub) else applyOnDemandOptions(sub)
@@ -417,7 +419,7 @@ class VLCPlayerWrapper(
         openMedia(stopPlayer(), sub)
     }
 
-    private fun liveStreamUrl(channel: Channel) = PlaybackContract.liveStreamUrl(channel.streamURL, resolvedStreamUrl)
+    private fun liveStreamUrl(channel: Channel) = PlaybackContract.liveStreamUrl(channel.streamURL, resolvedStreamUrl?.first, resolvedStreamUrl?.second)
 
     /** Per-media options for a live stream ([doPlay] and its playlist entries). */
     private fun applyLiveOptions(media: IMedia) {

@@ -130,6 +130,34 @@ class M3UParserTest {
     }
 
     @Test
+    fun `parseContent gives a third duplicate tvg-id its own suffix (beads_adagio-hid)`() {
+        val m3u = (1..3).joinToString("\n", prefix = "#EXTM3U\n") {
+            "#EXTINF:-1 tvg-id=\"foo\",Foo $it\nhttp://example.com/$it"
+        }
+        assertEquals(listOf("foo", "foo#2", "foo#3"), parser.parseContent(m3u).map { it.id })
+    }
+
+    @Test
+    fun `parseContent keeps ids unique when a literal foo#2 tvg-id collides with a suffix (beads_adagio-hid)`() {
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="foo#2",Literal
+            http://example.com/literal
+            #EXTINF:-1 tvg-id="foo",Foo A
+            http://example.com/a
+            #EXTINF:-1 tvg-id="foo",Foo B
+            http://example.com/b
+            #EXTINF:-1 tvg-id="foo#2",Literal again
+            http://example.com/literal2
+        """.trimIndent()
+        val ids = parser.parseContent(m3u).map { it.id }
+        assertEquals(4, ids.size)
+        assertEquals("ids must stay unique: $ids", ids.size, ids.toSet().size)
+        assertEquals("foo#2", ids[0])
+        assertEquals("foo", ids[1])
+    }
+
+    @Test
     fun `parseContent handles multiple channels`() {
         val channels = parser.parseContent(TestFixtures.FULL_ATTRIBUTES_M3U)
         assertEquals(2, channels.size)

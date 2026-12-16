@@ -252,13 +252,23 @@ class PlaybackContractTest {
     @Test
     fun `time-shift and Cast use the resolved playlist entry once known, http(s) only (beads_adagio-4f3)`() {
         val station = "http://radio.example/station.pls"
-        assertEquals(station, PlaybackContract.liveStreamUrl(station, null))
-        assertEquals("https://cdn.example/live.mp3", PlaybackContract.liveStreamUrl(station, "https://cdn.example/live.mp3"))
-        assertEquals("http://cdn.example/live", PlaybackContract.liveStreamUrl(station, "http://cdn.example/live"))
+        assertEquals(station, PlaybackContract.liveStreamUrl(station, station, null))
+        assertEquals("https://cdn.example/live.mp3", PlaybackContract.liveStreamUrl(station, station, "https://cdn.example/live.mp3"))
+        assertEquals("http://cdn.example/live", PlaybackContract.liveStreamUrl(station, station, "http://cdn.example/live"))
         // Cast and OkHttp speak only http(s): a non-http entry falls back to the channel URL.
         for (entry in listOf("rtsp://a/s", "mms://a/s", "file:///x", "fd://3", "")) {
-            assertEquals(entry, station, PlaybackContract.liveStreamUrl(station, entry))
+            assertEquals(entry, station, PlaybackContract.liveStreamUrl(station, station, entry))
         }
+    }
+
+    @Test
+    fun `a resolved entry never crosses stations (beads_adagio-4f3 review)`() {
+        // play() debounce: _currentChannel is already the new station while the old
+        // station's resolved entry is still held — it must not be used for the new one.
+        val newStation = "http://radio.example/new.mp3"
+        assertEquals(newStation, PlaybackContract.liveStreamUrl(newStation, "http://radio.example/old.pls", "https://cdn.example/old.mp3"))
+        // No owner (resolved during on-demand playback) is never used for a station either.
+        assertEquals(newStation, PlaybackContract.liveStreamUrl(newStation, null, "https://cdn.example/old.mp3"))
     }
 
     // ---- terminalGuard (beads_adagio-ir7.2 review S2) ---------------------
