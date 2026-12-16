@@ -27,6 +27,7 @@ class M3UParser(private val client: OkHttpClient) {
 
     fun parseContent(reader: BufferedReader): List<Channel> {
         val channels = mutableListOf<Channel>()
+        val seenIds = HashSet<String>()
         var pendingExtInf: String? = null
 
         reader.lineSequence().forEach { rawLine ->
@@ -45,7 +46,15 @@ class M3UParser(private val client: OkHttpClient) {
                 else -> {
                     val infoLine = pendingExtInf
                     if (infoLine != null) {
-                        parseExtInf(infoLine, line)?.let { channels.add(it) }
+                        parseExtInf(infoLine, line)?.let { ch ->
+                            // beads_adagio-hid: a repeated tvg-id (or name+URL) would give two
+                            // channels one id. The first keeps it (favorites/last-played saved
+                            // under it still resolve); later ones get "<id>#2", "#3"…
+                            // epgChannelID keeps the tvg-id, so EPG matching is unaffected.
+                            val id = if (seenIds.add(ch.id)) ch.id
+                                else generateSequence(2) { it + 1 }.map { "${ch.id}#$it" }.first(seenIds::add)
+                            channels.add(ch.copy(id = id))
+                        }
                         pendingExtInf = null
                     }
                     // URL with no preceding EXTINF — ignore
