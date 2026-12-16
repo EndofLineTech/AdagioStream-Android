@@ -1,16 +1,15 @@
 package com.adagiostream.android.service.navidrome
 
+import com.adagiostream.android.testutil.testHttpClient
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
-import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import java.util.concurrent.TimeUnit
 
 /**
  * NavidromeApi search3 + playlist CRUD endpoint tests (baw.4.1, baw.4.2, baw.4.3).
@@ -33,10 +32,7 @@ class NavidromeApiSearchAndPlaylistTest {
         server = MockWebServer()
         server.start()
 
-        val client = OkHttpClient.Builder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .build()
+        val client = testHttpClient()
 
         api = NavidromeApi(
             client = client,

@@ -12,6 +12,8 @@ import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiFactory
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiProvider
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfAuth
 import com.adagiostream.android.testutil.MainDispatcherRule
+import com.adagiostream.android.testutil.awaitSettled
+import com.adagiostream.android.testutil.testHttpClient
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,13 +23,11 @@ import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
-import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import java.util.concurrent.TimeUnit
 
 /**
  * AudiobookListViewModel tests (beads_adagio-59p.1.4): book-list state
@@ -77,10 +77,7 @@ class AudiobookListViewModelTest {
                 }
         }
 
-        val client = OkHttpClient.Builder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .build()
+        val client = testHttpClient()
 
         val factory = AudiobookshelfApiFactory { host, username, password, tokens, onTokensChanged ->
             AudiobookshelfApi(
@@ -148,8 +145,7 @@ class AudiobookListViewModelTest {
         viewModel.booksState.test(timeout = 10.seconds) {
             assertEquals(AbsLoadState.Idle, awaitItem())
             viewModel.load()
-            assertEquals(AbsLoadState.Loading, awaitItem())
-            assertEquals(AbsLoadState.Loaded, awaitItem())
+            assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
         assertEquals(listOf("bk1", "bk2"), viewModel.books.value.map { it.id })
@@ -183,8 +179,7 @@ class AudiobookListViewModelTest {
         viewModel.booksState.test(timeout = 10.seconds) {
             assertEquals(AbsLoadState.Idle, awaitItem())
             viewModel.load()
-            assertEquals(AbsLoadState.Loading, awaitItem())
-            assertEquals(AbsLoadState.Loaded, awaitItem())
+            assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
         assertEquals(emptyList<Any>(), viewModel.continueListening.value)

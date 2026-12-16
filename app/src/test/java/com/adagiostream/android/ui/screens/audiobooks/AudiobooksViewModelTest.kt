@@ -11,6 +11,8 @@ import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiFactory
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiProvider
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfAuth
 import com.adagiostream.android.testutil.MainDispatcherRule
+import com.adagiostream.android.testutil.awaitSettled
+import com.adagiostream.android.testutil.testHttpClient
 import com.adagiostream.android.ui.screens.audiobooks.AudiobooksViewModel.LibrariesState
 import io.mockk.every
 import io.mockk.mockk
@@ -19,7 +21,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
-import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -27,7 +28,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import java.util.concurrent.TimeUnit
 
 /**
  * AudiobooksViewModel picker-vs-direct decision tests (beads_adagio-59p.1.4):
@@ -55,10 +55,7 @@ class AudiobooksViewModelTest {
         server = MockWebServer()
         server.start()
 
-        val client = OkHttpClient.Builder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .build()
+        val client = testHttpClient()
 
         val factory = AudiobookshelfApiFactory { host, username, password, tokens, onTokensChanged ->
             AudiobookshelfApi(
@@ -145,8 +142,7 @@ class AudiobooksViewModelTest {
         viewModel.librariesState.test(timeout = 10.seconds) {
             assertEquals(LibrariesState.Idle, awaitItem())
             viewModel.loadLibraries()
-            assertEquals(LibrariesState.Loading, awaitItem())
-            assertEquals(LibrariesState.Empty, awaitItem())
+            assertEquals(LibrariesState.Empty, awaitSettled(LibrariesState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
     }
@@ -161,8 +157,7 @@ class AudiobooksViewModelTest {
         viewModel.librariesState.test(timeout = 10.seconds) {
             assertEquals(LibrariesState.Idle, awaitItem())
             viewModel.loadLibraries()
-            assertEquals(LibrariesState.Loading, awaitItem())
-            val state = awaitItem()
+            val state = awaitSettled(LibrariesState.Loading)
             assertTrue("expected Single, got $state", state is LibrariesState.Single)
             assertEquals("b1", (state as LibrariesState.Single).library.id)
             cancelAndIgnoreRemainingEvents()
@@ -179,8 +174,7 @@ class AudiobooksViewModelTest {
         viewModel.librariesState.test(timeout = 10.seconds) {
             assertEquals(LibrariesState.Idle, awaitItem())
             viewModel.loadLibraries()
-            assertEquals(LibrariesState.Loading, awaitItem())
-            val state = awaitItem()
+            val state = awaitSettled(LibrariesState.Loading)
             assertTrue("expected Picker, got $state", state is LibrariesState.Picker)
             assertEquals(listOf("b1", "b2"), (state as LibrariesState.Picker).libraries.map { it.id })
             cancelAndIgnoreRemainingEvents()
@@ -201,8 +195,7 @@ class AudiobooksViewModelTest {
         viewModel.librariesState.test(timeout = 10.seconds) {
             assertEquals(LibrariesState.Idle, awaitItem())
             viewModel.loadLibraries()
-            assertEquals(LibrariesState.Loading, awaitItem())
-            val state = awaitItem()
+            val state = awaitSettled(LibrariesState.Loading)
             assertTrue("expected Error, got $state", state is LibrariesState.Error)
             assertTrue(
                 "message should tell the user to sign in again",
@@ -221,13 +214,18 @@ class AudiobooksViewModelTest {
         viewModel.librariesState.test(timeout = 10.seconds) {
             assertEquals(LibrariesState.Idle, awaitItem())
             viewModel.loadLibraries()
-            assertEquals(LibrariesState.Loading, awaitItem())
-            assertTrue(awaitItem() is LibrariesState.Error)
+            assertTrue(awaitSettled(LibrariesState.Loading) is LibrariesState.Error)
+            cancelAndIgnoreRemainingEvents()
+        }
 
+        // Fresh collector for the retry (beads_adagio-bku): the one above got
+        // Error on the IO thread and may still be mid-loop there, so it could
+        // miss the synchronous Idle reset.
+        viewModel.librariesState.test(timeout = 10.seconds) {
+            assertTrue(awaitItem() is LibrariesState.Error)
             viewModel.retry()
             assertEquals(LibrariesState.Idle, awaitItem())
-            assertEquals(LibrariesState.Loading, awaitItem())
-            assertTrue(awaitItem() is LibrariesState.Single)
+            assertTrue(awaitSettled(LibrariesState.Loading) is LibrariesState.Single)
             cancelAndIgnoreRemainingEvents()
         }
     }

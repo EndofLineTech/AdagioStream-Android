@@ -1,14 +1,13 @@
 package com.adagiostream.android.service.navidrome
 
+import com.adagiostream.android.testutil.testHttpClient
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
-import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
-import java.util.concurrent.TimeUnit
 
 /**
  * NavidromeApi unit tests using MockWebServer.
@@ -29,11 +28,8 @@ class NavidromeApiTest {
         server = MockWebServer()
         server.start()
 
-        // Short timeouts to keep tests fast; no logging interceptor (production constraint).
-        val client = OkHttpClient.Builder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .build()
+        // No logging interceptor (production constraint).
+        val client = testHttpClient()
 
         api = NavidromeApi(
             client = client,

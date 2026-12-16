@@ -1,5 +1,6 @@
 package com.adagiostream.android.service.audiobookshelf
 
+import com.adagiostream.android.testutil.testHttpClient
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -16,7 +17,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
-import java.util.concurrent.TimeUnit
 
 /**
  * AudiobookshelfApi endpoint tests (59p.1.1): request/payload shapes, the
@@ -34,10 +34,7 @@ class AudiobookshelfApiTest {
         server = MockWebServer()
         server.start()
 
-        val client = OkHttpClient.Builder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .build()
+        val client = testHttpClient()
 
         val host = server.url("/").toString().trimEnd('/')
         api = AudiobookshelfApi(

@@ -1,5 +1,6 @@
 package com.adagiostream.android.service.audiobookshelf
 
+import com.adagiostream.android.testutil.testHttpClient
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -15,7 +16,6 @@ import org.junit.Before
 import org.junit.Test
 import java.security.MessageDigest
 import java.util.Base64
-import java.util.concurrent.TimeUnit
 
 /**
  * AudiobookshelfOidc tests (59p.1.2): PKCE generation, strict query-value
@@ -38,9 +38,7 @@ class AudiobookshelfOidcTest {
 
         // Redirect-following ON: proves the flow's no-redirect behavior comes
         // from its own derived client, not from this shared one.
-        client = OkHttpClient.Builder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
+        client = testHttpClient().newBuilder()
             .followRedirects(true)
             .build()
 

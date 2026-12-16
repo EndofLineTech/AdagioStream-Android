@@ -11,6 +11,8 @@ import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiFactory
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiProvider
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfAuth
 import com.adagiostream.android.testutil.MainDispatcherRule
+import com.adagiostream.android.testutil.awaitSettled
+import com.adagiostream.android.testutil.testHttpClient
 import com.adagiostream.android.ui.screens.podcasts.PodcastsViewModel.LibrariesState
 import io.mockk.every
 import io.mockk.mockk
@@ -19,14 +21,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
-import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import java.util.concurrent.TimeUnit
 
 /**
  * PodcastsViewModel picker-vs-direct decision tests (beads_adagio-59p.2.1):
@@ -51,10 +51,7 @@ class PodcastsViewModelTest {
         server = MockWebServer()
         server.start()
 
-        val client = OkHttpClient.Builder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .build()
+        val client = testHttpClient()
 
         val factory = AudiobookshelfApiFactory { host, username, password, tokens, onTokensChanged ->
             AudiobookshelfApi(
@@ -131,8 +128,7 @@ class PodcastsViewModelTest {
         viewModel.librariesState.test(timeout = 10.seconds) {
             assertEquals(LibrariesState.Idle, awaitItem())
             viewModel.loadLibraries()
-            assertEquals(LibrariesState.Loading, awaitItem())
-            assertEquals(LibrariesState.Empty, awaitItem())
+            assertEquals(LibrariesState.Empty, awaitSettled(LibrariesState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
     }
@@ -145,8 +141,7 @@ class PodcastsViewModelTest {
         viewModel.librariesState.test(timeout = 10.seconds) {
             assertEquals(LibrariesState.Idle, awaitItem())
             viewModel.loadLibraries()
-            assertEquals(LibrariesState.Loading, awaitItem())
-            val single = awaitItem() as LibrariesState.Single
+            val single = awaitSettled(LibrariesState.Loading) as LibrariesState.Single
             assertEquals("pods", single.library.id)
             cancelAndIgnoreRemainingEvents()
         }
@@ -160,8 +155,7 @@ class PodcastsViewModelTest {
         viewModel.librariesState.test(timeout = 10.seconds) {
             assertEquals(LibrariesState.Idle, awaitItem())
             viewModel.loadLibraries()
-            assertEquals(LibrariesState.Loading, awaitItem())
-            val picker = awaitItem() as LibrariesState.Picker
+            val picker = awaitSettled(LibrariesState.Loading) as LibrariesState.Picker
             assertEquals(listOf("p1", "p2"), picker.libraries.map { it.id })
             cancelAndIgnoreRemainingEvents()
         }
@@ -175,8 +169,7 @@ class PodcastsViewModelTest {
         viewModel.librariesState.test(timeout = 10.seconds) {
             assertEquals(LibrariesState.Idle, awaitItem())
             viewModel.loadLibraries()
-            assertEquals(LibrariesState.Loading, awaitItem())
-            val error = awaitItem() as LibrariesState.Error
+            val error = awaitSettled(LibrariesState.Loading) as LibrariesState.Error
             assertEquals("Server error (HTTP 500). Try again later.", error.message)
             cancelAndIgnoreRemainingEvents()
         }

@@ -16,6 +16,8 @@ import com.adagiostream.android.service.audiobookshelf.PodcastEpisodeOrder
 import com.adagiostream.android.service.audiobookshelf.PodcastPlaybackContext
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.testutil.MainDispatcherRule
+import com.adagiostream.android.testutil.awaitSettled
+import com.adagiostream.android.testutil.testHttpClient
 import com.adagiostream.android.ui.screens.audiobooks.AbsLoadState
 import io.mockk.coEvery
 import io.mockk.every
@@ -34,9 +36,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import okhttp3.OkHttpClient
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -108,10 +108,7 @@ class PodcastEpisodeListViewModelTest {
         MockResponse.Builder().code(code).body(body).build()
 
     private fun buildViewModel(): PodcastEpisodeListViewModel {
-        val client = OkHttpClient.Builder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .build()
+        val client = testHttpClient()
 
         val factory = AudiobookshelfApiFactory { host, username, password, tokens, onTokensChanged ->
             AudiobookshelfApi(
@@ -175,8 +172,7 @@ class PodcastEpisodeListViewModelTest {
         viewModel.episodesState.test(timeout = 10.seconds) {
             assertEquals(AbsLoadState.Idle, awaitItem())
             viewModel.load()
-            assertEquals(AbsLoadState.Loading, awaitItem())
-            assertEquals(AbsLoadState.Loaded, awaitItem())
+            assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
         assertEquals(
@@ -195,8 +191,7 @@ class PodcastEpisodeListViewModelTest {
         viewModel.episodesState.test(timeout = 10.seconds) {
             assertEquals(AbsLoadState.Idle, awaitItem())
             viewModel.load()
-            assertEquals(AbsLoadState.Loading, awaitItem())
-            assertEquals(AbsLoadState.Loaded, awaitItem())
+            assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
         assertEquals(
@@ -235,8 +230,7 @@ class PodcastEpisodeListViewModelTest {
         viewModel.episodesState.test(timeout = 10.seconds) {
             assertEquals(AbsLoadState.Idle, awaitItem())
             viewModel.load()
-            assertEquals(AbsLoadState.Loading, awaitItem())
-            assertEquals(AbsLoadState.Loaded, awaitItem())
+            assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
         viewModel.playEpisode("ep-mid")

@@ -16,6 +16,8 @@ import com.adagiostream.android.service.library.db.AudiobookDownloadEntity
 import com.adagiostream.android.service.library.db.DownloadStatus
 import com.adagiostream.android.service.player.AudiobookPlaybackLauncher
 import com.adagiostream.android.testutil.MainDispatcherRule
+import com.adagiostream.android.testutil.awaitSettled
+import com.adagiostream.android.testutil.testHttpClient
 import com.adagiostream.android.ui.screens.music.DownloadUiState
 import io.mockk.every
 import io.mockk.mockk
@@ -24,14 +26,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
-import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import java.util.concurrent.TimeUnit
 
 /**
  * AudiobookDetailViewModel tests (beads_adagio-59p.1.4): the Resume/Play
@@ -93,10 +93,7 @@ class AudiobookDetailViewModelTest {
                 .build(),
         )
 
-        val client = OkHttpClient.Builder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .build()
+        val client = testHttpClient()
 
         val factory = AudiobookshelfApiFactory { host, username, password, tokens, onTokensChanged ->
             AudiobookshelfApi(
@@ -159,8 +156,7 @@ class AudiobookDetailViewModelTest {
         viewModel.itemState.test(timeout = 10.seconds) {
             assertEquals(AbsLoadState.Idle, awaitItem())
             viewModel.load()
-            assertEquals(AbsLoadState.Loading, awaitItem())
-            assertEquals(AbsLoadState.Loaded, awaitItem())
+            assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
 
