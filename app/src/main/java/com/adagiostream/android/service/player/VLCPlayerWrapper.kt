@@ -969,8 +969,10 @@ class VLCPlayerWrapper(
      * focus loss that beat this post, so pause() must run before holdForSleep().
      */
     override fun pauseAudiobook() {
+        // ir7.15.6: captured before the post — a book started while it is queued must not get the hold.
+        val gen = gens.current()
         mainHandler.post {
-            if (_playbackSource.value is PlaybackSource.Audiobook) {
+            if (PlaybackContract.sleepPauseApplies(_playbackSource.value, gen, gens)) {
                 pause()
                 focus.holdForSleep()
             }
@@ -1267,6 +1269,9 @@ internal class PlayerGenerations {
     fun request(): Int = latest.incrementAndGet().also { pending = it }
 
     fun isLatest(gen: Int): Boolean = gen == latest.get()
+
+    /** The newest request, readable from any thread — capture it when posting work that must not outlive the load. */
+    fun current(): Int = latest.get()
 
     fun reached(gen: Int) {
         if (gen == pending) pending = 0

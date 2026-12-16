@@ -216,6 +216,14 @@ object PlaybackContract {
      */
     fun castOwnsTransport(isCasting: Boolean, hasChannel: Boolean) = isCasting && hasChannel
 
+    /**
+     * Whether a sleep-timer pause posted at generation [postedGen] may still pause + hold
+     * (ir7.15.6). Any load since the post (another book, or this one restarted) supersedes
+     * it; for the same book the coordinator re-posts on its next Playing tick.
+     */
+    internal fun sleepPauseApplies(current: PlaybackSource?, postedGen: Int, gens: PlayerGenerations): Boolean =
+        current is PlaybackSource.Audiobook && gens.isLatest(postedGen)
+
     /** What resume() does — every play (in-app, session, AA, headset) routes here (ir7.3 #1/#2). */
     fun resumeRoute(
         state: PlaybackState,

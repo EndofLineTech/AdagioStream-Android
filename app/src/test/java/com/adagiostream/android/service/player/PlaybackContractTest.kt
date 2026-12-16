@@ -415,4 +415,24 @@ class PlaybackContractTest {
     fun `time shift - not paused on-demand leaves the shift alone`() {
         assertEquals(2_000L, PlaybackContract.timeShiftAfterResume(library(), shiftMs = 2_000L, pausedAtMs = 0L, nowMs = 15_000L))
     }
+
+    // ---- sleep-timer pause post (ir7.15.6) -------------------------------
+
+    @Test
+    fun `a sleep pause posted for one book does not hold a book started before it ran`() {
+        val gens = PlayerGenerations()
+        gens.request() // book A loaded
+        val posted = gens.current() // A's timer fires: pause queued on Main
+        gens.request() // user starts book B before the post runs
+        val bookB = PlaybackSource.Audiobook("book-2", "Other", null, null, 3600.0, null)
+        assertFalse(PlaybackContract.sleepPauseApplies(bookB, posted, gens))
+    }
+
+    @Test
+    fun `a sleep pause posted for the playing book applies`() {
+        val gens = PlayerGenerations()
+        gens.request()
+        assertTrue(PlaybackContract.sleepPauseApplies(book, gens.current(), gens))
+        assertFalse(PlaybackContract.sleepPauseApplies(radio, gens.current(), gens)) // music/radio took over
+    }
 }
