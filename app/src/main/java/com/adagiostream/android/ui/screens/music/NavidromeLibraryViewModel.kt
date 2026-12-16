@@ -238,6 +238,9 @@ class NavidromeLibraryViewModel @Inject constructor(
     /** Last artistId passed to [loadAlbums] — retained so [retryAlbums] works even when the fetch failed before [selectedArtist] was populated. */
     private var requestedArtistId: String? = null
 
+    /** Offline mode the current [artistAlbums] were loaded under. */
+    private var albumsLoadedOffline = false
+
     /**
      * Loads albums for [artistId] from `getArtist`.
      *
@@ -251,9 +254,31 @@ class NavidromeLibraryViewModel @Inject constructor(
      */
     fun loadAlbums(artistId: String) {
         // Skip if already loaded for this artist
-        if (_selectedArtist.value?.id == artistId && _albumsState.value == LoadState.Loaded) return
-        val api = browseApi() ?: return
+        // Mode is part of the cache key: an online list must not survive a flip to
+        // offline (non-downloaded rows would stream) and vice versa.
+        if (_selectedArtist.value?.id == artistId && _albumsState.value == LoadState.Loaded &&
+            albumsLoadedOffline == _offlineMode.value
+        ) return
         if (_albumsState.value is LoadState.Loading) return
+        if (_offlineMode.value) {
+            albumsLoadedOffline = true
+            // Offline: settle from the download cache instead of no-opping at Idle,
+            // which the screen renders as an endless spinner (beads_adagio-qz2).
+            requestedArtistId = artistId
+            loadOffline(_albumsState) {
+                val downloadedAlbumIds = libraryRepository.downloadedTracks().map { it.albumId }.toSet()
+                _selectedArtist.value = libraryRepository.cachedArtists().firstOrNull { it.id == artistId }
+                val albums = libraryRepository.cachedAlbumsForArtist(artistId)
+                    .filter { it.id in downloadedAlbumIds }
+                    .sortedWith(compareBy({ it.year ?: Int.MAX_VALUE }, { it.title.lowercase() }))
+                _artistAlbums.value = albums
+                albums.isEmpty()
+            }
+            return
+        }
+        val api = browseApi() ?: return
+        // Only flip once a load actually starts; else a stale offline list would satisfy the cache check.
+        albumsLoadedOffline = false
         requestedArtistId = artistId
 
         viewModelScope.launch {
@@ -307,6 +332,9 @@ class NavidromeLibraryViewModel @Inject constructor(
     /** Last albumId passed to [loadTracks] — retained so [retryTracks] works even when the fetch failed before [selectedAlbum] was populated. */
     private var requestedAlbumId: String? = null
 
+    /** Offline mode the current [albumTracks] were loaded under. */
+    private var tracksLoadedOffline = false
+
     /**
      * Loads tracks for [albumId] from `getAlbum`.
      *
@@ -318,9 +346,28 @@ class NavidromeLibraryViewModel @Inject constructor(
      * No-ops if this album is already loaded.  Guards against concurrent loads.
      */
     fun loadTracks(albumId: String) {
-        if (_selectedAlbum.value?.id == albumId && _tracksState.value == LoadState.Loaded) return
-        val api = browseApi() ?: return
+        if (_selectedAlbum.value?.id == albumId && _tracksState.value == LoadState.Loaded &&
+            tracksLoadedOffline == _offlineMode.value
+        ) return
         if (_tracksState.value is LoadState.Loading) return
+        if (_offlineMode.value) {
+            tracksLoadedOffline = true
+            // Offline: only downloaded tracks are playable (beads_adagio-qz2).
+            requestedAlbumId = albumId
+            loadOffline(_tracksState) {
+                val tracks = libraryRepository.downloadedTracks()
+                    .filter { it.albumId == albumId }
+                    .sortedWith(compareBy({ it.discNumber }, { it.trackNumber ?: Int.MAX_VALUE }))
+                _selectedAlbum.value = libraryRepository.cachedAlbum(albumId)
+                _selectedAlbumArtistName.value = tracks.firstOrNull()?.artist
+                _albumTracks.value = tracks
+                tracks.isEmpty()
+            }
+            return
+        }
+        val api = browseApi() ?: return
+        // Only flip once a load actually starts; else a stale offline list would satisfy the cache check.
+        tracksLoadedOffline = false
         requestedAlbumId = albumId
 
         viewModelScope.launch {
@@ -343,6 +390,23 @@ class NavidromeLibraryViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Runs a cache-only [load] (returns true when empty) and settles [state] to
+     * Loaded / Empty / Error — never left at Idle or Loading (beads_adagio-qz2).
+     */
+    private fun loadOffline(state: MutableStateFlow<LoadState>, load: suspend () -> Boolean) {
+        viewModelScope.launch {
+            state.value = LoadState.Loading
+            state.value = try {
+                if (load()) LoadState.Empty else LoadState.Loaded
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                LoadState.Error(e.message ?: "Unknown error")
+            }
+        }
+    }
+
     fun retryTracks() {
         val albumId = requestedAlbumId ?: return
         _tracksState.value = LoadState.Idle
@@ -361,7 +425,10 @@ class NavidromeLibraryViewModel @Inject constructor(
      * API is configured or the track is not in the loaded list.
      */
     fun playTrack(track: Track) {
-        val api = _api.value ?: return
+        // Offline the list is downloads-only and resolves to local files, so no
+        // account/api is required — mirrors playDownloadedTrack (beads_adagio-qz2).
+        val api = _api.value
+        if (api == null && !_offlineMode.value) return
         val tracks = _albumTracks.value
         val startIndex = tracks.indexOfFirst { it.id == track.id }
         if (startIndex < 0) return
