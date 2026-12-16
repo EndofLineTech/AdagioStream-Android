@@ -58,6 +58,16 @@ class AccountsViewModelTest {
     }
 
     @Test
+    fun `double confirm deletes exactly once`() = runTest {
+        val vm = AccountsViewModel(accountManager)
+        vm.requestDelete(abs)
+        vm.confirmDelete()
+        vm.confirmDelete()
+        advanceUntilIdle()
+        coVerify(exactly = 1) { accountManager.deleteAccount("a1") }
+    }
+
+    @Test
     fun `message warns about downloads only for Audiobookshelf`() {
         val absMsg = deleteAccountMessage(abs)
         assertTrue(absMsg.contains("My ABS"))
