@@ -960,9 +960,88 @@ class NavidromeLibraryViewModelTest {
         assertEquals(NavidromeLibraryViewModel.LoadState.Idle, viewModel.artistsState.value)
         assertEquals(NavidromeLibraryViewModel.LoadState.Idle, viewModel.genresState.value)
         assertEquals(NavidromeLibraryViewModel.LoadState.Idle, viewModel.albumBrowseState.value)
-        assertEquals(NavidromeLibraryViewModel.LoadState.Idle, viewModel.albumsState.value)
-        assertEquals(NavidromeLibraryViewModel.LoadState.Idle, viewModel.tracksState.value)
         assertEquals(NavidromeLibraryViewModel.LoadState.Idle, viewModel.genreTracksState.value)
+        // Album/track detail settle from the download cache instead of sticking at
+        // Idle (= infinite spinner) — beads_adagio-qz2, covered below.
+    }
+
+    // beads_adagio-qz2: offline detail screens used to stay Idle forever.
+
+    @Test
+    fun `offline loadAlbums settles to cached albums that have downloads without a request`() = runTest {
+        setSubsonicAccount()
+        settingsFlow.value = AppSettings(offlineMode = true)
+        val beatles = com.adagiostream.android.service.navidrome.Artist(id = "ar1", name = "Beatles", updatedAt = 0)
+        coEvery { fakeLibraryRepository.cachedArtists() } returns listOf(beatles)
+        coEvery { fakeLibraryRepository.cachedAlbumsForArtist("ar1") } returns listOf(
+            com.adagiostream.android.service.navidrome.Album(id = "al1", artistId = "ar1", title = "Abbey Road", updatedAt = 0),
+            com.adagiostream.android.service.navidrome.Album(id = "al2", artistId = "ar1", title = "Help!", updatedAt = 0),
+        )
+        coEvery { fakeLibraryRepository.downloadedTracks() } returns listOf(
+            com.adagiostream.android.testutil.TestFixtures.makeTrack(id = "d1", albumId = "al1", artistId = "ar1"),
+        )
+
+        viewModel.albumsState.test(timeout = 10.seconds) {
+            assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
+            viewModel.loadAlbums("ar1")
+            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitSettled(NavidromeLibraryViewModel.LoadState.Loading))
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(listOf("al1"), viewModel.artistAlbums.value.map { it.id })
+        assertEquals("Beatles", viewModel.selectedArtist.value?.name)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `offline loadAlbums with nothing downloaded settles to Empty not Idle`() = runTest {
+        settingsFlow.value = AppSettings(offlineMode = true)
+        coEvery { fakeLibraryRepository.cachedArtists() } returns emptyList()
+        coEvery { fakeLibraryRepository.cachedAlbumsForArtist("ar1") } returns emptyList()
+
+        viewModel.albumsState.test(timeout = 10.seconds) {
+            assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
+            // No account at all: offline browse must still settle (baw.17 — downloads need no account).
+            viewModel.loadAlbums("ar1")
+            assertEquals(NavidromeLibraryViewModel.LoadState.Empty, awaitSettled(NavidromeLibraryViewModel.LoadState.Loading))
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `offline loadTracks settles to the album's downloaded tracks without a request`() = runTest {
+        setSubsonicAccount()
+        settingsFlow.value = AppSettings(offlineMode = true)
+        coEvery { fakeLibraryRepository.cachedAlbum("al1") } returns
+            com.adagiostream.android.service.navidrome.Album(id = "al1", artistId = "ar1", title = "Abbey Road", updatedAt = 0)
+        coEvery { fakeLibraryRepository.downloadedTracks() } returns listOf(
+            com.adagiostream.android.testutil.TestFixtures.makeTrack(id = "d2", albumId = "al1", artist = "Beatles", trackNumber = 2),
+            com.adagiostream.android.testutil.TestFixtures.makeTrack(id = "dx", albumId = "other"),
+            com.adagiostream.android.testutil.TestFixtures.makeTrack(id = "d1", albumId = "al1", artist = "Beatles", trackNumber = 1),
+        )
+
+        viewModel.tracksState.test(timeout = 10.seconds) {
+            assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
+            viewModel.loadTracks("al1")
+            assertEquals(NavidromeLibraryViewModel.LoadState.Loaded, awaitSettled(NavidromeLibraryViewModel.LoadState.Loading))
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(listOf("d1", "d2"), viewModel.albumTracks.value.map { it.id })
+        assertEquals("Abbey Road", viewModel.selectedAlbum.value?.title)
+        assertEquals("Beatles", viewModel.selectedAlbumArtistName.value)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `offline loadTracks with nothing downloaded settles to Empty not Idle`() = runTest {
+        settingsFlow.value = AppSettings(offlineMode = true)
+        coEvery { fakeLibraryRepository.cachedAlbum("al1") } returns null
+
+        viewModel.tracksState.test(timeout = 10.seconds) {
+            assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
+            viewModel.loadTracks("al1")
+            assertEquals(NavidromeLibraryViewModel.LoadState.Empty, awaitSettled(NavidromeLibraryViewModel.LoadState.Loading))
+            cancelAndIgnoreRemainingEvents()
+        }
     }
 
     @Test
