@@ -787,6 +787,7 @@ class VLCPlayerWrapper(
     private fun resumeRadio() {
         val channel = _currentChannel.value ?: return
         val shift = timeShift ?: return playLiveNow(channel)
+        startRadioService() // Android 16 stops it 10 min into a pause; the buffer outlives it
         val now = SystemClock.elapsedRealtime()
         val plan = TimeShiftPolicy.resumePlan(shift.playerHeld, now - shift.pausedAtMs, shift.heardAtMs, shift.buffer?.snapshot())
         DebugLogger.log("TimeShift: resume after ${now - shift.pausedAtMs}ms: $plan", DebugLogger.Category.TIMESHIFT)
@@ -806,6 +807,15 @@ class VLCPlayerWrapper(
                 endHold(shift)
                 openBuffer(shift, plan.heardAtMs)
             }
+        }
+    }
+
+    /** Android refuses this from the background, e.g. when a long call ends after it stopped the service. */
+    private fun startRadioService() {
+        try {
+            ContextCompat.startForegroundService(context, Intent(context, AudioPlaybackService::class.java))
+        } catch (e: IllegalStateException) {
+            DebugLogger.log("Playing without the foreground service: ${e.message}", DebugLogger.Category.PLAYER)
         }
     }
 
@@ -932,9 +942,7 @@ class VLCPlayerWrapper(
         peakBitrateKbps = 0f
         _streamStartedAt.value = System.currentTimeMillis()
 
-        ContextCompat.startForegroundService(
-            context, Intent(context, AudioPlaybackService::class.java)
-        )
+        startRadioService()
 
         if (castManager.isCasting.value) {
             DebugLogger.log("doPlay(): casting ${channel.name} to Cast device", DebugLogger.Category.PLAYER)

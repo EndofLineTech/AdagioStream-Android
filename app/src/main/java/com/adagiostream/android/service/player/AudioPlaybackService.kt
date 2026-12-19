@@ -398,7 +398,10 @@ class AudioPlaybackService : MediaLibraryService() {
         checkCarConnection()
     }
 
-    /** Media3 drops the foreground 10 min after a pause; a radio buffer may need 15 (beads_adagio-6ir). */
+    /**
+     * Media3 drops the foreground 10 min after a pause; a radio buffer may need 15 (beads_adagio-6ir).
+     * Android 16 does the same by itself, whatever we ask for: the buffer then stops growing (spec E9).
+     */
     @OptIn(UnstableApi::class)
     override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) =
         super.onUpdateNotification(session, startInForegroundRequired || vlcPlayerWrapper.needsForegroundWhilePaused)
