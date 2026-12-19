@@ -89,7 +89,9 @@ fun AlbumDetailScreen(
         viewModel.loadTracks(albumIdArg)
     }
 
+    val starError by viewModel.starError.collectAsStateWithLifecycle()
     Column(modifier = Modifier.fillMaxSize()) {
+        StarErrorDialog(starError, viewModel::clearStarError)
         TopAppBar(
             title = { Text(selectedAlbum?.title ?: "Album") },
             navigationIcon = {
@@ -262,7 +264,7 @@ private fun AlbumHeader(
             )
         }
         // Album star toggle (beads_adagio-4ik; iOS AlbumDetailView header)
-        if (album != null) StarButton(starred = album.starred, onToggle = onToggleStar)
+        if (album != null) StarButton(starred = album.starred, onToggle = onToggleStar, itemName = album.title)
     }
 }
 
@@ -338,7 +340,7 @@ private fun TrackRow(
         }
 
         // Star toggle (baw.5.2)
-        StarButton(starred = track.starred ?: false, onToggle = onToggleStar)
+        StarButton(starred = track.starred ?: false, onToggle = onToggleStar, itemName = track.title)
 
         // Download button — 5 states (baw.6.2)
         TrackDownloadButton(state = downloadState, onTap = { onDownloadTap(downloadState) })

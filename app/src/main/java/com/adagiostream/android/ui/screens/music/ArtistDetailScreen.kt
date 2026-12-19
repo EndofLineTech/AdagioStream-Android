@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -75,12 +76,14 @@ fun ArtistDetailScreen(
         viewModel.loadAlbums(artistIdArg)
     }
 
+    val starError by viewModel.starError.collectAsStateWithLifecycle()
     Column(modifier = Modifier.fillMaxSize()) {
+        StarErrorDialog(starError, viewModel::clearStarError)
         TopAppBar(
             title = { Text(selectedArtist?.name ?: "Artist") },
             // Artist star toggle (beads_adagio-4ik; iOS ArtistDetailView toolbar)
             actions = {
-                selectedArtist?.let { StarButton(starred = it.starred, onToggle = viewModel::toggleArtistStar) }
+                selectedArtist?.let { StarButton(starred = it.starred, onToggle = viewModel::toggleArtistStar, itemName = it.name) }
             },
             navigationIcon = {
                 IconButton(onClick = onBack) {
@@ -220,12 +223,19 @@ private fun AlbumGridCell(
             }
         }
 
-        Text(
-            text = album.title,
-            style = MaterialTheme.typography.bodySmall,
-            maxLines = 2,
+        Row(
             modifier = Modifier.padding(top = 4.dp),
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = album.title,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 2,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            StarredIndicator(album.starred) // read-only, as iOS AlbumCard
+        }
         if (album.year != null) {
             Text(
                 text = album.year.toString(),

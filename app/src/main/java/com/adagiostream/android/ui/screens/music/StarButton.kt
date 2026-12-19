@@ -4,11 +4,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 
 /**
@@ -21,14 +27,33 @@ import androidx.compose.ui.unit.dp
  * for optimistic state updates.
  */
 @Composable
-fun StarButton(starred: Boolean, onToggle: () -> Unit) {
-    IconToggleButton(checked = starred, onCheckedChange = { onToggle() }) {
-        if (starred) {
-            Icon(Icons.Filled.Star, contentDescription = "Starred")
-        } else {
-            Icon(Icons.Outlined.Star, contentDescription = "Not starred")
-        }
+fun StarButton(starred: Boolean, onToggle: () -> Unit, itemName: String) {
+    // Announce "<name>, Starred" once: the name is the label, the state rides on stateDescription.
+    IconToggleButton(
+        checked = starred,
+        onCheckedChange = { onToggle() },
+        modifier = Modifier.semantics {
+            contentDescription = itemName
+            stateDescription = if (starred) "Starred" else "Not starred"
+        },
+    ) {
+        Icon(if (starred) Icons.Filled.Star else Icons.Outlined.Star, contentDescription = null)
     }
+}
+
+internal const val STAR_OFFLINE_MESSAGE = "You're offline. Turn off Offline Mode to change stars."
+internal const val STAR_FAILED_MESSAGE = "Failed to update star."
+
+/** Star-toggle failure alert (iOS "Save Error"); null [message] shows nothing. */
+@Composable
+fun StarErrorDialog(message: String?, onDismiss: () -> Unit) {
+    if (message == null) return
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Save Error") },
+        text = { Text(message) },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } },
+    )
 }
 
 /**

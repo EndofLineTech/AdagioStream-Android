@@ -92,7 +92,9 @@ fun NavidromePlaylistDetailScreen(
         }
     }
 
+    val starError by viewModel.starError.collectAsStateWithLifecycle()
     Column(modifier = Modifier.fillMaxSize()) {
+        StarErrorDialog(starError, viewModel::clearStarError)
         TopAppBar(
             title = {
                 Text(
@@ -349,7 +351,7 @@ private fun PlaylistTrackRow(
         }
 
         // Star toggle (beads_adagio-4ik; iOS PlaylistBrowseView)
-        StarButton(starred = track.starred ?: false, onToggle = onToggleStar)
+        StarButton(starred = track.starred ?: false, onToggle = onToggleStar, itemName = track.title)
 
         // Download button — 5 states (baw.6.2)
         TrackDownloadButton(state = downloadState, onTap = { onDownloadTap(downloadState) })
