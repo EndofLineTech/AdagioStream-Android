@@ -42,6 +42,8 @@ abstract class FakeVlcTest {
     /** The player's position, and the volume last set on it. */
     @Volatile protected var time = 0L
     @Volatile protected var volume = 100
+    /** Called on the player's thread. */
+    @Volatile protected var onVolume: (Int) -> Unit = {}
     private val media = mockk<IMedia>(relaxed = true) {
         every { stats } answers { IMedia.Stats(0, 0f, 0, 0f, 0, 0, 0, 0, 0, 0, played, 0, 0, 0, 0f) }
     }
@@ -55,7 +57,7 @@ abstract class FakeVlcTest {
         every { media } returns this@FakeVlcTest.media
         every { time } answers { this@FakeVlcTest.time }
         every { time = any() } answers { this@FakeVlcTest.time = firstArg(); 0L }
-        every { setVolume(any()) } answers { this@FakeVlcTest.volume = firstArg(); 0 }
+        every { setVolume(any()) } answers { this@FakeVlcTest.volume = firstArg(); onVolume(firstArg()); 0 }
         every { play() } answers { plays.incrementAndGet(); Unit }
         every { stop() } answers { stops.incrementAndGet(); vlcPlaying = false }
         every { pause() } answers { vlcPlaying = false }

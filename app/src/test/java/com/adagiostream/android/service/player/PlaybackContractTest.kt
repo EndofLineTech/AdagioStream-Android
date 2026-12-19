@@ -432,13 +432,13 @@ class PlaybackContractTest {
     }
 
     @Test
-    fun `permanent focus loss keeps radio that is playing, behind or paused, and stops the rest`() {
-        for (state in listOf(PlaybackState.Playing, PlaybackState.CatchingUp, PlaybackState.Paused)) {
+    fun `permanent focus loss keeps radio that is playing, behind, paused or connecting, and stops the rest`() {
+        for (state in listOf(PlaybackState.Playing, PlaybackState.CatchingUp, PlaybackState.Paused, PlaybackState.Buffering)) {
             assertTrue(PlaybackContract.pausesOnFocusLoss(radio, state))
             assertFalse(PlaybackContract.pausesOnFocusLoss(library(), state))
             assertFalse(PlaybackContract.pausesOnFocusLoss(book, state))
         }
-        assertFalse(PlaybackContract.pausesOnFocusLoss(radio, PlaybackState.Buffering))
+        assertFalse(PlaybackContract.pausesOnFocusLoss(radio, PlaybackState.Error("x")))
         assertFalse(PlaybackContract.pausesOnFocusLoss(null, PlaybackState.Playing))
     }
 

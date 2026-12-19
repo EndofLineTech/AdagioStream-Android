@@ -809,8 +809,12 @@ class VLCPlayerWrapper(
             }
             AudioManager.AUDIOFOCUS_LOSS -> {
                 DebugLogger.log("Audio focus lost permanently", DebugLogger.Category.AUDIO)
-                resetFocus()
-                if (PlaybackContract.pausesOnFocusLoss(_playbackSource.value, _playbackState.value)) pauseRadio() else stop()
+                if (PlaybackContract.pausesOnFocusLoss(_playbackSource.value, _playbackState.value)) {
+                    pauseRadio()
+                    resetFocus() // after the pause: it restores a ducked volume
+                } else {
+                    stop()
+                }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 DebugLogger.log("Audio focus lost transiently", DebugLogger.Category.AUDIO)
@@ -818,7 +822,8 @@ class VLCPlayerWrapper(
                 val playing = playerIsPlaying()
                 val opening = isOpeningOnDemand(source, _playbackState.value, playing, hasReceivedPlayingEvent)
                 if (source is PlaybackSource.Radio) {
-                    if (PlaybackContract.countsListening(_playbackState.value)) {
+                    // Still connecting too: it must not start during a call, but live after it.
+                    if (PlaybackContract.countsListening(_playbackState.value) || _playbackState.value is PlaybackState.Buffering) {
                         pauseRadio(interrupted = true) // before capturing: it drops any pending capture
                         focus.capture(source, streamUrl = null, positionMs = 0L, rate = 1f)
                     }

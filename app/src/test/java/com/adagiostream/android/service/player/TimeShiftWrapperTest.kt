@@ -451,6 +451,80 @@ class TimeShiftWrapperTest : FakeVlcTest() {
         assertResumedFromSavedAudio()
     }
 
+    private fun startConnecting() {
+        wrapper.play(station)
+        await("station connected") { live.sockets.size == 1 }
+        assertEquals(PlaybackState.Buffering, state)
+    }
+
+    @Test
+    fun `a call while the station connects holds it, and it starts live afterwards`() {
+        startConnecting()
+        focusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        assertEquals(PlaybackState.Paused, state)
+        assertTrue("the service stays, to start it", wrapper.needsForegroundWhilePaused)
+        advance(60_000)
+        assertEquals("silent during the call", 0, plays.get())
+        focusChange(AudioManager.AUDIOFOCUS_GAIN)
+        await("live") { live.sockets.size == 2 }
+        opens { live.send(mp3Frames(10)) }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        assertEquals(PlaybackState.Playing, state)
+    }
+
+    @Test
+    fun `a call during the switch to another station holds that one`() {
+        playLive()
+        val other = channel("b", live.url + "/b")
+        wrapper.play(other)
+        focusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        assertEquals(PlaybackState.Paused, state)
+        advance(10_000)
+        Thread.sleep(100)
+        assertEquals(1, live.sockets.size)
+        focusChange(AudioManager.AUDIOFOCUS_GAIN)
+        await("the new station") { live.sockets.size == 2 }
+        assertEquals(other, wrapper.currentChannel.value)
+    }
+
+    @Test
+    fun `a call while the station waits for its next retry holds it`() {
+        playLive()
+        vlc(MediaPlayer.Event.EncounteredError)
+        assertEquals(PlaybackState.Buffering, state)
+        focusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        advance(10_000)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals(1, live.sockets.size)
+        assertEquals(1, plays.get())
+    }
+
+    @Test
+    fun `another app taking over while the station connects leaves it paused, and play is live`() {
+        startConnecting()
+        focusChange(AudioManager.AUDIOFOCUS_LOSS)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals(station, wrapper.currentChannel.value)
+        focusChange(AudioManager.AUDIOFOCUS_GAIN)
+        advance(10_000)
+        assertEquals(0, plays.get())
+        wrapper.resume()
+        await("live") { live.sockets.size == 2 }
+    }
+
+    @Test
+    fun `another app taking over while ducked - the volume comes back after the pause, not before`() {
+        playLive()
+        focusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+        await("ducked") { volume == 40 }
+        var restoredWhilePlaying = false
+        onVolume = { if (it == 100 && vlcPlaying) restoredWhilePlaying = true }
+        focusChange(AudioManager.AUDIOFOCUS_LOSS)
+        await("full volume") { volume == 100 }
+        assertFalse("a blip", restoredWhilePlaying)
+        assertEquals(PlaybackState.Paused, state)
+    }
+
     /** From Buffering. */
     private fun assertTapRestarts() {
         assertEquals(PlaybackState.Buffering, state)
