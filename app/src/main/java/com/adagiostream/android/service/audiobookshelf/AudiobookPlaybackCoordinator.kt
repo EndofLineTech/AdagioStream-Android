@@ -8,6 +8,7 @@ import com.adagiostream.android.service.player.AudiobookFilePlayer
 import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.util.DebugLogger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import javax.inject.Singleton
 import kotlin.math.abs
@@ -66,6 +68,8 @@ class AudiobookPlaybackCoordinator(
     /** Downloaded-book manifests for the offline path (beads_adagio-59p.1.6); null = streaming only. */
     private val offlineBooks: OfflineAudiobookSource? = null,
     internal val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    /** Where [player] lives; [scope] and callers may be on any thread. */
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     internal val clock: () -> Long = System::currentTimeMillis,
 ) {
 
@@ -306,7 +310,7 @@ class AudiobookPlaybackCoordinator(
                 DebugLogger.log("ABS startPlayback: no session and no complete download", DebugLogger.Category.PLAYER)
                 return
             }
-            startOffline(api, offline, resumeOverride, pendingPosition, ctx, episodeId)
+            withContext(mainDispatcher) { startOffline(api, offline, resumeOverride, pendingPosition, ctx, episodeId) }
             return
         }
         // A podcast episode is a single-file, no-chapter session by contract.
@@ -351,9 +355,11 @@ class AudiobookPlaybackCoordinator(
         lastSyncAtMs = clock()
         lastChapterTitle = timeline.chapterAt(resume)?.title
         active = true
-        loadFileAt(resume)
-        player.retargetSleepTimer(chapterEndAhead(resume)) // the same book, opened somewhere else
-        startTicker()
+        withContext(mainDispatcher) {
+            loadFileAt(resume)
+            player.retargetSleepTimer(chapterEndAhead(resume)) // the same book, opened somewhere else
+            startTicker()
+        }
     }
 
     /**
@@ -555,7 +561,7 @@ class AudiobookPlaybackCoordinator(
                 playPodcastEpisode(account, ctx.libraryItemId, next.id, ctx)
             } else {
                 DebugLogger.log("ABS podcast: reached end of show ${ctx.libraryItemId}", DebugLogger.Category.PLAYER)
-                stop()
+                withContext(mainDispatcher) { if (episodeId == epId) stop() }
             }
         }
     }
@@ -734,7 +740,7 @@ class AudiobookPlaybackCoordinator(
         tickerJob = scope.launch {
             while (true) {
                 delay(TICK_MS)
-                onTick()
+                withContext(mainDispatcher) { onTick() }
             }
         }
     }

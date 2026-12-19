@@ -13,6 +13,7 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -32,6 +33,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import kotlin.coroutines.CoroutineContext
 
 /**
  * Audiobook playback engine tests (beads_adagio-59p.1.5). Deterministic: a
@@ -57,15 +59,19 @@ class AudiobookPlaybackCoordinatorTest {
         var positionMs = 0L
         var lastSourceUpdate: PlaybackSource.Audiobook? = null
         val calls = mutableListOf<String>() // play/pause order
-
+        var onMain = false
+        val offMain = mutableListOf<String>()
+        private fun touched(what: String) { if (!onMain) offMain += what }
 
         override fun playAudiobookFile(streamUrl: String, source: PlaybackSource.Audiobook, startPositionMs: Long, rate: Float) {
+            touched("play")
             played += Play(streamUrl, source, startPositionMs, rate)
             calls += "play"
             positionMs = startPositionMs
         }
 
         override fun updateAudiobookSource(source: PlaybackSource.Audiobook) {
+            touched("update")
             lastSourceUpdate = source
         }
 
@@ -81,12 +87,14 @@ class AudiobookPlaybackCoordinatorTest {
         }
 
         override fun stop() {
+            touched("stop")
             stopCount++
         }
 
         val retargets = mutableListOf<Double?>()
 
         override fun retargetSleepTimer(chapterEnd: Double?) {
+            touched("retarget")
             retargets += chapterEnd
         }
 
@@ -167,8 +175,18 @@ class AudiobookPlaybackCoordinatorTest {
         playbackSource = sourceFlow,
         offlineBooks = offlineBooks,
         scope = testScope,
+        mainDispatcher = main,
         clock = { nowMs },
     )
+
+    /** Stands for the Main thread: runs at once, and tells [player] so. */
+    private val main = object : CoroutineDispatcher() {
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            val before = player.onMain
+            player.onMain = true
+            try { block.run() } finally { player.onMain = before }
+        }
+    }
 
     /** A persistence stub returning fixed [settings] — for the auto-delete gate. */
     private fun fakePersistence(settings: AppSettings): PersistenceService {
@@ -781,6 +799,34 @@ class AudiobookPlaybackCoordinatorTest {
         coVerify(exactly = 0) { api.openPlaybackSession("show1", "ep1", any(), any()) }
         assertTrue(player.stopCount > 0)
         coVerify(exactly = 1) { api.closeSession("esess2") }
+    }
+
+    // beads_adagio-g9y: the player, and the sleep timer in it, live on Main; [scope] doesn't.
+    @Test
+    fun `the next episode, the end of the show and a chapter change reach the player on Main`() = runTest {
+        stubEpisodeSessions()
+        val c = coordinator()
+        c.playPodcastEpisode(account, "show1", "ep1", podcastContext())
+        player.onMain = true // libVLC's end event
+        c.onFileEnded()
+        player.onMain = false
+        assertEquals("Episode Two", player.lastPlay!!.source.bookTitle)
+        c.onFileEnded() // ep2 is the last one
+        assertTrue(player.stopCount > 0)
+
+        c.playAudiobook(account, "book1", resumeOverride = 80.0)
+        player.positionMs = 95_000 // chapter 1
+        testScope.advanceTimeBy(1_100)
+        assertEquals("Chapter 1", player.lastSourceUpdate?.chapterTitle)
+        assertEquals(emptyList<String>(), player.offMain)
+    }
+
+    @Test
+    fun `an offline book is opened on Main too`() = runTest {
+        coEvery { api.openPlaybackSession(any(), any(), any(), any()) } throws IOException("no route")
+        coordinator(FakeOfflineSource(episode = offlineEpisode())).playPodcastEpisode(account, "show1", "ep1", podcastContext())
+        assertEquals(1, player.played.size)
+        assertEquals(emptyList<String>(), player.offMain)
     }
 
     // ---- offline episode download + auto-delete (bead .2.3) ----------------
