@@ -22,6 +22,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaStyleNotificationHelper
 import androidx.media3.session.SessionCommand
@@ -451,11 +452,15 @@ class AudioPlaybackService : MediaLibraryService() {
         // Use our pre-created "playback" channel + ID so Media3's MediaStyle notification
         // replaces the placeholder posted in onStartCommand (instead of racing on a different channel).
         setMediaNotificationProvider(
-            DefaultMediaNotificationProvider.Builder(this)
-                .setChannelId(NOTIFICATION_CHANNEL_ID)
-                .setChannelName(R.string.playback_channel_name)
-                .setNotificationId(NOTIFICATION_ID)
-                .build()
+            PausedForegroundNotificationProvider(
+                DefaultMediaNotificationProvider.Builder(this)
+                    .setChannelId(NOTIFICATION_CHANNEL_ID)
+                    .setChannelName(R.string.playback_channel_name)
+                    .setNotificationId(NOTIFICATION_ID)
+                    .build(),
+                needsForeground = { vlcPlayerWrapper.needsForegroundWhilePaused },
+                refresh = ::triggerNotificationUpdate,
+            )
         )
 
         // Reactively update custom button icons: favorite/loved for radio, or
@@ -1796,5 +1801,27 @@ class AudioPlaybackService : MediaLibraryService() {
             .setUri(subsonicApi?.streamUrl(track.id)?.toString())
             .setMediaMetadata(metadataBuilder.build())
             .build()
+    }
+}
+
+/**
+ * When artwork arrives late, Media3 posts the notification again without asking
+ * [AudioPlaybackService.onUpdateNotification], which ends the foreground more than 10 min into a pause.
+ * While [needsForeground], this does a normal update instead; the artwork is cached by then, so the
+ * new notification has it and there is no loop (beads_adagio-6ir).
+ */
+@OptIn(UnstableApi::class)
+internal class PausedForegroundNotificationProvider(
+    private val provider: MediaNotification.Provider,
+    private val needsForeground: () -> Boolean,
+    private val refresh: () -> Unit,
+) : MediaNotification.Provider by provider {
+    override fun createNotification(
+        mediaSession: MediaSession,
+        mediaButtonPreferences: ImmutableList<CommandButton>,
+        actionFactory: MediaNotification.ActionFactory,
+        onNotificationChangedCallback: MediaNotification.Provider.Callback,
+    ): MediaNotification = provider.createNotification(mediaSession, mediaButtonPreferences, actionFactory) {
+        if (needsForeground()) refresh() else onNotificationChangedCallback.onNotificationChanged(it)
     }
 }
