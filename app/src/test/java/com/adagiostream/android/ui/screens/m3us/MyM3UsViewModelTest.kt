@@ -40,6 +40,7 @@ class MyM3UsViewModelTest {
 
     private val accountManager = mockk<AccountManager> {
         every { accounts } returns accountsFlow
+        every { accountsError } returns MutableStateFlow(null)
         coEvery { deleteAccount(any()) } returns Unit
     }
     private val playlistManager = mockk<CustomPlaylistManager> {

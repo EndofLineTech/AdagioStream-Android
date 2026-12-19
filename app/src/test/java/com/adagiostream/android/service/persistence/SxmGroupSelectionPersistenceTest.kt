@@ -133,7 +133,7 @@ class SxmGroupSelectionPersistenceTest {
                 listOf(CustomPlaylist(name = "Local", groups = listOf(CustomPlaylistGroup(name = "SiriusXM")))),
             ),
         )
-        val service = PersistenceService(context, json, isUpgradeInstall = { true })
+        val service = PersistenceService(context, json, isUpgradeInstall = { true }, ioDispatcher = kotlinx.coroutines.Dispatchers.Unconfined)
         val customManager = CustomPlaylistManager(service)
         val metadata = mockk<SXMMetadataService>(relaxed = true)
         val espn = mockk<ESPNScoreService>(relaxed = true) {

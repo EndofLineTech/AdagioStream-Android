@@ -87,7 +87,7 @@ class DownloadWorker(
         val repo = deps.libraryRepository()
 
         // Resolve the active Subsonic account from disk (survives process death).
-        val subsonic = deps.persistenceService().loadAccounts()
+        val subsonic = deps.persistenceService().loadAccountsOrEmpty()
             .filter { it.isEnabled }
             .firstNotNullOfOrNull { it.type as? AccountType.Subsonic }
             ?: return Result.failure()

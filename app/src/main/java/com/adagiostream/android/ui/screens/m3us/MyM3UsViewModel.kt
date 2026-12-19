@@ -23,6 +23,7 @@ class MyM3UsViewModel @Inject constructor(
 ) : ViewModel() {
 
     val playlists: StateFlow<List<CustomPlaylist>> = playlistManager.playlists
+    val accountsError: StateFlow<String?> = accountManager.accountsError
 
     /** M3U provider accounts shown on this tab (matches iOS's consolidated Custom M3Us view). */
     val m3uAccounts: StateFlow<List<Account>> = accountManager.accounts

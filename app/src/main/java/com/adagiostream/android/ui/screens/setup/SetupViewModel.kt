@@ -86,6 +86,13 @@ class SetupViewModel @Inject constructor(
     private val _addedGroupCount = MutableStateFlow(0)
     val addedGroupCount: StateFlow<Int> = _addedGroupCount.asStateFlow()
 
+    init {
+        // Not a first run: the user has accounts, they just can't be read. Live says so.
+        viewModelScope.launch {
+            if (accountManager.storedAccountsUnreadable()) _setupComplete.value = true
+        }
+    }
+
     val groupItems: StateFlow<List<SetupGroupItem>> = combine(
         accountManager.allGroupNames,
         accountManager.channels,

@@ -22,6 +22,8 @@ import com.adagiostream.android.service.metadata.SxmAdHold
 import com.adagiostream.android.service.parsing.EPGParser
 import com.adagiostream.android.service.parsing.M3UParser
 import com.adagiostream.android.service.parsing.XtreamCodesApi
+import com.adagiostream.android.service.persistence.AccountStorageException
+import com.adagiostream.android.service.persistence.AccountsUnreadableException
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.SettingsLoadResult
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
@@ -88,6 +90,10 @@ class AccountManager @Inject constructor(
 
     private val _accounts = MutableStateFlow<List<Account>>(emptyList())
     override val accounts: StateFlow<List<Account>> = _accounts.asStateFlow()
+
+    private val _accountsError = MutableStateFlow<String?>(null)
+    /** Why the stored accounts could not be read, or the last toggle or delete not saved; shown with the account lists. */
+    val accountsError: StateFlow<String?> = _accountsError.asStateFlow()
 
     private val _channels = MutableStateFlow<List<Channel>>(emptyList())
     val channels: StateFlow<List<Channel>> = _channels.asStateFlow()
@@ -234,6 +240,8 @@ class AccountManager @Inject constructor(
         _isLoading.value = false
         customPlaylistManager.resetAll()
         _accounts.value = emptyList()
+        accountsUnreadable = null
+        _accountsError.value = null
         _channels.value = emptyList()
         _groups.value = emptyList()
         _groupsWithCustom.value = emptyList()
@@ -270,6 +278,60 @@ class AccountManager @Inject constructor(
     /** Suspends until the initial channel load from init has completed. */
     suspend fun awaitInitialLoad() = _initialLoadComplete.await()
 
+    /** Completed once the settings, accounts, favourites and loved songs were read at launch. */
+    private val storedStateRead = CompletableDeferred<Unit>()
+    private val accountsMutex = Mutex()
+    /** Accounts are stored but could not be read, so the list in memory must not be saved over them. */
+    @Volatile private var accountsUnreadable: AccountsUnreadableException? = null
+
+    /** Whether accounts are stored that can't be read; waits for the read at launch. */
+    suspend fun storedAccountsUnreadable(): Boolean {
+        storedStateRead.await()
+        return accountsUnreadable != null
+    }
+
+    /** Call with [accountsMutex] held. */
+    private suspend fun readAccounts() {
+        try {
+            _accounts.value = persistenceService.loadAccounts()
+            accountsUnreadable = null
+            _accountsError.value = null
+        } catch (e: AccountsUnreadableException) {
+            accountsUnreadable = e
+            _accountsError.value = e.message
+        }
+    }
+
+    /**
+     * The only way to change the accounts: one at a time, after the read at launch (which replaces the whole
+     * list), and in memory only once stored. Throws [AccountStorageException], with nothing changed, while
+     * the stored accounts can't be read or when saving fails. [onSaved] runs just before [accounts] re-emits.
+     */
+    private suspend fun changeAccounts(onSaved: () -> Unit = {}, change: (List<Account>) -> List<Account>) {
+        withContext(NonCancellable) {
+            storedStateRead.await()
+            accountsMutex.withLock {
+                if (accountsUnreadable != null) readAccounts()
+                accountsUnreadable?.let { throw it }
+                val updated = change(_accounts.value)
+                persistenceService.saveAccounts(updated)
+                onSaved()
+                _accounts.value = updated
+                _accountsError.value = null
+            }
+        }
+    }
+
+    /** [changeAccounts] for a change made in a list: a failure is shown there, through [accountsError]. */
+    private suspend fun tryChangeAccounts(onSaved: () -> Unit = {}, change: (List<Account>) -> List<Account>): Boolean =
+        try {
+            changeAccounts(onSaved, change)
+            true
+        } catch (e: AccountStorageException) {
+            _accountsError.value = e.message
+            false
+        }
+
     init {
         // A matching table landing (possibly minutes after launch thanks to the
         // retry loop, beads_adagio-59p.3.4) drives SXM state: feed polling
@@ -299,10 +361,11 @@ class AccountManager @Inject constructor(
             _enabledGroupNames.value = enabledGroups?.toSet()
             favoriteGroupOrder = settings.favoriteGroupOrder.toMutableList()
             _favoriteGroupNames.value = favoriteGroupOrder.toList()
-            _accounts.value = persistenceService.loadAccounts()
+            accountsMutex.withLock { readAccounts() }
             favoriteIds = persistenceService.loadFavoriteIds().toMutableList()
             _favoriteKeys.value = favoriteIds.toSet()
             _lovedTracks.value = persistenceService.loadLovedTracks()
+            storedStateRead.complete(Unit)
             rebuildGroups() // custom groups show during the first load, with their favourites marked
             loadAllChannels()
             _initialLoadComplete.complete(Unit)
@@ -381,11 +444,10 @@ class AccountManager @Inject constructor(
         }
     }
 
+    /** Throws [AccountStorageException], with nothing changed, when the account can't be stored. */
     suspend fun addAccount(account: Account, enableAllGroups: Boolean = false): AddAccountResult {
         val existingGroups = _allGroupNames.value.toSet()
-        val updated = _accounts.value + account
-        _accounts.value = updated
-        persistenceService.saveAccounts(updated)
+        changeAccounts { it + account }
         loadAllChannels()
 
         // A custom playlist group's name is not new (as on iOS): the account's channels join that group.
@@ -434,11 +496,11 @@ class AccountManager @Inject constructor(
         accountEditListeners.forEach { it(accountId) }
     }
 
+    /** Throws [AccountStorageException], with nothing changed, when the change can't be stored. */
     suspend fun updateAccount(account: Account) {
         // Evict caches BEFORE the accounts flow re-emits so collectors never
         // resolve against a stale API instance (beads_adagio-59p.1.4 B1).
-        notifyAccountEdited(account.id)
-        updateAccountCredentials(account)
+        changeAccounts(onSaved = { notifyAccountEdited(account.id) }) { it.replacing(account) }
         loadAllChannels()
     }
 
@@ -446,28 +508,32 @@ class AccountManager @Inject constructor(
      * Persist-only account update (beads_adagio-59p.1.5): swaps [account] into
      * the store WITHOUT re-fetching channel lists — for credential/token
      * rotations (e.g. Audiobookshelf JWT refresh) where nothing channel-related
-     * changed.
+     * changed. Runs in the background, so a failure is only logged; the old tokens stay stored.
      */
     suspend fun updateAccountCredentials(account: Account) {
-        val updated = _accounts.value.map { if (it.id == account.id) account else it }
-        _accounts.value = updated
-        persistenceService.saveAccounts(updated)
-    }
-
-    suspend fun toggleAccountEnabled(accountId: String) {
-        val updated = _accounts.value.map {
-            if (it.id == accountId) it.copy(isEnabled = !it.isEnabled) else it
+        try {
+            changeAccounts { it.replacing(account) }
+        } catch (_: AccountStorageException) {
+            DebugLogger.log("Refreshed sign-in could not be saved", DebugLogger.Category.GENERAL)
         }
-        _accounts.value = updated
-        persistenceService.saveAccounts(updated)
-        loadAllChannels()
     }
 
+    private fun List<Account>.replacing(account: Account) = map { if (it.id == account.id) account else it }
+
+    /** A change that can't be stored is not made; see [accountsError]. */
+    suspend fun toggleAccountEnabled(accountId: String) {
+        val saved = tryChangeAccounts { accounts ->
+            accounts.map { if (it.id == accountId) it.copy(isEnabled = !it.isEnabled) else it }
+        }
+        if (saved) loadAllChannels()
+    }
+
+    /** An account whose removal can't be stored stays; see [accountsError]. */
     suspend fun deleteAccount(accountId: String) {
-        notifyAccountEdited(accountId)
-        val updated = _accounts.value.filter { it.id != accountId }
-        _accounts.value = updated
-        persistenceService.saveAccounts(updated)
+        val saved = tryChangeAccounts(onSaved = { notifyAccountEdited(accountId) }) { accounts ->
+            accounts.filter { it.id != accountId }
+        }
+        if (!saved) return
         audiobookDownloads.deleteAllForAccount(accountId) // beads_adagio-295
         loadAllChannels()
     }
@@ -480,6 +546,7 @@ class AccountManager @Inject constructor(
      */
     suspend fun loadAllChannels() {
         withContext(NonCancellable) {
+            if (accountsUnreadable != null) accountsMutex.withLock { readAccounts() } else _accountsError.value = null
             loadChannelsAndGuide()
             _isLoading.first { !it }
         }
@@ -499,7 +566,7 @@ class AccountManager @Inject constructor(
             val visibleChannels = mutableListOf<Channel>()
             val inventoryChannels = mutableListOf<Channel>()
             val loadErrors = mutableListOf<String>()
-            var enabledError: String? = null
+            var enabledError = accountsUnreadable?.message?.also { loadErrors += it }
             val channelAccounts = _accounts.value.filter {
                 it.type is AccountType.M3U || it.type is AccountType.XtreamCodes
             }

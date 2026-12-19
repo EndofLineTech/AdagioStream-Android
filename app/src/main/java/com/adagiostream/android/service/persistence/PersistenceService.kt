@@ -7,7 +7,9 @@ import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.model.LovedTrack
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -15,9 +17,17 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.KeyStore
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -41,6 +51,20 @@ sealed interface SettingsLoadResult {
 
 class SettingsLoadException(cause: Throwable) : IllegalStateException("Settings could not be loaded", cause)
 
+/** [message] is fixed text for the user. No cause: a decoder's message can quote the stored logins. */
+open class AccountStorageException(message: String) : Exception(message)
+
+/** Accounts are stored but can't be read, so they must not be saved over. */
+class AccountsUnreadableException(message: String = NOT_NOW) : AccountStorageException(message) {
+    companion object {
+        /** Also for a lost key: Android can't tell that from a keystore that fails for a while. */
+        private const val NOT_NOW = "Your saved accounts can't be read right now. Try again later. " +
+            "If this keeps happening, start over with Settings → Advanced → Delete All My Data."
+        const val NOT_UNDERSTOOD = "Your saved accounts can't be read by this version of the app. Update the app, " +
+            "or start over with Settings → Advanced → Delete All My Data."
+    }
+}
+
 class PersistenceService(
     private val context: Context,
     private val json: Json,
@@ -50,13 +74,55 @@ class PersistenceService(
             packageInfo.lastUpdateTime > packageInfo.firstInstallTime
         }.getOrDefault(false)
     },
+    /** Where the synced writes run; always with [mutex] held, so they land in call order. */
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val mutex = Mutex()
+
+    /** Files whose content could not be read; [writeSafely] keeps a copy before replacing one. */
+    private val unreadFiles: MutableSet<File> = ConcurrentHashMap.newKeySet()
+
+    private inline fun <T> tracked(file: File, read: () -> T): T = try {
+        read().also { unreadFiles -= file }
+    } catch (e: Exception) {
+        unreadFiles += file
+        throw e
+    }
+
+    /**
+     * Replaces [file] in one step, or throws and leaves it as it was. Not android.util.AtomicFile: it
+     * only logs a failed sync or rename. The temporary file and the copy of an unreadable file stay out of
+     * backups: playlists can hold logins.
+     */
+    private fun writeSafely(file: File, content: ByteArray) {
+        val temporary = File(context.noBackupFilesDir, file.name + TEMPORARY)
+        try {
+            temporary.outputStream().use {
+                it.write(content)
+                it.fd.sync()
+            }
+            if (file in unreadFiles && file.exists()) {
+                val copy = File(context.noBackupFilesDir, "${file.name}.${System.currentTimeMillis()}$UNREADABLE")
+                Files.move(file.toPath(), copy.toPath())
+            }
+            Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            unreadFiles -= file
+        } finally {
+            temporary.delete()
+        }
+    }
+
+    /** Not cancellable: the caller's copy in memory has changed already, or is about to. */
+    private suspend fun write(file: File, content: String) = withContext(NonCancellable + ioDispatcher) {
+        writeSafely(file, content.toByteArray())
+    }
 
     companion object {
         private const val KEYSTORE_ALIAS = "adagio_master_key"
         private const val GCM_TAG_LENGTH = 128
         private const val GCM_IV_LENGTH = 12
+        private const val TEMPORARY = ".tmp"
+        private const val UNREADABLE = ".unreadable"
     }
 
     // ponytail: lazy, not eager — AndroidKeyStore is only needed by the
@@ -68,10 +134,12 @@ class PersistenceService(
     // improvement, not identical failure timing.
     private val keyStore: KeyStore by lazy { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }
 
-    private fun getOrCreateKey(): SecretKey {
-        keyStore.getEntry(KEYSTORE_ALIAS, null)?.let { entry ->
-            return (entry as KeyStore.SecretKeyEntry).secretKey
-        }
+    private fun existingKey(): SecretKey? =
+        (keyStore.getEntry(KEYSTORE_ALIAS, null) as KeyStore.SecretKeyEntry?)?.secretKey
+
+    /** Replaces any key under the alias, so only while no accounts are stored with it. */
+    private fun createKey(): SecretKey {
+        check(!encryptedAccountsFile.exists())
         val keyGenerator = KeyGenerator.getInstance(
             KeyProperties.KEY_ALGORITHM_AES,
             "AndroidKeyStore",
@@ -108,7 +176,7 @@ class PersistenceService(
 
     private fun encrypt(plaintext: ByteArray): ByteArray {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        cipher.init(Cipher.ENCRYPT_MODE, existingKey() ?: createKey())
         val iv = cipher.iv // GCM generates a random IV
         val ciphertext = cipher.doFinal(plaintext)
         // Format: [IV (12 bytes)] [ciphertext + GCM tag]
@@ -119,18 +187,30 @@ class PersistenceService(
         val iv = data.copyOfRange(0, GCM_IV_LENGTH)
         val ciphertext = data.copyOfRange(GCM_IV_LENGTH, data.size)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_LENGTH, iv))
+        cipher.init(Cipher.DECRYPT_MODE, checkNotNull(existingKey()), GCMParameterSpec(GCM_TAG_LENGTH, iv))
         return cipher.doFinal(ciphertext)
     }
 
-    private fun readEncrypted(): String {
-        val data = encryptedAccountsFile.readBytes()
-        return String(decrypt(data), Charsets.UTF_8)
+    /** The stored list, undecoded. Throws [AccountsUnreadableException] when there is one that can't be read. */
+    private fun readStoredAccounts(): List<JsonElement> {
+        if (!encryptedAccountsFile.exists()) return emptyList()
+        val text = try {
+            String(decrypt(encryptedAccountsFile.readBytes()), Charsets.UTF_8)
+        } catch (_: Exception) {
+            throw AccountsUnreadableException()
+        }
+        return try {
+            json.parseToJsonElement(text).jsonArray
+        } catch (_: IllegalArgumentException) {
+            throw AccountsUnreadableException(AccountsUnreadableException.NOT_UNDERSTOOD)
+        }
     }
 
-    private fun writeEncrypted(content: String) {
-        val encrypted = encrypt(content.toByteArray(Charsets.UTF_8))
-        encryptedAccountsFile.writeBytes(encrypted)
+    /** Null for an account this version can't decode, such as a type added by a newer one. */
+    private fun decodeAccount(stored: JsonElement): Account? = try {
+        json.decodeFromJsonElement<Account>(stored)
+    } catch (_: IllegalArgumentException) {
+        null
     }
 
     private fun secureDelete(file: File) {
@@ -158,29 +238,47 @@ class PersistenceService(
         if (legacyProvidersFile.exists()) secureDelete(legacyProvidersFile)
     }
 
+    /** Throws [AccountsUnreadableException] when accounts are stored but none can be read. */
     suspend fun loadAccounts(): List<Account> = mutex.withLock {
-        try {
-            // Clean up any old-format files (prerelease — no migration)
-            cleanupLegacyFiles()
-
-            if (encryptedAccountsFile.exists()) {
-                return@withLock json.decodeFromString<List<Account>>(readEncrypted())
-            }
-
-            emptyList()
-        } catch (_: Exception) {
-            emptyList()
+        // Clean up any old-format files (prerelease — no migration)
+        cleanupLegacyFiles()
+        val stored = readStoredAccounts()
+        val accounts = stored.mapNotNull(::decodeAccount)
+        if (accounts.isEmpty() && stored.isNotEmpty()) {
+            throw AccountsUnreadableException(AccountsUnreadableException.NOT_UNDERSTOOD)
         }
+        accounts
     }
 
-    suspend fun saveAccounts(accounts: List<Account>) = mutex.withLock {
-        writeEncrypted(json.encodeToString(accounts))
+    /** For a background worker, which changes no account and tries again later. */
+    suspend fun loadAccountsOrEmpty(): List<Account> = try {
+        loadAccounts()
+    } catch (_: AccountsUnreadableException) {
+        emptyList()
+    }
+
+    /**
+     * Stores [accounts], or throws [AccountStorageException] and leaves the stored ones as they were. Stored
+     * accounts that this version can't decode are kept, at the end of the list.
+     */
+    suspend fun saveAccounts(accounts: List<Account>): Unit = mutex.withLock {
+        withContext(NonCancellable + ioDispatcher) {
+            val undecodable = readStoredAccounts().filter { decodeAccount(it) == null }
+            try {
+                val all = JsonArray(accounts.map { json.encodeToJsonElement(it) } + undecodable)
+                writeSafely(encryptedAccountsFile, encrypt(json.encodeToString(all).toByteArray()))
+            } catch (_: Exception) {
+                throw AccountStorageException(
+                    "Your accounts could not be saved on this device, so nothing was changed. Try again.",
+                )
+            }
+        }
     }
 
     suspend fun loadFavoriteIds(): List<String> = mutex.withLock {
         try {
             if (favoritesFile.exists()) {
-                json.decodeFromString<List<String>>(favoritesFile.readText())
+                tracked(favoritesFile) { json.decodeFromString<List<String>>(favoritesFile.readText()) }
             } else {
                 emptyList()
             }
@@ -190,7 +288,7 @@ class PersistenceService(
     }
 
     suspend fun saveFavoriteIds(ids: List<String>) = mutex.withLock {
-        favoritesFile.writeText(json.encodeToString(ids))
+        write(favoritesFile, json.encodeToString(ids))
     }
 
     /**
@@ -209,8 +307,8 @@ class PersistenceService(
     fun loadSettingsResultSync(): SettingsLoadResult {
         return try {
             if (settingsFile.exists()) {
-                val raw = settingsFile.readText()
-                val decoded = json.decodeFromString<AppSettings>(raw)
+                val raw = tracked(settingsFile) { settingsFile.readText() }
+                val decoded = tracked(settingsFile) { json.decodeFromString<AppSettings>(raw) }
                 if ("sxmChannelGroups" in json.parseToJsonElement(raw).jsonObject) {
                     SettingsLoadResult.Loaded(decoded)
                 } else {
@@ -230,7 +328,7 @@ class PersistenceService(
                 )
                 // Persist install classification before account/setup writes can
                 // make a fresh install look like an upgrade on the next launch.
-                settingsFile.writeText(json.encodeToString(initial))
+                writeSafely(settingsFile, json.encodeToString(initial).toByteArray())
                 if (existingInstall) {
                     SettingsLoadResult.ExistingInstallWithoutSettings(initial)
                 } else {
@@ -254,13 +352,13 @@ class PersistenceService(
     }
 
     suspend fun saveSettings(settings: AppSettings) = mutex.withLock {
-        settingsFile.writeText(json.encodeToString(settings))
+        write(settingsFile, json.encodeToString(settings))
         _settings.value = settings
     }
 
     suspend fun updateSettings(transform: (AppSettings) -> AppSettings): AppSettings = mutex.withLock {
         val updated = transform(loadSettingsResultSync().settingsOrThrow())
-        settingsFile.writeText(json.encodeToString(updated))
+        write(settingsFile, json.encodeToString(updated))
         _settings.value = updated
         updated
     }
@@ -300,7 +398,7 @@ class PersistenceService(
     suspend fun loadLovedTracks(): List<LovedTrack> = mutex.withLock {
         try {
             if (lovedTracksFile.exists()) {
-                json.decodeFromString<List<LovedTrack>>(lovedTracksFile.readText())
+                tracked(lovedTracksFile) { json.decodeFromString<List<LovedTrack>>(lovedTracksFile.readText()) }
             } else {
                 emptyList()
             }
@@ -310,7 +408,7 @@ class PersistenceService(
     }
 
     suspend fun saveLovedTracks(tracks: List<LovedTrack>) = mutex.withLock {
-        lovedTracksFile.writeText(json.encodeToString(tracks))
+        write(lovedTracksFile, json.encodeToString(tracks))
     }
 
     private val lastPlayedFile: File
@@ -374,7 +472,7 @@ class PersistenceService(
 
     private fun readCustomPlaylists(): List<CustomPlaylist> =
         if (customPlaylistsFile.exists()) {
-            json.decodeFromString<List<CustomPlaylist>>(customPlaylistsFile.readText())
+            tracked(customPlaylistsFile) { json.decodeFromString<List<CustomPlaylist>>(customPlaylistsFile.readText()) }
         } else {
             emptyList()
         }
@@ -389,7 +487,7 @@ class PersistenceService(
     }
 
     suspend fun saveCustomPlaylists(playlists: List<CustomPlaylist>) = mutex.withLock {
-        customPlaylistsFile.writeText(json.encodeToString(playlists))
+        write(customPlaylistsFile, json.encodeToString(playlists))
     }
 
     suspend fun deleteAllData() = mutex.withLock {
@@ -424,13 +522,20 @@ class PersistenceService(
 
         // Clear temp files
         context.filesDir.listFiles()?.forEach { file ->
-            if (file.name.endsWith(".tmp")) file.delete()
+            if (file.name.endsWith(TEMPORARY)) file.delete()
         }
+        // Not the whole folder: WorkManager keeps its database there.
+        context.noBackupFilesDir.listFiles()?.forEach { file ->
+            if (file.name.endsWith(TEMPORARY) || file.name.endsWith(UNREADABLE)) file.delete()
+        }
+
+        // A key that no longer works would keep new accounts from being saved.
+        runCatching { keyStore.deleteEntry(KEYSTORE_ALIAS) }
 
         // A user-requested reset is a fresh start even when PackageManager still
         // reports that this package was upgraded in the past.
         val resetSettings = AppSettings(sxmChannelGroups = emptySet())
-        settingsFile.writeText(json.encodeToString(resetSettings))
+        write(settingsFile, json.encodeToString(resetSettings))
         _settings.value = resetSettings
     }
 }

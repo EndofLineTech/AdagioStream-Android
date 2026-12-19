@@ -76,8 +76,8 @@ class AudiobookDownloadWorker(
 
         /**
          * Drains the queue for the active ABS account (PR #48 review R3).
-         * [loadAccounts][PersistenceService.loadAccounts] returns an empty list
-         * on ANY error (Keystore/decrypt, I/O), so a null [activeId]/[api] is
+         * [loadAccountsOrEmpty][PersistenceService.loadAccountsOrEmpty] returns an empty
+         * list on ANY error (Keystore/decrypt, I/O), so a null [activeId]/[api] is
          * not proof the account is gone: retry (bounded) WITHOUT draining, so
          * no row is re-queued or terminally failed. A row is marked terminal
          * only when the mismatch is certain — another account is active.
@@ -135,7 +135,7 @@ class AudiobookDownloadWorker(
 
         // Resolve accounts from disk (survives process death). A row must belong
         // to the ACTIVE ABS account — the shared provider serves exactly that one.
-        val accounts = deps.persistenceService().loadAccounts()
+        val accounts = deps.persistenceService().loadAccountsOrEmpty()
         val activeId = accounts.firstOrNull { it.isEnabled && it.type is AccountType.Audiobookshelf }?.id
         // B2: the SAME shared API instance the UI/coordinator use, so concurrent
         // 401s coalesce through one refresh mutex (no rotation race).
