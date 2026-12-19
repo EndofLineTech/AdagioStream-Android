@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -37,20 +38,25 @@ class ChannelsViewModelTest {
 
     private val savedSettings = mutableListOf<AppSettings>()
 
-    private fun buildViewModel(player: VLCPlayerWrapper = mockk(relaxed = true)): ChannelsViewModel {
+    private fun buildViewModel(
+        player: VLCPlayerWrapper = mockk(relaxed = true),
+        mode: com.adagiostream.android.model.ChannelGroupingMode = com.adagiostream.android.model.ChannelGroupingMode.ALL_GROUPS,
+    ): ChannelsViewModel {
         val accountManager = mockk<AccountManager> {
-            every { groups } returns MutableStateFlow(
+            every { groupsWithCustom } returns MutableStateFlow(
                 listOf(
                     ChannelGroup(name = "Rock", channels = listOf(Channel(id = "1", name = "Rock One", streamURL = "http://r", group = "Rock"))),
                     ChannelGroup(name = "Jazz", channels = listOf(Channel(id = "2", name = "Jazz One", streamURL = "http://j", group = "Jazz"))),
                 )
             )
-            every { favoriteKeys } returns MutableStateFlow(emptySet())
             every { isLoading } returns MutableStateFlow(false)
             every { error } returns MutableStateFlow(null)
             every { feedMetadata } returns MutableStateFlow(emptyMap())
             every { espnGames } returns MutableStateFlow(emptyMap())
             every { epgEntries } returns MutableStateFlow(emptyMap())
+            every { groupChannelCounts } returns MutableStateFlow(emptyMap())
+            every { loadError } returns MutableStateFlow(null)
+            every { groupingMode } returns mode
         }
         val playlistManager = mockk<CustomPlaylistManager> {
             every { playlists } returns MutableStateFlow(emptyList())
@@ -121,6 +127,14 @@ class ChannelsViewModelTest {
 
     // parity-t68.38: next/previous must use the tapped group (By Provider / By Source / custom
     // groups sharing a provider group's name), not a lookup by channel.group.
+    @Test
+    fun `Hide group is offered only in All Groups mode`() {
+        val modes = com.adagiostream.android.model.ChannelGroupingMode.entries.associateBy { it.name }
+        assertTrue(buildViewModel(mode = modes.getValue("ALL_GROUPS")).canHideGroups)
+        assertFalse(buildViewModel(mode = modes.getValue("BY_PROVIDER")).canHideGroups)
+        assertFalse(buildViewModel(mode = modes.getValue("BY_SOURCE")).canHideGroups)
+    }
+
     @Test
     fun `playChannel hands the player the tapped group's channels`() {
         val player = mockk<VLCPlayerWrapper>(relaxed = true)

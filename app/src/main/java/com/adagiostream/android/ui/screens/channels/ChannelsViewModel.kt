@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -70,22 +71,21 @@ class ChannelsViewModel @Inject constructor(
     val espnGames: StateFlow<Map<String, ESPNGameInfo>> = accountManager.espnGames
     val epgEntries: StateFlow<Map<String, List<EPGEntry>>> = accountManager.epgEntries
 
+    val loadError: StateFlow<String?> = accountManager.loadError
+
+    /** Real provider groups, hidden ones included: non-zero with an empty list means all are hidden. */
+    val providerGroupCount: StateFlow<Int> = accountManager.groupChannelCounts
+        .map { it.size }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    /** Hide Group is offered only in All Groups mode, as on iOS. */
+    val canHideGroups: Boolean
+        get() = accountManager.groupingMode == com.adagiostream.android.model.ChannelGroupingMode.ALL_GROUPS
+
     val filteredGroups: StateFlow<List<ChannelGroup>> = combine(
-        accountManager.groups,
-        playlistManager.playlists,
-        accountManager.favoriteKeys,
+        accountManager.groupsWithCustom,
         _searchQuery,
-    ) { groups, playlists, favKeys, query ->
-        val customGroups = playlists.flatMap { playlist ->
-            playlist.groups.mapNotNull { group ->
-                val channels = group.entries.map { entry ->
-                    val ch = entry.asChannel(group.name)
-                    ch.copy(isFavorite = accountManager.favoriteKey(ch) in favKeys)
-                }
-                if (channels.isNotEmpty()) ChannelGroup(name = group.name, channels = channels) else null
-            }
-        }
-        val allGroups = groups + customGroups
+    ) { allGroups, query ->
         if (query.isBlank()) {
             allGroups
         } else {

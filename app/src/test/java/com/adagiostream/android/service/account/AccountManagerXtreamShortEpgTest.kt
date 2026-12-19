@@ -17,6 +17,8 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.Dispatcher
@@ -51,29 +53,41 @@ class AccountManagerXtreamShortEpgTest {
         every { isLoaded } returns MutableStateFlow(true)
         every { loadError } returns MutableStateFlow(null)
     }
+
+    /** Follows virtual time, for the server and the app: the short guide's expiry waits with delay(). */
+    private val start = System.currentTimeMillis()
+    private fun now() = start + mainDispatcherRule.dispatcher.scheduler.currentTime
+
     private lateinit var server1: MockWebServer
     private lateinit var server2: MockWebServer
     private val shortEpg1 = CopyOnWriteArrayList<RecordedRequest>()
     private val shortEpg2 = CopyOnWriteArrayList<RecordedRequest>()
 
-    private fun recordingDispatcher(sink: MutableList<RecordedRequest>, guideTitle: String? = null) = object : Dispatcher() {
+    private fun recordingDispatcher(
+        sink: MutableList<RecordedRequest>,
+        guideTitle: String? = null,
+        guideId: String = "\"ch\"",
+        guideChannel: String = "ch",
+        shortEndsInSec: Long = 3_600,
+    ) = object : Dispatcher() {
         override fun dispatch(request: RecordedRequest): MockResponse {
             if (request.url.encodedPath == "/xmltv.php" && guideTitle != null) {
                 val now = java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC)
                 val fmt = java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHHmmss +0000")
                 return MockResponse.Builder().code(200).body(
-                    """<tv><programme channel="ch" start="${fmt.format(now.minusHours(1))}" stop="${fmt.format(now.plusHours(1))}"><title>$guideTitle</title></programme></tv>""",
+                    """<tv><programme channel="$guideChannel" start="${fmt.format(now.minusHours(1))}" stop="${fmt.format(now.plusHours(1))}"><title>$guideTitle</title></programme></tv>""",
                 ).build()
             }
             return when (request.url.queryParameter("action")) {
                 // Real loadAllChannels path, so Channel.accountId comes from production code.
                 "get_live_streams" -> MockResponse.Builder().code(200).body(
-                    """[{"stream_id":42,"name":"News","category_id":"1","epg_channel_id":"ch"}]""",
+                    """[{"stream_id":42,"name":"News","category_id":"1","epg_channel_id":$guideId}]""",
                 ).build()
                 "get_short_epg" -> {
                     sink.add(request)
+                    val nowSec = now() / 1000
                     MockResponse.Builder().code(200).body(
-                        """{"epg_listings":[{"title":"Show","epg_id":"ch","start_timestamp":1,"stop_timestamp":2}]}""",
+                        """{"epg_listings":[{"title":"Show","epg_id":$guideId,"start_timestamp":${nowSec - 7_200},"stop_timestamp":${nowSec + shortEndsInSec}}]}""",
                     ).build()
                 }
                 "get_live_categories" -> MockResponse.Builder().code(200).body("[]").build()
@@ -121,7 +135,9 @@ class AccountManagerXtreamShortEpgTest {
             espnScoreService = espn,
             customPlaylistManager = custom,
             audiobookDownloads = mockk<AudiobookDownloadActions>(relaxed = true),
-        )
+        ).also {
+            it.clock = ::now
+        }
     }
 
     private fun liveChannel(manager: AccountManager, accountId: String) =
@@ -293,5 +309,164 @@ class AccountManagerXtreamShortEpgTest {
         manager.loadXtreamEPGForChannel(liveChannel(manager, "one"))
 
         assertEquals("Show", manager.epgEntries.value.epgFor(channel(null))?.single()?.title)
+    }
+
+    // parity-t68.43: channels without a guide id use "<account>:stream:<streamId>".
+    @Test
+    fun `short EPG of a channel without a guide id is its own and never shared`() = runTest {
+        for (missing in listOf("\"\"", "null")) {
+            server1.dispatcher = recordingDispatcher(shortEpg1, guideId = missing)
+            server2.dispatcher = recordingDispatcher(shortEpg2, guideId = missing)
+            val manager = manager(listOf(xtream("one", server1, "user1"), xtream("two", server2, "user2")))
+            manager.awaitInitialLoad()
+
+            manager.loadXtreamEPGForChannel(liveChannel(manager, "one"))
+
+            val epg = manager.epgEntries.value
+            assertEquals("Show", epg.epgFor(liveChannel(manager, "one"))?.single()?.title)
+            assertEquals(null, epg.epgFor(liveChannel(manager, "two")))
+            assertEquals(setOf("one:stream:42"), epg.keys)
+        }
+    }
+
+    @Test
+    fun `a channel without a guide id does not show the guide whose id is its stream number`() = runTest {
+        server1.dispatcher = recordingDispatcher(shortEpg1, guideTitle = "Other", guideId = "\"\"", guideChannel = "42")
+        val manager = manager(listOf(xtream("one", server1, "user1")))
+        manager.awaitInitialLoad()
+
+        assertEquals(null, manager.epgEntries.value.epgFor(liveChannel(manager, "one")))
+    }
+
+    @Test
+    fun `a short EPG that has ended is ignored`() = runTest {
+        server1.dispatcher = recordingDispatcher(shortEpg1, guideTitle = "Guide One", shortEndsInSec = -60)
+        val manager = manager(listOf(xtream("one", server1, "user1")))
+        manager.awaitInitialLoad()
+
+        manager.loadXtreamEPGForChannel(liveChannel(manager, "one"))
+
+        assertEquals("Guide One", manager.epgEntries.value.epgFor(liveChannel(manager, "one"))?.single()?.title)
+    }
+
+    @Test
+    fun `the full guide comes back when the short EPG ends`() = runTest {
+        server1.dispatcher = recordingDispatcher(shortEpg1, guideTitle = "Guide One")
+        val manager = manager(listOf(xtream("one", server1, "user1")))
+        manager.awaitInitialLoad()
+        manager.loadXtreamEPGForChannel(liveChannel(manager, "one"))
+        assertEquals("Show", manager.epgEntries.value.epgFor(liveChannel(manager, "one"))?.single()?.title)
+
+        advanceUntilIdle() // past the end of the short guide
+
+        val epg = manager.epgEntries.value
+        assertEquals("Guide One", epg.epgFor(liveChannel(manager, "one"))?.single()?.title)
+        assertEquals("Guide One", epg.epgFor(channel(null))?.single()?.title)
+    }
+
+    @Test
+    fun `an ended short EPG goes within a minute of waking from deep sleep`() = runTest {
+        server1.dispatcher = recordingDispatcher(shortEpg1, guideTitle = "Guide One")
+        val manager = manager(listOf(xtream("one", server1, "user1")))
+        manager.awaitInitialLoad()
+        manager.loadXtreamEPGForChannel(liveChannel(manager, "one"))
+
+        manager.clock = { now() + 7_200_000 } // the wall clock moved on while delay() stood still
+        advanceTimeBy(60_001)
+
+        assertEquals("Guide One", manager.epgEntries.value.epgFor(liveChannel(manager, "one"))?.single()?.title)
+    }
+
+    // Outlasts the virtual time a refresh spends waiting.
+    private val LONG = 30L * 24 * 3_600
+
+    // beads_adagio-4mc: a refresh drops only the short guides the new full guide covers (iOS setEPG).
+    @Test
+    fun `refresh keeps the short guide of a channel the full guide does not cover`() = runTest {
+        server1.dispatcher = recordingDispatcher(shortEpg1, guideId = "null", shortEndsInSec = LONG)
+        val manager = manager(listOf(xtream("one", server1, "user1")))
+        manager.awaitInitialLoad()
+        manager.loadXtreamEPGForChannel(liveChannel(manager, "one"))
+
+        manager.loadAllChannels()
+
+        assertEquals("Show", manager.epgEntries.value.epgFor(liveChannel(manager, "one"))?.single()?.title)
+    }
+
+    @Test
+    fun `refresh replaces the short guide of a channel the full guide covers`() = runTest {
+        server1.dispatcher = recordingDispatcher(shortEpg1, guideTitle = "Guide One", shortEndsInSec = LONG)
+        val manager = manager(listOf(xtream("one", server1, "user1")))
+        manager.awaitInitialLoad()
+        manager.loadXtreamEPGForChannel(liveChannel(manager, "one"))
+
+        manager.loadAllChannels()
+
+        assertEquals("Guide One", manager.epgEntries.value.epgFor(liveChannel(manager, "one"))?.single()?.title)
+    }
+
+    @Test
+    fun `edited or disabled accounts lose their short guides on refresh`() = runTest {
+        server1.dispatcher = recordingDispatcher(shortEpg1, guideId = "null", shortEndsInSec = LONG)
+        val manager = manager(listOf(xtream("one", server1, "user1")))
+        manager.awaitInitialLoad()
+        manager.loadXtreamEPGForChannel(liveChannel(manager, "one"))
+        val ch = liveChannel(manager, "one")
+
+        manager.updateAccount(xtream("one", server1, "user1b"))
+        assertEquals(null, manager.epgEntries.value.epgFor(ch))
+
+        manager.loadXtreamEPGForChannel(liveChannel(manager, "one"))
+        assertEquals("Show", manager.epgEntries.value.epgFor(ch)?.single()?.title)
+        manager.toggleAccountEnabled("one")
+        assertEquals(null, manager.epgEntries.value.epgFor(ch))
+    }
+
+    // Review: a failed guide download must not let the old cached guide evict short guides.
+    @Test
+    fun `refresh keeps the short guide when the guide download fails`() = runTest {
+        server1.dispatcher = recordingDispatcher(shortEpg1, guideTitle = "Guide One", shortEndsInSec = LONG)
+        val manager = manager(listOf(xtream("one", server1, "user1")))
+        manager.awaitInitialLoad()
+        manager.loadXtreamEPGForChannel(liveChannel(manager, "one"))
+        val good = recordingDispatcher(shortEpg1, guideTitle = "Guide One", shortEndsInSec = LONG)
+        server1.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                if (request.url.encodedPath == "/xmltv.php") MockResponse.Builder().code(500).build() else good.dispatch(request)
+        }
+
+        manager.loadAllChannels()
+
+        assertEquals("Show", manager.epgEntries.value.epgFor(liveChannel(manager, "one"))?.single()?.title)
+    }
+
+    // Review: a reply that arrives after the account was disabled must not be stored.
+    @Test
+    fun `a late short EPG reply for a since disabled account is dropped`() = runTest {
+        val good = recordingDispatcher(shortEpg1, shortEndsInSec = LONG, guideId = "null")
+        val release = java.util.concurrent.CountDownLatch(1)
+        val asked = java.util.concurrent.CountDownLatch(1)
+        server1.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.url.queryParameter("action") == "get_short_epg") {
+                    asked.countDown()
+                    release.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                }
+                return good.dispatch(request)
+            }
+        }
+        val manager = manager(listOf(xtream("one", server1, "user1")))
+        manager.awaitInitialLoad()
+        val ch = liveChannel(manager, "one")
+
+        val pending = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            manager.loadXtreamEPGForChannel(ch)
+        }
+        assertTrue(asked.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        manager.toggleAccountEnabled("one")
+        release.countDown()
+        pending.join()
+
+        assertEquals(null, manager.epgEntries.value.epgFor(ch))
     }
 }

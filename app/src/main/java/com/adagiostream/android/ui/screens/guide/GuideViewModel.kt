@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -42,6 +43,10 @@ class GuideViewModel @Inject constructor(
 
     val isLoading: StateFlow<Boolean> = accountManager.isLoading
     val error: StateFlow<String?> = accountManager.error
+    val loadError: StateFlow<String?> = accountManager.loadError
+    val providerGroupCount: StateFlow<Int> = accountManager.groupChannelCounts
+        .map { it.size }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     // Ticks periodically so the "now" line (current/upcoming program selection) stays fresh as
     // time passes, without requiring the user to leave and re-enter the screen.
@@ -53,7 +58,7 @@ class GuideViewModel @Inject constructor(
     }
 
     val groups: StateFlow<List<GuideGroup>> = combine(
-        accountManager.groups,
+        accountManager.groupsWithCustom,
         accountManager.epgEntries,
         clock,
     ) { groups, epg, now ->

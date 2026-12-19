@@ -1,6 +1,5 @@
 package com.adagiostream.android.ui.screens.groups
 
-import com.adagiostream.android.model.Channel
 import com.adagiostream.android.service.account.AccountManager
 import com.adagiostream.android.testutil.MainDispatcherRule
 import io.mockk.coEvery
@@ -33,7 +32,7 @@ class GroupManagementViewModelTest {
     ): GroupManagementViewModel {
         accountManager = mockk<AccountManager>(relaxed = true) {
             every { allGroupNames } returns MutableStateFlow(all)
-            every { channels } returns MutableStateFlow(emptyList<Channel>())
+            every { groupChannelCounts } returns MutableStateFlow(emptyMap())
             every { favoriteGroupNames } returns MutableStateFlow(favorites)
             every { enabledGroupNames } returns MutableStateFlow(null)
             coEvery { updateFavoriteGroupOrder(capture(saved)) } returns Unit

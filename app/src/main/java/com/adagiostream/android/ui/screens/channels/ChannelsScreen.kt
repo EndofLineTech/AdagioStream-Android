@@ -13,6 +13,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -70,6 +71,36 @@ import com.adagiostream.android.service.playlist.CustomPlaylistManager
 internal fun shouldShowPinnedFavorites(searchQuery: String, favoritesCount: Int): Boolean =
     searchQuery.isBlank() && favoritesCount > 0
 
+/** What an empty Live or Guide list says: [message] (null if already shown above), a [hint], or a Retry button. */
+internal data class EmptyListContent(
+    val message: String?,
+    val hint: String? = null,
+    val showRetry: Boolean = false,
+)
+
+/**
+ * Shared by Live and the Guide once loading is over. Order: a search with no match is plain empty; then a
+ * load error (with "Pull down to retry" where the screen can pull, else a Retry button); then
+ * every-group-hidden; else plain empty. [errorShownAbove] is the red line Live already shows, not repeated.
+ */
+internal fun emptyListContent(
+    searchQuery: String,
+    loadError: String?,
+    providerGroupCount: Int,
+    hasPullToRefresh: Boolean,
+    errorShownAbove: String?,
+): EmptyListContent = when {
+    searchQuery.isNotBlank() -> EmptyListContent("No channels available")
+    loadError != null -> EmptyListContent(
+        message = loadError.takeIf { it != errorShownAbove },
+        hint = "Pull down to retry".takeIf { hasPullToRefresh },
+        showRetry = !hasPullToRefresh,
+    )
+    providerGroupCount > 0 ->
+        EmptyListContent("All groups hidden. Enable groups in Settings > Manage Groups to see channels here.")
+    else -> EmptyListContent("No channels available")
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChannelsScreen(
@@ -88,6 +119,8 @@ fun ChannelsScreen(
     val customPlaylists by viewModel.customPlaylists.collectAsStateWithLifecycle()
     val favorites by favoritesViewModel.favorites.collectAsStateWithLifecycle()
     val expandedGroups by viewModel.expandedGroups.collectAsStateWithLifecycle()
+    val providerGroupCount by viewModel.providerGroupCount.collectAsStateWithLifecycle()
+    val loadError by viewModel.loadError.collectAsStateWithLifecycle()
     var showEPGChannel by remember { mutableStateOf<Channel?>(null) }
     var addToPlaylistChannel by remember { mutableStateOf<Channel?>(null) }
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -170,12 +203,21 @@ fun ChannelsScreen(
                     verticalArrangement = Arrangement.Center,
                 ) {
                     item {
-                        Text(
-                            text = if (error != null) "Pull down to retry"
-                                   else "No channels available",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        val content = emptyListContent(
+                            searchQuery, loadError ?: error, providerGroupCount,
+                            hasPullToRefresh = true, errorShownAbove = error,
                         )
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            listOfNotNull(content.message, content.hint).forEach {
+                                Text(
+                                    text = it,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                )
+                            }
+                        }
                     }
                 }
             } else {
@@ -193,9 +235,7 @@ fun ChannelsScreen(
                         }
                         if (favoritesExpanded) {
                             items(favorites, key = { "pinned_favorite_${it.id}" }) { channel ->
-                                val epgProgram = channel.epgChannelID?.let { _ ->
-                                    epgEntries.epgFor(channel)?.firstOrNull { it.isCurrentlyAiring }?.title
-                                }
+                                val epgProgram = epgEntries.epgFor(channel)?.firstOrNull { it.isCurrentlyAiring }?.title
                                 ChannelListItem(
                                     channel = channel,
                                     onClick = { favoritesViewModel.playChannel(channel) },
@@ -223,7 +263,8 @@ fun ChannelsScreen(
                                 isFavorite = viewModel.isGroupFavorite(group.name),
                                 onToggle = { viewModel.toggleGroupExpanded(group.name) },
                                 onToggleFavorite = { viewModel.toggleGroupFavorite(group.name) },
-                                onHide = { viewModel.hideGroup(group.name) },
+                                // Other modes label sections by account/source, which are not hideable groups (as iOS).
+                                onHide = if (viewModel.canHideGroups) ({ viewModel.hideGroup(group.name) }) else null,
                             )
                         }
 
@@ -232,9 +273,7 @@ fun ChannelsScreen(
                                 items = group.channels,
                                 key = { "channel_${it.id}" },
                             ) { channel ->
-                                val epgProgram = channel.epgChannelID?.let { _ ->
-                                    epgEntries.epgFor(channel)?.firstOrNull { it.isCurrentlyAiring }?.title
-                                }
+                                val epgProgram = epgEntries.epgFor(channel)?.firstOrNull { it.isCurrentlyAiring }?.title
                                 ChannelListItem(
                                     channel = channel,
                                     onClick = { viewModel.playChannel(channel, group.channels) },
@@ -346,7 +385,7 @@ private fun GroupHeaderWithMenu(
     isFavorite: Boolean,
     onToggle: () -> Unit,
     onToggleFavorite: () -> Unit,
-    onHide: () -> Unit,
+    onHide: (() -> Unit)?,
 ) {
     var showMenu by remember { mutableStateOf(false) }
 
@@ -373,13 +412,15 @@ private fun GroupHeaderWithMenu(
                     onToggleFavorite()
                 },
             )
-            DropdownMenuItem(
-                text = { Text("Hide") },
-                onClick = {
-                    showMenu = false
-                    onHide()
-                },
-            )
+            if (onHide != null) {
+                DropdownMenuItem(
+                    text = { Text("Hide") },
+                    onClick = {
+                        showMenu = false
+                        onHide()
+                    },
+                )
+            }
         }
     }
 }
