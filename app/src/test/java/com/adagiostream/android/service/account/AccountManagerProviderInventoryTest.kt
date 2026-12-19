@@ -272,5 +272,29 @@ class AccountManagerProviderInventoryTest {
         assertEquals(listOf("keep"), manager.accounts.value.map { it.id })
     }
 
+    @Test
+    fun `hiding a group while grouped by account hides that group not the account section`() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = response(
+                "#EXTM3U\n#EXTINF:-1 group-title=\"G1\",One\nhttps://s.example/1\n" +
+                    "#EXTINF:-1 group-title=\"G2\",Two\nhttps://s.example/2\n",
+            )
+        }
+        val manager = manager(listOf(account("acct", "/a.m3u")))
+        manager.awaitInitialLoad()
+        advanceUntilIdle()
+
+        manager.updateGroupingMode(com.adagiostream.android.model.ChannelGroupingMode.BY_PROVIDER)
+        assertEquals(setOf("G1", "G2"), manager.allGroupNames.value)
+        manager.toggleGroupEnabled("G1")
+
+        assertEquals(setOf("G2"), storedSettings.enabledGroups)
+        assertEquals(listOf("acct"), manager.groups.value.map { it.name })
+        assertEquals(listOf("Two"), manager.groups.value.single().channels.map { it.name })
+
+        manager.updateGroupingMode(com.adagiostream.android.model.ChannelGroupingMode.ALL_GROUPS)
+        assertEquals(listOf("G2"), manager.groups.value.map { it.name })
+    }
+
     private fun response(body: String) = MockResponse.Builder().code(200).body(body).build()
 }

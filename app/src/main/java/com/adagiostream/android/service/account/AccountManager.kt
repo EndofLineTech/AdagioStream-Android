@@ -975,24 +975,25 @@ class AccountManager @Inject constructor(
     }
 
     private fun rebuildGroups() {
-        val allGrouped = when (groupingMode) {
-            ChannelGroupingMode.ALL_GROUPS -> _channels.value.groupBy { it.group }
-            ChannelGroupingMode.BY_PROVIDER -> _channels.value.groupBy { it.accountName ?: "Unknown" }
-            ChannelGroupingMode.BY_SOURCE -> _channels.value.groupBy {
+        // Hiding is by real group (as on iOS), whatever the display grouping: the
+        // saved names must be group names, never account or source labels.
+        val allGrouped = _channels.value.groupBy { it.group }
+        _allGroupNames.value = allGrouped.keys
+
+        val visible = if (enabledGroups != null) {
+            _channels.value.filter { it.group in enabledGroups!! }
+        } else {
+            _channels.value
+        }
+        val filteredGrouped = when (groupingMode) {
+            ChannelGroupingMode.ALL_GROUPS -> visible.groupBy { it.group }
+            ChannelGroupingMode.BY_PROVIDER -> visible.groupBy { it.accountName ?: "Unknown" }
+            ChannelGroupingMode.BY_SOURCE -> visible.groupBy {
                 when {
                     it.xtreamStreamId != null -> "Xtream Codes"
                     else -> "M3U"
                 }
             }
-        }
-
-        _allGroupNames.value = allGrouped.keys
-
-        // Filter by enabled groups
-        val filteredGrouped = if (enabledGroups != null) {
-            allGrouped.filter { it.key in enabledGroups!! }
-        } else {
-            allGrouped
         }
 
         _groups.value = filteredGrouped

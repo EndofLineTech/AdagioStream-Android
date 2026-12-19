@@ -58,4 +58,15 @@ class ChannelGroupExpansionTest {
         assertEquals(setOf("Rock", "Jazz"), expanded)
         assertEquals(start, toggleExpandKey(expanded, "Jazz"))
     }
+
+    @Test
+    fun `empty state says all groups hidden only when groups exist and nothing failed`() {
+        assertEquals("Pull down to retry", emptyChannelsMessage(error = "x", searchQuery = "", providerGroupCount = 3))
+        assertEquals("No channels available", emptyChannelsMessage(null, "", 0))
+        assertEquals("No channels available", emptyChannelsMessage(null, "abc", 3))
+        assertEquals(
+            "All groups hidden. Enable groups in Settings > Groups to see channels here.",
+            emptyChannelsMessage(null, "", 3),
+        )
+    }
 }

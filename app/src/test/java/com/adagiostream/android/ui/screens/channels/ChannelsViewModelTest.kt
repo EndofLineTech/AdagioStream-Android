@@ -50,6 +50,7 @@ class ChannelsViewModelTest {
             every { feedMetadata } returns MutableStateFlow(emptyMap())
             every { espnGames } returns MutableStateFlow(emptyMap())
             every { epgEntries } returns MutableStateFlow(emptyMap())
+            every { groupChannelCounts } returns MutableStateFlow(emptyMap())
         }
         val playlistManager = mockk<CustomPlaylistManager> {
             every { playlists } returns MutableStateFlow(emptyList())

@@ -70,6 +70,14 @@ import com.adagiostream.android.service.playlist.CustomPlaylistManager
 internal fun shouldShowPinnedFavorites(searchQuery: String, favoritesCount: Int): Boolean =
     searchQuery.isBlank() && favoritesCount > 0
 
+/** Why the list is empty. A load error wins, then "all hidden" (iOS order); a search with no match is plain empty. */
+internal fun emptyChannelsMessage(error: String?, searchQuery: String, providerGroupCount: Int): String = when {
+    error != null -> "Pull down to retry"
+    searchQuery.isBlank() && providerGroupCount > 0 ->
+        "All groups hidden. Enable groups in Settings > Groups to see channels here."
+    else -> "No channels available"
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChannelsScreen(
@@ -88,6 +96,7 @@ fun ChannelsScreen(
     val customPlaylists by viewModel.customPlaylists.collectAsStateWithLifecycle()
     val favorites by favoritesViewModel.favorites.collectAsStateWithLifecycle()
     val expandedGroups by viewModel.expandedGroups.collectAsStateWithLifecycle()
+    val providerGroupCount by viewModel.providerGroupCount.collectAsStateWithLifecycle()
     var showEPGChannel by remember { mutableStateOf<Channel?>(null) }
     var addToPlaylistChannel by remember { mutableStateOf<Channel?>(null) }
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -171,8 +180,7 @@ fun ChannelsScreen(
                 ) {
                     item {
                         Text(
-                            text = if (error != null) "Pull down to retry"
-                                   else "No channels available",
+                            text = emptyChannelsMessage(error, searchQuery, providerGroupCount),
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -221,7 +229,8 @@ fun ChannelsScreen(
                                 isFavorite = viewModel.isGroupFavorite(group.name),
                                 onToggle = { viewModel.toggleGroupExpanded(group.name) },
                                 onToggleFavorite = { viewModel.toggleGroupFavorite(group.name) },
-                                onHide = { viewModel.hideGroup(group.name) },
+                                // Other modes label sections by account/source, which are not hideable groups (as iOS).
+                                onHide = if (viewModel.canHideGroups) ({ viewModel.hideGroup(group.name) }) else null,
                             )
                         }
 
@@ -342,7 +351,7 @@ private fun GroupHeaderWithMenu(
     isFavorite: Boolean,
     onToggle: () -> Unit,
     onToggleFavorite: () -> Unit,
-    onHide: () -> Unit,
+    onHide: (() -> Unit)?,
 ) {
     var showMenu by remember { mutableStateOf(false) }
 
@@ -369,13 +378,15 @@ private fun GroupHeaderWithMenu(
                     onToggleFavorite()
                 },
             )
-            DropdownMenuItem(
-                text = { Text("Hide") },
-                onClick = {
-                    showMenu = false
-                    onHide()
-                },
-            )
+            if (onHide != null) {
+                DropdownMenuItem(
+                    text = { Text("Hide") },
+                    onClick = {
+                        showMenu = false
+                        onHide()
+                    },
+                )
+            }
         }
     }
 }
