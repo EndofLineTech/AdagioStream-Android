@@ -269,4 +269,32 @@ class OpeningPositionTest : FakeVlcTest() {
         wrapper.pause()
         assertEquals("again", PlaybackState.Paused, state)
     }
+
+    @Test
+    fun `only the listener's own play, pause and stop count as choices`() {
+        fun choices(what: String, expected: Int, action: () -> Unit) {
+            val before = wrapper.listenerChoices
+            action()
+            assertEquals(what, expected, wrapper.listenerChoices - before)
+        }
+        val tracks = TestFixtures.makeTracks(2)
+        fun play(index: Int) = wrapper.playLibraryTrack("http://127.0.0.1/t", PlaybackSource.Library(tracks, index), 0)
+        choices("a track", 1) { opens { play(0) } }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 100
+        choices("a call", 0) {
+            focus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+            focus(AudioManager.AUDIOFOCUS_GAIN)
+        }
+        wrapper.onLibraryTrackEnded = { play(1) }
+        vlc(MediaPlayer.Event.Playing)
+        choices("the next track by itself", 0) { opens { vlc(MediaPlayer.Event.EndReached) } }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        wrapper.onLibraryTrackEnded = { wrapper.stop() }
+        choices("the end of the queue", 0) { vlc(MediaPlayer.Event.EndReached) }
+        choices("a station, however late it starts", 1) { wrapper.play(station); advance(2_000) }
+        choices("pause", 1) { wrapper.pause() }
+        choices("play", 1) { wrapper.resume() }
+        choices("stop", 1) { wrapper.stop() }
+    }
 }

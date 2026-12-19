@@ -106,6 +106,17 @@ class VLCPlayerWrapper(
     private val _channelList = kotlinx.coroutines.flow.MutableStateFlow<List<Channel>>(emptyList())
     val channelList: kotlinx.coroutines.flow.StateFlow<List<Channel>> = _channelList
 
+    /** Counts the listener's own play, pause and stop, and the sleep timer's pause: not what the player does by itself. */
+    @Volatile
+    var listenerChoices = 0
+        private set
+
+    private inline fun notChosen(action: () -> Unit) {
+        val before = listenerChoices
+        action()
+        listenerChoices = before
+    }
+
     var bufferDurationSeconds: Int = initialBufferSeconds
         private set
 
@@ -654,7 +665,7 @@ class VLCPlayerWrapper(
                 awaitingNext = true
                 onAudiobookFileEnded?.invoke()
             }
-            else -> onLibraryTrackEnded?.invoke()
+            else -> notChosen { onLibraryTrackEnded?.invoke() } // the next track, or a stop after the last
         }
     }
 
@@ -719,6 +730,7 @@ class VLCPlayerWrapper(
     private fun holdAtEnd() {
         DebugLogger.log("Paused at the end of the item", DebugLogger.Category.PLAYER)
         awaitingNext = false
+        listenerChoices++
         val endMs = when (val source = _playbackSource.value) {
             is PlaybackSource.Audiobook -> ((source.fileEndSeconds - source.fileStartSeconds) * 1000).toLong()
             is PlaybackSource.Library -> maxOf(playerLengthMs(), (source.currentTrack.duration ?: 0) * 1000L)
@@ -805,7 +817,7 @@ class VLCPlayerWrapper(
                 // Un-duck AND resume: a duck can be followed by a transient loss.
                 val gain = focus.onGain(_playbackSource.value, restartAfterMs())
                 if (gain.restoreVolume) applyVolume()
-                gain.plan?.let(::applyFocusResumePlan)
+                gain.plan?.let { notChosen { applyFocusResumePlan(it) } }
             }
             AudioManager.AUDIOFOCUS_LOSS -> {
                 DebugLogger.log("Audio focus lost permanently", DebugLogger.Category.AUDIO)
@@ -825,7 +837,7 @@ class VLCPlayerWrapper(
                 } else if (source != null && (playing || opening)) {
                     val positionMs = currentPositionMs() // pending start while opening
                     val rate = onDemandRate
-                    pause() // before capturing: pause() drops any pending capture
+                    notChosen { pause() } // before capturing: pause() drops any pending capture
                     if (opening) {
                         isSwitchingChannels = true // ignore the stop's stale events
                         stopPlayer()
@@ -1139,6 +1151,7 @@ class VLCPlayerWrapper(
      * §3): paused, it resumes from its saved audio; playing, live or behind, it is left alone.
      */
     fun play(channel: Channel) {
+        listenerChoices++
         val state = _playbackState.value
         val hasSavedAudio = state is PlaybackState.Paused && timeShift != null
         if (_currentChannel.value?.isSameStation(channel) == true && !castManager.isCasting.value &&
@@ -1256,8 +1269,10 @@ class VLCPlayerWrapper(
      * for the scrubber); behavior against a forced-transcode Subsonic stream
      * is unverified (tracked as baw.15).
      */
-    override fun playLibraryTrack(streamUrl: String, source: PlaybackSource.Library, startPositionMs: Long) =
+    override fun playLibraryTrack(streamUrl: String, source: PlaybackSource.Library, startPositionMs: Long) {
+        listenerChoices++
         startLibraryTrack(streamUrl, source, startPositionMs, isReopen = false)
+    }
 
     /** [isReopen]: resuming the same track (focus restart, error retry) keeps the session timer. */
     private fun startLibraryTrack(streamUrl: String, source: PlaybackSource.Library, startPositionMs: Long, isReopen: Boolean) {
@@ -1450,6 +1465,7 @@ class VLCPlayerWrapper(
      * spec §5); on-demand ignores it.
      */
     fun pause(buffer: Boolean = true) {
+        listenerChoices++
         // A user pause during an interruption cancels the pending resume. After the sleep timer nothing
         // resumes by itself anyway, and the capture is the place for the next play.
         if (!focus.sleepHold) focus.cancel()
@@ -1473,6 +1489,7 @@ class VLCPlayerWrapper(
     private val castOwnsTransport get() = PlaybackContract.castOwnsTransport(castManager.isCasting.value, _currentChannel.value != null)
 
     fun resume() {
+        listenerChoices++
         focus.releaseSleepHold() // explicit user play from any surface (UI, session, notification, Auto)
         if (heldAtEnd) {
             heldAtEnd = false
@@ -1513,6 +1530,7 @@ class VLCPlayerWrapper(
 
     fun seekToLive() {
         val channel = _currentChannel.value ?: return
+        listenerChoices++
         DebugLogger.log("seekToLive(): restarting stream at live edge", DebugLogger.Category.TIMESHIFT)
         // As resume(): during a call, keep the buffer rather than give it up for nothing.
         if (!castManager.isCasting.value &&
@@ -1534,6 +1552,7 @@ class VLCPlayerWrapper(
     }
 
     override fun stop() {
+        listenerChoices++
         DebugLogger.log("stop(): channel=${_currentChannel.value?.name}", DebugLogger.Category.PLAYER)
         pendingPlayJob?.cancel()
         retryJob?.cancel()

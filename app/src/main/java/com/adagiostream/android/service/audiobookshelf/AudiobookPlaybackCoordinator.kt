@@ -64,6 +64,8 @@ class AudiobookPlaybackCoordinator(
     private val playerState: StateFlow<PlaybackState>? = null,
     /** The wrapper's active source — finalizes the book when music/radio takes the player over. */
     private val playbackSource: StateFlow<PlaybackSource?>? = null,
+    /** How often the listener pressed play, pause or stop in the player: a play still being opened gives way to it. */
+    private val listenerChoices: () -> Int = { 0 },
     /** Persists rotated JWTs back to the encrypted account store (production). */
     private val onTokensRotated: (Account, AudiobookshelfAuth.Tokens?) -> Unit = { _, _ -> },
     /** Downloaded-book manifests for the offline path (beads_adagio-59p.1.6); null = streaming only. */
@@ -151,23 +153,16 @@ class AudiobookPlaybackCoordinator(
     private var opening: Request? = null
 
     /**
-     * A play still looking for its episode or session. Any later play or [stop] takes its place, and so do
-     * a pause, the player's stop and music or radio: those are read off the player itself, since its flows
-     * arrive here late.
+     * A play still looking for its episode or session. The listener's last choice wins: any later play or
+     * [stop] here takes its place, and so does one in the player. What the player does by itself, such as
+     * going on to the next track, does not.
      */
     private inner class Request {
         private val id = requests.incrementAndGet()
-        private val state = playerState?.value
-        private val source = playbackSource?.value
+        private val choices = listenerChoices()
 
         /** Call on [mainDispatcher], right before acting on it. */
-        fun isWanted(): Boolean {
-            val stateNow = playerState?.value
-            val sourceNow = playbackSource?.value
-            return id == requests.get() &&
-                (stateNow == state || stateNow !is PlaybackState.Paused && stateNow !is PlaybackState.Idle) &&
-                (sourceNow === source || sourceNow == null || sourceNow is PlaybackSource.Audiobook)
-        }
+        fun isWanted(): Boolean = id == requests.get() && choices == listenerChoices()
     }
 
     /** Global position at the last successful/attempted sync — timeListened accounting. */

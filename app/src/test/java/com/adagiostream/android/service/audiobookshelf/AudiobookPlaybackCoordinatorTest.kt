@@ -58,6 +58,8 @@ class AudiobookPlaybackCoordinatorTest {
         var pauseCount = 0
         var positionMs = 0L
         var lastSourceUpdate: PlaybackSource.Audiobook? = null
+        /** How often the listener pressed play, pause or stop. */
+        var choices = 0
         val calls = mutableListOf<String>() // play/pause order
         var onMain = false
         val offMain = mutableListOf<String>()
@@ -173,6 +175,7 @@ class AudiobookPlaybackCoordinatorTest {
         persistenceService = persistenceService,
         playerState = playerState,
         playbackSource = sourceFlow,
+        listenerChoices = { player.choices },
         offlineBooks = offlineBooks,
         scope = testScope,
         mainDispatcher = main,
@@ -1089,6 +1092,7 @@ class AudiobookPlaybackCoordinatorTest {
 
     /** What can happen to the player while a request is under way. */
     private fun supersede(how: String, c: AudiobookPlaybackCoordinator) {
+        if (how != "stop") player.choices++
         when (how) {
             "pause" -> playerState.value = PlaybackState.Paused
             "stop" -> c.stop()
@@ -1117,6 +1121,7 @@ class AudiobookPlaybackCoordinatorTest {
             assertEquals("$how during $during", 1, player.played.size)
             if (how != "pause") continue
             // Play goes on: the wrapper reports the end again.
+            player.choices++
             playerState.value = PlaybackState.Buffering
             c.onFileEnded()
             assertEquals("play after $how during $during", "Episode Two", player.lastPlay!!.source.bookTitle)
@@ -1181,5 +1186,39 @@ class AudiobookPlaybackCoordinatorTest {
         coVerify { api.syncSession("sess2", currentTime = 50.0, timeListened = any(), duration = 400.0) }
         coVerify(exactly = 0) { api.syncSession("reopened", any(), any(), any()) }
         coVerify { api.closeSession("reopened") }
+    }
+
+    @Test
+    fun `music going on or ending by itself, or a late station, does not cancel a chosen book`() = runTest {
+        val changes = mapOf<String, () -> Unit>(
+            "next track" to { sourceFlow.value = PlaybackSource.Library(TestFixtures.makeTracks(2), 1) },
+            "last track" to { sourceFlow.value = null; playerState.value = PlaybackState.Idle },
+            "late station" to { sourceFlow.value = PlaybackSource.Radio(TestFixtures.makeChannel()) },
+        )
+        for ((what, change) in changes) {
+            setUp()
+            sourceFlow.value = PlaybackSource.Library(TestFixtures.makeTracks(2), 0)
+            val gate = CompletableDeferred<Unit>()
+            coEvery { api.openPlaybackSession("book1", any(), any(), any()) } coAnswers { gate.await(); session() }
+            val c = coordinator()
+            launch(UnconfinedTestDispatcher(testScheduler)) { c.playAudiobook(account, "book1") }
+            change()
+            gate.complete(Unit)
+            assertEquals(what, 1, player.played.size)
+        }
+    }
+
+    @Test
+    fun `play on the old book after choosing another keeps the old one`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.openPlaybackSession("book2", any(), any(), any()) } coAnswers { gate.await(); session("sess2") }
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        launch(UnconfinedTestDispatcher(testScheduler)) { c.playAudiobook(account, "book2") }
+        supersede("pause", c)
+        player.choices++ // and play
+        playerState.value = PlaybackState.Playing
+        gate.complete(Unit)
+        assertEquals(1, player.played.size)
     }
 }
