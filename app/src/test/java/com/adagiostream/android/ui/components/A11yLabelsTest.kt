@@ -42,4 +42,11 @@ class A11yLabelsTest {
         assertEquals("Runner on second", A11yLabels.baseRunners(false, true, false))
         assertEquals("Runners on first and third", A11yLabels.baseRunners(true, false, true))
     }
+
+    @Test fun `channel favorite button names the channel and its state`() {
+        assertEquals("Add ESPN to favorites", A11yLabels.favoriteChannel("ESPN", false))
+        assertEquals("Remove ESPN from favorites", A11yLabels.favoriteChannel("ESPN", true))
+        assertEquals("Favorited", A11yLabels.favoritedState(true))
+        assertEquals("Not favorited", A11yLabels.favoritedState(false))
+    }
 }

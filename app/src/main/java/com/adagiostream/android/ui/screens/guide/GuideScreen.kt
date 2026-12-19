@@ -1,5 +1,7 @@
 package com.adagiostream.android.ui.screens.guide
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -97,7 +99,9 @@ fun GuideScreen(
                                         text = group.name,
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                        modifier = Modifier
+                                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                                            .semantics { heading() },
                                     )
                                 }
                                 items(
@@ -141,7 +145,7 @@ private fun GuideChannelRow(info: GuideChannelInfo, onTune: () -> Unit) {
                 ) {
                     RetryableAsyncImage(
                         model = info.channel.logoURL,
-                        contentDescription = info.channel.name,
+                        contentDescription = null, // the name is read from the row text
                         modifier = Modifier.size(40.dp),
                         contentScale = ContentScale.Fit,
                     )

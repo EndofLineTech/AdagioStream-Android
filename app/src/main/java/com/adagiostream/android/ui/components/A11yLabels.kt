@@ -28,6 +28,11 @@ internal object A11yLabels {
     fun groupHeader(group: String, count: Int): String =
         if (count == 1) "$group, 1 channel" else "$group, $count channels"
 
+    fun favoriteChannel(channel: String, favorited: Boolean): String =
+        if (favorited) "Remove $channel from favorites" else "Add $channel to favorites"
+
+    fun favoritedState(favorited: Boolean): String = if (favorited) "Favorited" else "Not favorited"
+
     fun expandedState(expanded: Boolean): String = if (expanded) "Expanded" else "Collapsed"
 
     fun downloadAllProgress(done: Int, total: Int): String = "$done of $total complete"

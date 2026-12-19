@@ -1,5 +1,12 @@
 package com.adagiostream.android.ui.screens.channels
 
+import com.adagiostream.android.ui.components.A11yLabels
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -95,7 +102,7 @@ fun ChannelsScreen(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { viewModel.updateSearch(it) },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).semantics { contentDescription = "Search channels" },
                 placeholder = { Text("Search channels") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 trailingIcon = {
@@ -145,7 +152,9 @@ fun ChannelsScreen(
                 text = msg,
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
 
@@ -291,6 +300,10 @@ private fun PinnedFavoritesHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .semantics {
+                heading()
+                stateDescription = A11yLabels.expandedState(isExpanded)
+            }
             .clickable(onClick = onToggle)
             .padding(horizontal = 16.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -317,7 +330,7 @@ private fun PinnedFavoritesHeader(
         )
         Icon(
             imageVector = Icons.Default.ExpandMore,
-            contentDescription = if (isExpanded) "Collapse" else "Expand",
+            contentDescription = null, // state is on the row
             modifier = Modifier.rotate(rotation),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -345,6 +358,7 @@ private fun GroupHeaderWithMenu(
             onToggle = onToggle,
             modifier = Modifier.combinedClickable(
                 onClick = onToggle,
+                onLongClickLabel = "Group options",
                 onLongClick = { showMenu = true },
             ),
         )
