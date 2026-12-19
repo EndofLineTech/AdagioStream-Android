@@ -115,10 +115,10 @@ fun hasLanded(buffersHeard: Int, playerTimeMs: Long, targetMs: Long) =
 /**
  * Before its first Playing event an on-demand item is at (or headed to) its
  * pending start — the stopped/opening player's own time is 0 and must not be
- * persisted or synced as the position (B-1).
+ * persisted or synced as the position (B-1). After an end it can be 0 or -1 too.
  */
 fun reportedPositionMs(source: PlaybackSource?, hasReceivedPlayingEvent: Boolean, playerTimeMs: Long, pendingStartMs: Long) =
-    if (isOnDemand(source) && !hasReceivedPlayingEvent) pendingStartMs else playerTimeMs.coerceAtLeast(0L)
+    if (isOnDemand(source) && (!hasReceivedPlayingEvent || playerTimeMs <= 0)) pendingStartMs else playerTimeMs.coerceAtLeast(0L)
 
 /**
  * Paused before ever playing = an opening capture stopped the player and a

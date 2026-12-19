@@ -517,6 +517,7 @@ class SleepTimerWrapperTest : FakeVlcTest() {
             ended = 0
             playItem(source)
             wrapper.setSleepTimer(option)
+            time = endMs
             vlc(MediaPlayer.Event.EndReached)
             assertEquals(PlaybackState.Paused, state)
             assertEquals(Off, timer)
@@ -630,6 +631,7 @@ class SleepTimerWrapperTest : FakeVlcTest() {
     fun `end of chapter at the end of a file does not open the next file`() {
         playItem(book)
         wrapper.setSleepTimer(EndOfChapter(250.0))
+        time = 150_000
         vlc(MediaPlayer.Event.EndReached)
         assertEquals(PlaybackState.Paused, state)
         assertEquals(150_000L, wrapper.currentPositionMs())
@@ -637,6 +639,7 @@ class SleepTimerWrapperTest : FakeVlcTest() {
 
         playItem(book)
         wrapper.setSleepTimer(EndOfChapter(300.0))
+        time = 150_000
         vlc(MediaPlayer.Event.EndReached)
         assertEquals("the chapter goes on in the next file", 1, ended)
         assertEquals(EndOfChapter(300.0), timer)

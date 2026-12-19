@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Singleton
 import kotlin.math.abs
@@ -66,8 +67,12 @@ class AudiobookPlaybackCoordinator(
     private val playerState: StateFlow<PlaybackState>? = null,
     /** The wrapper's active source — finalizes the book when music/radio takes the player over. */
     private val playbackSource: StateFlow<PlaybackSource?>? = null,
-    /** How often the listener pressed play, pause or stop in the player: a play still being opened gives way to it. */
+    /** How often the listener played something or stopped in the player: a play still being opened gives way to it. */
     private val listenerChoices: () -> Int = { 0 },
+    /** The listener's pause that holds, 0 without one: what is being opened waits for the next play. */
+    private val listenerPause: () -> Int = { 0 },
+    /** The stored account: its tokens may have been refreshed since it was chosen. */
+    private val currentAccount: (Account) -> Account = { it },
     /** Persists rotated JWTs back to the encrypted account store (production). */
     private val onTokensRotated: (Account, AudiobookshelfAuth.Tokens?) -> Unit = { _, _ -> },
     /** Downloaded-book manifests for the offline path (beads_adagio-59p.1.6); null = streaming only. */
@@ -168,19 +173,36 @@ class AudiobookPlaybackCoordinator(
     /** The listener's own choice, if it could not be opened and the active item [ended]: this comes next, not its successor. */
     private var chosenNext: (suspend (Request) -> Boolean)? = null
 
+    /** The listener's own choice that a pause kept from starting: the next play opens it. */
+    private var held: Pair<Request, suspend (Request) -> Boolean>? = null
+
+    private fun takeHeld() = held?.takeIf { it.first.isLast() }?.second.also { held = null }
+
+    /** Refreshed token pairs by the one each replaced, which the server no longer takes. */
+    private val refreshed = ConcurrentHashMap<AudiobookshelfAuth.Tokens, AudiobookshelfAuth.Tokens>()
+
+    private fun tokens(abs: AccountType.Audiobookshelf): AudiobookshelfAuth.Tokens? {
+        var tokens = AudiobookshelfAuth.Tokens(abs.accessToken ?: return null, abs.refreshToken ?: return null)
+        while (true) tokens = refreshed[tokens] ?: return tokens
+    }
+
     /**
      * A play still looking for its episode or session. The listener's last choice wins: any later play or
      * [stop] here takes its place, and so does one in the player. What the player does by itself, such as
-     * going on to the next track, does not.
+     * going on to the next track, does not. Neither does pause, which only holds it until play.
      */
     private inner class Request(private val deadline: Long = Long.MAX_VALUE) {
         private val id = requests.incrementAndGet()
         private val choices = listenerChoices()
+        private val earlierPause = listenerPause()
 
         fun isLast(): Boolean = id == requests.get() && choices == listenerChoices()
 
+        /** Paused since it was chosen. */
+        fun isHeld(): Boolean = listenerPause().let { it != 0 && it != earlierPause }
+
         /** Call on [mainDispatcher], right before acting on it. */
-        fun isWanted(): Boolean = isLast() && clock() < deadline
+        fun isWanted(): Boolean = isLast() && !isHeld() && clock() < deadline
     }
 
     /** The session [syncPrevious] has closed: still [sessionId] unless a later sync reopened it. */
@@ -227,6 +249,9 @@ class AudiobookPlaybackCoordinator(
             scope.launch {
                 var prev: PlaybackState? = null
                 flow.collect { state ->
+                    if (state is PlaybackState.Playing) {
+                        withContext(mainDispatcher) { if (listenerPause() == 0) takeHeld() else null }?.let { scope.launch { playChosen(it) } }
+                    }
                     if (active) {
                         if ((state is PlaybackState.Paused || state is PlaybackState.Error) && prev is PlaybackState.Playing) {
                             scope.launch { syncNow() }
@@ -296,7 +321,10 @@ class AudiobookPlaybackCoordinator(
     }
 
     private suspend fun playChosen(play: suspend (Request) -> Boolean) {
-        val request = Request()
+        val request = withContext(mainDispatcher) {
+            chosenNext = null
+            Request()
+        }
         var started = false
         try {
             started = play(request)
@@ -304,7 +332,10 @@ class AudiobookPlaybackCoordinator(
             // Not in the caller's scope: the screen it was chosen on may be gone.
             if (!started) scope.launch {
                 withContext(mainDispatcher) {
-                    if (ended && request.isWanted()) {
+                    if (!request.isLast()) return@withContext
+                    if (request.isHeld()) {
+                        held = request to play
+                    } else if (ended) {
                         chosenNext = play
                         openNext(play)
                     }
@@ -322,7 +353,7 @@ class AudiobookPlaybackCoordinator(
                 if (open(request)) return@launch
                 delay(NEXT_RETRY_MS[tries++.coerceAtMost(NEXT_RETRY_MS.lastIndex)])
             }
-            withContext(mainDispatcher) { if (request.isLast()) player.giveUpNext("Couldn't open the next item") }
+            withContext(mainDispatcher) { if (request.isLast() && !request.isHeld()) player.giveUpNext("Couldn't open the next item") }
         }
     }
 
@@ -359,11 +390,15 @@ class AudiobookPlaybackCoordinator(
     ): Boolean {
         syncPrevious() // switching books/episodes: sync + close the previous session first
 
-        val tokens = abs.accessToken?.let { at ->
-            abs.refreshToken?.let { rt -> AudiobookshelfAuth.Tokens(at, rt) }
-        }
+        val stored = (currentAccount(account).type as? AccountType.Audiobookshelf)?.takeIf { it.host == abs.host && it.username == abs.username }
+        var tokens = tokens(stored ?: abs)
         val api = apiFactory.create(abs.host, abs.username, null, tokens) { newTokens ->
-            onTokensRotated(account, newTokens)
+            // None: the server refused the old ones, which must not sign the account out.
+            if (newTokens != null) {
+                tokens?.takeIf { it != newTokens }?.let { refreshed[it] = newTokens }
+                tokens = newTokens
+                onTokensRotated(account, newTokens)
+            }
         }
 
         // Offline-first (iOS ymf.6): push queued progress BEFORE asking the
@@ -556,8 +591,11 @@ class AudiobookPlaybackCoordinator(
         val preSeek = globalPositionSeconds()
         val listened = (preSeek - lastSyncedGlobal).coerceAtLeast(0.0)
         val target = globalSeconds.coerceIn(0.0, tl.totalDuration)
-        ended = false
-        chosenNext = null
+        if (ended) { // back into this item, instead of the next one
+            requests.incrementAndGet()
+            ended = false
+            chosenNext = null
+        }
         val location = tl.locate(target) ?: return
         lastObservedGlobal = target
         lastChapterTitle = tl.chapterAt(target)?.title
@@ -628,8 +666,8 @@ class AudiobookPlaybackCoordinator(
         scope.launch { syncAt(endGlobal, tl) }
         if (tl.fileAfter(file) == null) {
             ended = true
-            // What comes next is being opened already, unless the listener has pressed play since.
-            if (opening?.isWanted() == true) return
+            takeHeld()?.let { chosenNext = it }
+            if (opening?.isWanted() == true) return // what comes next is being opened already
             chosenNext?.let { return openNext(it) }
         }
         val ctx = podcastContext
