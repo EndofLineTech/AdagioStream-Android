@@ -1499,7 +1499,10 @@ class VLCPlayerWrapper(
         rate: Float,
     ) {
         listenerPause = 0
-        cutAtMs = null
+        val last = _playbackSource.value as? PlaybackSource.Audiobook
+        if (last == null || last.libraryItemId != source.libraryItemId || last.episodeId != source.episodeId ||
+            last.fileStartSeconds != source.fileStartSeconds
+        ) cutAtMs = null
         reopenUntilMs = 0
         openAudiobookFile(streamUrl, source, startPositionMs, rate)
     }

@@ -422,6 +422,7 @@ class OpeningPositionTest : FakeVlcTest() {
         wrapper.onAudiobookFileEnded = { ended++ }
         val episode = PlaybackSource.Audiobook("b", "E", null, null, 400.0, null, fileEndSeconds = 400.0, episodeId = "e")
         fun cutAt(ms: Long) {
+            wrapper.stop() // forgets the cut before
             opens { wrapper.playAudiobookFile("http://127.0.0.1/e", episode, 0, 1f) }
             vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
             played = 100
@@ -542,22 +543,38 @@ class OpeningPositionTest : FakeVlcTest() {
         vlc(MediaPlayer.Event.EndReached)
         assertEquals("the same place again", 3, ended)
 
+        playTo(1_790_000)
+        vlc(MediaPlayer.Event.EndReached)
+        assertEquals("known by now, also when it is chosen again", 4, ended)
+
+        val other = PlaybackSource.Audiobook("b2", "E", null, null, 1_850.0, null, fileEndSeconds = 1_850.0)
+        fun playOther() {
+            opens { wrapper.playAudiobookFile("http://127.0.0.1/e", other, 0, 1f) }
+            heardTo(1_790_000)
+            vlc(MediaPlayer.Event.EndReached)
+        }
+        playOther()
+        assertEquals("not for another one", 4, ended)
+        playOther() // Play in the book's page opens a new session
+        assertEquals(5, ended)
+
         playTo(900_000)
         vlc(MediaPlayer.Event.EndReached)
         opens { wrapper.resume() }
         heardTo(1_200_000)
         vlc(MediaPlayer.Event.EndReached)
-        assertEquals("cut off somewhere else", 3, ended)
+        assertEquals("cut off somewhere else", 5, ended)
 
         for (bytes in listOf(0, 5_000)) {
-            playTo(1_790_000)
+            wrapper.stop()
+            playTo(1_500_000)
             vlc(MediaPlayer.Event.EndReached)
             opens { wrapper.resume() }
             time = 0
             read = bytes
             vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.EndReached) // not a sound
         }
-        assertEquals("nothing left to play there, if the server answered", 4, ended)
+        assertEquals("nothing left to play there, if the server answered", 6, ended)
     }
 
     @Test
@@ -668,6 +685,7 @@ class OpeningPositionTest : FakeVlcTest() {
     @Test
     fun `a cut stream keeps the last place heard if the player forgets it`() {
         for (says in listOf(0L, -1L)) {
+            wrapper.stop()
             playTo(900_000, startMs = 600_000)
             assertEquals(900_000, wrapper.currentPositionMs()) // the ticks read it
             time = says
