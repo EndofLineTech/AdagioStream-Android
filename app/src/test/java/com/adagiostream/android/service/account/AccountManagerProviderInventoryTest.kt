@@ -293,6 +293,9 @@ class AccountManagerProviderInventoryTest {
         assertEquals(listOf("acct"), manager.groups.value.map { it.name })
         assertEquals(listOf("Two"), manager.groups.value.single().channels.map { it.name })
         assertEquals("the car resumes only these", listOf("Two"), manager.visibleChannels.map { it.name })
+        val (one, two) = manager.channels.value
+        assertEquals(listOf(two), manager.listWithoutTap(two))
+        assertEquals("a hidden one has its group", listOf(one), manager.listWithoutTap(one))
 
         manager.updateGroupingMode(com.adagiostream.android.model.ChannelGroupingMode.ALL_GROUPS)
         assertEquals(listOf("G2"), manager.groups.value.map { it.name })

@@ -140,6 +140,20 @@ class SettingsViewModelTest {
         assertNull(updatedSettings.last().carResumeStation)
     }
 
+    /** parity-t68.58 */
+    @Test
+    fun `the startup station steps through the channels that are shown`() = runTest {
+        val jazz = TestFixtures.makeChannel(id = "x:1")
+        val shown = listOf(jazz, TestFixtures.makeChannel(id = "x:2"))
+        every { accountManager.channels } returns MutableStateFlow(shown + TestFixtures.makeChannel(id = "hidden"))
+        every { accountManager.listWithoutTap(jazz) } returns shown
+        val vm = createViewModel()
+        advanceUntilIdle()
+        vm.updateStartupStream("x:1")
+        vm.playStartupStream()
+        verify { vlcPlayerWrapper.playStartupStation(jazz, shown) }
+    }
+
     @Test
     fun `the station row shows the channel's name now, the saved one while it is gone, or Choose`() {
         val news = TestFixtures.makeChannel(id = "x:2", name = "News 24")

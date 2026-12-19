@@ -76,12 +76,14 @@ class CarResumeTest {
     private val saved = mutableListOf<LastPlayed>()
     private val book = PlaybackSource.Audiobook("book", "Book", null, null, 400.0, "http://h/cover?token=secret")
 
+    private val list = MutableStateFlow<List<Channel>>(emptyList())
     private val wrapper = mockk<VLCPlayerWrapper>(relaxed = true) {
         every { playbackSource } returns source
         every { playbackState } returns playState
         every { currentChannel } returns MutableStateFlow(null)
         every { timeShiftStatus } returns MutableStateFlow(null)
-        every { channelList } returns MutableStateFlow(emptyList())
+        every { channelList } returns list
+        every { setChannelList(any()) } answers { list.value = firstArg() }
         every { play(any()) } answers { source.value = PlaybackSource.Radio(firstArg()) }
     }
     private val music = mockk<MusicPlaybackCoordinator>(relaxed = true) {
@@ -102,6 +104,7 @@ class CarResumeTest {
     private val manager = mockk<AccountManager>(relaxed = true) {
         every { channels } returns loadedChannels
         every { visibleChannels } answers { loadedChannels.value - hidden }
+        every { listWithoutTap(any()) } answers { loadedChannels.value - hidden }
         every { groups } returns MutableStateFlow(emptyList())
         every { accounts } returns loadedAccounts
         every { trackMetadata } returns MutableStateFlow(emptyMap())
@@ -427,6 +430,47 @@ class CarResumeTest {
         verify(exactly = 1) { wrapper.play(news) }
         verify(exactly = 0) { wrapper.play(jazz) }
         assertTrue(result.isDone)
+    }
+
+    // ---- next and previous afterwards (parity-t68.58) -----------------------
+
+    @Test
+    fun `a station the car starts steps through every channel that is shown`() {
+        for (chosen in listOf(
+            AppSettings(carResume = CarResume.LAST_PLAYED),
+            AppSettings(carResume = CarResume.SPECIFIC_STATION, carResumeStation = CarResumeStation("x:2", "News")),
+        )) {
+            settings = chosen
+            last = LastPlayed.Channel("x:2")
+            list.value = emptyList()
+            load(); getIn(); car(false)
+            assertEquals(listOf(jazz, news), list.value)
+            source.value = null
+        }
+        settings = AppSettings(startupStreamID = "x:1")
+        getIn()
+        verify(exactly = 1) { wrapper.playStartupStation(jazz, listOf(jazz, news)) }
+    }
+
+    @Test
+    fun `the list the last station was tapped in stays`() {
+        val favorites = listOf(news)
+        last = LastPlayed.Channel("x:2")
+        settings = AppSettings(carResume = CarResume.LAST_PLAYED)
+        list.value = favorites
+        load(); getIn()
+        assertEquals(favorites, list.value)
+
+        source.value = null
+        resumption()
+        assertEquals(favorites, list.value)
+
+        // but not for a station nobody tapped there
+        car(false)
+        source.value = null
+        settings = AppSettings(carResume = CarResume.SPECIFIC_STATION, carResumeStation = CarResumeStation("x:2", "News"))
+        getIn()
+        assertEquals(listOf(jazz, news), list.value)
     }
 
     // ---- the record ---------------------------------------------------------

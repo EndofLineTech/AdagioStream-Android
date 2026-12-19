@@ -471,7 +471,8 @@ class AudioPlaybackService : MediaLibraryService() {
                 )
                 DebugLogger.log("Car resume (${settings.carResume}): plays=$plays, ${plan::class.simpleName}, inCall=$isInCall", AUTO)
                 if (!plays) return@launch
-                if (startup != null) vlcPlayerWrapper.playStartupStation(startup, channelListForContext(startup)) else resume(plan)
+                if (startup != null) vlcPlayerWrapper.playStartupStation(startup, accountManager.listWithoutTap(startup))
+                else resume(plan, keepsList = settings.carResume == CarResume.LAST_PLAYED)
             } catch (e: Exception) {
                 DebugLogger.log("Car resume failed: ${e::class.simpleName}", AUTO)
             }
@@ -496,11 +497,16 @@ class AudioPlaybackService : MediaLibraryService() {
         hasAudiobookshelf = audiobookshelfAccount() != null,
     )
 
-    /** Starts [plan]. Returns the item for the session, or nothing if it didn't start. */
-    private suspend fun resume(plan: ResumptionPolicy.Plan): List<MediaItem> = when (plan) {
+    /**
+     * Starts [plan]. Returns the item for the session, or nothing if it didn't start. [keepsList]: the station
+     * is the last one, so next and previous keep the list it was tapped in, if this process still has it.
+     */
+    private suspend fun resume(plan: ResumptionPolicy.Plan, keepsList: Boolean = true): List<MediaItem> = when (plan) {
         is ResumptionPolicy.Plan.ResumeChannel -> {
             DebugLogger.log("Resuming channel: ${plan.channel.name}", AUTO)
-            vlcPlayerWrapper.setChannelList(channelListForContext(plan.channel))
+            if (!keepsList || vlcPlayerWrapper.channelList.value.none { it.id == plan.channel.id }) {
+                vlcPlayerWrapper.setChannelList(accountManager.listWithoutTap(plan.channel))
+            }
             vlcPlayerWrapper.play(plan.channel)
             listOf(buildPlayableItem(plan.channel))
         }
@@ -834,7 +840,7 @@ class AudioPlaybackService : MediaLibraryService() {
                         val channel = accountManager.channels.value.find { it.id == startupId }
                         if (channel != null) {
                             DebugLogger.log("onConnect() - auto-playing startup channel: ${channel.name}", AUTO)
-                            vlcPlayerWrapper.playStartupStation(channel, channelListForContext(channel))
+                            vlcPlayerWrapper.playStartupStation(channel, accountManager.listWithoutTap(channel))
                         }
                     }
                 }

@@ -56,4 +56,44 @@ class ChannelSkipTest : FakeVlcTest() {
         wrapper.playPrevious()
         assertEquals("a", current)
     }
+
+    /** parity-t68.58 */
+    @Test
+    fun `after Stop, next and previous go on from the last station`() {
+        wrapper.setChannelList(listOf(station, channel("b", live.url + "/b"), channel("c", live.url + "/c")))
+        playLive()
+        wrapper.stop()
+        wrapper.playNext()
+        assertEquals("b", current)
+        wrapper.stop()
+        wrapper.playPrevious()
+        assertEquals("a", current)
+    }
+
+    /** What a headset or the car sends: the session has no item then. */
+    @Test
+    fun `after Stop, the session's next reaches the player`() {
+        wrapper.setChannelList(listOf(station, channel("b", live.url + "/b")))
+        playLive()
+        val session = VLCSessionPlayer(wrapper)
+        wrapper.stop()
+        advance(0)
+        session.seekToNext()
+        advance(0)
+        assertEquals("b", current)
+        wrapper.stop()
+        advance(0)
+        session.seekToPreviousMediaItem()
+        advance(0)
+        assertEquals("a", current)
+    }
+
+    @Test
+    fun `next never puts radio over a book`() {
+        wrapper.setChannelList(listOf(station, channel("b", live.url + "/b")))
+        playLive()
+        wrapper.playAudiobookFile("http://127.0.0.1/b", PlaybackSource.Audiobook("b", "B", null, null, 400.0, null), 0, 1f)
+        wrapper.playNext()
+        assertEquals(null, current)
+    }
 }

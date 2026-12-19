@@ -1147,6 +1147,7 @@ class VLCPlayerWrapper(
             DebugLogger.log("play(): ${channel.name} is already on ($state)", DebugLogger.Category.PLAYER)
             // Next and previous go from where it was chosen, which may list it under another id.
             _currentChannel.value = channel
+            lastChannel = channel
             _playbackSource.value = PlaybackSource.Radio(channel)
             if (hasSavedAudio) resume()
             return
@@ -1164,6 +1165,8 @@ class VLCPlayerWrapper(
     /** Starts [channel] live, even if it is already on. */
     fun playFromLive(channel: Channel) {
         DebugLogger.log("playFromLive(): channel=${channel.name}, buffer=${bufferDurationSeconds}s, url=${UrlSanitizer.redact(channel.streamURL)}", DebugLogger.Category.PLAYER)
+
+        lastChannel = channel
 
         // Cancel any pending debounced play
         pendingPlayJob?.cancel()
@@ -1553,9 +1556,14 @@ class VLCPlayerWrapper(
         resetFocus()
     }
 
+    /** The last station, for next and previous after Stop, as on iOS (parity-t68.58). */
+    private var lastChannel: Channel? = null
+
+    private fun skipFrom(): Channel? = _currentChannel.value ?: lastChannel.takeIf { _playbackSource.value == null }
+
     /** Wraps from the last channel to the first, as on iOS (parity-t68.41). */
     fun playNext() {
-        val current = _currentChannel.value ?: return
+        val current = skipFrom() ?: return
         val channelList = _channelList.value
         val index = channelList.indexOfFirst { it.id == current.id }
         DebugLogger.log("playNext(): current=${current.name}, index=$index, listSize=${channelList.size}", DebugLogger.Category.PLAYER)
@@ -1566,7 +1574,7 @@ class VLCPlayerWrapper(
 
     /** Wraps from the first channel to the last. */
     fun playPrevious() {
-        val current = _currentChannel.value ?: return
+        val current = skipFrom() ?: return
         val channelList = _channelList.value
         val index = channelList.indexOfFirst { it.id == current.id }
         DebugLogger.log("playPrevious(): current=${current.name}, index=$index, listSize=${channelList.size}", DebugLogger.Category.PLAYER)
