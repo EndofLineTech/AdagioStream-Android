@@ -290,9 +290,11 @@ class VLCPlayerWrapper(
     private var onDemandStartPositionMs: Long = 0L
     /** [IMedia.Stats.playedAbuffers] when [onDemandStartPositionMs] was set; every new item starts at 0. */
     private var buffersAtStartPosition = 0
-    private var onDemandPausedAtMs = 0L
-    /** It did, and that stays so until the next open or seek. */
+    /** Whether [hasLanded] was true once since the last open or seek: it stays so. */
     private var landed = false
+    private var onDemandPausedAtMs = 0L
+    /** The Cast receiver was paused, here or there, and has not played since. */
+    private var castPaused = false
     /** The episode or file ended, and the coordinator is finding out what comes next. */
     private var awaitingNext = false
 
@@ -329,6 +331,7 @@ class VLCPlayerWrapper(
     private fun setupCastCallbacks() {
         castManager.onCastSessionStarted = {
             try {
+                castPaused = false
                 // Transfer current local playback to Cast
                 val channel = _currentChannel.value
                 // Asleep, a session that reconnects by itself must not start playing: the next play casts.
@@ -355,8 +358,8 @@ class VLCPlayerWrapper(
             try {
                 // Resume local playback if we had a channel
                 val channel = _currentChannel.value
-                if (channel != null && focus.sleepHold) {
-                    pauseRadioWithoutBuffer() // e.g. the receiver's idle timeout, long after the sleep timer fired
+                if (channel != null && (focus.sleepHold || castPaused)) {
+                    pauseRadioWithoutBuffer() // e.g. the receiver's idle timeout, long after it was paused
                 } else if (channel != null) {
                     DebugLogger.log("Cast disconnected — resuming ${channel.name} locally", DebugLogger.Category.PLAYER)
                     doPlay(channel)
@@ -371,6 +374,8 @@ class VLCPlayerWrapper(
             castManager.remotePlaybackState.collect { remoteState ->
                 if (castManager.isCasting.value) {
                     _playbackState.value = remoteState
+                    if (remoteState is PlaybackState.Paused) castPaused = true
+                    if (remoteState is PlaybackState.Playing) castPaused = false
                     when (remoteState) {
                         is PlaybackState.Playing -> {
                             listeningTimer.start()
@@ -1244,6 +1249,7 @@ class VLCPlayerWrapper(
         onDemandStreamUrl = null
         playlistExpansions = 0
         resolvedStreamUrl = null
+        castPaused = false
 
         val source = PlaybackSource.Radio(channel)
         startListeningSession(PlaybackContract.resetsListeningTime(_playbackSource.value, source))
@@ -1502,6 +1508,7 @@ class VLCPlayerWrapper(
         if (!focus.sleepHold) focus.cancel()
         if (castOwnsTransport) {
             listeningTimer.fold()
+            castPaused = true
             castManager.pause()
             return
         }
@@ -1538,6 +1545,7 @@ class VLCPlayerWrapper(
         )
         if (route == ResumeRoute.CastPlay) {
             // Live, not from where the receiver paused: there is no buffer while casting (E16).
+            castPaused = false
             channel?.let { castManager.loadMedia(it, liveStreamUrl(it)) }
             return
         }

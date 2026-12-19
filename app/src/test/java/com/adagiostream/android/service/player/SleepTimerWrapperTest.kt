@@ -556,4 +556,26 @@ class SleepTimerWrapperTest : FakeVlcTest() {
         wrapper.resume()
         verify(exactly = 2) { cast.loadMedia(any(), any(), any()) }
     }
+
+    @Test
+    fun `a Cast session that ends while paused leaves the phone paused, one that ends while playing does not`() {
+        castRadio()
+        wrapper.pause()
+        advance(0)
+        remote.value = PlaybackState.Idle // the receiver closes before the session does
+        advance(0)
+        casting.value = false
+        cast.onCastSessionEnded!!()
+        advance(5_000)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals("not on the phone", 0, live.sockets.size)
+        wrapper.resume()
+        await("play starts it on the phone") { live.sockets.size == 1 }
+
+        wrapper.stop()
+        castRadio()
+        casting.value = false
+        cast.onCastSessionEnded!!()
+        await("goes on on the phone") { live.sockets.size >= 2 }
+    }
 }
