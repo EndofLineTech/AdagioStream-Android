@@ -297,4 +297,20 @@ class OpeningPositionTest : FakeVlcTest() {
         choices("play", 1) { wrapper.resume() }
         choices("stop", 1) { wrapper.stop() }
     }
+
+    @Test
+    fun `once landed, the place never jumps back to the target`() {
+        val c = open(Kind.OneFile)
+        played = 10
+        time = 18_009_000
+        assertEquals(deep + 9, c.globalPositionSeconds(), 0.0)
+        played = 12 // few, very long buffers
+        time = 18_011_000
+        assertEquals(deep + 11, c.globalPositionSeconds(), 0.0)
+        wrapper.seekToPositionMs(100_000)
+        await("sought") { time == 100_000L }
+        time = 18_011_000
+        assertEquals("seeking", 100.0, c.globalPositionSeconds(), 0.0)
+        main.cancel()
+    }
 }

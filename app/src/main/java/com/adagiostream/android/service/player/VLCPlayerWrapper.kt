@@ -288,6 +288,8 @@ class VLCPlayerWrapper(
     private var onDemandStartPositionMs: Long = 0L
     /** [IMedia.Stats.playedAbuffers] when [onDemandStartPositionMs] was set; every new item starts at 0. */
     private var buffersAtStartPosition = 0
+    /** It did, and that stays so until the next open or seek. */
+    private var landed = false
     /** The episode or file ended, and the coordinator is finding out what comes next. */
     private var awaitingNext = false
 
@@ -1294,6 +1296,7 @@ class VLCPlayerWrapper(
         onDemandStreamUrl = streamUrl
         onDemandStartPositionMs = startPositionMs
         buffersAtStartPosition = 0
+        landed = false
         awaitingNext = false
         playlistExpansions = 0
         resolvedStreamUrl = null
@@ -1370,6 +1373,7 @@ class VLCPlayerWrapper(
         onDemandStreamUrl = streamUrl
         onDemandStartPositionMs = startPositionMs
         buffersAtStartPosition = 0
+        landed = false
         awaitingNext = false
         playlistExpansions = 0
         resolvedStreamUrl = null
@@ -1421,8 +1425,11 @@ class VLCPlayerWrapper(
     }
 
     /** Whether the player's own time counts, see [hasLanded]. */
-    private fun hasLanded() = hasReceivedPlayingEvent &&
-        hasLanded((mediaStats()?.playedAbuffers ?: 0) - buffersAtStartPosition, playerTimeMs(), onDemandStartPositionMs)
+    private fun hasLanded(): Boolean {
+        if (!hasReceivedPlayingEvent) return false
+        if (!landed) landed = hasLanded((mediaStats()?.playedAbuffers ?: 0) - buffersAtStartPosition, playerTimeMs(), onDemandStartPositionMs)
+        return landed
+    }
 
     /** Current playback position in milliseconds (library scrubber; baw.3.6). */
     override fun currentPositionMs(): Long = reportedPositionMs(
@@ -1445,6 +1452,7 @@ class VLCPlayerWrapper(
         // Until it is heard from there, the seek is the new pending start —
         // reported position and any re-open honour it.
         onDemandStartPositionMs = target
+        landed = false
         buffersAtStartPosition = if (hasReceivedPlayingEvent) mediaStats()?.playedAbuffers ?: 0 else 0
     }
 
