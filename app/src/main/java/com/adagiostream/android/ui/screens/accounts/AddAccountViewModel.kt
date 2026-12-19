@@ -16,10 +16,15 @@ import com.adagiostream.android.service.navidrome.NavidromeApiException
 import com.adagiostream.android.service.navidrome.NavidromeApiFactory
 import com.adagiostream.android.util.UrlSanitizer
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import javax.inject.Inject
 
@@ -119,6 +124,10 @@ class AddAccountViewModel @Inject constructor(
 
     private val _isSaving = MutableStateFlow(false)
     val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()
+
+    private val _canCancelSave = MutableStateFlow(false)
+    /** True only while the pre-save check runs; once it passed, the save always finishes. */
+    val canCancelSave: StateFlow<Boolean> = _canCancelSave.asStateFlow()
 
     private val _saveComplete = MutableStateFlow(false)
     val saveComplete: StateFlow<Boolean> = _saveComplete.asStateFlow()
@@ -470,7 +479,15 @@ class AddAccountViewModel @Inject constructor(
             e.message ?: "SSO sign-in failed. Please try again."
     }
 
+    private var saveJob: Job? = null
+
+    /** Cancels the pre-save check; nothing is persisted and the typed values stay. */
+    fun cancelSave() {
+        if (_canCancelSave.value) saveJob?.cancel()
+    }
+
     fun save() {
+        if (_isSaving.value) return
         if (!isValid()) {
             _errorMessage.value = "Please fill in all required fields"
             return
@@ -493,7 +510,7 @@ class AddAccountViewModel @Inject constructor(
         _isSaving.value = true
         _errorMessage.value = null
 
-        viewModelScope.launch {
+        saveJob = viewModelScope.launch {
             try {
                 when {
                     _isAudiobookshelf.value -> UrlSanitizer.requireHttpUrl(_host.value.trim())
@@ -547,22 +564,39 @@ class AddAccountViewModel @Inject constructor(
                     id = editAccountId ?: UUID.randomUUID().toString(),
                     name = resolvedName,
                     type = type,
+                    // An edit must not re-enable an account the user disabled.
+                    isEnabled = editAccountId
+                        ?.let { id -> accountManager.accounts.value.find { it.id == id }?.isEnabled }
+                        ?: true,
                 )
 
-                if (isEditing) {
-                    accountManager.updateAccount(account)
-                    _saveComplete.value = true
-                } else {
-                    val result = accountManager.addAccount(account)
-                    if (result.newGroupCount > 0) {
-                        _addAccountResult.value = result
-                    } else {
+                // M3U/Xtream: load the channels and reject an empty list before touching the saved
+                // accounts (iOS parity). A failure leaves any existing account as it was.
+                _canCancelSave.value = true
+                accountManager.validateAccount(account)
+                // Last chance: a cancel that arrived as the check passed still saves nothing.
+                ensureActive()
+                _canCancelSave.value = false
+
+                withContext(NonCancellable) {
+                    if (isEditing) {
+                        accountManager.updateAccount(account)
                         _saveComplete.value = true
+                    } else {
+                        val result = accountManager.addAccount(account)
+                        if (result.newGroupCount > 0) {
+                            _addAccountResult.value = result
+                        } else {
+                            _saveComplete.value = true
+                        }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _errorMessage.value = UrlSanitizer.redact(e.message ?: "Failed to save account")
             } finally {
+                _canCancelSave.value = false
                 _isSaving.value = false
             }
         }

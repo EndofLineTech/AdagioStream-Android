@@ -32,6 +32,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,6 +43,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
@@ -193,12 +195,16 @@ class AccountManager @Inject constructor(
     private var favoriteGroupOrder = mutableListOf<String>()
     private val _allGroupNames = MutableStateFlow<Set<String>>(emptySet())
     val allGroupNames: StateFlow<Set<String>> = _allGroupNames.asStateFlow()
-    private val _favoriteGroupNames = MutableStateFlow<Set<String>>(emptySet())
-    val favoriteGroupNames: StateFlow<Set<String>> = _favoriteGroupNames.asStateFlow()
+    // Saved favourite order (a List: a Set would not re-emit on a pure reorder).
+    private val _favoriteGroupNames = MutableStateFlow<List<String>>(emptyList())
+    val favoriteGroupNames: StateFlow<List<String>> = _favoriteGroupNames.asStateFlow()
 
     val espnGames: StateFlow<Map<String, ESPNGameInfo>> = espnScoreService.gamesByChannel
 
     fun resetAll() {
+        // A load still running must not publish the old channels after the reset.
+        channelLoadGeneration.incrementAndGet()
+        _isLoading.value = false
         customPlaylistManager.resetAll()
         _accounts.value = emptyList()
         _channels.value = emptyList()
@@ -261,7 +267,7 @@ class AccountManager @Inject constructor(
             enabledGroups = settings.enabledGroups?.toMutableSet()
             _enabledGroupNames.value = enabledGroups?.toSet()
             favoriteGroupOrder = settings.favoriteGroupOrder.toMutableList()
-            _favoriteGroupNames.value = favoriteGroupOrder.toSet()
+            _favoriteGroupNames.value = favoriteGroupOrder.toList()
             _accounts.value = persistenceService.loadAccounts()
             favoriteIds = persistenceService.loadFavoriteIds().toMutableList()
             _favoriteKeys.value = favoriteIds.toSet()
@@ -329,6 +335,18 @@ class AccountManager @Inject constructor(
         val channelCount: Int,
         val newGroupCount: Int,
     )
+
+    /**
+     * Pre-save check for M3U/Xtream accounts (parity-t68.30); other types are validated by their
+     * connection test. Throws [AccountValidationException] and never touches the saved accounts.
+     */
+    suspend fun validateAccount(account: Account) {
+        when (val type = account.type) {
+            is AccountType.M3U -> validateChannelAccount(account.name) { m3uParser.parse(type.url) }
+            is AccountType.XtreamCodes -> validateChannelAccount(account.name) { xtreamApi.getChannels(type, preSaveCheck = true) }
+            else -> Unit
+        }
+    }
 
     suspend fun addAccount(account: Account, enableAllGroups: Boolean = false): AddAccountResult {
         val existingGroups = _allGroupNames.value.toSet()
@@ -425,7 +443,14 @@ class AccountManager @Inject constructor(
         loadAllChannels()
     }
 
-    suspend fun loadAllChannels() {
+    /**
+     * Reloads every account's channels and guide. Not cancellable by the caller: a load half done when a
+     * screen closes would leave Live without a deleted, toggled or added account's change (a load that
+     * this one superseded never publishes), so it runs to the end and publishes once.
+     */
+    suspend fun loadAllChannels() = withContext(NonCancellable) { loadChannelsAndGuide() }
+
+    private suspend fun loadChannelsAndGuide() {
         val generation = channelLoadGeneration.incrementAndGet()
         _isLoading.value = true
         _error.value = null
@@ -443,6 +468,7 @@ class AccountManager @Inject constructor(
                 it.type is AccountType.M3U || it.type is AccountType.XtreamCodes
             }
             for (account in channelAccounts) {
+                if (generation != channelLoadGeneration.get()) return // replaced by a newer load
                 try {
                     val channels = when (account.type) {
                         is AccountType.M3U -> m3uParser.parse(account.type.url)
@@ -460,8 +486,10 @@ class AccountManager @Inject constructor(
                     }
                     inventoryChannels.addAll(accountChannels)
                     if (account.isEnabled) visibleChannels.addAll(accountChannels)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
-                    loadErrors.add("Failed to load ${account.name}: ${UrlSanitizer.redact(e.message ?: "Unknown error")}")
+                    loadErrors.add("Failed to load ${account.name}: ${channelLoadErrorMessage(e)}")
                 }
             }
             if (generation != channelLoadGeneration.get()) return
@@ -489,6 +517,8 @@ class AccountManager @Inject constructor(
             if (espnPollingIntervalSeconds > 0) {
                 espnScoreService.setPollingEnabled(true)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             if (generation != channelLoadGeneration.get()) return
             _error.value = UrlSanitizer.redact(e.message ?: "Unknown error")
@@ -584,14 +614,14 @@ class AccountManager @Inject constructor(
         } else {
             favoriteGroupOrder.add(groupName)
         }
-        _favoriteGroupNames.value = favoriteGroupOrder.toSet()
+        _favoriteGroupNames.value = favoriteGroupOrder.toList()
         saveGroupSettings()
         rebuildGroups()
     }
 
     suspend fun updateFavoriteGroupOrder(order: List<String>) {
         favoriteGroupOrder = order.toMutableList()
-        _favoriteGroupNames.value = favoriteGroupOrder.toSet()
+        _favoriteGroupNames.value = favoriteGroupOrder.toList()
         saveGroupSettings()
         rebuildGroups()
     }
@@ -638,6 +668,8 @@ class AccountManager @Inject constructor(
                 }
                 _epgEntries.value = updated
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             // Silently fail — EPG is best-effort
         }
@@ -669,6 +701,8 @@ class AccountManager @Inject constructor(
                 if (current?.isEnabled == true && current.type == account.type && entries.values.any { it.isNotEmpty() }) {
                     epgByAccount[account.id] = account.type to entries
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 // EPG loading is best-effort; the last good guide (if any) stays, on-demand fallback still available
             }

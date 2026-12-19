@@ -32,6 +32,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.adagiostream.android.model.Channel
@@ -69,7 +72,7 @@ fun ChannelListItem(
             .fillMaxWidth()
             .combinedClickable(
                 onClick = onClick,
-                onLongClickLabel = if (onShowGuide != null) "Show channel actions" else null,
+                onLongClickLabel = if (onShowGuide != null) "Show channel actions" else "Add to playlist",
                 onLongClick = if (onShowGuide != null) ({ showMenu = true }) else onLongClick,
             )
             .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -89,7 +92,7 @@ fun ChannelListItem(
             ) {
                 RetryableAsyncImage(
                     model = channel.logoURL,
-                    contentDescription = channel.name,
+                    contentDescription = null, // the name is read from the row text
                     modifier = Modifier.size(48.dp),
                     contentScale = ContentScale.Fit,
                 )
@@ -142,10 +145,16 @@ fun ChannelListItem(
             }
         }
 
-        IconButton(onClick = onFavoriteToggle) {
+        IconButton(
+            onClick = onFavoriteToggle,
+            modifier = Modifier.semantics {
+                contentDescription = A11yLabels.favoriteChannel(channel.name, channel.isFavorite)
+                stateDescription = A11yLabels.favoritedState(channel.isFavorite)
+            },
+        ) {
             Icon(
                 imageVector = if (channel.isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
-                contentDescription = if (channel.isFavorite) "Remove from favorites" else "Add to favorites",
+                contentDescription = null,
                 tint = if (channel.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }

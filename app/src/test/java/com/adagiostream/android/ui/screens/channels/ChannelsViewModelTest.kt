@@ -11,6 +11,7 @@ import com.adagiostream.android.testutil.MainDispatcherRule
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -36,7 +37,7 @@ class ChannelsViewModelTest {
 
     private val savedSettings = mutableListOf<AppSettings>()
 
-    private fun buildViewModel(): ChannelsViewModel {
+    private fun buildViewModel(player: VLCPlayerWrapper = mockk(relaxed = true)): ChannelsViewModel {
         val accountManager = mockk<AccountManager> {
             every { groups } returns MutableStateFlow(
                 listOf(
@@ -62,7 +63,7 @@ class ChannelsViewModelTest {
         }
         return ChannelsViewModel(
             accountManager = accountManager,
-            vlcPlayer = mockk<VLCPlayerWrapper>(relaxed = true),
+            vlcPlayer = player,
             playlistManager = playlistManager,
             persistenceService = persistenceService,
         )
@@ -116,5 +117,21 @@ class ChannelsViewModelTest {
 
         assertEquals(setOf(FAVORITES_EXPAND_KEY, "Rock", "Jazz"), viewModel.expandedGroups.value)
         assertEquals(setOf(FAVORITES_EXPAND_KEY, "Rock", "Jazz"), savedSettings.last().expandedGroups)
+    }
+
+    // parity-t68.38: next/previous must use the tapped group (By Provider / By Source / custom
+    // groups sharing a provider group's name), not a lookup by channel.group.
+    @Test
+    fun `playChannel hands the player the tapped group's channels`() {
+        val player = mockk<VLCPlayerWrapper>(relaxed = true)
+        val viewModel = buildViewModel(player)
+        val a = Channel(id = "a", name = "A", streamURL = "http://a", group = "Rock")
+        val b = Channel(id = "b", name = "B", streamURL = "http://b", group = "Jazz")
+        val tapped = listOf(a, b) // e.g. a provider group whose name matches no channel.group
+
+        viewModel.playChannel(b, tapped)
+
+        verify { player.setChannelList(tapped) }
+        verify { player.play(b) }
     }
 }

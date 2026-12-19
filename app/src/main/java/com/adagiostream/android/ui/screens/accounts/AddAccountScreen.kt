@@ -79,6 +79,7 @@ fun AddAccountScreen(
     val epgUrl by viewModel.epgUrl.collectAsStateWithLifecycle()
     val stripStreamIDs by viewModel.stripStreamIDs.collectAsStateWithLifecycle()
     val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
+    val canCancelSave by viewModel.canCancelSave.collectAsStateWithLifecycle()
     val saveComplete by viewModel.saveComplete.collectAsStateWithLifecycle()
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
     val addAccountResult by viewModel.addAccountResult.collectAsStateWithLifecycle()
@@ -336,6 +337,12 @@ fun AddAccountScreen(
                 } else {
                     Text("Save")
                 }
+            }
+            if (canCancelSave) {
+                TextButton(
+                    onClick = { viewModel.cancelSave() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Cancel") }
             }
         }
     }
@@ -605,7 +612,7 @@ private fun ConnectionTestResult(state: ConnectionTestState) {
         is ConnectionTestState.Success -> {
             Spacer(modifier = Modifier.height(8.dp))
             Row(
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
@@ -626,7 +633,7 @@ private fun ConnectionTestResult(state: ConnectionTestState) {
         is ConnectionTestState.Error -> {
             Spacer(modifier = Modifier.height(8.dp))
             Row(
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(

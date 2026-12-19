@@ -73,4 +73,49 @@ class XtreamCodesApiTest {
         val result = api.decodeIfBase64(encoded.trim())
         assertEquals(original, result)
     }
+
+    // parity-t68.31: the printable-character whitelist rejected decoded titles with " % + etc.
+    private fun enc(s: String) = Base64.encodeToString(s.toByteArray(), Base64.NO_WRAP)
+
+    @Test
+    fun `decodeIfBase64 decodes titles containing quote percent and plus`() {
+        for (original in listOf("The \"Big\" Game", "100% Sports", "A+E Live", "Café – Ñandú ★")) {
+            assertEquals(original, api.decodeIfBase64(enc(original)))
+        }
+    }
+
+    // Only plain words whose decoded bytes are not text (bad UTF-8, control characters, line breaks) can be
+    // told apart from base64. "Kids" (*'l) and "Rick" (F'$) decode to printable text and are still decoded.
+    @Test
+    fun `decodeIfBase64 keeps plain words that do not decode to text`() {
+        for (plain in listOf("Test", "News", "abcd", "Live", "Sports", "City", "Cats", "Dad", "TV")) {
+            assertEquals(plain, api.decodeIfBase64(plain))
+        }
+    }
+
+    @Test
+    fun `decodeIfBase64 keeps plain titles with quote percent or plus`() {
+        for (plain in listOf("The \"Big\" Game", "100% Sports", "A+E")) {
+            assertEquals(plain, api.decodeIfBase64(plain))
+        }
+    }
+
+    @Test
+    fun `decodeIfBase64 decodes line-wrapped base64`() {
+        val long = "A long description that the server wraps at 76 characters, as MIME base64 encoders do by default."
+        assertEquals(long, api.decodeIfBase64(Base64.encodeToString(long.toByteArray(), Base64.DEFAULT)))
+        assertEquals(long, api.decodeIfBase64(Base64.encodeToString(long.toByteArray(), Base64.CRLF)))
+    }
+
+    // iOS parity: base64 without its padding is not accepted, so these stay readable.
+    @Test
+    fun `decodeIfBase64 keeps plain titles whose length is not a multiple of four`() {
+        for (plain in listOf("WWE", "Rio", "THE")) assertEquals(plain, api.decodeIfBase64(plain))
+    }
+
+    @Test
+    fun `decodeIfBase64 keeps line breaks inside an encoded description`() {
+        val original = "First line.\nSecond line."
+        assertEquals(original, api.decodeIfBase64(enc(original)))
+    }
 }
