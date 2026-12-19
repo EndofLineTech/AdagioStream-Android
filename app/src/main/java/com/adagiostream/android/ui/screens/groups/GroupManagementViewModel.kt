@@ -30,12 +30,11 @@ class GroupManagementViewModel @Inject constructor(
 
     val groupItems: StateFlow<List<GroupItem>> = combine(
         accountManager.allGroupNames,
-        accountManager.channels,
+        accountManager.groupChannelCounts,
         accountManager.favoriteGroupNames,
         accountManager.enabledGroupNames,
         _searchQuery,
-    ) { allGroups, channels, favoriteNames, enabledNames, query ->
-        val channelCounts = channels.groupBy { it.group }.mapValues { it.value.size }
+    ) { allGroups, channelCounts, favoriteNames, enabledNames, query ->
         fun item(name: String) = GroupItem(
             name = name,
             isEnabled = enabledNames?.contains(name) ?: true,

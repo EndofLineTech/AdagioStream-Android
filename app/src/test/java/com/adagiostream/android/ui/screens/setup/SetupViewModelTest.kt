@@ -1,6 +1,9 @@
 package com.adagiostream.android.ui.screens.setup
 
 import androidx.lifecycle.viewModelScope
+import com.adagiostream.android.model.Account
+import com.adagiostream.android.model.AccountType
+import com.adagiostream.android.model.Channel
 import com.adagiostream.android.service.account.AccountManager
 import com.adagiostream.android.service.account.AccountValidationException
 import com.adagiostream.android.service.persistence.PersistenceService
@@ -13,6 +16,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -29,8 +33,9 @@ class SetupViewModelTest {
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
 
+    private val saved = MutableStateFlow(emptyList<Account>())
     private val accountManager = mockk<AccountManager>(relaxed = true) {
-        every { accounts } returns MutableStateFlow(emptyList())
+        every { accounts } returns saved
         every { allGroupNames } returns MutableStateFlow(emptySet<String>())
         every { channels } returns MutableStateFlow(emptyList())
         every { groups } returns MutableStateFlow(emptyList())
@@ -136,5 +141,76 @@ class SetupViewModelTest {
         advanceUntilIdle()
 
         coVerify(exactly = 1) { accountManager.addAccount(any(), any()) }
+    }
+
+    /** Saves once, as if a one-group playlist loaded, so the group step is showing. */
+    private fun kotlinx.coroutines.test.TestScope.savedOnce(): SetupViewModel {
+        every { accountManager.allGroupNames } returns MutableStateFlow(setOf("News"))
+        every { accountManager.channels } answers {
+            MutableStateFlow(saved.value.map { Channel(id = "c", name = "c", streamURL = "https://s", group = "News", accountId = it.id) })
+        }
+        coEvery { accountManager.addAccount(any(), any()) } coAnswers {
+            saved.update { it + firstArg<Account>() }
+            AccountManager.AddAccountResult(1, 1)
+        }
+        coEvery { accountManager.updateAccount(any()) } coAnswers {
+            saved.update { list -> list.map { if (it.id == firstArg<Account>().id) firstArg() else it } }
+        }
+        val vm = viewModel()
+        vm.goToAccountDetails()
+        vm.saveAccount()
+        advanceUntilIdle()
+        assertEquals(SetupStep.GROUP_SELECTION, vm.currentStep.value)
+        return vm
+    }
+
+    @Test
+    fun `saving again after Back updates the account instead of adding another`() = runTest {
+        val vm = savedOnce()
+        val id = saved.value.single().id
+        vm.goBack()
+        vm.setName("Renamed")
+        vm.setUrl("https://example.com/other.m3u")
+        vm.saveAccount()
+        advanceUntilIdle()
+
+        assertEquals(listOf(id to "Renamed"), saved.value.map { it.id to it.name })
+        assertEquals(SetupStep.GROUP_SELECTION, vm.currentStep.value)
+        // A new playlist starts with every group on, as on the first save.
+        coVerify(exactly = 1) { accountManager.setAllGroupsEnabled(true) }
+    }
+
+    @Test
+    fun `saving an unchanged address again keeps the group choices`() = runTest {
+        val vm = savedOnce()
+        vm.goBack()
+        vm.saveAccount()
+        advanceUntilIdle()
+
+        assertEquals(1, saved.value.size)
+        coVerify(exactly = 0) { accountManager.setAllGroupsEnabled(any()) }
+    }
+
+    @Test
+    fun `Add New Account on the welcome step adds another account`() = runTest {
+        val vm = savedOnce()
+        repeat(3) { vm.goBack() }
+        vm.goToConnectionType()
+        vm.saveAccount()
+        advanceUntilIdle()
+
+        assertEquals(2, saved.value.size)
+    }
+
+    @Test
+    fun `changing only the guide address keeps the group choices`() = runTest {
+        val vm = savedOnce()
+        vm.goBack()
+        vm.setEpgUrl("https://example.com/guide.xml")
+        vm.saveAccount()
+        advanceUntilIdle()
+
+        assertEquals("https://example.com/guide.xml", (saved.value.single().type as AccountType.M3U).epgUrl)
+        coVerify(exactly = 0) { accountManager.setAllGroupsEnabled(any()) }
     }
 }

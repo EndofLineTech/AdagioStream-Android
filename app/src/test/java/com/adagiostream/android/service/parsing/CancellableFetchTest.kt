@@ -99,4 +99,17 @@ class CancellableFetchTest {
         server.enqueue(silent())
         assertCancelsPromptly { XtreamCodesApi(client).getShortEPG(1, xtream()) }
     }
+
+    @Test
+    fun `guide cancel with a server that never answers`() {
+        server.enqueue(silent())
+        assertCancelsPromptly { EPGParser(client).parse("${base()}/guide.xml") }
+    }
+
+    @Test
+    fun `a guide HTTP error releases the connection`() = runBlocking {
+        server.enqueue(MockResponse.Builder().code(500).body("x".repeat(200_000)).build())
+        runCatching { EPGParser(client).parse("${base()}/guide.xml") }
+        assertEquals(client.connectionPool.connectionCount(), client.connectionPool.idleConnectionCount())
+    }
 }

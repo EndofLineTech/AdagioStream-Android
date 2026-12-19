@@ -1,10 +1,10 @@
 package com.adagiostream.android.service.parsing
 
 import com.adagiostream.android.model.EPGEntry
+import com.adagiostream.android.network.HttpStatusException
+import com.adagiostream.android.network.fetch
 import com.adagiostream.android.util.DateUtils
 import com.adagiostream.android.util.UrlSanitizer
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.xmlpull.v1.XmlPullParser
@@ -14,12 +14,14 @@ import java.io.StringReader
 
 class EPGParser(private val client: OkHttpClient) {
 
-    suspend fun parse(url: String): Map<String, List<EPGEntry>> = withContext(Dispatchers.IO) {
+    /** Throws on an HTTP error; the caller keeps its last good guide. */
+    suspend fun parse(url: String): Map<String, List<EPGEntry>> {
         UrlSanitizer.requireHttpUrl(url)
         val request = Request.Builder().url(url).build()
-        val response = client.newCall(request).execute()
-        if (!response.isSuccessful) return@withContext emptyMap()
-        response.body.charStream().use { reader -> parseContent(reader) }
+        return client.fetch(request) { response ->
+            if (!response.isSuccessful) throw HttpStatusException(response.code)
+            parseContent(response.body.charStream())
+        }
     }
 
     fun parseContent(xml: String): Map<String, List<EPGEntry>> = parseContent(StringReader(xml))

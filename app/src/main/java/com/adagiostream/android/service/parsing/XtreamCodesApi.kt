@@ -35,8 +35,8 @@ class XtreamCodesApi(private val client: OkHttpClient) {
     private val json = Json { ignoreUnknownKeys = true }
 
     /**
-     * [preSaveCheck]: also fail on `auth: 0` and on an HTTP error for the stream list, which a normal
-     * refresh ignores and treats as an empty list.
+     * [preSaveCheck]: also fail on `auth: 0` and on an HTTP error for the category or stream list,
+     * which a normal refresh ignores and treats as an empty list.
      */
     suspend fun getChannels(config: AccountType.XtreamCodes, preSaveCheck: Boolean = false): List<Channel> =
         withContext(Dispatchers.IO) {
@@ -60,7 +60,7 @@ class XtreamCodesApi(private val client: OkHttpClient) {
                 else -> "ts"
             }
 
-            val categories = fetchCategories(baseUrl, config.username, config.password)
+            val categories = fetchCategories(baseUrl, config.username, config.password, preSaveCheck)
             val streams = fetchLiveStreams(baseUrl, config.username, config.password, preSaveCheck)
 
             val categoryMap = categories.associate { it.categoryId to it.categoryName }
@@ -100,10 +100,9 @@ class XtreamCodesApi(private val client: OkHttpClient) {
                 val description = listing.description?.let { decodeIfBase64(it) }
                 val start = listing.startTimestamp ?: return@mapNotNull null
                 val end = listing.stopTimestamp ?: return@mapNotNull null
-                val channelId = listing.epgId ?: return@mapNotNull null
 
                 EPGEntry(
-                    channelID = channelId,
+                    channelID = listing.epgId?.ifBlank { null } ?: "stream:$streamId", // see Channel.epgKey
                     title = title,
                     description = description?.ifBlank { null },
                     start = start * 1000L, // API returns seconds, EPGEntry uses millis
@@ -134,11 +133,16 @@ class XtreamCodesApi(private val client: OkHttpClient) {
         baseUrl: String,
         username: String,
         password: String,
+        failOnHttpError: Boolean,
     ): List<XtreamCategory> {
         val url = "$baseUrl/player_api.php?username=$username&password=$password&action=get_live_categories"
         val request = Request.Builder().url(url).build()
         return client.fetch(request) { response ->
-            if (response.isSuccessful) json.decodeFromStream<List<XtreamCategory>>(response.body.byteStream()) else emptyList()
+            when {
+                response.isSuccessful -> json.decodeFromStream<List<XtreamCategory>>(response.body.byteStream())
+                failOnHttpError -> throw HttpStatusException(response.code)
+                else -> emptyList()
+            }
         }
     }
 

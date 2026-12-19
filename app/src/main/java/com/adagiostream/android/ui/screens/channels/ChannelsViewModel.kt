@@ -71,21 +71,9 @@ class ChannelsViewModel @Inject constructor(
     val epgEntries: StateFlow<Map<String, List<EPGEntry>>> = accountManager.epgEntries
 
     val filteredGroups: StateFlow<List<ChannelGroup>> = combine(
-        accountManager.groups,
-        playlistManager.playlists,
-        accountManager.favoriteKeys,
+        accountManager.groupsWithCustom,
         _searchQuery,
-    ) { groups, playlists, favKeys, query ->
-        val customGroups = playlists.flatMap { playlist ->
-            playlist.groups.mapNotNull { group ->
-                val channels = group.entries.map { entry ->
-                    val ch = entry.asChannel(group.name)
-                    ch.copy(isFavorite = accountManager.favoriteKey(ch) in favKeys)
-                }
-                if (channels.isNotEmpty()) ChannelGroup(name = group.name, channels = channels) else null
-            }
-        }
-        val allGroups = groups + customGroups
+    ) { allGroups, query ->
         if (query.isBlank()) {
             allGroups
         } else {
