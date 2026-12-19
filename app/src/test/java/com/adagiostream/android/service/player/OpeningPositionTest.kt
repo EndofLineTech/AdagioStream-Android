@@ -2,6 +2,7 @@ package com.adagiostream.android.service.player
 
 import android.app.Application
 import android.media.AudioFocusRequest
+import android.content.Intent
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import com.adagiostream.android.model.Account
@@ -402,5 +403,76 @@ class OpeningPositionTest : FakeVlcTest() {
             opens { wrapper.resume() }
             assertEquals("$url goes on in place", stopped, stops.get())
         }
+    }
+
+    private fun networkIsBack() {
+        shadowOf(context.getSystemService(ConnectivityManager::class.java)).networkCallbacks.forEach { it.onAvailable(mockk(relaxed = true)) }
+        advance(0)
+    }
+
+    @Test
+    fun `a stream cut in the middle keeps its place, and play or the network opens it there`() {
+        var ended = 0
+        wrapper.onAudiobookFileEnded = { ended++ }
+        val episode = PlaybackSource.Audiobook("b", "E", null, null, 400.0, null, fileEndSeconds = 400.0, episodeId = "e")
+        fun cutAt(ms: Long) {
+            opens { wrapper.playAudiobookFile("http://127.0.0.1/e", episode, 0, 1f) }
+            vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+            played = 100
+            time = ms
+            vlc(MediaPlayer.Event.EndReached)
+        }
+        fun assertCut() {
+            assertTrue("$state", state is PlaybackState.Error)
+            assertEquals(200_000, wrapper.currentPositionMs())
+            assertEquals("not ended", 0, ended)
+        }
+        cutAt(200_000)
+        assertCut()
+        opens { wrapper.togglePlayPause() }
+        assertEquals("play", 200_000, wrapper.currentPositionMs())
+
+        cutAt(200_000)
+        opens { networkIsBack() }
+        assertEquals("network", 200_000, wrapper.currentPositionMs())
+
+        cutAt(200_000)
+        advance(5 * 60_000 + 1_000L)
+        var before = plays.get()
+        networkIsBack()
+        assertCut()
+        assertEquals("too late to start by itself", before, plays.get())
+        opens { wrapper.resume() }
+
+        advance(60_000)
+        cutAt(200_000)
+        context.sendBroadcast(Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        advance(0)
+        before = plays.get()
+        networkIsBack()
+        assertEquals("not on the speaker", before, plays.get())
+        opens { wrapper.resume() }
+        assertEquals(200_000, wrapper.currentPositionMs())
+
+        advance(60_000)
+        cutAt(391_000)
+        assertEquals("the real end", 1, ended)
+    }
+
+    @Test
+    fun `cut just after the network changed, the stream is opened again at once`() {
+        val book = PlaybackSource.Audiobook("b", "B", null, null, 400.0, null, fileEndSeconds = 400.0)
+        opens { wrapper.playAudiobookFile("http://127.0.0.1/b", book, 0, 1f) }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 100
+        time = 200_000
+        networkIsBack() // mobile data took over; the buffer still plays
+        advance(5_000)
+        opens { vlc(MediaPlayer.Event.EndReached) }
+        assertEquals(200_000, wrapper.currentPositionMs())
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 100
+        vlc(MediaPlayer.Event.EndReached)
+        assertTrue("only once", state is PlaybackState.Error)
     }
 }

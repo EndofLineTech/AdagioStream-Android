@@ -80,6 +80,19 @@ class FocusResumeState(private val clock: () -> Long = System::currentTimeMillis
     }
 }
 
+/** How long after a break something may start again by itself; later it could surprise, on the speaker or at night. */
+const val AUTO_START_LIMIT_MS = 5 * 60_000L
+
+/** How close to its length an on-demand item counts as ended. */
+private const val ITEM_END_SECONDS = 10.0
+
+/**
+ * Whether [positionSeconds] is the end of an item of [lengthSeconds]: a stream that is cut off ends too,
+ * just earlier. Without a length it can't be told, and counts as the end.
+ */
+fun isItemEnd(positionSeconds: Double, lengthSeconds: Double) =
+    lengthSeconds <= 0 || lengthSeconds - positionSeconds <= ITEM_END_SECONDS
+
 internal fun isOnDemand(source: PlaybackSource?) = source != null && source !is PlaybackSource.Radio
 
 /**

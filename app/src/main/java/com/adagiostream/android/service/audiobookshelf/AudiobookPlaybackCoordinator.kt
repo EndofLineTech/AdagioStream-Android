@@ -217,7 +217,7 @@ class AudiobookPlaybackCoordinator(
                 var prev: PlaybackState? = null
                 flow.collect { state ->
                     if (active) {
-                        if (state is PlaybackState.Paused && prev is PlaybackState.Playing) {
+                        if ((state is PlaybackState.Paused || state is PlaybackState.Error) && prev is PlaybackState.Playing) {
                             scope.launch { syncNow() }
                         }
                         if (state is PlaybackState.Idle && prev != null && prev !is PlaybackState.Idle) {

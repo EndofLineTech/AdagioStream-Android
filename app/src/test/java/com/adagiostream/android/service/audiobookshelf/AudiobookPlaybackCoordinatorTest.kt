@@ -1404,4 +1404,14 @@ class AudiobookPlaybackCoordinatorTest {
         gate.complete(Unit)
         assertEquals("Episode Two", player.lastPlay!!.source.bookTitle)
     }
+
+    @Test
+    fun `the place a stream was cut off at is sent, and is not the end`() = runTest {
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        player.positionMs = 50_000
+        playerState.value = PlaybackState.Error("cut")
+        coVerify { api.syncSession("sess1", currentTime = 50.0, timeListened = any(), duration = 400.0) }
+        assertEquals("book1", c.nowPlaying.value?.libraryItemId)
+    }
 }

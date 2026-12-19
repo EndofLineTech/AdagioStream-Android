@@ -269,6 +269,8 @@ class VLCPlayerWrapper(
         const val STALL_MS = 1_500L
         /** Paused longer than this, an HTTP item is opened again: servers commonly drop a stalled reader after 60 s. */
         private const val SERVER_IDLE_MS = 55_000L
+        private const val NETWORK_CUT_MS = 30_000L
+        private const val CUT_OFF_MESSAGE = "The connection was lost"
         /** More than a late tick at triple speed can pass a chapter end by. */
         const val FAR_PAST_MS = 10_000L
         const val DEBOUNCE_WINDOW_MS = 10_000L
@@ -305,6 +307,9 @@ class VLCPlayerWrapper(
     /** Whether [hasLanded] was true once since the last open or seek: it stays so. */
     private var landed = false
     private var onDemandPausedAtMs = 0L
+    /** Until then the network's return opens a book or episode again whose stream was cut off; later it could surprise. */
+    private var reopenUntilMs = 0L
+    private var networkChangedAtMs = -NETWORK_CUT_MS
     /** The Cast receiver was paused, here or there, and has not played since. */
     private var castPaused = false
     /** The episode or file ended, and the coordinator is finding out what comes next. */
@@ -343,6 +348,10 @@ class VLCPlayerWrapper(
     }
 
     private fun handleNetworkAvailable() {
+        if (_playbackState.value is PlaybackState.Error && SystemClock.elapsedRealtime() < reopenUntilMs) {
+            return reopenOnDemand(_playbackSource.value, onDemandStartPositionMs, onDemandRate)
+        }
+        networkChangedAtMs = SystemClock.elapsedRealtime()
         if (isFindingNext() && _playbackState.value is PlaybackState.Buffering) return onDemandEnded()
         val channel = _currentChannel.value ?: return
         val state = _playbackState.value
@@ -658,6 +667,24 @@ class VLCPlayerWrapper(
         _playbackState.value = PlaybackState.Error(message)
     }
 
+    /** Whether the stream of a book or episode ended before its file does: the signal or the server went away. */
+    private fun wasCutOff(): Boolean {
+        val book = _playbackSource.value as? PlaybackSource.Audiobook ?: return false
+        return playerTimeMs() > 0 && !isItemEnd(currentPositionMs() / 1000.0, book.fileEndSeconds - book.fileStartSeconds)
+    }
+
+    private fun cutOff() {
+        DebugLogger.log("Stream cut off at ${currentPositionMs()}ms", DebugLogger.Category.PLAYER)
+        fail(CUT_OFF_MESSAGE)
+        val now = SystemClock.elapsedRealtime()
+        // The network may have changed already while the player played on from its buffer.
+        if (now - networkChangedAtMs < NETWORK_CUT_MS) {
+            networkChangedAtMs = -NETWORK_CUT_MS
+            return reopenOnDemand(_playbackSource.value, onDemandStartPositionMs, onDemandRate)
+        }
+        reopenUntilMs = now + AUTO_START_LIMIT_MS
+    }
+
     /** Live retry within the existing budget, else a terminal error. */
     private fun retryOrFail(reason: String, exhaustedMessage: String = reason) {
         if (retryCount < MAX_RETRIES) {
@@ -681,6 +708,7 @@ class VLCPlayerWrapper(
                 // A pending focus capture means we paused it — the item can't
                 // have legitimately finished (server closed the paused stream).
                 focus.capture != null -> Unit
+                wasCutOff() -> cutOff()
                 sleepRunner.firesAtEndOf(_playbackSource.value) -> holdAtEnd()
                 else -> onDemandEnded()
             }
@@ -1459,6 +1487,7 @@ class VLCPlayerWrapper(
         awaitingNext = false
         playlistExpansions = 0
         resolvedStreamUrl = null
+        reopenUntilMs = 0
         onDemandRate = rate
 
         startListeningSession(PlaybackContract.resetsListeningTime(_playbackSource.value, source))
@@ -1556,6 +1585,7 @@ class VLCPlayerWrapper(
      */
     fun pause(buffer: Boolean = true) {
         listenerChoices++
+        reopenUntilMs = 0
         // A user pause during an interruption cancels the pending resume. After the sleep timer nothing
         // resumes by itself anyway, and the capture is the place for the next play.
         if (!focus.sleepHold) focus.cancel()
