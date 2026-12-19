@@ -32,6 +32,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,6 +43,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
@@ -200,6 +202,9 @@ class AccountManager @Inject constructor(
     val espnGames: StateFlow<Map<String, ESPNGameInfo>> = espnScoreService.gamesByChannel
 
     fun resetAll() {
+        // A load still running must not publish the old channels after the reset.
+        channelLoadGeneration.incrementAndGet()
+        _isLoading.value = false
         customPlaylistManager.resetAll()
         _accounts.value = emptyList()
         _channels.value = emptyList()
@@ -438,7 +443,14 @@ class AccountManager @Inject constructor(
         loadAllChannels()
     }
 
-    suspend fun loadAllChannels() {
+    /**
+     * Reloads every account's channels and guide. Not cancellable by the caller: a load half done when a
+     * screen closes would leave Live without a deleted, toggled or added account's change (a load that
+     * this one superseded never publishes), so it runs to the end and publishes once.
+     */
+    suspend fun loadAllChannels() = withContext(NonCancellable) { loadChannelsAndGuide() }
+
+    private suspend fun loadChannelsAndGuide() {
         val generation = channelLoadGeneration.incrementAndGet()
         _isLoading.value = true
         _error.value = null
@@ -473,6 +485,8 @@ class AccountManager @Inject constructor(
                     }
                     inventoryChannels.addAll(accountChannels)
                     if (account.isEnabled) visibleChannels.addAll(accountChannels)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     loadErrors.add("Failed to load ${account.name}: ${UrlSanitizer.redact(e.message ?: "Unknown error")}")
                 }
@@ -502,6 +516,8 @@ class AccountManager @Inject constructor(
             if (espnPollingIntervalSeconds > 0) {
                 espnScoreService.setPollingEnabled(true)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             if (generation != channelLoadGeneration.get()) return
             _error.value = UrlSanitizer.redact(e.message ?: "Unknown error")
@@ -651,6 +667,8 @@ class AccountManager @Inject constructor(
                 }
                 _epgEntries.value = updated
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             // Silently fail — EPG is best-effort
         }
@@ -682,6 +700,8 @@ class AccountManager @Inject constructor(
                 if (current?.isEnabled == true && current.type == account.type && entries.values.any { it.isNotEmpty() }) {
                     epgByAccount[account.id] = account.type to entries
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 // EPG loading is best-effort; the last good guide (if any) stays, on-demand fallback still available
             }

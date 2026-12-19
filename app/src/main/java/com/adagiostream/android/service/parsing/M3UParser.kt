@@ -1,6 +1,7 @@
 package com.adagiostream.android.service.parsing
 
 import com.adagiostream.android.model.Channel
+import com.adagiostream.android.network.fetch
 import com.adagiostream.android.util.UrlSanitizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -15,11 +16,12 @@ class M3UParser(private val client: OkHttpClient) {
     suspend fun parse(url: String): List<Channel> = withContext(Dispatchers.IO) {
         UrlSanitizer.requireHttpUrl(url)
         val request = Request.Builder().url(url).build()
-        val response = client.newCall(request).execute()
-        if (!response.isSuccessful) {
-            throw IllegalStateException("HTTP ${response.code} from ${UrlSanitizer.redact(url)}")
+        client.fetch(request) { response ->
+            if (!response.isSuccessful) {
+                throw IllegalStateException("HTTP ${response.code} from ${UrlSanitizer.redact(url)}")
+            }
+            parseContent(response.body.charStream().buffered())
         }
-        response.body.charStream().use { reader -> parseContent(reader.buffered()) }
     }
 
     fun parseContent(content: String): List<Channel> =

@@ -79,6 +79,7 @@ fun AddAccountScreen(
     val epgUrl by viewModel.epgUrl.collectAsStateWithLifecycle()
     val stripStreamIDs by viewModel.stripStreamIDs.collectAsStateWithLifecycle()
     val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
+    val canCancelSave by viewModel.canCancelSave.collectAsStateWithLifecycle()
     val saveComplete by viewModel.saveComplete.collectAsStateWithLifecycle()
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
     val addAccountResult by viewModel.addAccountResult.collectAsStateWithLifecycle()
@@ -337,7 +338,7 @@ fun AddAccountScreen(
                     Text("Save")
                 }
             }
-            if (isSaving) {
+            if (canCancelSave) {
                 TextButton(
                     onClick = { viewModel.cancelSave() },
                     modifier = Modifier.fillMaxWidth(),

@@ -1,6 +1,7 @@
 package com.adagiostream.android.ui.screens.accounts
 
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.service.account.AccountManager
@@ -22,6 +23,7 @@ import io.mockk.mockk
 import io.mockk.slot
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -999,6 +1001,73 @@ class AddAccountViewModelTest {
         advanceUntilIdle()
 
         coVerify(exactly = 1) { accountManager.validateAccount(any()) }
+        coVerify(exactly = 1) { accountManager.addAccount(any(), any()) }
+    }
+
+    @Test
+    fun `cancel that lands as the check passes saves nothing`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        lateinit var vm: AddAccountViewModel
+        coEvery { accountManager.validateAccount(any()) } coAnswers { gate.await(); vm.cancelSave() }
+        vm = m3uViewModel()
+
+        vm.save()
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        coVerify(exactly = 0) { accountManager.addAccount(any(), any()) }
+        assertNull(vm.errorMessage.value)
+        assertFalse(vm.isSaving.value)
+    }
+
+    @Test
+    fun `once the check passed the save finishes despite cancel and leaving the screen`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        coEvery { accountManager.addAccount(any(), any()) } coAnswers {
+            gate.await()
+            AccountManager.AddAccountResult(1, 0)
+        }
+        val vm = m3uViewModel()
+
+        vm.save()
+        advanceUntilIdle()
+        assertTrue(vm.isSaving.value)
+        assertFalse(vm.canCancelSave.value)
+        vm.cancelSave()
+        vm.viewModelScope.cancel()
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(vm.saveComplete.value)
+        assertFalse(vm.isSaving.value)
+    }
+
+    @Test
+    fun `cancel is offered while the check runs`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        coEvery { accountManager.validateAccount(any()) } coAnswers { gate.await() }
+        val vm = m3uViewModel()
+        assertFalse(vm.canCancelSave.value)
+
+        vm.save()
+        assertTrue(vm.canCancelSave.value)
+        vm.cancelSave()
+        advanceUntilIdle()
+
+        assertFalse(vm.canCancelSave.value)
+    }
+
+    @Test
+    fun `a second save while one is running is ignored`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        coEvery { accountManager.validateAccount(any()) } coAnswers { gate.await() }
+        val vm = m3uViewModel()
+
+        vm.save()
+        vm.save()
+        gate.complete(Unit)
+        advanceUntilIdle()
+
         coVerify(exactly = 1) { accountManager.addAccount(any(), any()) }
     }
 }

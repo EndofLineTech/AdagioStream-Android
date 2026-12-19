@@ -348,6 +348,7 @@ private fun AccountDetailsStep(
     val password by viewModel.password.collectAsStateWithLifecycle()
     val epgUrl by viewModel.epgUrl.collectAsStateWithLifecycle()
     val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
+    val canCancelSave by viewModel.canCancelSave.collectAsStateWithLifecycle()
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
     var passwordVisible by remember { mutableStateOf(false) }
 
@@ -485,7 +486,7 @@ private fun AccountDetailsStep(
                     Text("Add Account")
                 }
             }
-            if (isSaving) {
+            if (canCancelSave) {
                 TextButton(
                     onClick = { viewModel.cancelSave() },
                     modifier = Modifier.fillMaxWidth(),

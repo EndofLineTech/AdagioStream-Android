@@ -9,12 +9,15 @@ import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.util.UrlSanitizer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -70,6 +73,10 @@ class SetupViewModel @Inject constructor(
     private val _isSaving = MutableStateFlow(false)
     val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()
 
+    private val _canCancelSave = MutableStateFlow(false)
+    /** True only while the pre-save check runs; once it passed, the save always finishes. */
+    val canCancelSave: StateFlow<Boolean> = _canCancelSave.asStateFlow()
+
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
@@ -115,6 +122,7 @@ class SetupViewModel @Inject constructor(
     }
 
     fun goBack() {
+        cancelSave()
         _currentStep.value = when (_currentStep.value) {
             SetupStep.WELCOME -> SetupStep.WELCOME
             SetupStep.CONNECTION_TYPE -> SetupStep.WELCOME
@@ -140,12 +148,13 @@ class SetupViewModel @Inject constructor(
 
     private var saveJob: kotlinx.coroutines.Job? = null
 
-    /** Cancels an in-flight add/validation; nothing is saved and the typed values stay. */
+    /** Cancels the pre-save check; nothing is saved and the typed values stay. */
     fun cancelSave() {
-        saveJob?.cancel()
+        if (_canCancelSave.value) saveJob?.cancel()
     }
 
     fun saveAccount() {
+        if (_isSaving.value) return
         if (!isFormValid()) {
             _errorMessage.value = "Please fill in all required fields"
             return
@@ -176,25 +185,33 @@ class SetupViewModel @Inject constructor(
                 )
 
                 // Load the channels and reject an empty list before saving (iOS parity).
+                _canCancelSave.value = true
                 accountManager.validateAccount(account)
-                val result = accountManager.addAccount(account, enableAllGroups = true)
-                _addedGroupCount.value = result.newGroupCount
+                // Last chance: a cancel that arrived as the check passed still saves nothing.
+                ensureActive()
+                _canCancelSave.value = false
 
-                if (result.newGroupCount > 0) {
-                    // Give the combine a moment to process the new data
-                    withTimeoutOrNull(3000) {
-                        groupItems.first { it.isNotEmpty() }
+                withContext(NonCancellable) {
+                    val result = accountManager.addAccount(account, enableAllGroups = true)
+                    _addedGroupCount.value = result.newGroupCount
+
+                    if (result.newGroupCount > 0) {
+                        // Give the combine a moment to process the new data
+                        withTimeoutOrNull(3000) {
+                            groupItems.first { it.isNotEmpty() }
+                        }
+                        _currentStep.value = SetupStep.GROUP_SELECTION
+                    } else {
+                        // No groups found, skip to finish
+                        completeSetup()
                     }
-                    _currentStep.value = SetupStep.GROUP_SELECTION
-                } else {
-                    // No groups found, skip to finish
-                    completeSetup()
                 }
             } catch (error: CancellationException) {
                 throw error
             } catch (e: Exception) {
                 _errorMessage.value = UrlSanitizer.redact(e.message ?: "Failed to save account")
             } finally {
+                _canCancelSave.value = false
                 _isSaving.value = false
             }
         }

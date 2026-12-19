@@ -6,7 +6,9 @@ import androidx.annotation.VisibleForTesting
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.EPGEntry
 import com.adagiostream.android.model.AccountType
+import com.adagiostream.android.network.fetch
 import com.adagiostream.android.util.UrlSanitizer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -73,11 +75,9 @@ class XtreamCodesApi(private val client: OkHttpClient) {
             UrlSanitizer.requireHttpUrl(baseUrl)
             val url = "$baseUrl/player_api.php?username=${config.username}&password=${config.password}&action=get_short_epg&stream_id=$streamId"
             val request = Request.Builder().url(url).build()
-            val response = client.newCall(request).execute()
-            if (!response.isSuccessful) return@withContext emptyList()
-            val epgResponse = response.body.byteStream().use { stream ->
-                json.decodeFromStream<XtreamEPGResponse>(stream)
-            }
+            val epgResponse = client.fetch(request) { response ->
+                if (response.isSuccessful) json.decodeFromStream<XtreamEPGResponse>(response.body.byteStream()) else null
+            } ?: return@withContext emptyList()
 
             epgResponse.epgListings.mapNotNull { listing ->
                 val title = decodeIfBase64(listing.title)
@@ -94,12 +94,14 @@ class XtreamCodesApi(private val client: OkHttpClient) {
                     end = end * 1000L,
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             emptyList()
         }
     }
 
-    private fun authenticate(
+    private suspend fun authenticate(
         baseUrl: String,
         username: String,
         password: String,
@@ -107,41 +109,37 @@ class XtreamCodesApi(private val client: OkHttpClient) {
         return try {
             val url = "$baseUrl/player_api.php?username=$username&password=$password"
             val request = Request.Builder().url(url).build()
-            val response = client.newCall(request).execute()
-            if (!response.isSuccessful) return null
-            response.body.byteStream().use { stream ->
-                json.decodeFromStream<AuthResponse>(stream)
+            client.fetch(request) { response ->
+                if (response.isSuccessful) json.decodeFromStream<AuthResponse>(response.body.byteStream()) else null
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
         }
     }
 
-    private fun fetchCategories(
+    private suspend fun fetchCategories(
         baseUrl: String,
         username: String,
         password: String,
     ): List<XtreamCategory> {
         val url = "$baseUrl/player_api.php?username=$username&password=$password&action=get_live_categories"
         val request = Request.Builder().url(url).build()
-        val response = client.newCall(request).execute()
-        if (!response.isSuccessful) return emptyList()
-        return response.body.byteStream().use { stream ->
-            json.decodeFromStream<List<XtreamCategory>>(stream)
+        return client.fetch(request) { response ->
+            if (response.isSuccessful) json.decodeFromStream<List<XtreamCategory>>(response.body.byteStream()) else emptyList()
         }
     }
 
-    private fun fetchLiveStreams(
+    private suspend fun fetchLiveStreams(
         baseUrl: String,
         username: String,
         password: String,
     ): List<XtreamStream> {
         val url = "$baseUrl/player_api.php?username=$username&password=$password&action=get_live_streams"
         val request = Request.Builder().url(url).build()
-        val response = client.newCall(request).execute()
-        if (!response.isSuccessful) return emptyList()
-        return response.body.byteStream().use { stream ->
-            json.decodeFromStream<List<XtreamStream>>(stream)
+        return client.fetch(request) { response ->
+            if (response.isSuccessful) json.decodeFromStream<List<XtreamStream>>(response.body.byteStream()) else emptyList()
         }
     }
 
