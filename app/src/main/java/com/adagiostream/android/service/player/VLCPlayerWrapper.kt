@@ -111,8 +111,8 @@ class VLCPlayerWrapper(
     var bufferDurationSeconds: Int = initialBufferSeconds
         private set
 
-    private var libVLC: LibVLC = buildLibVLC()
-    private var mediaPlayer: MediaPlayer = VlcFactory.mediaPlayer(libVLC)
+    private val libVLC: LibVLC = buildLibVLC()
+    private val mediaPlayer: MediaPlayer = VlcFactory.mediaPlayer(libVLC)
     private var bitrateJob: Job? = null
     private var peakBitrateKbps: Float = 0f
     private var isSwitchingChannels: Boolean = false
@@ -377,8 +377,7 @@ class VLCPlayerWrapper(
     }
 
     private fun buildLibVLC(): LibVLC {
-        val cachingMs = (bufferDurationSeconds * 1000).toString()
-        DebugLogger.log("Building LibVLC with caching=${cachingMs}ms (${bufferDurationSeconds}s)", DebugLogger.Category.VLC)
+        DebugLogger.log("Building LibVLC", DebugLogger.Category.VLC)
         // VlcFactory appends --no-video --no-spu. No --aout: libVLC 3.x has no aaudio
         // module, and libvlcjni picks opensles/audiotrack per device when none is forced.
         return VlcFactory.libVLC(
@@ -397,7 +396,7 @@ class VLCPlayerWrapper(
 
     private fun handleEvent(event: MediaPlayer.Event) {
         // ir7.17: anything emitted before the latest stop finished is from superseded
-        // media (a switch, stop, capture or rebuild already set state on Main).
+        // media (a switch, stop or capture already set state on Main).
         if (gens.isStale) return
         // S-1: an opening-state capture stopped the player; start events still
         // queued from before the stop must not overwrite Paused.
@@ -772,26 +771,12 @@ class VLCPlayerWrapper(
         val clamped = seconds.coerceIn(5, 15)
         if (clamped == bufferDurationSeconds) return
         bufferDurationSeconds = clamped
-        if (timeShift != null) return // applies at the next start: restarting would lose the saved audio
+        // Applies at the next start: restarting would lose the saved audio, and a receiver has its own buffer.
+        if (timeShift != null || castOwnsTransport) return
 
-        // Rebuild LibVLC + MediaPlayer with new caching values
-        val wasPlaying = _currentChannel.value != null && _playbackState.value is PlaybackState.Playing
-        val currentCh = _currentChannel.value
-
-        stopBitratePolling()
-        val oldPlayer = mediaPlayer
-        val oldLib = libVLC
-        oldPlayer.setEventListener(null)
-        stopPlayer { oldPlayer.release(); oldLib.release() } // Main only ever sees the new player
-
-        libVLC = buildLibVLC()
-        mediaPlayer = VlcFactory.mediaPlayer(libVLC)
-        attachEventListener()
-
-        // Resume playback if we were playing
-        if (wasPlaying && currentCh != null) {
-            playFromLive(currentCh)
-        }
+        // The caching options belong to each opened stream ([applyLiveOptions]); on-demand content has none.
+        val state = _playbackState.value
+        if (state is PlaybackState.Playing || state is PlaybackState.Buffering) _currentChannel.value?.let(::playFromLive)
     }
 
     fun setChannelList(channels: List<Channel>) {

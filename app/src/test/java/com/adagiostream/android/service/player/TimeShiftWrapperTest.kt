@@ -569,6 +569,42 @@ class TimeShiftWrapperTest : FakeVlcTest() {
     @Test
     fun `startup play starts live even from saved audio`() = assertDiscardedBy { wrapper.playFromLive(station) }
 
+    // ---- the buffer setting (parity-t68.50) ------------------------------------
+
+    @Test
+    fun `changing the buffer while the station plays, connects or waits for a retry restarts it`() {
+        startConnecting()
+        for (connection in 2..4) {
+            wrapper.updateBufferDuration(3 + connection)
+            advance(2_000)
+            await("restarted") { live.sockets.size == connection }
+            opens { live.send(mp3Frames(10)) }
+            vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+            assertEquals(PlaybackState.Playing, state)
+            played = 1
+            if (connection == 3) vlc(MediaPlayer.Event.EncounteredError).also { assertEquals(PlaybackState.Buffering, state) }
+        }
+    }
+
+    @Test
+    fun `changing the buffer leaves a paused station and on-demand content alone`() {
+        playLive()
+        wrapper.pause(buffer = false)
+        wrapper.updateBufferDuration(5)
+        advance(5_000)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals(1, live.sockets.size)
+
+        opens { wrapper.playLibraryTrack("http://127.0.0.1/t", PlaybackSource.Library(TestFixtures.makeTracks(1), 0), 0) }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        val stopped = stops.get()
+        wrapper.updateBufferDuration(15)
+        advance(5_000)
+        Thread.sleep(100)
+        assertEquals("the track plays on", stopped, stops.get())
+        assertEquals(PlaybackState.Playing, state)
+    }
+
     // ---- the direct path -----------------------------------------------------
 
     private fun assertDirect(channel: Channel) {
