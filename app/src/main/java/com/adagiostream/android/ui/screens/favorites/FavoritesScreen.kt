@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.adagiostream.android.model.epgFor
 import com.adagiostream.android.ui.components.ChannelListItem
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
@@ -89,8 +90,8 @@ fun FavoritesScreen(
             ) {
                 items(localFavorites, key = { it.id }) { channel ->
                     ReorderableItem(reorderableLazyListState, key = channel.id) {
-                        val epgProgram = channel.epgChannelID?.let { epgId ->
-                            epgEntries[epgId]?.firstOrNull { it.isCurrentlyAiring }?.title
+                        val epgProgram = channel.epgChannelID?.let { _ ->
+                            epgEntries.epgFor(channel)?.firstOrNull { it.isCurrentlyAiring }?.title
                         }
                         ChannelListItem(
                             channel = channel,

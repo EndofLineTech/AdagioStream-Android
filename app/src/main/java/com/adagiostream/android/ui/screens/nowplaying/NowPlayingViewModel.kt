@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.EPGEntry
+import com.adagiostream.android.model.epgFor
 import com.adagiostream.android.model.ESPNGameInfo
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.model.TrackMetadata
@@ -161,8 +162,8 @@ class NowPlayingViewModel @Inject constructor(
         accountManager.epgEntries,
     ) { channel, epgMap ->
         if (channel == null) return@combine emptyList()
-        val channelId = channel.epgChannelID ?: return@combine emptyList()
-        epgMap[channelId] ?: emptyList()
+        if (channel.epgChannelID == null) return@combine emptyList()
+        epgMap.epgFor(channel) ?: emptyList()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val isFavorite: StateFlow<Boolean> = combine(

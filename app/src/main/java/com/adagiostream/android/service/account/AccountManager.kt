@@ -4,6 +4,7 @@ import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.Channel
+import com.adagiostream.android.model.epgKey
 import com.adagiostream.android.model.ChannelGroup
 import com.adagiostream.android.model.EPGEntry
 import com.adagiostream.android.model.LovedTrack
@@ -622,8 +623,7 @@ class AccountManager @Inject constructor(
             val entries = xtreamApi.getShortEPG(streamId, config)
             if (entries.isNotEmpty()) {
                 val updated = _epgEntries.value.toMutableMap()
-                val channelId = channel.epgChannelID ?: channel.id
-                updated[channelId] = entries
+                updated[channel.epgKey()] = entries
                 _epgEntries.value = updated
             }
         } catch (_: Exception) {
@@ -643,7 +643,9 @@ class AccountManager @Inject constructor(
                         try {
                             val entries = epgParser.parse(epgUrl)
                             if (generation != channelLoadGeneration.get()) return
+                            // Unscoped keys stay for M3U: one EPG URL may serve other accounts' channels.
                             allEntries.putAll(entries)
+                            entries.forEach { (k, v) -> allEntries["${account.id}:$k"] = v }
                         } catch (_: Exception) {
                             // EPG loading is best-effort
                         }
@@ -656,7 +658,8 @@ class AccountManager @Inject constructor(
                         val xmltvUrl = "$baseUrl/xmltv.php?username=${type.username}&password=${type.password}"
                         val entries = epgParser.parse(xmltvUrl)
                         if (generation != channelLoadGeneration.get()) return
-                        allEntries.putAll(entries)
+                        // Xtream XMLTV belongs to this account only, so it is stored scoped.
+                        entries.forEach { (k, v) -> allEntries["${account.id}:$k"] = v }
                         DebugLogger.log(
                             "Loaded ${entries.size} EPG channels from XC provider ${account.name}",
                             DebugLogger.Category.GENERAL,

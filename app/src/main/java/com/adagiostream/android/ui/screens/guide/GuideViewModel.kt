@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.EPGEntry
+import com.adagiostream.android.model.epgFor
 import com.adagiostream.android.service.account.AccountManager
 import com.adagiostream.android.service.player.VLCPlayerWrapper
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -60,8 +61,7 @@ class GuideViewModel @Inject constructor(
             GuideGroup(
                 name = group.name,
                 channels = group.channels.map { channel ->
-                    val epgId = channel.epgChannelID ?: channel.id
-                    buildChannelInfo(channel, epg[epgId].orEmpty(), now)
+                    buildChannelInfo(channel, epg.epgFor(channel).orEmpty(), now)
                 },
             )
         }

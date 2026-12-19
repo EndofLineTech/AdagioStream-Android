@@ -4,6 +4,7 @@ import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.Channel
+import com.adagiostream.android.model.epgFor
 import com.adagiostream.android.service.download.AudiobookDownloadActions
 import com.adagiostream.android.service.metadata.ESPNScoreService
 import com.adagiostream.android.service.metadata.SXMMetadataService
@@ -55,15 +56,32 @@ class AccountManagerXtreamShortEpgTest {
     private val shortEpg1 = CopyOnWriteArrayList<RecordedRequest>()
     private val shortEpg2 = CopyOnWriteArrayList<RecordedRequest>()
 
-    private fun recordingDispatcher(sink: MutableList<RecordedRequest>) = object : Dispatcher() {
+    private fun recordingDispatcher(sink: MutableList<RecordedRequest>, guideTitle: String? = null) = object : Dispatcher() {
         override fun dispatch(request: RecordedRequest): MockResponse {
-            if (request.url.queryParameter("action") != "get_short_epg") {
-                return MockResponse.Builder().code(404).build()
+            if (request.url.encodedPath == "/xmltv.php" && guideTitle != null) {
+                val now = java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC)
+                val fmt = java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHHmmss +0000")
+                return MockResponse.Builder().code(200).body(
+                    """<tv><programme channel="ch" start="${fmt.format(now.minusHours(1))}" stop="${fmt.format(now.plusHours(1))}"><title>$guideTitle</title></programme></tv>""",
+                ).build()
             }
-            sink.add(request)
-            return MockResponse.Builder().code(200).body(
-                """{"epg_listings":[{"title":"Show","epg_id":"ch","start_timestamp":1,"stop_timestamp":2}]}""",
-            ).build()
+            return when (request.url.queryParameter("action")) {
+                // Real loadAllChannels path, so Channel.accountId comes from production code.
+                "get_live_streams" -> MockResponse.Builder().code(200).body(
+                    """[{"stream_id":42,"name":"News","category_id":"1","epg_channel_id":"ch"}]""",
+                ).build()
+                "get_short_epg" -> {
+                    sink.add(request)
+                    MockResponse.Builder().code(200).body(
+                        """{"epg_listings":[{"title":"Show","epg_id":"ch","start_timestamp":1,"stop_timestamp":2}]}""",
+                    ).build()
+                }
+                "get_live_categories" -> MockResponse.Builder().code(200).body("[]").build()
+                null -> MockResponse.Builder().code(200).body(
+                    """{"user_info":{"username":"u","status":"Active","allowed_output_formats":["ts"]},"server_info":{"url":"host","port":"80"}}""",
+                ).build()
+                else -> MockResponse.Builder().code(404).build()
+            }
         }
     }
 
@@ -106,6 +124,9 @@ class AccountManagerXtreamShortEpgTest {
         )
     }
 
+    private fun liveChannel(manager: AccountManager, accountId: String) =
+        manager.channels.value.single { it.accountId == accountId }
+
     private fun channel(accountId: String?) = Channel(
         id = "${accountId ?: "x"}:42",
         name = "News",
@@ -117,12 +138,21 @@ class AccountManagerXtreamShortEpgTest {
     )
 
     @Test
+    fun `loadAllChannels stamps the owning account id on every channel`() = runTest {
+        val manager = manager(listOf(xtream("one", server1, "user1"), xtream("two", server2, "user2")))
+        manager.awaitInitialLoad()
+        advanceUntilIdle()
+
+        assertEquals(setOf("one", "two"), manager.channels.value.map { it.accountId }.toSet())
+    }
+
+    @Test
     fun `short EPG uses the owning Xtream account, not the first one`() = runTest {
         val manager = manager(listOf(xtream("one", server1, "user1"), xtream("two", server2, "user2")))
         manager.awaitInitialLoad()
         advanceUntilIdle()
 
-        manager.loadXtreamEPGForChannel(channel("two"))
+        manager.loadXtreamEPGForChannel(liveChannel(manager, "two"))
 
         assertTrue("first account must not be queried", shortEpg1.isEmpty())
         assertEquals(1, shortEpg2.size)
@@ -130,22 +160,70 @@ class AccountManagerXtreamShortEpgTest {
         assertEquals("user2", url.queryParameter("username"))
         assertEquals("user2-pass", url.queryParameter("password"))
         assertEquals("42", url.queryParameter("stream_id"))
-        assertEquals("Show", manager.epgEntries.value["ch"]?.single()?.title)
+        assertEquals("Show", manager.epgEntries.value.epgFor(liveChannel(manager, "two"))?.single()?.title)
     }
 
     @Test
-    fun `short EPG makes no request when the owning account is missing, disabled, or unknown`() = runTest {
+    fun `short EPG makes no request for an unknown account`() = runTest {
+        val manager = manager(listOf(xtream("one", server1, "user1")))
+        manager.awaitInitialLoad()
+        advanceUntilIdle()
+
+        manager.loadXtreamEPGForChannel(channel("ghost"))
+
+        assertTrue(shortEpg1.isEmpty())
+    }
+
+    @Test
+    fun `short EPG makes no request for a channel without an account`() = runTest {
+        val manager = manager(listOf(xtream("one", server1, "user1")))
+        manager.awaitInitialLoad()
+        advanceUntilIdle()
+
+        manager.loadXtreamEPGForChannel(channel(null))
+
+        assertTrue(shortEpg1.isEmpty())
+    }
+
+    @Test
+    fun `short EPG makes no request when the owning account is disabled`() = runTest {
         val manager = manager(
             listOf(xtream("one", server1, "user1"), xtream("two", server2, "user2", enabled = false)),
         )
         manager.awaitInitialLoad()
         advanceUntilIdle()
 
-        manager.loadXtreamEPGForChannel(channel("ghost"))
         manager.loadXtreamEPGForChannel(channel("two"))
-        manager.loadXtreamEPGForChannel(channel(null))
 
         assertTrue(shortEpg1.isEmpty())
         assertTrue(shortEpg2.isEmpty())
+    }
+
+    // beads_adagio-lg2: two accounts sharing an epg_channel_id must keep their own programmes.
+    @Test
+    fun `full EPG with the same channel id stays per account`() = runTest {
+        server1.dispatcher = recordingDispatcher(shortEpg1, guideTitle = "Guide One")
+        server2.dispatcher = recordingDispatcher(shortEpg2, guideTitle = "Guide Two")
+        val manager = manager(listOf(xtream("one", server1, "user1"), xtream("two", server2, "user2")))
+        manager.awaitInitialLoad()
+        advanceUntilIdle()
+
+        val epg = manager.epgEntries.value
+        assertEquals("Guide One", epg.epgFor(liveChannel(manager, "one"))?.single()?.title)
+        assertEquals("Guide Two", epg.epgFor(liveChannel(manager, "two"))?.single()?.title)
+    }
+
+    @Test
+    fun `short EPG for one account does not overwrite another account's same channel id`() = runTest {
+        server1.dispatcher = recordingDispatcher(shortEpg1, guideTitle = "Guide One")
+        val manager = manager(listOf(xtream("one", server1, "user1"), xtream("two", server2, "user2")))
+        manager.awaitInitialLoad()
+        advanceUntilIdle()
+
+        manager.loadXtreamEPGForChannel(liveChannel(manager, "two"))
+
+        val epg = manager.epgEntries.value
+        assertEquals("Guide One", epg.epgFor(liveChannel(manager, "one"))?.single()?.title)
+        assertEquals("Show", epg.epgFor(liveChannel(manager, "two"))?.single()?.title)
     }
 }
