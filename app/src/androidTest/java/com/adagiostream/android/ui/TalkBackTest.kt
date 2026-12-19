@@ -1,6 +1,7 @@
 package com.adagiostream.android.ui
 
 import android.Manifest
+import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
@@ -10,16 +11,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
-import androidx.compose.ui.test.assertIsOff
-import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasContentDescriptionExactly
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.isRoot
@@ -51,6 +52,7 @@ import com.adagiostream.android.ui.components.MiniPlayerBar
 import com.adagiostream.android.ui.screens.nowplaying.NowPlayingSheet
 import com.adagiostream.android.ui.screens.nowplaying.NowPlayingViewModel
 import com.adagiostream.android.ui.screens.nowplaying.UpNextSheet
+import com.adagiostream.android.ui.screens.settings.SettingsSaveErrorCard
 import com.adagiostream.android.ui.screens.settings.SettingsScreen
 import com.adagiostream.android.ui.screens.settings.SettingsViewModel
 import com.adagiostream.android.ui.theme.AdagioStreamTheme
@@ -236,7 +238,8 @@ class TalkBackTest {
         check("radio")
         named("Previous channel").assertExists()
         named("Next channel").assertExists()
-        named("Stop").assertExists()
+        // Run this with `wm density 540` too, a 320 dp wide screen. Touch bounds don't tell: they are widened to 48 dp.
+        assertEquals("Stop is squeezed", named("Next channel").fetchSemanticsNode().size, named("Stop").fetchSemanticsNode().size)
         named("Add Jazz FM to favorites").assertState("Not favorited")
         assertEquals("the logo doesn't repeat the name", 0, rule.onAllNodesWithContentDescription("Jazz FM").fetchSemanticsNodes().size)
         named("Pause").performClick()
@@ -244,13 +247,75 @@ class TalkBackTest {
         named("Play").assertExists()
     }
 
-    @Test
-    fun radioStatusSaysTheTimeInWords() {
-        openRadio()
-        rule.waitUntil(10_000) {
-            rule.onAllNodes(SemanticsMatcher("status") { n -> n.words().any { it.matches(Regex("Playing, \\d+ seconds?")) } })
-                .fetchSemanticsNodes().isNotEmpty()
+    /** TalkBack speaks every change of a label or state in what it has focused, a row's parts included. */
+    private fun assertQuiet(screen: String) {
+        val said = mutableMapOf<Int, MutableSet<String>>()
+        val end = SystemClock.elapsedRealtime() + 6_000
+        rule.waitUntil("6 s of $screen", 10_000) {
+            for (root in rule.onAllNodes(isRoot(), useUnmergedTree = true).fetchSemanticsNodes()) for (node in root.walk()) {
+                val label = node.config.getOrNull(SemanticsProperties.ContentDescription)?.joinToString()
+                val state = node.config.getOrNull(SemanticsProperties.StateDescription)
+                if (label != null || state != null) said.getOrPut(node.id) { mutableSetOf() } += "$label / $state"
+            }
+            SystemClock.elapsedRealtime() > end
         }
+        // Steps of ten seconds, and the seek bar leaving its start.
+        val chatty = said.values.filter { it.size > 2 }
+        assertEquals("$screen keeps talking", emptyList<Set<String>>(), chatty)
+    }
+
+    @Test
+    fun radioKeepsQuietWhilePlaying() {
+        openRadio()
+        waitFor("time shown") { rule.onAllNodes(hasText("Playing \u00B7 0:0", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Playing").assertExists()
+        assertQuiet("radio")
+    }
+
+    @Test
+    fun musicKeepsQuietWhilePlaying() {
+        openMusic()
+        assertQuiet("music")
+    }
+
+    @Test
+    fun bookKeepsQuietWhilePlaying() {
+        openBook()
+        assertQuiet("book")
+    }
+
+    @Test
+    fun miniPlayerKeepsQuietWhilePlaying() {
+        val start = SystemClock.elapsedRealtime()
+        show {
+            MiniPlayerBar(
+                source = PlaybackSource.Radio(station),
+                playbackState = PlaybackState.Playing,
+                listeningSegmentStartMs = start,
+                onPlayPause = {}, onStop = {}, onClick = {},
+            )
+        }
+        assertQuiet("mini player")
+    }
+
+    /** A value that isn't one step away, as from Voice Access, is the place itself. */
+    @Test
+    fun seekBarTakesAnAbsolutePosition() {
+        openMusic()
+        waitFor("5 s played") { player.currentPositionMs() > 5_000 }
+        named("Seek").performSemanticsAction(SemanticsActions.SetProgress) { it(45f) }
+        waitFor("sought") { player.currentPositionMs() > 44_000 }
+        assertEquals(true, player.currentPositionMs() < 48_000)
+    }
+
+    @Test
+    fun pausedSeekBarIsExact() {
+        openMusic()
+        waitFor("5 s played") { player.currentPositionMs() > 5_000 }
+        rule.runOnUiThread { player.pause() }
+        waitFor("paused") { player.playbackState.value is PlaybackState.Paused }
+        val seconds = player.currentPositionMs() / 1000
+        rule.waitUntil("$seconds seconds", 3_000) { named("Seek").state()?.startsWith("$seconds second") == true }
     }
 
     @Test
@@ -258,7 +323,7 @@ class TalkBackTest {
         rule.runOnUiThread { player.play(station.copy(id = "never", streamURL = "$host/never.mp3")) }
         show { NowPlayingSheet({}, viewModel = vm) }
         waitFor("buffering") { player.playbackState.value is PlaybackState.Buffering }
-        named("Play").assertExists() // as on iOS, although a tap pauses
+        named("Pause").assertExists() // what a tap does
         check("connecting")
     }
 
@@ -288,16 +353,6 @@ class TalkBackTest {
         bar.performSemanticsAction(SemanticsActions.SetProgress) { it(spoken + 10f) }
         waitFor("sought") { player.currentPositionMs() >= before + 19_000 }
         assertEquals(true, player.currentPositionMs() < before + 25_000)
-    }
-
-    /** TalkBack speaks every change of a focused control's state. */
-    @Test
-    fun seekBarKeepsQuietWhilePlaying() {
-        openMusic()
-        val states = mutableSetOf<String?>()
-        val start = player.currentPositionMs()
-        waitFor("8 s played") { states += named("Seek").state(); player.currentPositionMs() > start + 8_000 }
-        assertEquals("changes: $states", true, states.size <= 2)
     }
 
     @Test
@@ -371,7 +426,7 @@ class TalkBackTest {
             }
         }
         check("mini radio")
-        rule.onNodeWithContentDescription("Playing, 1 minute 5 seconds", useUnmergedTree = true).assertExists()
+        rule.onNodeWithContentDescription("Playing", useUnmergedTree = true).assertExists()
         show {
             Box(Modifier.fillMaxSize(), Alignment.BottomCenter) {
                 MiniPlayerBar(
@@ -409,7 +464,16 @@ class TalkBackTest {
         for (row in listOf("Prefer Live Scores", "Offline Mode", "Save audio when paused", "Enable Logging")) {
             rule.onNodeWithText(row).assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.ToggleableState))
         }
-        rule.onNodeWithText("Offline Mode").performScrollTo().assertIsOff().performClick().assertIsOn().performClick().assertIsOff()
+        val offline = settings.settings.value.offlineMode // the real setting
+        try {
+            rule.onNodeWithText("Offline Mode").performScrollTo().performClick()
+            rule.waitUntil("switched", 5_000) { settings.settings.value.offlineMode != offline }
+            rule.onNodeWithText("Offline Mode").assert(
+                SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState(!offline)),
+            )
+        } finally {
+            settings.updateOfflineMode(offline)
+        }
         rule.onNodeWithText("Favorites").assert(hasText("0"))
         val seconds = settings.settings.value.bufferDurationSeconds
         named("Buffer Duration").assertState("$seconds seconds")
@@ -422,5 +486,11 @@ class TalkBackTest {
         log("prefix")
         named("Add prefix").assertExists()
         for (prefix in settings.settings.value.sortPrefixes) named("Remove prefix $prefix").assertExists()
+    }
+
+    @Test
+    fun saveErrorIsAnnounced() {
+        show { SettingsSaveErrorCard("Couldn't save", {}, {}) }
+        rule.onNodeWithText("Couldn't save").assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
     }
 }

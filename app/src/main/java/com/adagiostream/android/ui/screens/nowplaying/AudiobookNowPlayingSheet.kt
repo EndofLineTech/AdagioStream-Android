@@ -16,8 +16,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Stop
@@ -56,10 +54,10 @@ import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.service.audiobookshelf.AbsChapter
 import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
 import com.adagiostream.android.service.player.PlaybackSource
-import com.adagiostream.android.ui.components.A11yLabels
 import com.adagiostream.android.ui.components.BufferingBar
+import com.adagiostream.android.ui.components.PlayPauseIcon
 import com.adagiostream.android.ui.components.RetryableAsyncImage
-import com.adagiostream.android.ui.components.spokenTimes
+import com.adagiostream.android.ui.components.spokenRunningTime
 import com.adagiostream.android.util.rememberListeningTime
 import kotlinx.coroutines.delay
 import kotlin.math.abs
@@ -87,7 +85,6 @@ internal fun AudiobookNowPlayingSheet(
 
     // Plain read: chapters only change with the book, and a new book recomposes via [book].
     val hasChapters = viewModel.audiobookChapters().isNotEmpty()
-    val isActive = playbackState is PlaybackState.Playing || playbackState is PlaybackState.CatchingUp
     // Keyed on the book: a book change closes the list, so a tap can't seek book B
     // to a chapter read from book A. (Chapter changes keep the same libraryItemId.)
     var showChapters by remember(book.libraryItemId) { mutableStateOf(false) }
@@ -158,7 +155,7 @@ internal fun AudiobookNowPlayingSheet(
                 )
             }
 
-            AudiobookScrubber(totalSeconds = book.totalDurationSeconds, viewModel = viewModel)
+            AudiobookScrubber(book.totalDurationSeconds, playbackState is PlaybackState.Playing, viewModel)
 
             Spacer(modifier = Modifier.height(24.dp))
 
@@ -172,11 +169,7 @@ internal fun AudiobookNowPlayingSheet(
                     Icon(Icons.Default.SkipPrevious, contentDescription = "Previous chapter", modifier = Modifier.size(36.dp))
                 }
                 FilledIconButton(onClick = { viewModel.togglePlayPause() }, modifier = Modifier.size(64.dp)) {
-                    Icon(
-                        imageVector = if (isActive) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = A11yLabels.playPause(playbackState),
-                        modifier = Modifier.size(36.dp),
-                    )
+                    PlayPauseIcon(playbackState, Modifier.size(36.dp))
                 }
                 IconButton(onClick = { viewModel.audiobookNextChapter() }, enabled = hasChapters) {
                     Icon(Icons.Default.SkipNext, contentDescription = "Next chapter", modifier = Modifier.size(36.dp))
@@ -201,7 +194,7 @@ internal fun AudiobookNowPlayingSheet(
                 val text = if (playbackState is PlaybackState.Paused) "Paused \u00B7 $it" else it
                 Text(
                     text = text,
-                    modifier = Modifier.spokenTimes(text),
+                    modifier = Modifier.spokenRunningTime(text),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -222,7 +215,7 @@ internal fun AudiobookNowPlayingSheet(
  * speed menu) — same isolation as LibraryNowPlayingSheet's BitrateDisplay.
  */
 @Composable
-private fun AudiobookScrubber(totalSeconds: Double, viewModel: NowPlayingViewModel) {
+private fun AudiobookScrubber(totalSeconds: Double, isPlaying: Boolean, viewModel: NowPlayingViewModel) {
     // Polled like PositionSeekBar: the coordinator exposes position/chapter as plain reads.
     var globalSeconds by remember { mutableDoubleStateOf(viewModel.audiobookPositionSeconds()) }
     var chapter by remember { mutableStateOf(viewModel.audiobookCurrentChapter()) }
@@ -248,6 +241,7 @@ private fun AudiobookScrubber(totalSeconds: Double, viewModel: NowPlayingViewMod
                     positionMs = { (scope.positionOf(viewModel.audiobookPositionSeconds()) * 1000).toLong() },
                     durationMs = durationMs,
                     onSeek = { ms -> viewModel.audiobookSeekTo(scope.globalOf(ms / 1000.0)) },
+                    isPlaying = isPlaying,
                     label = if (chapter != null) "Seek within chapter" else "Seek audiobook",
                 )
             }
@@ -255,7 +249,7 @@ private fun AudiobookScrubber(totalSeconds: Double, viewModel: NowPlayingViewMod
         bookProgressCaption(viewModel.audiobookChapters(), chapter, globalSeconds, totalSeconds)?.let {
             Text(
                 text = it,
-                modifier = Modifier.spokenTimes(it),
+                modifier = Modifier.spokenRunningTime(it),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

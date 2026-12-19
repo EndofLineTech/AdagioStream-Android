@@ -218,6 +218,9 @@ object PlaybackContract {
             else ToggleAction.PlayChannel
     }
 
+    /** Whether the play/pause button pauses: its icon and its label both come from here. */
+    fun buttonPauses(state: PlaybackState): Boolean = toggleAction(state, source = null) == ToggleAction.Pause
+
     /**
      * Cast only ever carries channels (onCastSessionStarted), so on-demand
      * transport stays local even while a cast session is connected (ir7.3 #1).

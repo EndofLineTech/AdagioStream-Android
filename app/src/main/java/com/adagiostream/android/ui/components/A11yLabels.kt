@@ -1,6 +1,10 @@
 package com.adagiostream.android.ui.components
 
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -42,15 +46,14 @@ internal object A11yLabels {
 
     fun expandedState(expanded: Boolean): String = if (expanded) "Expanded" else "Collapsed"
 
-    private val clock = Regex("""\d+(:\d\d){1,2}""")
+    /** m:ss or h:mm:ss standing alone, not part of an address such as 1.5:8009. */
+    private val CLOCK = Regex("""(?<![\w.:])\d+(:[0-5]\d){1,2}(?![\w:])""")
 
-    /** [text] with its clock times in words: "Playing \u00B7 1:05" is "Playing, 1 minute 5 seconds". */
-    fun spokenTimes(text: String): String = text.replace(clock) { time ->
-        spokenDuration(time.value.split(':').fold(0L) { total, part -> total * 60 + part.toLong() } * 1_000)
-    }.replace(Regex(" [\u00B7\u2022] "), ", ")
-
-    /** As on iOS, Play while a station connects, although a tap then pauses. */
-    fun playPause(state: PlaybackState): String = if (PlaybackContract.countsListening(state)) "Pause" else "Play"
+    /** [text] with its clock times in words: "Playing \u00B7 1:05" is "Playing, 1 minute 5 seconds". Rounded down to [stepSeconds]. */
+    fun spokenTimes(text: String, stepSeconds: Long = 1): String = text.replace(CLOCK) { time ->
+        val seconds = time.value.split(':').fold(0L) { total, part -> total * 60 + part.toLong() }
+        spokenDuration(seconds / stepSeconds * stepSeconds * 1_000)
+    }.replace(" \u00B7 ", ", ").replace(" \u2022 ", ", ")
 
     fun upNext(title: String, index: Int, playing: Boolean): String =
         if (playing) "$title, now playing" else "$title, track ${index + 1}"
@@ -58,8 +61,23 @@ internal object A11yLabels {
     fun downloadAllProgress(done: Int, total: Int): String = "$done of $total complete"
 }
 
-/** For a [text] with clock times in it. Not a live region: many of them count up every second. */
-internal fun Modifier.spokenTimes(text: String): Modifier = semantics { contentDescription = A11yLabels.spokenTimes(text) }
+/**
+ * For a [text] with a running time. TalkBack speaks every change of a focused label, or of one in a focused
+ * row, live region or not. So this one changes every ten seconds, like the seek bar.
+ */
+internal fun Modifier.spokenRunningTime(text: String): Modifier =
+    semantics { contentDescription = A11yLabels.spokenTimes(text, stepSeconds = 10) }
+
+/** Play or Pause: what a tap does, also while something opens. */
+@Composable
+internal fun PlayPauseIcon(state: PlaybackState, modifier: Modifier = Modifier) {
+    val pauses = PlaybackContract.buttonPauses(state)
+    Icon(
+        imageVector = if (pauses) Icons.Default.Pause else Icons.Default.PlayArrow,
+        contentDescription = if (pauses) "Pause" else "Play",
+        modifier = modifier,
+    )
+}
 
 /** The bar across a player that is connecting. */
 @Composable

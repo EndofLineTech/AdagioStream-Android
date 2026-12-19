@@ -16,9 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Bedtime
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
@@ -181,7 +179,7 @@ fun MiniPlayerBar(
                             )
                         } else {
                             val castPrefix = if (isCasting && castDeviceName != null) "Casting to $castDeviceName" else null
-                            val statusText = when {
+                            val status = when {
                                 castPrefix != null && playbackState is PlaybackState.Playing -> castPrefix
                                 castPrefix != null -> "$castPrefix \u00B7 ${when (playbackState) {
                                     is PlaybackState.Buffering -> "Buffering..."
@@ -189,12 +187,13 @@ fun MiniPlayerBar(
                                     else -> ""
                                 }}"
                                 playbackState is PlaybackState.Buffering -> "Buffering..."
-                                playbackState is PlaybackState.Playing -> if (listeningTime != null) "Playing \u00B7 $listeningTime" else "Playing"
+                                playbackState is PlaybackState.Playing -> "Playing"
                                 else -> ""
                             }
                             Text(
-                                text = statusText,
-                                modifier = Modifier.spokenTimes(statusText),
+                                text = if (status == "Playing" && listeningTime != null) "$status \u00B7 $listeningTime" else status,
+                                // Without the time, which TalkBack would speak every second.
+                                modifier = Modifier.semantics { contentDescription = status.replace(" \u00B7 ", ", ") },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -218,11 +217,7 @@ fun MiniPlayerBar(
                 }
 
                 IconButton(onClick = onPlayPause) {
-                    val isActive = playbackState is PlaybackState.Playing || playbackState is PlaybackState.CatchingUp
-                    Icon(
-                        imageVector = if (isActive) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = A11yLabels.playPause(playbackState),
-                    )
+                    PlayPauseIcon(playbackState)
                 }
 
                 IconButton(onClick = onStop) {

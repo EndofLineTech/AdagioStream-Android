@@ -1,6 +1,5 @@
 package com.adagiostream.android.ui.components
 
-import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.ui.screens.music.DownloadUiState
 import com.adagiostream.android.ui.screens.music.trackDownloadLabel
 import org.junit.Assert.assertEquals
@@ -60,11 +59,15 @@ class A11yLabelsTest {
         assertEquals("Connection lost", A11yLabels.spokenTimes("Connection lost"))
     }
 
-    @Test fun `play button says what it shows`() {
-        assertEquals("Pause", A11yLabels.playPause(PlaybackState.Playing))
-        assertEquals("Pause", A11yLabels.playPause(PlaybackState.CatchingUp))
-        assertEquals("Play", A11yLabels.playPause(PlaybackState.Paused))
-        assertEquals("Play", A11yLabels.playPause(PlaybackState.Buffering))
+    @Test fun `running times can change every ten seconds only`() {
+        assertEquals("Paused, 1 minute", A11yLabels.spokenTimes("Paused \u00B7 1:09", stepSeconds = 10))
+        assertEquals("0 seconds", A11yLabels.spokenTimes("0:09", stepSeconds = 10))
+    }
+
+    @Test fun `addresses and versions are not times`() {
+        for (text in listOf("1.5:8009", "192.168.1.5:80", "host:8009", "12:345", "1:02:03:04")) {
+            assertEquals(text, A11yLabels.spokenTimes(text))
+        }
     }
 
     @Test fun `up next rows say the track or its place`() {

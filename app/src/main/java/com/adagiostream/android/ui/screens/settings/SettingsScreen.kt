@@ -53,10 +53,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
@@ -1063,13 +1065,13 @@ internal fun SxmChannelGroupsSettingsCard(selection: Set<String>?, onClick: () -
 }
 
 @Composable
-private fun SettingsSaveErrorCard(message: String, onRetry: () -> Unit, onDismiss: () -> Unit) {
+internal fun SettingsSaveErrorCard(message: String, onRetry: () -> Unit, onDismiss: () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
-            Text(message, color = MaterialTheme.colorScheme.onErrorContainer)
+            Text(message, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             Row(modifier = Modifier.align(Alignment.End)) {
                 TextButton(onClick = onDismiss) { Text("Dismiss") }
                 TextButton(onClick = onRetry) { Text("Retry") }

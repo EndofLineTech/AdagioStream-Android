@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidthIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -15,8 +16,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
@@ -72,9 +71,10 @@ import com.adagiostream.android.ui.components.BaseballDiamond
 import com.adagiostream.android.ui.components.BufferingBar
 import com.adagiostream.android.ui.components.CastButton
 import com.adagiostream.android.ui.components.LiveButton
+import com.adagiostream.android.ui.components.PlayPauseIcon
 import com.adagiostream.android.ui.components.RetryableAsyncImage
 import com.adagiostream.android.ui.components.showLiveButton
-import com.adagiostream.android.ui.components.spokenTimes
+import com.adagiostream.android.ui.components.spokenRunningTime
 import com.adagiostream.android.ui.components.timeShiftSemantics
 import com.adagiostream.android.util.BitrateFormatter
 import com.adagiostream.android.util.rememberListeningTime
@@ -185,15 +185,16 @@ fun NowPlayingSheet(
             Spacer(modifier = Modifier.height(8.dp))
 
             val listeningTime = rememberListeningTime(accumulatedMs = listeningTimeMs, segmentStartMs = listeningSegmentStartMs)
-            val statusText = radioStatusText(playbackState, timeShift) ?: when (playbackState) {
+            val status = radioStatusText(playbackState, timeShift) ?: when (playbackState) {
                 is PlaybackState.Buffering -> "Buffering..."
-                is PlaybackState.Playing -> if (listeningTime != null) "Playing \u00B7 $listeningTime" else "Playing"
+                is PlaybackState.Playing -> "Playing"
                 is PlaybackState.Error -> (playbackState as PlaybackState.Error).message
                 else -> ""
             }
             Text(
-                text = statusText,
-                modifier = if (timeShift != null) Modifier.timeShiftSemantics(timeShift) else Modifier.spokenTimes(statusText),
+                text = if (playbackState is PlaybackState.Playing && timeShift == null && listeningTime != null) "$status \u00B7 $listeningTime" else status,
+                // Without the time, which TalkBack would speak every second.
+                modifier = if (timeShift != null) Modifier.timeShiftSemantics(timeShift) else Modifier.semantics { contentDescription = status },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -304,7 +305,8 @@ fun NowPlayingSheet(
             Spacer(modifier = Modifier.height(24.dp))
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                // Six targets take 304 dp: on a 320 dp screen that is more than the sheet's margins leave.
+                modifier = Modifier.requiredWidthIn(min = 304.dp).fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -320,14 +322,7 @@ fun NowPlayingSheet(
                     onClick = { viewModel.togglePlayPause() },
                     modifier = Modifier.size(64.dp),
                 ) {
-                    Icon(
-                        imageVector = when (playbackState) {
-                            is PlaybackState.Playing, is PlaybackState.CatchingUp -> Icons.Default.Pause
-                            else -> Icons.Default.PlayArrow
-                        },
-                        contentDescription = A11yLabels.playPause(playbackState),
-                        modifier = Modifier.size(36.dp),
-                    )
+                    PlayPauseIcon(playbackState, Modifier.size(36.dp))
                 }
 
                 IconButton(onClick = { viewModel.playNext() }) {
@@ -480,6 +475,7 @@ private fun LibraryNowPlayingSheet(
                     positionMs = viewModel::currentPositionMs,
                     durationMs = durationMs!!,
                     onSeek = viewModel::seekTo,
+                    isPlaying = playbackState is PlaybackState.Playing,
                 )
             }
 
@@ -490,7 +486,7 @@ private fun LibraryNowPlayingSheet(
                 val text = if (playbackState is PlaybackState.Paused) "Paused \u00B7 $it" else it
                 Text(
                     text = text,
-                    modifier = Modifier.spokenTimes(text),
+                    modifier = Modifier.spokenRunningTime(text),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -515,14 +511,7 @@ private fun LibraryNowPlayingSheet(
                     onClick = { viewModel.togglePlayPause() },
                     modifier = Modifier.size(64.dp),
                 ) {
-                    Icon(
-                        imageVector = when (playbackState) {
-                            is PlaybackState.Playing, is PlaybackState.CatchingUp -> Icons.Default.Pause
-                            else -> Icons.Default.PlayArrow
-                        },
-                        contentDescription = A11yLabels.playPause(playbackState),
-                        modifier = Modifier.size(36.dp),
-                    )
+                    PlayPauseIcon(playbackState, Modifier.size(36.dp))
                 }
 
                 IconButton(onClick = { viewModel.libraryNext() }) {
@@ -622,6 +611,7 @@ internal fun PositionSeekBar(
     positionMs: () -> Long,
     durationMs: Long,
     onSeek: (Long) -> Unit,
+    isPlaying: Boolean,
     label: String = "Seek",
 ) {
     // The audiobook scope (current chapter) changes under a running poll loop.
@@ -666,9 +656,9 @@ internal fun PositionSeekBar(
     }
 
     // TalkBack speaks every change of a focused slider's value. So what it gets follows the player only in
-    // large steps, and the listener's own seeks at once.
+    // large steps, and pauses and the listener's own seeks at once.
     var spokenMs by remember { mutableLongStateOf(displayedPositionMs) }
-    if (abs(displayedPositionMs - spokenMs) >= SPOKEN_STEP_MS || pendingSeekMs != null) spokenMs = displayedPositionMs
+    if (pendingSeekMs != null || spokenPositionIsStale(spokenMs, displayedPositionMs, isPlaying || isDragging)) spokenMs = displayedPositionMs
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Slider(
@@ -679,12 +669,10 @@ internal fun PositionSeekBar(
                 progressBarRangeInfo = ProgressBarRangeInfo(
                     current = (spokenMs / 1000f).coerceIn(0f, durationMs / 1000f),
                     range = 0f..durationMs / 1000f,
-                    steps = (durationMs / SEEK_STEP_MS - 1).toInt().coerceAtLeast(0),
+                    steps = seekSteps(durationMs),
                 )
                 setProgress { seconds ->
-                    // Steps count from what was spoken; the player has gone on since.
-                    val movedMs = (seconds * 1000).toLong() - spokenMs
-                    seek((displayedPositionMs + movedMs).coerceIn(0, durationMs))
+                    seek(spokenSeekTarget((seconds * 1000).toLong(), spokenMs, displayedPositionMs, durationMs))
                     true
                 }
             },
@@ -724,6 +712,28 @@ private const val SEEK_STEP_MS = 10_000L
 
 /** How far playback goes before the seek bar tells TalkBack. */
 private const val SPOKEN_STEP_MS = 10_000L
+
+/** Stops between the ends of the seek bar, for steps of [SEEK_STEP_MS]. */
+private fun seekSteps(durationMs: Long) = (durationMs / SEEK_STEP_MS - 1).toInt().coerceAtLeast(0)
+
+/** Whether TalkBack must be told a new position. [isMoving]: playing or being dragged. */
+internal fun spokenPositionIsStale(spokenMs: Long, positionMs: Long, isMoving: Boolean): Boolean = when {
+    !isMoving -> positionMs != spokenMs
+    spokenMs < 1_000 -> positionMs >= 1_000 // at 0 Compose offers no way back
+    else -> abs(positionMs - spokenMs) >= SPOKEN_STEP_MS
+}
+
+/**
+ * Where to go when asked for [requestedMs]. TalkBack's swipes add one step to what it was told, [spokenMs],
+ * but the player has gone on since, so a value one step away moves from [positionMs]. Any other is the place itself.
+ */
+internal fun spokenSeekTarget(requestedMs: Long, spokenMs: Long, positionMs: Long, durationMs: Long): Long {
+    val stops = seekSteps(durationMs)
+    val stepMs = durationMs / if (stops > 0) stops + 1 else 20 // as Compose does it
+    val movedMs = requestedMs - spokenMs
+    val isStep = abs(abs(movedMs) - stepMs) <= 100 // rounding
+    return (if (isStep) positionMs + movedMs else requestedMs).coerceIn(0, durationMs)
+}
 
 private fun formatTrackTime(ms: Long): String = formatPlaybackTime(ms / 1000L)
 
