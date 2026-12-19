@@ -195,6 +195,7 @@ fun ChannelsScreen(
                                     espnGame = espnGames[channel.id],
                                     currentProgram = epgProgram,
                                     onLongClick = { addToPlaylistChannel = channel },
+                                    onShowGuide = { showEPGChannel = channel },
                                 )
                             }
                         }
@@ -233,6 +234,7 @@ fun ChannelsScreen(
                                     espnGame = espnGames[channel.id],
                                     currentProgram = epgProgram,
                                     onLongClick = { addToPlaylistChannel = channel },
+                                    onShowGuide = { showEPGChannel = channel },
                                 )
                             }
                         }

@@ -102,12 +102,12 @@ fun GuideScreen(
                                 }
                                 items(
                                     items = group.channels,
-                                    key = { "guide_channel_${it.channel.id}" },
+                                    key = { "guide_channel_${group.name}_${it.channel.id}" },
                                 ) { info ->
                                     GuideChannelRow(
                                         info = info,
                                         onTune = {
-                                            viewModel.playChannel(info.channel)
+                                            viewModel.playChannel(info.channel, group.channels.map { it.channel })
                                             onChannelTuned()
                                         },
                                     )
