@@ -356,6 +356,7 @@ class AudiobookPlaybackCoordinator(
         lastChapterTitle = timeline.chapterAt(resume)?.title
         active = true
         withContext(mainDispatcher) {
+            if (!active) return@withContext // stopped meanwhile
             loadFileAt(resume)
             player.retargetSleepTimer(chapterEndAhead(resume)) // the same book, opened somewhere else
             startTicker()
