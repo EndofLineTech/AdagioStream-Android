@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
@@ -75,6 +76,7 @@ fun MiniPlayerBar(
     timeShift: TimeShiftStatus? = null,
     isCasting: Boolean = false,
     castDeviceName: String? = null,
+    isSleepTimerOn: Boolean = false,
     onPlayPause: () -> Unit,
     onStop: () -> Unit,
     onSeekToLive: () -> Unit = {},
@@ -92,7 +94,7 @@ fun MiniPlayerBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onClick)
+                    .clickable(onClickLabel = "Open Now Playing", onClick = onClick)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -113,7 +115,7 @@ fun MiniPlayerBar(
                     if (imageUrl != null) {
                         RetryableAsyncImage(
                             model = imageUrl,
-                            contentDescription = channel.name,
+                            contentDescription = null, // the name is beside it
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(RoundedCornerShape(6.dp)),
@@ -201,6 +203,15 @@ fun MiniPlayerBar(
                     }
                 }
 
+                if (isSleepTimerOn) {
+                    Icon(
+                        imageVector = Icons.Default.Bedtime,
+                        contentDescription = "Sleep timer on",
+                        modifier = Modifier.padding(start = 8.dp).size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
                 if (source is PlaybackSource.Radio) CastButton(modifier = Modifier.size(36.dp))
 
                 if (showLiveButton(source, timeShift != null)) {
@@ -208,12 +219,10 @@ fun MiniPlayerBar(
                 }
 
                 IconButton(onClick = onPlayPause) {
+                    val isActive = playbackState is PlaybackState.Playing || playbackState is PlaybackState.CatchingUp
                     Icon(
-                        imageVector = when (playbackState) {
-                            is PlaybackState.Playing, is PlaybackState.CatchingUp -> Icons.Default.Pause
-                            else -> Icons.Default.PlayArrow
-                        },
-                        contentDescription = "Play/Pause",
+                        imageVector = if (isActive) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (isActive) "Pause" else "Play",
                     )
                 }
 
@@ -237,7 +246,7 @@ private fun RowScope.OnDemandInfo(lines: MiniPlayerLines, artworkUrl: String?, i
     if (artworkUrl != null) {
         RetryableAsyncImage(
             model = artworkUrl,
-            contentDescription = lines.title,
+            contentDescription = null, // the title is beside it
             modifier = Modifier
                 .size(40.dp)
                 .clip(RoundedCornerShape(6.dp)),
