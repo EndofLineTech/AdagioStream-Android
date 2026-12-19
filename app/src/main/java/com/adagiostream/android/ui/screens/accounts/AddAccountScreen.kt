@@ -611,7 +611,7 @@ private fun ConnectionTestResult(state: ConnectionTestState) {
         is ConnectionTestState.Success -> {
             Spacer(modifier = Modifier.height(8.dp))
             Row(
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
@@ -632,7 +632,7 @@ private fun ConnectionTestResult(state: ConnectionTestState) {
         is ConnectionTestState.Error -> {
             Spacer(modifier = Modifier.height(8.dp))
             Row(
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(

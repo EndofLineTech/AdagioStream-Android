@@ -193,8 +193,9 @@ class AccountManager @Inject constructor(
     private var favoriteGroupOrder = mutableListOf<String>()
     private val _allGroupNames = MutableStateFlow<Set<String>>(emptySet())
     val allGroupNames: StateFlow<Set<String>> = _allGroupNames.asStateFlow()
-    private val _favoriteGroupNames = MutableStateFlow<Set<String>>(emptySet())
-    val favoriteGroupNames: StateFlow<Set<String>> = _favoriteGroupNames.asStateFlow()
+    // Saved favourite order (a List: a Set would not re-emit on a pure reorder).
+    private val _favoriteGroupNames = MutableStateFlow<List<String>>(emptyList())
+    val favoriteGroupNames: StateFlow<List<String>> = _favoriteGroupNames.asStateFlow()
 
     val espnGames: StateFlow<Map<String, ESPNGameInfo>> = espnScoreService.gamesByChannel
 
@@ -261,7 +262,7 @@ class AccountManager @Inject constructor(
             enabledGroups = settings.enabledGroups?.toMutableSet()
             _enabledGroupNames.value = enabledGroups?.toSet()
             favoriteGroupOrder = settings.favoriteGroupOrder.toMutableList()
-            _favoriteGroupNames.value = favoriteGroupOrder.toSet()
+            _favoriteGroupNames.value = favoriteGroupOrder.toList()
             _accounts.value = persistenceService.loadAccounts()
             favoriteIds = persistenceService.loadFavoriteIds().toMutableList()
             _favoriteKeys.value = favoriteIds.toSet()
@@ -596,14 +597,14 @@ class AccountManager @Inject constructor(
         } else {
             favoriteGroupOrder.add(groupName)
         }
-        _favoriteGroupNames.value = favoriteGroupOrder.toSet()
+        _favoriteGroupNames.value = favoriteGroupOrder.toList()
         saveGroupSettings()
         rebuildGroups()
     }
 
     suspend fun updateFavoriteGroupOrder(order: List<String>) {
         favoriteGroupOrder = order.toMutableList()
-        _favoriteGroupNames.value = favoriteGroupOrder.toSet()
+        _favoriteGroupNames.value = favoriteGroupOrder.toList()
         saveGroupSettings()
         rebuildGroups()
     }
