@@ -22,11 +22,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.adagiostream.android.service.audiobookshelf.AbsChapter
+import com.adagiostream.android.ui.components.A11yLabels
 import kotlinx.coroutines.launch
 
 /**
@@ -58,7 +61,7 @@ internal fun AudiobookChapterListSheet(
         Text(
             text = "Chapters",
             style = MaterialTheme.typography.headlineSmall,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp).semantics { heading() },
         )
         LazyColumn(
             state = listState,
@@ -75,7 +78,7 @@ internal fun AudiobookChapterListSheet(
                             if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
                             else MaterialTheme.colorScheme.surface,
                         )
-                        .clickable(onClickLabel = "Play from this chapter") {
+                        .clickable(onClickLabel = "play from this chapter") {
                             viewModel.audiobookSeekTo(row.seekSeconds)
                             // Animate the sheet out before removing it, like a swipe-dismiss.
                             scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() }
@@ -98,6 +101,7 @@ internal fun AudiobookChapterListSheet(
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(
                         text = row.startLabel,
+                        modifier = Modifier.semantics { contentDescription = "starts at ${A11yLabels.spokenTimes(row.startLabel)}" },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (isCurrent) color else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
