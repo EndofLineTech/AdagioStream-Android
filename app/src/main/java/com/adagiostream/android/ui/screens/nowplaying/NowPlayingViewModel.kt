@@ -165,7 +165,6 @@ class NowPlayingViewModel @Inject constructor(
         accountManager.epgEntries,
     ) { channel, epgMap ->
         if (channel == null) return@combine emptyList()
-        if (channel.epgChannelID == null) return@combine emptyList()
         epgMap.epgFor(channel) ?: emptyList()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 

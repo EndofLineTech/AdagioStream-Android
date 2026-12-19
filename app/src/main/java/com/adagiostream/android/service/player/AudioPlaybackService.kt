@@ -679,7 +679,7 @@ class AudioPlaybackService : MediaLibraryService() {
     }
 
     @OptIn(UnstableApi::class)
-    private inner class LibraryCallback : MediaLibrarySession.Callback {
+    internal inner class LibraryCallback : MediaLibrarySession.Callback {
 
         override fun onConnect(
             session: MediaSession,
@@ -1709,10 +1709,8 @@ class AudioPlaybackService : MediaLibraryService() {
             return game.displayText
         }
         // EPG current program
-        if (channel.epgChannelID != null) {
-            accountManager.epgEntries.value.epgFor(channel)?.firstOrNull { it.isCurrentlyAiring }?.let { entry ->
-                return entry.title
-            }
+        accountManager.epgEntries.value.epgFor(channel)?.firstOrNull { it.isCurrentlyAiring }?.let { entry ->
+            return entry.title
         }
         // Default: group name
         return channel.group
