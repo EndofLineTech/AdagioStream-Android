@@ -1,5 +1,6 @@
 package com.adagiostream.android.ui
 
+import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.text.TextAutoSize
@@ -80,6 +81,12 @@ import com.adagiostream.android.ui.theme.AdagioStreamTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
+private suspend fun Context.toastFor3s(text: String) {
+    val toast = Toast.makeText(this, text, Toast.LENGTH_LONG)
+    toast.show()
+    try { delay(3_000L) } finally { toast.cancel() }
+}
+
 @Composable
 fun MainScreen(
     settingsViewModel: SettingsViewModel = hiltViewModel(),
@@ -98,6 +105,7 @@ fun MainScreen(
     val timeShift by nowPlayingViewModel.timeShift.collectAsStateWithLifecycle()
     val isCasting by nowPlayingViewModel.isCasting.collectAsStateWithLifecycle()
     val castDeviceName by nowPlayingViewModel.castDeviceName.collectAsStateWithLifecycle()
+    val isSleepTimerOn by nowPlayingViewModel.isSleepTimerOn.collectAsStateWithLifecycle()
     val channels by settingsViewModel.channels.collectAsStateWithLifecycle()
     var showNowPlaying by remember { mutableStateOf(false) }
     var hasAttemptedStartupStream by remember { mutableStateOf(false) }
@@ -110,22 +118,27 @@ fun MainScreen(
         }
     }
 
-    // Time-shift moments (beads_adagio-6ir), only while the app is on screen. A toast, as a snackbar
-    // would be hidden behind the Now Playing sheet; TalkBack reads toasts itself.
+    // Time-shift moments (beads_adagio-6ir) and the sleep timer's (beads_adagio-g9y), only while the app
+    // is on screen. A toast, as a snackbar would be hidden behind the Now Playing sheet; TalkBack reads
+    // toasts itself.
     val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             nowPlayingViewModel.timeShiftEvents.collectLatest { event ->
                 if (event == TimeShiftEvent.BackToLive) {
-                    val toast = Toast.makeText(view.context, event.announcement, Toast.LENGTH_LONG)
-                    toast.show()
-                    try { delay(3_000L) } finally { toast.cancel() }
+                    view.context.toastFor3s(event.announcement)
                 } else {
                     @Suppress("DEPRECATION") // the spec asks for a one-shot announcement; nothing else does that
                     view.announceForAccessibility(event.announcement)
                 }
             }
+        }
+    }
+
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            nowPlayingViewModel.sleepTimerEvents.collectLatest { view.context.toastFor3s(it) }
         }
     }
 
@@ -164,6 +177,7 @@ fun MainScreen(
                                 timeShift = timeShift,
                                 isCasting = isCasting,
                                 castDeviceName = castDeviceName,
+                                isSleepTimerOn = isSleepTimerOn,
                                 onPlayPause = { nowPlayingViewModel.togglePlayPause() },
                                 onStop = { nowPlayingViewModel.stop() },
                                 onSeekToLive = { nowPlayingViewModel.seekToLive() },

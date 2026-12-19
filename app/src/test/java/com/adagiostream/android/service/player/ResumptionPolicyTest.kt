@@ -96,4 +96,15 @@ class ResumptionPolicyTest {
         )
         assertTrue(plan is ResumptionPolicy.Plan.NothingToResume)
     }
+
+    @Test
+    fun `a track left paused at its end starts over, since nothing would play from there`() {
+        fun resumeAt(positionMs: Long) = (ResumptionPolicy.resolve(
+            lastPlayed = LastPlayed.LibraryTrack(queue = TestFixtures.makeTracks(1), index = 0, positionMs = positionMs),
+            channels = emptyList(),
+            hasSubsonicApi = true,
+        ) as ResumptionPolicy.Plan.ResumeLibraryTrack).positionMs
+        assertEquals(0L, resumeAt(180_000)) // sleep timer, End of track (beads_adagio-g9y)
+        assertEquals(170_000L, resumeAt(170_000))
+    }
 }
