@@ -370,8 +370,7 @@ private fun SubsonicForm(
             )
             Spacer(modifier = Modifier.size(8.dp))
             Text(
-                text = "http is unencrypted. Your token auth is still safe, but the " +
-                    "connection isn't private. Use https if your server supports it.",
+                text = CLEARTEXT_HTTP_WARNING,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
