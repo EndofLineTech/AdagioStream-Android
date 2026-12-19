@@ -350,6 +350,9 @@ fun NowPlayingSheet(
                 LiveButton(onClick = { viewModel.seekToLive() }, style = MaterialTheme.typography.labelLarge)
             }
 
+            Spacer(modifier = Modifier.height(16.dp))
+            SleepTimerMenu(viewModel)
+
             Spacer(modifier = Modifier.height(32.dp))
         }
     }
@@ -562,6 +565,9 @@ private fun LibraryNowPlayingSheet(
                     )
                 }
             }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            SleepTimerMenu(viewModel)
 
             Spacer(modifier = Modifier.height(32.dp))
         }

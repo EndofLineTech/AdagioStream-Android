@@ -161,6 +161,22 @@ class CastManager(private val context: Context) {
         }
     }
 
+    /** The stream's own volume, 0..1, for the sleep timer's fade. The device keeps the volume its owner set. */
+    fun setStreamVolume(volume: Double) {
+        try {
+            remoteMediaClient?.setStreamVolume(volume)
+        } catch (e: Exception) {
+            DebugLogger.log("Cast: setStreamVolume() error — ${e.message}", DebugLogger.Category.PLAYER)
+        }
+    }
+
+    /** The volume the listener has set on the Cast device. */
+    fun deviceVolume(): Double = try {
+        sessionManager?.currentCastSession?.volume ?: 0.0
+    } catch (e: IllegalStateException) {
+        0.0
+    }
+
     fun stop() {
         try {
             remoteMediaClient?.stop()

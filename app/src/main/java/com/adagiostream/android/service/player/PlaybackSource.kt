@@ -136,6 +136,11 @@ sealed interface PlaybackSource {
         val chapterTitle: String?,
         val totalDurationSeconds: Double,
         val coverUrl: String?,
+        /** Set = a podcast episode of the show [libraryItemId]. */
+        val episodeId: String? = null,
+        /** Where the loaded file sits on the global timeline. */
+        val fileStartSeconds: Double = 0.0,
+        val fileEndSeconds: Double = totalDurationSeconds,
     ) : PlaybackSource {
         override val currentItem: NowPlayingItem get() = AudiobookNowPlayingItem(this)
 

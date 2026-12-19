@@ -11,12 +11,12 @@ import com.adagiostream.android.model.TrackMetadata
 import com.adagiostream.android.service.account.AccountManager
 import com.adagiostream.android.service.audiobookshelf.AbsChapter
 import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
-import com.adagiostream.android.service.audiobookshelf.SleepTimer
 import com.adagiostream.android.service.navidrome.Track
 import com.adagiostream.android.service.player.CastManager
 import com.adagiostream.android.service.player.MusicPlaybackCoordinator
 import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.service.player.RepeatMode
+import com.adagiostream.android.service.player.SleepTimer
 import com.adagiostream.android.service.player.TimeShiftEvent
 import com.adagiostream.android.service.player.TimeShiftStatus
 import com.adagiostream.android.service.player.VLCPlayerWrapper
@@ -51,11 +51,15 @@ class NowPlayingViewModel @Inject constructor(
     fun audiobookNextChapter() = audiobookCoordinator.nextChapter()
     fun audiobookPreviousChapter() = audiobookCoordinator.previousChapter()
 
-    // Sleep timer (beads_adagio-ir7.15.4) — owned by the coordinator, not the sheet.
-    val audiobookSleepTimer: StateFlow<SleepTimer> = audiobookCoordinator.sleepTimer
-    fun startSleepTimer(minutes: Int) = audiobookCoordinator.startSleepTimer(minutes)
-    fun startSleepTimerEndOfChapter() = audiobookCoordinator.startSleepTimerEndOfChapter()
-    fun cancelSleepTimer() = audiobookCoordinator.cancelSleepTimer()
+    // Sleep timer (beads_adagio-g9y): one for every source, owned by the player.
+    val sleepTimer: StateFlow<SleepTimer> = vlcPlayer.sleepTimer
+    val sleepTimerEvents: SharedFlow<String> = vlcPlayer.sleepTimerEvents
+    val isSleepTimerOn: StateFlow<Boolean> = sleepTimer
+        .map { it != SleepTimer.Off }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    fun setSleepTimer(option: SleepTimer) = vlcPlayer.setSleepTimer(option)
+    internal fun endOfItemOption(): EndOfItemOption? =
+        endOfItemOption(vlcPlayer.playbackSource.value, audiobookChapters().isNotEmpty(), audiobookCoordinator.chapterEndAhead())
 
     /** What the player is currently rendering — radio [Channel] or on-demand [PlaybackSource.Library]. */
     val playbackSource: StateFlow<PlaybackSource?> = vlcPlayer.playbackSource

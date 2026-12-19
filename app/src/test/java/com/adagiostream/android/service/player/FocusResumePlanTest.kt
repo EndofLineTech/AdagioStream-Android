@@ -237,7 +237,8 @@ class FocusResumePlanTest {
         state.holdForSleep()
         transientLoss(book)
         assertNull(state.onGain(book, threshold).plan)
-        assertNull(state.capture)
+        state.releaseSleepHold()
+        assertEquals("kept for the listener's own play", FocusResumePlan.ResumeInPlace, state.take(book, threshold))
     }
 
     // Ordering 2: the timer's pause was a no-op on a still-opening file; the loss

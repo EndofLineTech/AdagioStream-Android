@@ -39,6 +39,9 @@ abstract class FakeVlcTest {
     protected var vlcPlaying = false
     /** Audio buffers the current player has put out: 0 = not heard yet. */
     protected var played = 0
+    /** The player's position, and the volume last set on it. */
+    @Volatile protected var time = 0L
+    @Volatile protected var volume = 100
     private val media = mockk<IMedia>(relaxed = true) {
         every { stats } answers { IMedia.Stats(0, 0f, 0, 0f, 0, 0, 0, 0, 0, 0, played, 0, 0, 0, 0f) }
     }
@@ -50,6 +53,9 @@ abstract class FakeVlcTest {
         every { setEventListener(any()) } answers { listener = firstArg() }
         every { isPlaying } answers { vlcPlaying }
         every { media } returns this@FakeVlcTest.media
+        every { time } answers { this@FakeVlcTest.time }
+        every { time = any() } answers { this@FakeVlcTest.time = firstArg(); 0L }
+        every { setVolume(any()) } answers { this@FakeVlcTest.volume = firstArg(); 0 }
         every { play() } answers { plays.incrementAndGet(); Unit }
         every { stop() } answers { stops.incrementAndGet(); vlcPlaying = false }
         every { pause() } answers { vlcPlaying = false }

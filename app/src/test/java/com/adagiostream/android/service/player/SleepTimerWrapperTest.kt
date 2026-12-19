@@ -1,0 +1,416 @@
+package com.adagiostream.android.service.player
+
+import android.app.Application
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import com.adagiostream.android.model.PlaybackState
+import com.adagiostream.android.service.player.SleepTimer.Countdown
+import com.adagiostream.android.service.player.SleepTimer.EndOfChapter
+import com.adagiostream.android.service.player.SleepTimer.EndOfEpisode
+import com.adagiostream.android.service.player.SleepTimer.EndOfTrack
+import com.adagiostream.android.service.player.SleepTimer.Off
+import com.adagiostream.android.testutil.TestFixtures
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.videolan.libvlc.MediaPlayer
+
+/** beads_adagio-g9y: the sleep timer on every source, through the production wrapper. */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class)
+class SleepTimerWrapperTest : FakeVlcTest() {
+    private val casting = MutableStateFlow(false)
+    private val remote = MutableStateFlow<PlaybackState>(PlaybackState.Idle)
+    private val castVolumes = mutableListOf<Double>()
+    private var castStarted: (() -> Unit)? = null
+    private var castEnded: (() -> Unit)? = null
+    private val cast = mockk<CastManager>(relaxed = true) {
+        every { isCasting } returns casting
+        every { remotePlaybackState } returns remote
+        every { onCastSessionStarted = any() } answers { castStarted = firstArg() }
+        every { onCastSessionEnded = any() } answers { castEnded = firstArg() }
+        every { pause() } answers { remote.value = PlaybackState.Paused }
+        every { setStreamVolume(any()) } answers { castVolumes += firstArg<Double>() }
+    }
+
+    override fun createWrapper() = VLCPlayerWrapper(context, 1, cast)
+
+    private val timer get() = wrapper.sleepTimer.value
+    private val tracks = TestFixtures.makeTracks(2)
+    private val library = PlaybackSource.Library(tracks, 0)
+    private val book = PlaybackSource.Audiobook(
+        "book", "Book", null, null, 400.0, null, fileStartSeconds = 100.0, fileEndSeconds = 250.0,
+    )
+    private val episode = PlaybackSource.Audiobook("show", "Episode", null, null, 400.0, null, episodeId = "e1")
+    private var ended = 0
+
+    /** Opens an on-demand [source] and plays it. */
+    private fun playItem(source: PlaybackSource, startMs: Long = 0) {
+        wrapper.onLibraryTrackEnded = { ended++ }
+        wrapper.onAudiobookFileEnded = { ended++ }
+        opens {
+            if (source is PlaybackSource.Audiobook) wrapper.playAudiobookFile("http://127.0.0.1/b", source, startMs, 1f)
+            else wrapper.playLibraryTrack("http://127.0.0.1/t", source as PlaybackSource.Library, startMs)
+        }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 1
+        assertEquals(PlaybackState.Playing, state)
+    }
+
+    /** Lets [ms] pass with audio coming out. */
+    private fun hear(ms: Long) = repeat((ms / 100).toInt()) { played++; advance(100) }
+
+    /** A five-minute timer with [leftMs] to go. */
+    private fun countdownWith(leftMs: Long) {
+        wrapper.setSleepTimer(Countdown(5))
+        hear(300_000 - leftMs)
+        assertEquals(leftMs.toDouble(), (timer as Countdown).remainingMs.toDouble(), 300.0)
+    }
+
+    private fun fire() {
+        countdownWith(1_000)
+        hear(1_500)
+        assertEquals(Off, timer)
+    }
+
+    private fun assertVolume(what: String, expected: Int, tolerance: Int = 0) =
+        await("$what: $expected, is $volume") { volume in expected - tolerance..expected + tolerance }
+
+    private fun focus(change: Int) {
+        val request: AudioFocusRequest = shadowOf(context.getSystemService(AudioManager::class.java)).lastAudioFocusRequest.audioFocusRequest
+        val listener = AudioFocusRequest::class.java.getMethod("getOnAudioFocusChangeListener").invoke(request)
+        (listener as AudioManager.OnAudioFocusChangeListener).onAudioFocusChange(change)
+        advance(0)
+    }
+
+    // ---- firing --------------------------------------------------------------
+
+    @Test
+    fun `radio fades, pauses without saving audio, and plays live again at full volume`() {
+        playLive()
+        countdownWith(5_000)
+        assertVolume("fading", 50, 4)
+        hear(5_500)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals(Off, timer)
+        advance(1_000)
+        assertVolume("restored", 100)
+        advance(10_000)
+        assertNull("nothing saved", status)
+        assertEquals(0, bufferDirs)
+        assertEquals("disconnected", -1, live.sockets.last().getInputStream().read())
+        wrapper.resume()
+        await("live, on a new connection") { live.sockets.size == 2 }
+        assertEquals(PlaybackState.Buffering, state)
+    }
+
+    @Test
+    fun `radio behind live goes live after a fire too`() {
+        playLive()
+        pauseAndCapture(5)
+        resumeBehind()
+        fire()
+        assertEquals(PlaybackState.Paused, state)
+        assertNull(status)
+        await("buffer deleted") { bufferDirs == 0 }
+    }
+
+    @Test
+    fun `on-demand content pauses where it is, and play goes on from there`() {
+        for (source in listOf(library, book, episode)) {
+            playItem(source)
+            time = 42_000
+            fire()
+            await("paused") { !vlcPlaying }
+            vlc(MediaPlayer.Event.Paused)
+            assertEquals(PlaybackState.Paused, state)
+            advance(1_000)
+            assertVolume("restored", 100)
+            assertEquals(42_000L, wrapper.currentPositionMs())
+            val before = plays.get()
+            wrapper.resume()
+            await("playing") { plays.get() > before }
+        }
+        assertEquals(0, ended)
+    }
+
+    @Test
+    fun `by morning the stream is re-opened where it was, not skipped`() {
+        playItem(library)
+        time = 42_000
+        fire()
+        vlc(MediaPlayer.Event.Paused)
+        advance(8 * 3_600_000L)
+        vlc(MediaPlayer.Event.EndReached) // the server hung up
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals(0, ended)
+        Thread.sleep(1_100) // the buffer time, on the wall clock
+        opens { wrapper.resume() }
+        assertEquals(PlaybackState.Buffering, state)
+        assertEquals(42_000L, wrapper.currentPositionMs())
+    }
+
+    @Test
+    fun `the end of the item beating the pause does not start the next one`() {
+        playItem(library)
+        fire()
+        vlc(MediaPlayer.Event.EndReached)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals(0, ended)
+    }
+
+    // ---- only while heard ------------------------------------------------------
+
+    @Test
+    fun `the countdown waits while paused, interrupted or stalled`() {
+        playItem(library)
+        countdownWith(200_000)
+        fun left() = (timer as Countdown).remainingMs.toDouble()
+
+        wrapper.pause()
+        vlc(MediaPlayer.Event.Paused)
+        advance(60_000)
+        assertEquals(200_000.0, left(), 1_500.0)
+        wrapper.resume()
+        vlcPlaying = true
+        vlc(MediaPlayer.Event.Playing)
+        hear(10_000)
+        assertEquals(190_000.0, left(), 2_500.0)
+
+        focus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) // a call
+        vlc(MediaPlayer.Event.Paused)
+        advance(60_000)
+        assertEquals(190_000.0, left(), 3_500.0)
+        focus(AudioManager.AUDIOFOCUS_GAIN)
+        vlc(MediaPlayer.Event.Playing)
+        hear(10_000)
+        assertEquals(180_000.0, left(), 4_500.0)
+
+        val before = left()
+        advance(60_000) // libVLC says Playing, but no audio comes out
+        assertEquals(before, left(), 2_000.0)
+    }
+
+    @Test
+    fun `the countdown waits while radio reconnects`() {
+        playLive()
+        countdownWith(200_000)
+        vlc(MediaPlayer.Event.EncounteredError)
+        assertEquals(PlaybackState.Buffering, state)
+        val before = timer
+        advance(60_000)
+        assertEquals(before, timer)
+    }
+
+    // ---- focus -----------------------------------------------------------------
+
+    @Test
+    fun `a focus regain after a fire starts nothing`() {
+        playItem(library)
+        fire()
+        focus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) // before libVLC has paused
+        vlc(MediaPlayer.Event.Paused)
+        val before = plays.get()
+        focus(AudioManager.AUDIOFOCUS_GAIN)
+        advance(5_000)
+        assertEquals(before, plays.get())
+
+        playLive()
+        fire()
+        focus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        focus(AudioManager.AUDIOFOCUS_GAIN)
+        advance(5_000)
+        assertEquals(PlaybackState.Paused, state)
+    }
+
+    @Test
+    fun `ducking and the fade multiply, and both come back`() {
+        playLive()
+        countdownWith(5_000)
+        focus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+        assertVolume("ducked", 20, 3)
+        wrapper.setSleepTimer(Off)
+        assertVolume("only ducked", 40)
+        focus(AudioManager.AUDIOFOCUS_GAIN)
+        assertVolume("restored", 100)
+    }
+
+    // ---- every way out of the fade ---------------------------------------------
+
+    @Test
+    fun `the volume comes back however the fade ends`() {
+        val endings = mapOf<String, () -> Unit>(
+            "Off" to { wrapper.setSleepTimer(Off) },
+            "new duration" to { wrapper.setSleepTimer(Countdown(30)) },
+            "pause" to { wrapper.pause() },
+            "stop" to { wrapper.stop() },
+            "another station" to { wrapper.play(channel("b", live.url)) },
+            "a library track" to { wrapper.playLibraryTrack("http://127.0.0.1/t", library, 0) },
+            "error" to { vlc(MediaPlayer.Event.EncounteredError) },
+        )
+        for ((name, end) in endings) {
+            wrapper.stop()
+            playLive()
+            countdownWith(4_000)
+            assertVolume("$name: fading", 40, 4)
+            end()
+            advance(1_000)
+            assertVolume(name, 100)
+        }
+    }
+
+    @Test
+    fun `the listener's volume wins over the fade`() {
+        playLive()
+        countdownWith(5_000)
+        val audio = context.getSystemService(AudioManager::class.java)
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, 2, 0)
+        hear(500)
+        assertVolume("at the listener's level", 100)
+        assertEquals(PlaybackState.Playing, state)
+        hear(5_000)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals("the system volume is the listener's", 2, audio.getStreamVolume(AudioManager.STREAM_MUSIC))
+    }
+
+    // ---- stop and switch ---------------------------------------------------------
+
+    @Test
+    fun `stop turns it off, a switch keeps a countdown and cancels an item timer`() {
+        playItem(library)
+        wrapper.setSleepTimer(Countdown(30))
+        wrapper.playLibraryTrack("http://127.0.0.1/t", library.copy(index = 1), 0)
+        wrapper.play(station)
+        assertTrue(timer is Countdown)
+        wrapper.stop()
+        assertEquals(Off, timer)
+
+        playItem(library)
+        wrapper.setSleepTimer(EndOfTrack)
+        wrapper.updateLibrarySource(PlaybackSource.Library(tracks.reversed(), 1)) // reordered: the same track
+        assertEquals(EndOfTrack, timer)
+        wrapper.play(station)
+        assertEquals("at once, not after the debounce", Off, timer)
+    }
+
+    // ---- end of item ---------------------------------------------------------------
+
+    @Test
+    fun `end of track and episode pause at the end, and play then does what would have followed`() {
+        for ((source, option, endMs) in listOf(Triple(library, EndOfTrack, 180_000L), Triple(episode, EndOfEpisode, 400_000L))) {
+            ended = 0
+            playItem(source)
+            wrapper.setSleepTimer(option)
+            vlc(MediaPlayer.Event.EndReached)
+            assertEquals(PlaybackState.Paused, state)
+            assertEquals(Off, timer)
+            assertEquals(endMs, wrapper.currentPositionMs())
+            focus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+            focus(AudioManager.AUDIOFOCUS_GAIN)
+            advance(60_000)
+            assertEquals("nothing next, no repeat", 0, ended)
+            wrapper.resume()
+            assertEquals(1, ended)
+        }
+    }
+
+    @Test
+    fun `without the timer an item still advances`() {
+        playItem(library)
+        vlc(MediaPlayer.Event.EndReached)
+        assertEquals(1, ended)
+    }
+
+    @Test
+    fun `seeking back from a held end plays from there`() {
+        playItem(library)
+        wrapper.setSleepTimer(EndOfTrack)
+        vlc(MediaPlayer.Event.EndReached)
+        wrapper.seekToPositionMs(10_000)
+        opens { wrapper.resume() }
+        assertEquals(0, ended)
+        assertEquals(10_000L, wrapper.currentPositionMs())
+    }
+
+    @Test
+    fun `end of chapter within a file pauses exactly on the next chapter`() {
+        playItem(book)
+        wrapper.setSleepTimer(EndOfChapter(160.0))
+        time = 59_900
+        hear(1_000)
+        assertEquals(EndOfChapter(160.0), timer)
+        time = 60_200
+        hear(300)
+        assertEquals(Off, timer)
+        await("paused") { !vlcPlaying }
+        await("back to the boundary") { time == 60_000L }
+        assertEquals(0, ended)
+    }
+
+    @Test
+    fun `end of chapter at the end of a file does not open the next file`() {
+        playItem(book)
+        wrapper.setSleepTimer(EndOfChapter(250.0))
+        vlc(MediaPlayer.Event.EndReached)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals(150_000L, wrapper.currentPositionMs())
+        assertEquals(0, ended)
+
+        playItem(book)
+        wrapper.setSleepTimer(EndOfChapter(300.0))
+        vlc(MediaPlayer.Event.EndReached)
+        assertEquals("the chapter goes on in the next file", 1, ended)
+        assertEquals(EndOfChapter(300.0), timer)
+    }
+
+    // ---- Chromecast ------------------------------------------------------------------
+
+    private fun castRadio() {
+        casting.value = true
+        wrapper.play(station)
+        remote.value = PlaybackState.Playing
+        advance(0)
+        assertEquals(PlaybackState.Playing, state)
+    }
+
+    @Test
+    fun `casting, it fades the stream, pauses the receiver and gives the volume back`() {
+        castRadio()
+        wrapper.setSleepTimer(Countdown(5))
+        advance(295_000)
+        assertEquals(0.5, castVolumes.last(), 0.04)
+        advance(5_500)
+        verify(exactly = 1) { cast.pause() }
+        assertEquals(PlaybackState.Paused, state)
+        advance(1_000)
+        assertEquals(1.0, castVolumes.last(), 0.0)
+        assertVolume("local", 100)
+    }
+
+    @Test
+    fun `a Cast session that ends or comes back after a fire starts nothing`() {
+        castRadio()
+        wrapper.setSleepTimer(Countdown(5))
+        advance(301_000)
+        casting.value = false
+        castEnded!!()
+        advance(5_000)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals("not on the phone", 0, live.sockets.size)
+
+        casting.value = true
+        castStarted!!()
+        verify(exactly = 1) { cast.loadMedia(any(), any(), any()) } // only castRadio's
+        wrapper.resume()
+        verify(exactly = 2) { cast.loadMedia(any(), any(), any()) }
+    }
+}

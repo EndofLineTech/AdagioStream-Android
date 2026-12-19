@@ -226,17 +226,6 @@ object PlaybackContract {
     fun castOwnsTransport(isCasting: Boolean, hasChannel: Boolean) = isCasting && hasChannel
 
     /**
-     * Whether a sleep-timer pause posted for book [postedItemId] may still pause + hold
-     * (ir7.15.6). Keyed to the book, not the player generation: a focus-loss stop of an
-     * opening file bumps the generation but must not void the pause (review M).
-     * ponytail: a same-id reload (restart, another episode of the show) inside the post's
-     * ms window gets paused too — redundant, never an auto-resume; key to a per-load
-     * counter captured on Main if that ever matters.
-     */
-    internal fun sleepPauseApplies(current: PlaybackSource?, postedItemId: String): Boolean =
-        (current as? PlaybackSource.Audiobook)?.libraryItemId == postedItemId
-
-    /**
      * Whether starting [next] zeroes the session listening timer (beads_adagio-5p5), mirroring
      * iOS AudioPlayerService: radio resets only on a channel change (retries/replays keep
      * counting), every library track start resets, and an audiobook keeps counting across
