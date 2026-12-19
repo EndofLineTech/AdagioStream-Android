@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.service.account.AccountRepository
 import com.adagiostream.android.service.library.MusicLibraryRepository
+import com.adagiostream.android.service.library.starScope
+import com.adagiostream.android.service.library.withStar
 import com.adagiostream.android.service.navidrome.NavidromeApi
 import com.adagiostream.android.service.navidrome.NavidromeApiException
 import com.adagiostream.android.service.navidrome.NavidromeApiFactory
@@ -58,6 +60,9 @@ class NavidromeSearchViewModel @Inject constructor(
 
     private val _api = MutableStateFlow<NavidromeApi?>(null)
 
+    /** Account the current [_api] belongs to; star changes from another account are ignored (beads_adagio-x32). */
+    private var starScope: String? = null
+
     /** The active [NavidromeApi], or `null` if no Subsonic account is configured. */
     val api: StateFlow<NavidromeApi?> = _api.asStateFlow()
 
@@ -67,6 +72,7 @@ class NavidromeSearchViewModel @Inject constructor(
                 val subsonic = accounts
                     .filter { it.isEnabled }
                     .firstNotNullOfOrNull { it.type as? AccountType.Subsonic }
+                starScope = subsonic?.starScope
                 _api.value = subsonic?.let { s ->
                     navidromeApiFactory.create(s.host, s.username, s.password)
                 }
@@ -116,12 +122,10 @@ class NavidromeSearchViewModel @Inject constructor(
     // A star toggled on an album/artist/playlist screen reaches these results through the repository (beads_adagio-x32).
     init {
         viewModelScope.launch {
-            libraryRepository.starOverrides.collect { o ->
+            libraryRepository.starChanges.collect { c ->
+                if (c.scope != starScope) return@collect
                 _searchResults.update { r ->
-                    r?.copy(
-                        albums = r.albums.map { a -> o[a.id]?.let { a.copy(starred = it) } ?: a },
-                        tracks = r.tracks.map { t -> o[t.id]?.let { t.copy(starred = it) } ?: t },
-                    )
+                    r?.copy(albums = r.albums.map { it.withStar(c) }, tracks = r.tracks.map { it.withStar(c) })
                 }
             }
         }

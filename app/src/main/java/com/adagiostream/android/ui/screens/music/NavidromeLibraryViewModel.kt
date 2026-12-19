@@ -12,6 +12,8 @@ import com.adagiostream.android.service.navidrome.Artist
 import com.adagiostream.android.service.navidrome.NavidromeApi
 import com.adagiostream.android.service.navidrome.NavidromeApiException
 import com.adagiostream.android.service.navidrome.NavidromeApiFactory
+import com.adagiostream.android.service.library.starScope
+import com.adagiostream.android.service.library.withStar
 import com.adagiostream.android.service.navidrome.StarTarget
 import com.adagiostream.android.service.navidrome.SubsonicGenre
 import com.adagiostream.android.service.navidrome.Track
@@ -89,6 +91,9 @@ class NavidromeLibraryViewModel @Inject constructor(
 
     private val _api = MutableStateFlow<NavidromeApi?>(null)
 
+    /** Account the current [_api] belongs to; star changes from another account are ignored (beads_adagio-x32). */
+    private var starScope: String? = null
+
     /** The active [NavidromeApi], or `null` if no Subsonic account is configured. */
     val api: StateFlow<NavidromeApi?> = _api.asStateFlow()
 
@@ -121,6 +126,7 @@ class NavidromeLibraryViewModel @Inject constructor(
                     .filter { it.isEnabled }
                     .firstNotNullOfOrNull { it.type as? AccountType.Subsonic }
 
+                starScope = subsonic?.starScope
                 _api.value = subsonic?.let { s ->
                     navidromeApiFactory.create(s.host, s.username, s.password)
                 }
@@ -645,7 +651,7 @@ class NavidromeLibraryViewModel @Inject constructor(
     }
 
     /** Ids with a star request in flight — further taps on them are ignored until it settles. */
-    private val starsInFlight = mutableSetOf<String>()
+    private val starsInFlight = mutableSetOf<Pair<StarTarget, String>>()
 
     /**
      * Optimistic star/unstar of [id]: [apply] the new state now, re-[apply] the old one on failure
@@ -657,19 +663,20 @@ class NavidromeLibraryViewModel @Inject constructor(
             return
         }
         val api = _api.value ?: return
-        if (!starsInFlight.add(id)) return
+        val scope = starScope ?: return
+        if (!starsInFlight.add(target to id)) return
         apply(!current)
         viewModelScope.launch {
             try {
                 if (!current) api.star(id, target) else api.unstar(id, target)
-                libraryRepository.setStarred(target, id, !current)
+                libraryRepository.setStarred(scope, target, id, !current)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 apply(current)
                 _starError.value = (e as? NavidromeApiException)?.userMessage ?: STAR_FAILED_MESSAGE
             } finally {
-                starsInFlight.remove(id)
+                starsInFlight.remove(target to id)
             }
         }
     }
@@ -678,11 +685,13 @@ class NavidromeLibraryViewModel @Inject constructor(
     // lists through the repository (beads_adagio-x32). Declared after the lists it patches.
     init {
         viewModelScope.launch {
-            libraryRepository.starOverrides.collect { o ->
-                _artistAlbums.update { l -> l.map { a -> o[a.id]?.let { a.copy(starred = it) } ?: a } }
-                _selectedAlbum.update { a -> a?.let { x -> o[x.id]?.let { x.copy(starred = it) } ?: x } }
-                _albumTracks.update { l -> l.map { t -> o[t.id]?.let { t.copy(starred = it) } ?: t } }
-                _genreTracks.update { l -> l.map { t -> o[t.id]?.let { t.copy(starred = it) } ?: t } }
+            libraryRepository.starChanges.collect { c ->
+                if (c.scope != starScope) return@collect
+                _artistAlbums.update { l -> l.map { it.withStar(c) } }
+                _selectedAlbum.update { it?.withStar(c) }
+                _selectedArtist.update { it?.withStar(c) }
+                _albumTracks.update { l -> l.map { it.withStar(c) } }
+                _genreTracks.update { l -> l.map { it.withStar(c) } }
             }
         }
     }

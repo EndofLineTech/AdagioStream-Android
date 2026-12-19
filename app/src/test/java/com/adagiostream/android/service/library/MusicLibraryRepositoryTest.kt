@@ -9,6 +9,15 @@ import com.adagiostream.android.service.navidrome.Album
 import com.adagiostream.android.service.navidrome.Artist
 import com.adagiostream.android.service.navidrome.NavidromeApiException
 import com.adagiostream.android.testutil.TestFixtures
+import com.adagiostream.android.service.library.db.LibraryDao
+import io.mockk.coEvery
+import io.mockk.mockk
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -154,28 +163,82 @@ class MusicLibraryRepositoryTest {
         assertEquals("other columns survive the heal", 1969, healed?.year)
     }
 
-    @Test
-    fun `setStarred updates the cached row and publishes the new state`() = runTest {
-        repo.cacheAlbum(Album(id = "alX", artistId = "arX", title = "Abbey Road", updatedAt = 0), "Beatles", listOf(TestFixtures.makeTrack(id = "t1", albumId = "alX", artistId = "arX")))
+    private fun TestScope.collectChanges(): MutableList<StarChange> {
+        val seen = mutableListOf<StarChange>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { repo.starChanges.toList(seen) }
+        return seen
+    }
 
-        repo.setStarred(StarTarget.ALBUM, "alX", true)
-        repo.setStarred(StarTarget.SONG, "t1", true)
-        repo.setStarred(StarTarget.ARTIST, "arX", true)
+    @Test
+    fun `setStarred updates the cached row and publishes the change once`() = runTest {
+        repo.cacheAlbum(Album(id = "alX", artistId = "arX", title = "Abbey Road", updatedAt = 0), "Beatles", listOf(TestFixtures.makeTrack(id = "t1", albumId = "alX", artistId = "arX")))
+        val seen = collectChanges()
+
+        repo.setStarred("s", StarTarget.ALBUM, "alX", true)
+        repo.setStarred("s", StarTarget.SONG, "t1", true)
+        repo.setStarred("s", StarTarget.ARTIST, "arX", true)
 
         assertEquals(true, repo.cachedAlbum("alX")?.starred)
         assertEquals(true, repo.cachedTrack("t1")?.starred)
         assertEquals(true, repo.cachedArtists().single().starred)
-        assertEquals(mapOf("alX" to true, "t1" to true, "arX" to true), repo.starOverrides.value)
+        assertEquals(
+            listOf(
+                StarChange("s", StarTarget.ALBUM, "alX", true),
+                StarChange("s", StarTarget.SONG, "t1", true),
+                StarChange("s", StarTarget.ARTIST, "arX", true),
+            ),
+            seen,
+        )
 
-        repo.setStarred(StarTarget.ALBUM, "alX", false)
+        repo.setStarred("s", StarTarget.ALBUM, "alX", false)
         assertEquals(false, repo.cachedAlbum("alX")?.starred)
     }
 
     @Test
     fun `setStarred on an uncached item adds no cache row`() = runTest {
-        repo.setStarred(StarTarget.ALBUM, "nope", true)
+        repo.setStarred("s", StarTarget.ALBUM, "nope", true)
         assertEquals(null, repo.cachedAlbum("nope"))
-        assertEquals(true, repo.starOverrides.value["nope"])
+    }
+
+    @Test
+    fun `a screen that starts collecting later gets no past changes`() = runTest {
+        repo.setStarred("s", StarTarget.SONG, "t1", true)
+        val seen = collectChanges()
+        assertEquals(emptyList<StarChange>(), seen)
+    }
+
+    @Test
+    fun `a change only touches the kind it names when a song album and artist share an id`() = runTest {
+        val track = TestFixtures.makeTrack(id = "12")
+        val album = Album(id = "12", artistId = "arX", title = "A", updatedAt = 0)
+        val artist = artist("12", "B")
+
+        val c = StarChange("s", StarTarget.ALBUM, "12", true)
+
+        assertEquals(track, track.withStar(c))
+        assertEquals(artist, artist.withStar(c))
+        assertTrue(album.withStar(c).starred)
+        assertTrue(track.withStar(c.copy(target = StarTarget.SONG)).starred == true)
+        assertTrue(artist.withStar(c.copy(target = StarTarget.ARTIST)).starred)
+    }
+
+    @Test
+    fun `a Room failure after the server accepted the star still publishes and does not throw`() = runTest {
+        val dao = mockk<LibraryDao> { coEvery { setAlbumStarred(any(), any()) } throws IllegalStateException("disk full") }
+        val failing = MusicLibraryRepository(dao, db.downloadDao())
+        val seen = mutableListOf<StarChange>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { failing.starChanges.toList(seen) }
+
+        failing.setStarred("s", StarTarget.ALBUM, "al1", true)
+
+        assertEquals(listOf(StarChange("s", StarTarget.ALBUM, "al1", true)), seen)
+    }
+
+    @Test
+    fun `cancellation during the Room write propagates`() = runTest {
+        val dao = mockk<LibraryDao> { coEvery { setAlbumStarred(any(), any()) } throws CancellationException("cancelled") }
+        val cancelled = MusicLibraryRepository(dao, db.downloadDao())
+        assertThrows(CancellationException::class.java) { runBlocking { cancelled.setStarred("s", StarTarget.ALBUM, "al1", true) } }
     }
 
     @Test

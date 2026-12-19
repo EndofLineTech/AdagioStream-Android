@@ -13,9 +13,12 @@ import com.adagiostream.android.service.navidrome.NavidromeApiException
 import com.adagiostream.android.service.navidrome.Track
 import com.adagiostream.android.service.navidrome.StarTarget
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.update
+import com.adagiostream.android.model.AccountType
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -52,22 +55,33 @@ class MusicLibraryRepository @Inject constructor(
     // Star state shared across screens (beads_adagio-x32)
     // -------------------------------------------------------------------------
 
-    private val _starOverrides = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    private val _starChanges = MutableSharedFlow<StarChange>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     /**
-     * Item id -> starred, for every star the server has confirmed this session. Each screen has its
-     * own ViewModel and list copy, so they apply this to what they hold instead of going stale.
+     * Each server-confirmed star change, once. No replay and no state: a screen that is open (even on
+     * the back stack) gets the change; a screen created later loads fresh data, so nothing expires or
+     * grows, and the server's value always wins on reload.
      */
-    val starOverrides: StateFlow<Map<String, Boolean>> = _starOverrides
+    val starChanges: SharedFlow<StarChange> = _starChanges.asSharedFlow()
 
-    /** Records a server-confirmed star change: persists it to any cached row and tells the open screens. */
-    suspend fun setStarred(target: StarTarget, id: String, starred: Boolean) {
-        when (target) {
-            StarTarget.SONG -> libraryDao.setTrackStarred(id, starred)
-            StarTarget.ALBUM -> libraryDao.setAlbumStarred(id, starred)
-            StarTarget.ARTIST -> libraryDao.setArtistStarred(id, starred)
+    /**
+     * Records a server-confirmed star change: best-effort write to any cached row, then tells the
+     * open screens. [scope] names the server account the change belongs to ([starScope]).
+     */
+    suspend fun setStarred(scope: String, target: StarTarget, id: String, starred: Boolean) {
+        try {
+            when (target) {
+                StarTarget.SONG -> libraryDao.setTrackStarred(id, starred)
+                StarTarget.ALBUM -> libraryDao.setAlbumStarred(id, starred)
+                StarTarget.ARTIST -> libraryDao.setArtistStarred(id, starred)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // The server already accepted the change; a cache failure must not look like a failed star.
+            // The next browse refreshes the row.
         }
-        _starOverrides.update { it + (id to starred) }
+        _starChanges.tryEmit(StarChange(scope, target, id, starred))
     }
 
     // -------------------------------------------------------------------------
@@ -247,3 +261,13 @@ class MusicLibraryRepository @Inject constructor(
         libraryDao.deleteAllArtists()
     }
 }
+
+/** A confirmed star change for one item of one kind on one server account ([scope]). */
+data class StarChange(val scope: String, val target: StarTarget, val id: String, val starred: Boolean)
+
+/** Names the account a star change belongs to, so one account's change never patches another's lists. */
+val AccountType.Subsonic.starScope: String get() = "$host|$username"
+
+fun Track.withStar(c: StarChange) = if (c.target == StarTarget.SONG && c.id == id) copy(starred = c.starred) else this
+fun Album.withStar(c: StarChange) = if (c.target == StarTarget.ALBUM && c.id == id) copy(starred = c.starred) else this
+fun Artist.withStar(c: StarChange) = if (c.target == StarTarget.ARTIST && c.id == id) copy(starred = c.starred) else this

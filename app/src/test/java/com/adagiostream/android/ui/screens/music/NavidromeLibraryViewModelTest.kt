@@ -25,7 +25,9 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import com.adagiostream.android.service.library.StarChange
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -87,9 +89,9 @@ class NavidromeLibraryViewModelTest {
 
     // Download index feed — drives the offline downloaded-tracks listing (baw.12).
     private val completedDownloadsFlow = MutableStateFlow<List<DownloadEntity>>(emptyList())
-    private val starOverridesFlow = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    private val starChangesFlow = MutableSharedFlow<StarChange>(extraBufferCapacity = 16)
     private val fakeLibraryRepository = mockk<MusicLibraryRepository>(relaxed = true) {
-        every { starOverrides } returns starOverridesFlow
+        every { starChanges } returns starChangesFlow
         every { observeCompletedDownloads() } returns completedDownloadsFlow
         coEvery { downloadedTracks() } returns emptyList()
     }
@@ -1256,21 +1258,72 @@ class NavidromeLibraryViewModelTest {
         assertEquals("/rest/unstar.view", request.url.encodedPath)
         assertEquals("al1", request.url.queryParameter("albumId"))
         assertEquals(null, request.url.queryParameter("id"))
-        coVerify(timeout = 5000) { fakeLibraryRepository.setStarred(StarTarget.ALBUM, "al1", false) }
+        coVerify(timeout = 5000) { fakeLibraryRepository.setStarred(any(), StarTarget.ALBUM, "al1", false) }
+    }
+
+    private fun scope() = "${server.url("/").toString().trimEnd('/')}|alice"
+
+    private suspend fun openArtist() {
+        server.enqueue(mockOk(ARTIST_DETAIL_FIXTURE))
+        viewModel.loadAlbums("ar1")
+        viewModel.albumsState.first { it == NavidromeLibraryViewModel.LoadState.Loaded }
     }
 
     @Test
     fun `a star recorded elsewhere updates the open artist's album list and selected album`() = runTest {
         setSubsonicAccount()
+        openArtist()
+        assertEquals(false, viewModel.artistAlbums.value.first { it.id == "al1" }.starred)
+
+        starChangesFlow.emit(StarChange(scope(), StarTarget.ALBUM, "al1", true))
+
+        assertEquals(true, viewModel.artistAlbums.value.first { it.id == "al1" }.starred)
+        assertEquals(false, viewModel.artistAlbums.value.first { it.id == "al2" }.starred)
+    }
+
+    @Test
+    fun `a song star does not star the album or artist that share its id`() = runTest {
+        setSubsonicAccount()
+        openArtist()
+
+        starChangesFlow.emit(StarChange(scope(), StarTarget.SONG, "al1", true))
+        starChangesFlow.emit(StarChange(scope(), StarTarget.SONG, "ar1", true))
+
+        assertEquals(false, viewModel.artistAlbums.value.first { it.id == "al1" }.starred)
+        assertEquals(false, viewModel.selectedArtist.value!!.starred)
+
+        starChangesFlow.emit(StarChange(scope(), StarTarget.ARTIST, "ar1", true))
+        assertEquals(true, viewModel.selectedArtist.value!!.starred)
+    }
+
+    @Test
+    fun `an unrelated later change does not bring back a star the server no longer has`() = runTest {
+        setSubsonicAccount()
+        openArtist()
+        starChangesFlow.emit(StarChange(scope(), StarTarget.ALBUM, "al1", true)) // star A here
+        assertEquals(true, viewModel.artistAlbums.value.first { it.id == "al1" }.starred)
+
+        // Unstarred from another client; reload gets the server's value.
+        server.takeRequest()
         server.enqueue(mockOk(ARTIST_DETAIL_FIXTURE))
-        viewModel.loadAlbums("ar1")
+        viewModel.retryAlbums()
         viewModel.albumsState.first { it == NavidromeLibraryViewModel.LoadState.Loaded }
-        val albumId = viewModel.artistAlbums.value.first().id
-        assertEquals(false, viewModel.artistAlbums.value.first().starred)
+        assertEquals(false, viewModel.artistAlbums.value.first { it.id == "al1" }.starred)
 
-        starOverridesFlow.value = mapOf(albumId to true)
+        starChangesFlow.emit(StarChange(scope(), StarTarget.ALBUM, "al2", true)) // star something else
 
-        assertEquals(true, viewModel.artistAlbums.value.first { it.id == albumId }.starred)
+        assertEquals(false, viewModel.artistAlbums.value.first { it.id == "al1" }.starred)
+        assertEquals(true, viewModel.artistAlbums.value.first { it.id == "al2" }.starred)
+    }
+
+    @Test
+    fun `a change from another account is ignored`() = runTest {
+        setSubsonicAccount()
+        openArtist()
+
+        starChangesFlow.emit(StarChange("other-host|bob", StarTarget.ALBUM, "al1", true))
+
+        assertEquals(false, viewModel.artistAlbums.value.first { it.id == "al1" }.starred)
     }
 
     @Test
@@ -1300,7 +1353,7 @@ class NavidromeLibraryViewModelTest {
         assertEquals("/rest/star.view", request.url.encodedPath)
         assertEquals("ar1", request.url.queryParameter("artistId"))
         assertEquals(null, request.url.queryParameter("id"))
-        coVerify(exactly = 0) { fakeLibraryRepository.setStarred(any(), any(), any()) } // failed -> nothing recorded
+        coVerify(exactly = 0) { fakeLibraryRepository.setStarred(any(), any(), any(), any()) } // failed -> nothing recorded
     }
 
     private val starFailed =

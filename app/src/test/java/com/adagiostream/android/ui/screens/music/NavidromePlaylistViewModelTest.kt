@@ -62,9 +62,9 @@ class NavidromePlaylistViewModelTest {
         override fun stop() {}
     }
 
-    private val starOverridesFlow = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    private val starChangesFlow = kotlinx.coroutines.flow.MutableSharedFlow<com.adagiostream.android.service.library.StarChange>(extraBufferCapacity = 16)
     private val fakeLibraryRepository = io.mockk.mockk<com.adagiostream.android.service.library.MusicLibraryRepository>(relaxed = true) {
-        io.mockk.every { starOverrides } returns starOverridesFlow
+        io.mockk.every { starChanges } returns starChangesFlow
     }
 
     private val fakeAccountsFlow = MutableStateFlow<List<Account>>(emptyList())
@@ -734,7 +734,7 @@ class NavidromePlaylistViewModelTest {
         assertEquals("/rest/star.view", request.url.encodedPath)
         assertEquals("s1", request.url.queryParameter("id"))
         io.mockk.coVerify(timeout = 5000) {
-            fakeLibraryRepository.setStarred(com.adagiostream.android.service.navidrome.StarTarget.SONG, "s1", true)
+            fakeLibraryRepository.setStarred(any(), com.adagiostream.android.service.navidrome.StarTarget.SONG, "s1", true)
         }
     }
 
@@ -744,7 +744,12 @@ class NavidromePlaylistViewModelTest {
         openPlaylist()
         assertEquals(false, viewModel.playlistTracks.value.last().starred)
 
-        starOverridesFlow.value = mapOf(viewModel.playlistTracks.value.last().id to true)
+        val id = viewModel.playlistTracks.value.last().id
+        val scope = "${server.url("/").toString().trimEnd('/')}|alice"
+        starChangesFlow.emit(com.adagiostream.android.service.library.StarChange("other|bob", com.adagiostream.android.service.navidrome.StarTarget.SONG, id, true))
+        starChangesFlow.emit(com.adagiostream.android.service.library.StarChange(scope, com.adagiostream.android.service.navidrome.StarTarget.ALBUM, id, true))
+        assertEquals(false, viewModel.playlistTracks.value.last().starred) // other account, wrong kind
+        starChangesFlow.emit(com.adagiostream.android.service.library.StarChange(scope, com.adagiostream.android.service.navidrome.StarTarget.SONG, id, true))
 
         assertEquals(true, viewModel.playlistTracks.value.last().starred)
     }
