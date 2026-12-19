@@ -3,6 +3,7 @@ package com.adagiostream.android.service.player
 import android.app.Application
 import android.content.Intent
 import android.media.AudioFocusRequest
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.service.player.SleepTimer.Countdown
@@ -25,6 +26,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.AudioDeviceInfoBuilder
 import org.robolectric.shadows.ShadowSystemClock
 import org.videolan.libvlc.MediaPlayer
 import java.time.Duration
@@ -526,6 +528,41 @@ class SleepTimerWrapperTest : FakeVlcTest() {
             wrapper.resume()
             assertEquals(1, ended)
         }
+    }
+
+    @Test
+    fun `a countdown that fires in an item's last second is at its end`() {
+        for ((source, lengthMs) in listOf(library to 180_000L, episode to 400_000L, book to 150_000L)) {
+            ended = 0
+            playItem(source)
+            time = lengthMs - 900
+            fire()
+            assertEquals(PlaybackState.Paused, state)
+            assertEquals(lengthMs, wrapper.currentPositionMs())
+            advance(60_000)
+            wrapper.resume()
+            assertEquals("play goes on with what follows", 1, ended)
+
+            playItem(source)
+            time = lengthMs - 1_500
+            fire()
+            assertEquals(lengthMs - 1_500, wrapper.currentPositionMs())
+        }
+        playItem(PlaybackSource.Library(listOf(tracks[0].copy(duration = null)), 0)) // and libVLC doesn't know either
+        time = 60_000
+        fire()
+        assertEquals("not the end", 60_000, wrapper.currentPositionMs())
+    }
+
+    @Test
+    fun `headphones connected during the fade don't end it`() {
+        playLive()
+        countdownWith(6_000)
+        val audio = context.getSystemService(AudioManager::class.java)
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, 2, 0)
+        shadowOf(audio).setOutputDevices(listOf(AudioDeviceInfoBuilder.newBuilder().setType(AudioDeviceInfo.TYPE_WIRED_HEADPHONES).build()))
+        hear(2_000)
+        assertVolume("still fading", 40, 5)
     }
 
     @Test

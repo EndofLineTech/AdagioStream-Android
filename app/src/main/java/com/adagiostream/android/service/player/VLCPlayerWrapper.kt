@@ -151,7 +151,11 @@ class VLCPlayerWrapper(
             ((_playbackSource.value as? PlaybackSource.Audiobook)?.fileStartSeconds ?: 0.0) + currentPositionMs() / 1000.0
         },
         systemVolume = {
-            if (castOwnsTransport) castManager.deviceVolume() else audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toDouble()
+            if (castOwnsTransport) SystemVolume("cast", castManager.deviceVolume())
+            else SystemVolume(
+                audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.id },
+                audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toDouble(),
+            )
         },
         setVolume = { percent ->
             sleepVolume = percent
@@ -719,6 +723,7 @@ class VLCPlayerWrapper(
             (fired as? SleepTimer.EndOfChapter)?.let { ((it.chapterEnd - book.fileStartSeconds) * 1000).toLong() }
         }
         val positionMs = chapterEndMs ?: currentPositionMs()
+        itemEndMs()?.let { if (it > 0 && it - positionMs <= SleepTimer.END_MS) return holdAtEnd() }
         pause(buffer = false)
         chapterEndMs?.let(::seekToPositionMs)
         // As after an interruption: by morning the server may have closed the stream, so play may have to re-open it.
@@ -731,11 +736,7 @@ class VLCPlayerWrapper(
     /** The item ended under the sleep timer: stay on it, paused at its end. */
     private fun holdAtEnd() {
         DebugLogger.log("Sleep timer: paused at the end of the item", DebugLogger.Category.PLAYER)
-        val endMs = when (val source = _playbackSource.value) {
-            is PlaybackSource.Audiobook -> ((source.fileEndSeconds - source.fileStartSeconds) * 1000).toLong()
-            is PlaybackSource.Library -> maxOf(playerLengthMs(), (source.currentTrack.duration ?: 0) * 1000L)
-            is PlaybackSource.Radio, null -> return
-        }
+        val endMs = itemEndMs() ?: return
         focus.cancel()
         haltPlayer()
         heldAtEnd = true
@@ -744,6 +745,13 @@ class VLCPlayerWrapper(
         focus.holdForSleep()
         stopBitratePolling()
         _playbackState.value = PlaybackState.Paused
+    }
+
+    /** Where the loaded file ends; null for radio, 0 if its length isn't known. */
+    private fun itemEndMs(): Long? = when (val source = _playbackSource.value) {
+        is PlaybackSource.Audiobook -> ((source.fileEndSeconds - source.fileStartSeconds) * 1000).toLong()
+        is PlaybackSource.Library -> maxOf(playerLengthMs(), (source.currentTrack.duration ?: 0) * 1000L)
+        is PlaybackSource.Radio, null -> null
     }
 
     private fun startBitratePolling() {

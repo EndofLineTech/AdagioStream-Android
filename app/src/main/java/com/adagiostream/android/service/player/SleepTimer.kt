@@ -39,6 +39,9 @@ sealed interface SleepTimer {
         /** File lengths and chapter marks disagree a little: a chapter ending this close after its file ends with it. */
         const val CHAPTER_TOLERANCE_SECONDS = 0.5
 
+        /** Firing this close to the end of an item counts as its end: there may be nothing left to open it at. */
+        const val END_MS = 1_000L
+
         /** One tick, [elapsedMs] after the previous one. A non-Off timer returning [Off] means "fire" (pause now). */
         fun advance(timer: SleepTimer, elapsedMs: Long, playing: Boolean, positionSeconds: Double): SleepTimer = when (timer) {
             is Countdown -> when {
@@ -82,6 +85,9 @@ sealed interface SleepTimer {
     }
 }
 
+/** The system volume [level] of the [output] in use: Android keeps one for each. */
+internal data class SystemVolume(val output: Any, val level: Double)
+
 /** Runs [SleepTimer] against the player. Main thread only. */
 internal class SleepTimerRunner(
     private val scope: CoroutineScope,
@@ -90,7 +96,7 @@ internal class SleepTimerRunner(
     /** The player has been told to stop: nothing it is told after that can be heard before the next item. */
     private val isStopped: () -> Boolean,
     private val bookPosition: () -> Double,
-    private val systemVolume: () -> Double,
+    private val systemVolume: () -> SystemVolume,
     private val setVolume: (percent: Int) -> Unit,
     private val pause: (fired: SleepTimer) -> Unit,
 ) {
@@ -104,8 +110,8 @@ internal class SleepTimerRunner(
     private var itemKey: String? = null
     private var isPlaying = false
     private var volume = 100
-    /** The system volume the fade started at: any other value is the listener's own doing, and ends the fade. */
-    private var volumeAtFadeStart: Double? = null
+    /** The system volume the fade started at: any other value on the same output is the listener's own doing, and ends the fade. */
+    private var volumeAtFadeStart: SystemVolume? = null
     private var fadeAborted = false
     private var seekSettledAtMs = 0L
 
@@ -146,7 +152,8 @@ internal class SleepTimerRunner(
         val percent = SleepTimer.fadePercent(_timer.value)
         if (percent < 100) {
             val now = systemVolume()
-            if (now != (volumeAtFadeStart ?: now)) fadeAborted = true
+            // Headphones have their own level: only a change on the same output is the listener's.
+            if (volumeAtFadeStart?.output == now.output && volumeAtFadeStart != now) fadeAborted = true
             volumeAtFadeStart = now
         }
         setPlayerVolume(if (fadeAborted) 100 else percent)
@@ -181,7 +188,8 @@ internal class SleepTimerRunner(
         itemKey = key
         val timer = _timer.value
         // Only the listener changes stations, so is awake. A track or episode may have followed by itself.
-        if (changed && source is PlaybackSource.Radio && volume != 100) fadeAborted = true
+        // Not by the volume: a pause has restored it already.
+        if (changed && source is PlaybackSource.Radio && SleepTimer.fadePercent(timer) < 100) fadeAborted = true
         if (key == null) _timer.value = SleepTimer.Off
         else if (changed && timer != SleepTimer.Off && timer !is SleepTimer.Countdown) turnOff()
     }
