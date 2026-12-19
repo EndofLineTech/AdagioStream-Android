@@ -13,4 +13,6 @@ data class Channel(
     val isFavorite: Boolean = false,
     val xtreamStreamId: Long? = null,
     val accountName: String? = null,
+    // Owning Account.id; null for channels not loaded from a provider.
+    val accountId: String? = null,
 )
