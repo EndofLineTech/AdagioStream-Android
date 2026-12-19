@@ -108,7 +108,7 @@ object PlaybackContract {
     fun focusResumePlan(capture: FocusCapture, current: PlaybackSource?, nowMs: Long, restartAfterMs: Long): FocusResumePlan {
         val captured = capture.source
         val same = when (captured) {
-            is PlaybackSource.Radio -> current is PlaybackSource.Radio && current.channel.id == captured.channel.id
+            is PlaybackSource.Radio -> current is PlaybackSource.Radio && current.channel.isSameStation(captured.channel)
             is PlaybackSource.Library -> current is PlaybackSource.Library && current.currentTrack.id == captured.currentTrack.id
             is PlaybackSource.Audiobook -> current is PlaybackSource.Audiobook && current.libraryItemId == captured.libraryItemId
         }
