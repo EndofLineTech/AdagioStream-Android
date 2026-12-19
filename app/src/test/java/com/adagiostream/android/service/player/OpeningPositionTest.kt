@@ -1,7 +1,6 @@
 package com.adagiostream.android.service.player
 
 import android.app.Application
-import android.media.AudioFocusRequest
 import android.content.Intent
 import android.media.AudioManager
 import android.net.ConnectivityManager
@@ -104,13 +103,6 @@ class OpeningPositionTest : FakeVlcTest() {
         vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
         assertEquals(PlaybackState.Playing, state)
         return coordinator
-    }
-
-    private fun focus(change: Int) {
-        val request: AudioFocusRequest = shadowOf(context.getSystemService(AudioManager::class.java)).lastAudioFocusRequest.audioFocusRequest
-        val listener = AudioFocusRequest::class.java.getMethod("getOnAudioFocusChangeListener").invoke(request)
-        (listener as AudioManager.OnAudioFocusChangeListener).onAudioFocusChange(change)
-        advance(0)
     }
 
     /** Does [action] in the window, for every kind of item, and checks every place written anywhere. */
@@ -357,8 +349,6 @@ class OpeningPositionTest : FakeVlcTest() {
         val before = plays.get()
         wrapper.resume()
         assertEquals("play", 2, lookups)
-        val network = shadowOf(context.getSystemService(ConnectivityManager::class.java))
-        fun networkIsBack() { network.networkCallbacks.forEach { it.onAvailable(mockk(relaxed = true)) }; advance(0) }
         wrapper.giveUpNext("No")
         assertEquals(PlaybackState.Error("No"), state)
         assertEquals(400_000, wrapper.currentPositionMs())
@@ -409,11 +399,6 @@ class OpeningPositionTest : FakeVlcTest() {
             opens { wrapper.resume() }
             assertEquals("$url goes on in place", stopped, stops.get())
         }
-    }
-
-    private fun networkIsBack() {
-        shadowOf(context.getSystemService(ConnectivityManager::class.java)).networkCallbacks.forEach { it.onAvailable(mockk(relaxed = true)) }
-        advance(0)
     }
 
     @Test

@@ -20,6 +20,8 @@ import androidx.annotation.VisibleForTesting
 import androidx.core.content.ContextCompat
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.PlaybackState
+import com.adagiostream.android.network.loadErrorMessage
+import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiException
 import com.adagiostream.android.util.DebugLogger
 import com.adagiostream.android.util.UrlSanitizer
 import kotlin.math.abs
@@ -27,9 +29,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
@@ -100,6 +104,12 @@ class VLCPlayerWrapper(
 
     /** The listener's play has ended their pause, see [listenerPause]. */
     var onListenerPlay: (() -> Unit)? = null
+
+    /** An address for the loaded book or episode file that works now, or throws why there is none. See [openWithFreshUrl]. */
+    var freshAudiobookUrl: (suspend () -> String)? = null
+
+    /** Whether a book or episode the listener chose is being opened: until it plays or fails, nothing else starts by itself. */
+    var isChoiceOpening: () -> Boolean = { false }
 
     private val _bitrateKbps = kotlinx.coroutines.flow.MutableStateFlow(0f)
     val bitrateKbps: kotlinx.coroutines.flow.StateFlow<Float> = _bitrateKbps
@@ -282,6 +292,8 @@ class VLCPlayerWrapper(
         /** Paused longer than this, an HTTP item is opened again: servers commonly drop a stalled reader after 60 s. */
         private const val SERVER_IDLE_MS = 55_000L
         private const val NETWORK_CUT_MS = 30_000L
+        /** How long to wait for an address to open a book or episode again. */
+        private const val FRESH_URL_LIMIT_MS = 20_000L
 
         /** How near an earlier cut an end counts as the same place. */
         private const val SAME_PLACE_MS = 2_000L
@@ -322,12 +334,16 @@ class VLCPlayerWrapper(
     /** Whether [hasLanded] was true once since the last open or seek: it stays so. */
     private var landed = false
     private var onDemandPausedAtMs = 0L
-    /** Where the loaded book or episode file was cut off last. */
-    private var cutAtMs: Long? = null
-    private var networkChangedSinceCut = false
-    /** Until then the network's return opens a book or episode again whose stream was cut off; later it could surprise. */
-    private var reopenUntilMs = 0L
+    private class Cut(val atMs: Long) {
+        var networkChangedSince = false
+        /** Until then the network's return opens the file again; later it could surprise. */
+        var reopenUntilMs = 0L
+    }
+    /** Where the stream of the loaded book or episode file was cut off last. */
+    private var lastCut: Cut? = null
     private var networkChangedAtMs = -NETWORK_CUT_MS
+    /** The stop after which a file is to open, while its address is asked for: see [openWithFreshUrl]. */
+    private var awaitingUrlGen: Int? = null
     /** The Cast receiver was paused, here or there, and has not played since. */
     private var castPaused = false
     /** The episode or file ended, and the coordinator is finding out what comes next. */
@@ -366,9 +382,9 @@ class VLCPlayerWrapper(
     }
 
     private fun handleNetworkAvailable() {
-        networkChangedSinceCut = true
+        lastCut?.networkChangedSince = true
         if (_playbackState.value is PlaybackState.Error && _playbackSource.value is PlaybackSource.Audiobook &&
-            SystemClock.elapsedRealtime() < reopenUntilMs
+            SystemClock.elapsedRealtime() < (lastCut?.reopenUntilMs ?: 0)
         ) {
             return reopenOnDemand(_playbackSource.value, onDemandStartPositionMs, onDemandRate)
         }
@@ -692,7 +708,7 @@ class VLCPlayerWrapper(
     private fun isStreamed() = onDemandStreamUrl?.startsWith("http", ignoreCase = true) == true
 
     private fun isAtCut(positionMs: Long) =
-        _playbackSource.value is PlaybackSource.Audiobook && cutAtMs?.let { abs(positionMs - it) <= SAME_PLACE_MS } == true
+        _playbackSource.value is PlaybackSource.Audiobook && lastCut?.let { abs(positionMs - it.atMs) <= SAME_PLACE_MS } == true
 
     /** Whether a stream ended before its file does: the signal or the server went away. */
     private fun wasCutOff(): Boolean {
@@ -700,7 +716,7 @@ class VLCPlayerWrapper(
         // Music goes on to the next track, unless there is no network for that either.
         if (!isStreamed() || source !is PlaybackSource.Audiobook && connectivityManager.activeNetwork != null) return false
         val positionMs = currentPositionMs()
-        val secondStop = isAtCut(positionMs) && !networkChangedSinceCut && connectivityManager.activeNetwork != null
+        val secondStop = isAtCut(positionMs) && lastCut?.networkChangedSince != true && connectivityManager.activeNetwork != null
         return !hasStreamEnded(positionMs, itemEndMs() ?: 0, playerLengthMs(), secondStop)
     }
 
@@ -708,10 +724,10 @@ class VLCPlayerWrapper(
         DebugLogger.log("Stream cut off at ${currentPositionMs()}ms", DebugLogger.Category.PLAYER)
         fail(CUT_OFF_MESSAGE)
         if (_playbackSource.value !is PlaybackSource.Audiobook) return
-        cutAtMs = onDemandStartPositionMs
-        networkChangedSinceCut = false
+        val cut = Cut(onDemandStartPositionMs).also { lastCut = it }
+        if (isChoiceOpening()) return // that comes next, or nothing until the listener's play
         val now = SystemClock.elapsedRealtime()
-        reopenUntilMs = now + AUTO_START_LIMIT_MS
+        cut.reopenUntilMs = now + AUTO_START_LIMIT_MS
         // The network may have changed already while the player played on from its buffer.
         if (now - networkChangedAtMs < NETWORK_CUT_MS) {
             networkChangedAtMs = -NETWORK_CUT_MS
@@ -772,6 +788,14 @@ class VLCPlayerWrapper(
     /** A book's or episode's file has ended and what follows has not opened yet, or could not be. */
     private fun isFindingNext() = awaitingNext && _playbackSource.value is PlaybackSource.Audiobook &&
         (_playbackState.value is PlaybackState.Buffering || _playbackState.value is PlaybackState.Error)
+
+    override fun cancelReopen() {
+        lastCut?.reopenUntilMs = 0
+        if (awaitingUrlGen?.let(gens::isLatest) == true) {
+            haltPlayer()
+            _playbackState.value = PlaybackState.Paused
+        }
+    }
 
     override fun giveUpNext(message: String) {
         if (!isFindingNext()) return
@@ -1006,7 +1030,7 @@ class VLCPlayerWrapper(
         DebugLogger.log("Re-opening on-demand item at ${positionMs}ms", DebugLogger.Category.AUDIO)
         when (source) {
             is PlaybackSource.Library -> startLibraryTrack(url, source, positionMs, isReopen = true)
-            is PlaybackSource.Audiobook -> openAudiobookFile(url, source, positionMs, rate)
+            is PlaybackSource.Audiobook -> openAudiobookFile(url, source, positionMs, rate, renewUrl = true)
             is PlaybackSource.Radio, null -> Unit // unreachable: radio plans ResumeRadio
         }
     }
@@ -1320,7 +1344,7 @@ class VLCPlayerWrapper(
         DebugLogger.log("playFromLive(): channel=${channel.name}, buffer=${bufferDurationSeconds}s, url=${UrlSanitizer.redact(channel.streamURL)}", DebugLogger.Category.PLAYER)
 
         listenerPause = 0
-        reopenUntilMs = 0
+        lastCut = null
         // Cancel any pending debounced play
         pendingPlayJob?.cancel()
         dropFocusCapture()
@@ -1420,7 +1444,7 @@ class VLCPlayerWrapper(
     override fun playLibraryTrack(streamUrl: String, source: PlaybackSource.Library, startPositionMs: Long) {
         listenerChoices++
         listenerPause = 0
-        reopenUntilMs = 0
+        lastCut = null
         startLibraryTrack(streamUrl, source, startPositionMs, isReopen = false)
     }
 
@@ -1502,18 +1526,25 @@ class VLCPlayerWrapper(
         source: PlaybackSource.Audiobook,
         startPositionMs: Long,
         rate: Float,
+        renewUrl: Boolean,
     ) {
         listenerPause = 0
         val last = _playbackSource.value as? PlaybackSource.Audiobook
         if (last == null || last.libraryItemId != source.libraryItemId || last.episodeId != source.episodeId ||
             last.fileStartSeconds != source.fileStartSeconds
-        ) cutAtMs = null
-        reopenUntilMs = 0
-        openAudiobookFile(streamUrl, source, startPositionMs, rate)
+        ) lastCut = null
+        lastCut?.reopenUntilMs = 0
+        openAudiobookFile(streamUrl, source, startPositionMs, rate, renewUrl)
     }
 
     /** [playAudiobookFile], also for the same file again after a break: that keeps what is known about it. */
-    private fun openAudiobookFile(streamUrl: String, source: PlaybackSource.Audiobook, startPositionMs: Long, rate: Float) {
+    private fun openAudiobookFile(
+        streamUrl: String,
+        source: PlaybackSource.Audiobook,
+        startPositionMs: Long,
+        rate: Float,
+        renewUrl: Boolean,
+    ) {
         DebugLogger.log(
             "playAudiobookFile(): book=${source.bookTitle}, startPositionMs=$startPositionMs, rate=$rate",
             DebugLogger.Category.PLAYER,
@@ -1559,11 +1590,37 @@ class VLCPlayerWrapper(
             return
         }
 
-        val media = Media(libVLC, Uri.parse(streamUrl))
-        applyOnDemandOptions(media)
-        if (startPositionMs > 0) {
-            media.addOption(":start-time=${startPositionMs / 1000.0}")
+        if (renewUrl && isStreamed()) openWithFreshUrl(gen) else openAudiobookMedia(gen)
+    }
+
+    /**
+     * The token in a streamed file's address may have expired since the book was opened, so a new address is asked
+     * for first: on every reopen, and for every next file. Anything that opens or stops the player meanwhile, such as a pause, takes the place of [gen].
+     */
+    private fun openWithFreshUrl(gen: Int) {
+        val freshUrl = freshAudiobookUrl ?: return openAudiobookMedia(gen)
+        awaitingUrlGen = gen
+        scope.launch {
+            // Apart, as a request that blocks can't be cancelled and would hold up the timeout.
+            val request = scope.async { runCatching { freshUrl() } }
+            val url = withTimeoutOrNull(FRESH_URL_LIMIT_MS) { request.await() } ?: Result.failure(AudiobookshelfApiException.TimedOut)
+            if (!gens.isLatest(gen)) return@launch
+            awaitingUrlGen = null
+            url.onSuccess {
+                onDemandStreamUrl = it
+                openAudiobookMedia(gen)
+            }.onFailure { fail(loadErrorMessage(it)) }
         }
+    }
+
+    /** Opens the loaded book or episode file after [gen]'s stop, at the place and speed set by now. */
+    private fun openAudiobookMedia(gen: Int) {
+        val media = Media(libVLC, Uri.parse(onDemandStreamUrl))
+        applyOnDemandOptions(media)
+        if (onDemandStartPositionMs > 0) {
+            media.addOption(":start-time=${onDemandStartPositionMs / 1000.0}")
+        }
+        val rate = onDemandRate
         // libVLC resets the rate on every media change: apply after play().
         openMedia(gen, media) { if (rate != 1.0f) it.rate = rate }
     }
@@ -1642,7 +1699,7 @@ class VLCPlayerWrapper(
      */
     fun pause(buffer: Boolean = true) {
         listenerPause = ++pauses
-        reopenUntilMs = 0
+        lastCut?.reopenUntilMs = 0
         // A user pause during an interruption cancels the pending resume. After the sleep timer nothing
         // resumes by itself anyway, and the capture is the place for the next play.
         if (!focus.sleepHold) focus.cancel()
@@ -1710,7 +1767,7 @@ class VLCPlayerWrapper(
             // N-1: opening capture cancelled by a user pause left the player stopped.
             // S-B: Error/Idle on-demand — re-open at the failure point, not the dead media's :start-time.
             ResumeRoute.Reopen -> {
-                if (cutAtMs != null) reopenUntilMs = SystemClock.elapsedRealtime() + AUTO_START_LIMIT_MS
+                lastCut?.reopenUntilMs = SystemClock.elapsedRealtime() + AUTO_START_LIMIT_MS
                 reopenOnDemand(_playbackSource.value, onDemandStartPositionMs, onDemandRate)
             }
             ResumeRoute.PlayChannel -> channel?.let { notChosen { play(it) } }
@@ -1755,7 +1812,7 @@ class VLCPlayerWrapper(
     override fun stop() {
         listenerChoices++
         listenerPause = 0
-        reopenUntilMs = 0
+        lastCut = null
         DebugLogger.log("stop(): channel=${_currentChannel.value?.name}", DebugLogger.Category.PLAYER)
         pendingPlayJob?.cancel()
         retryJob?.cancel()

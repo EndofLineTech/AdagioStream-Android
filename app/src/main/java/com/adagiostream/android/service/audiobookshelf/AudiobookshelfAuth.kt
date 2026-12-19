@@ -57,8 +57,16 @@ class AudiobookshelfAuth(
         val mediaProgress: List<AbsMediaProgress>,
     )
 
+    /** The newest pair stored for this sign-in: another session may have refreshed the one held here, which ends it. */
+    @Volatile
+    var storedTokens: () -> Tokens? = { null }
+
     @Volatile
     private var tokens: Tokens? = initialTokens
+
+    /** The last pair held, also after the server refused it: [storedTokens] must bring another one. */
+    @Volatile
+    private var lastTokens: Tokens? = initialTokens
 
     private val refreshMutex = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
@@ -130,7 +138,7 @@ class AudiobookshelfAuth(
      * Executes [request] with `Authorization: Bearer` injected. On a 401 it
      * refreshes once (rotating the refresh token, coalesced across concurrent
      * callers), retries with the new token, and returns the retried response.
-     * If no tokens are present it logs in first.
+     * If no tokens are present it takes newer [storedTokens], or logs in first.
      *
      * The caller owns closing the returned [Response], and must not read or close it on Main: use [fetch].
      */
@@ -139,18 +147,19 @@ class AudiobookshelfAuth(
             // Coalesce concurrent first-time logins the same way 401-driven
             // refreshes are — N tokenless callers must produce ONE POST /login.
             refreshMutex.withLock {
-                if (tokens == null) login()
+                if (tokens == null && !takeStored()) login()
             }
         }
-        val access = tokens?.accessToken ?: throw AudiobookshelfApiException.ReauthRequired
-
-        val response = perform(withBearer(request, access))
-        if (response.code != 401) return@withContext response
-        response.close()
-
-        refreshIfNeeded(staleAccessToken = access)
-        val newAccess = tokens?.accessToken ?: throw AudiobookshelfApiException.ReauthRequired
-        perform(withBearer(request, newAccess))
+        var access = tokens?.accessToken ?: throw AudiobookshelfApiException.ReauthRequired
+        var response = perform(withBearer(request, access))
+        var mayRenew = true
+        while (response.code == 401 && mayRenew) {
+            response.close()
+            mayRenew = refreshIfNeeded(staleAccessToken = access) // a stored token may have expired as well
+            access = tokens?.accessToken ?: throw AudiobookshelfApiException.ReauthRequired
+            response = perform(withBearer(request, access))
+        }
+        response
     }
 
     /** [execute], with the reply [read] and closed off the caller's thread: its body may still be arriving. */
@@ -164,14 +173,27 @@ class AudiobookshelfAuth(
     /**
      * Refreshes at most once for a wave of concurrent 401s. If someone already
      * rotated the pair since this caller's 401 (its access token changed), the
-     * caller skips the refresh and just retries with the new token.
+     * caller skips the refresh and just retries with the new token. Another session's newer pair is
+     * taken instead of a refresh, and after a refused one. Returns whether it was.
      */
-    private suspend fun refreshIfNeeded(staleAccessToken: String) {
-        refreshMutex.withLock {
-            val current = tokens?.accessToken
-            if (current != null && current != staleAccessToken) return // already rotated
+    private suspend fun refreshIfNeeded(staleAccessToken: String): Boolean = refreshMutex.withLock {
+        val current = tokens?.accessToken
+        if (current != null && current != staleAccessToken) return false // already rotated
+        if (takeStored()) return true
+        try {
             refresh()
+            false
+        } catch (e: AudiobookshelfApiException.ReauthRequired) {
+            if (!takeStored()) throw e
+            true
         }
+    }
+
+    private fun takeStored(): Boolean {
+        val stored = storedTokens()?.takeIf { it != lastTokens } ?: return false
+        tokens = stored
+        lastTokens = stored
+        return true
     }
 
     /**
@@ -233,6 +255,7 @@ class AudiobookshelfAuth(
 
     private fun persist(pair: Tokens) {
         tokens = pair
+        lastTokens = pair
         notifyTokensChanged(pair)
     }
 

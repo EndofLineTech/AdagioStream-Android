@@ -2,7 +2,6 @@ package com.adagiostream.android.service.player
 
 import android.app.Application
 import android.content.Intent
-import android.media.AudioFocusRequest
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import com.adagiostream.android.model.PlaybackState
@@ -88,13 +87,6 @@ class SleepTimerWrapperTest : FakeVlcTest() {
 
     private fun assertVolume(what: String, expected: Int, tolerance: Int = 0) =
         await("$what: $expected, is $volume") { volume in expected - tolerance..expected + tolerance }
-
-    private fun focus(change: Int) {
-        val request: AudioFocusRequest = shadowOf(context.getSystemService(AudioManager::class.java)).lastAudioFocusRequest.audioFocusRequest
-        val listener = AudioFocusRequest::class.java.getMethod("getOnAudioFocusChangeListener").invoke(request)
-        (listener as AudioManager.OnAudioFocusChangeListener).onAudioFocusChange(change)
-        advance(0)
-    }
 
     // ---- firing --------------------------------------------------------------
 

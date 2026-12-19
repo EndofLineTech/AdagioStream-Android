@@ -75,7 +75,7 @@ class AudiobookPlaybackCoordinator(
     /** The stored account: its tokens may have been refreshed since it was chosen. */
     private val currentAccount: (Account) -> Account = { it },
     /** Persists rotated JWTs back to the encrypted account store (production). */
-    private val onTokensRotated: (Account, AudiobookshelfAuth.Tokens?) -> Unit = { _, _ -> },
+    private val onTokensRotated: (Account, AudiobookshelfAuth.Tokens) -> Unit = { _, _ -> },
     /** Downloaded-book manifests for the offline path (beads_adagio-59p.1.6); null = streaming only. */
     private val offlineBooks: OfflineAudiobookSource? = null,
     internal val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
@@ -125,8 +125,7 @@ class AudiobookPlaybackCoordinator(
 
         /**
          * Auto-delete gate (bead .2.3, iOS parity `shouldAutoDeleteEpisode`):
-         * true only when the episode finished NATURALLY and the setting is on —
-         * a user stop never reaches the file-ended path that calls this.
+         * true only when the episode finished NATURALLY and the setting is on.
          */
         internal fun shouldAutoDeleteEpisode(finished: Boolean, settingOn: Boolean): Boolean =
             finished && settingOn
@@ -331,9 +330,23 @@ class AudiobookPlaybackCoordinator(
         takeHeld()?.let { scope.launch { playChosen(it) } }
     }
 
+    /** Whether something the listener chose is still being opened. */
+    fun isChoiceOpening(): Boolean = opening?.choice != null
+
+    /**
+     * The loaded file's address: the token the book was opened with may have expired. Any
+     * request renews it, so this makes a small one first. Throws when the server can't be reached or refuses.
+     */
+    suspend fun freshFileUrl(): String {
+        val (api, file) = withContext(mainDispatcher) { checkNotNull(this@AudiobookPlaybackCoordinator.api) to checkNotNull(currentFile) }
+        api.getLibraries()
+        return api.resolveContentUrl(file.contentUrl)?.toString() ?: throw AudiobookshelfApiException.ReauthRequired
+    }
+
     private suspend fun playChosen(play: suspend (Request) -> Boolean) {
         val request = withContext(mainDispatcher) {
             chosenNext = null
+            player.cancelReopen()
             Request(choice = play)
         }
         var started = false
@@ -401,16 +414,22 @@ class AudiobookPlaybackCoordinator(
     ): Boolean {
         syncPrevious() // switching books/episodes: sync + close the previous session first
 
-        val stored = (currentAccount(account).type as? AccountType.Audiobookshelf)?.takeIf { it.host == abs.host && it.username == abs.username }
-        var tokens = tokens(stored ?: abs)
+        var signIn = abs
+        fun newestTokens(): AudiobookshelfAuth.Tokens? {
+            (currentAccount(account).type as? AccountType.Audiobookshelf)
+                ?.takeIf { it.host == abs.host && it.username == abs.username }?.let { signIn = it }
+            return tokens(signIn)
+        }
+        var tokens = newestTokens()
         val api = apiFactory.create(abs.host, abs.username, null, tokens) { newTokens ->
             // None: the server refused the old ones, which must not sign the account out.
             if (newTokens != null) {
                 tokens?.takeIf { it != newTokens }?.let { refreshed[it] = newTokens }
                 tokens = newTokens
-                onTokensRotated(account.copy(type = stored ?: abs), newTokens) // the sign-in they belong to
+                onTokensRotated(account.copy(type = signIn), newTokens) // the sign-in they belong to
             }
         }
+        api.auth.storedTokens = { newestTokens()?.also { tokens = it } }
 
         // Offline-first (iOS ymf.6): push queued progress BEFORE asking the
         // server for a resume position, so reconnecting never rewinds.
@@ -518,7 +537,7 @@ class AudiobookPlaybackCoordinator(
         lastSyncAtMs = clock()
         lastChapterTitle = timeline.chapterAt(resume)?.title
         active = true
-        loadFileAt(resume)
+        loadFileAt(resume, renewUrl = false)
         player.retargetSleepTimer(chapterEndAhead(resume)) // the same book, opened somewhere else
         startTicker()
     }
@@ -569,9 +588,13 @@ class AudiobookPlaybackCoordinator(
         startTicker()
     }
 
-    /** Global position in seconds: active file's startOffset + player position. */
+    /**
+     * Global position in seconds: active file's startOffset + player position. The last one known once the player
+     * has stopped or plays something else, which [finalizeSession] learns a moment later.
+     */
     fun globalPositionSeconds(): Double {
         val file = currentFile ?: return lastObservedGlobal
+        if (playbackSource != null && playbackSource.value !is PlaybackSource.Audiobook) return lastObservedGlobal
         return (file.startOffset + player.currentPositionMs() / 1000.0)
             .coerceIn(0.0, totalDuration)
     }
@@ -709,12 +732,6 @@ class AudiobookPlaybackCoordinator(
         }
         openNext { request ->
             val settings = persistenceService?.loadSettings()
-            // Auto-delete (bead .2.3): episode finished NATURALLY (this is the
-            // file-ended path — user stop never reaches here). Delete before
-            // auto-advance, matching iOS `audiobookFileEnded` ordering.
-            if (shouldAutoDeleteEpisode(finished = true, settingOn = settings?.autoDeleteEpisodeAfterPlayed == true)) {
-                runCatching { offlineBooks?.deleteEpisode(ctx.libraryItemId, epId) }
-            }
             val behavior = settings?.podcastEpisodeEndBehavior
                 ?: PodcastEpisodeEndBehavior.NEXT_UNPLAYED
             // ponytail: capture-at-start of ctx.order is deliberate iOS parity —
@@ -864,7 +881,8 @@ class AudiobookPlaybackCoordinator(
 
     // ---- Internals -----------------------------------------------------------
 
-    private fun loadFileAt(globalSeconds: Double) {
+    /** [renewUrl] false only right after the server has answered: the token is good. */
+    private fun loadFileAt(globalSeconds: Double, renewUrl: Boolean = true) {
         val tl = timeline ?: return
         val location = tl.locate(globalSeconds) ?: return
         // Offline manifests carry ready-to-play file:// URIs; server sessions
@@ -884,7 +902,7 @@ class AudiobookPlaybackCoordinator(
         val source = buildSource(lastObservedGlobal)
         _nowPlaying.value = source
         // Rate is passed per load — libVLC resets it on every media change.
-        player.playAudiobookFile(url, source, (location.fileOffset * 1000).toLong(), speed)
+        player.playAudiobookFile(url, source, (location.fileOffset * 1000).toLong(), speed, renewUrl)
     }
 
     private fun buildSource(globalSeconds: Double): PlaybackSource.Audiobook =
@@ -1011,6 +1029,7 @@ class AudiobookPlaybackCoordinator(
     private fun captureFinalState(): FinalState? {
         if (!active) return null
         val final = finalState()
+        if (ended) deletePlayed()
         active = false
         ended = false
         chosenNext = null
@@ -1048,6 +1067,17 @@ class AudiobookPlaybackCoordinator(
 
     private fun enqueueFinal(f: FinalState) = queue.enqueue(f.update())
 
+    /** Auto-delete of the active episode, which has [ended]. Not before it is left: until then a seek goes back into its file. */
+    private fun deletePlayed() {
+        val showId = libraryItemId ?: return
+        val epId = episodeId ?: return
+        scope.launch {
+            if (shouldAutoDeleteEpisode(finished = true, settingOn = persistenceService?.loadSettings()?.autoDeleteEpisodeAfterPlayed == true)) {
+                runCatching { offlineBooks?.deleteEpisode(showId, epId) }
+            }
+        }
+    }
+
     /** Fire-and-forget finalize — the stop/Idle path. Idempotent via [active]. */
     private fun finalizeSession() {
         captureFinalState()?.let { scope.launch { runFinalSync(it) } }
@@ -1071,6 +1101,7 @@ class AudiobookPlaybackCoordinator(
 
     /** The next item is about to start: sends what was heard of the previous one since [syncPrevious]. */
     private fun finishPrevious(nextItemId: String, nextEpisodeId: String?) {
+        if (ended && (libraryItemId != nextItemId || episodeId != nextEpisodeId)) deletePlayed()
         ended = false
         chosenNext = null
         val final = finalState() ?: return

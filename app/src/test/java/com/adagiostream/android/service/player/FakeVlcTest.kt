@@ -1,6 +1,9 @@
 package com.adagiostream.android.service.player
 
 import android.app.Application
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.net.ConnectivityManager
 import android.os.Looper
 import android.os.PowerManager
 import com.adagiostream.android.model.Channel
@@ -106,6 +109,18 @@ abstract class FakeVlcTest {
             check(System.nanoTime() < deadline) { "timed out: $what (state=$state status=$status events=$events)" }
             Thread.sleep(5)
         }
+    }
+
+    protected fun focus(change: Int) {
+        val request: AudioFocusRequest = shadowOf(context.getSystemService(AudioManager::class.java)).lastAudioFocusRequest.audioFocusRequest
+        val listener = AudioFocusRequest::class.java.getMethod("getOnAudioFocusChangeListener").invoke(request)
+        (listener as AudioManager.OnAudioFocusChangeListener).onAudioFocusChange(change)
+        advance(0)
+    }
+
+    protected fun networkIsBack() {
+        shadowOf(context.getSystemService(ConnectivityManager::class.java)).networkCallbacks.forEach { it.onAvailable(mockk(relaxed = true)) }
+        advance(0)
     }
 
     protected fun vlc(vararg types: Int) {

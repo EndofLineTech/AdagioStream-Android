@@ -91,12 +91,8 @@ private const val STREAM_END_MS = (ITEM_END_SECONDS * 1000).toLong()
 /** How much of the server's length a stream may lack and still have ended. */
 private const val MAX_MISSING = 0.05
 
-/**
- * Whether [positionSeconds] is the end of an item of [lengthSeconds]: a stream that is cut off ends too,
- * just earlier. Without a length it can't be told, and counts as the end.
- */
-fun isItemEnd(positionSeconds: Double, lengthSeconds: Double) =
-    lengthSeconds <= 0 || lengthSeconds - positionSeconds <= ITEM_END_SECONDS
+/** Whether [positionSeconds] is the end of an item of [lengthSeconds]: a stream that is cut off ends too, just earlier. */
+fun isItemEnd(positionSeconds: Double, lengthSeconds: Double) = lengthSeconds - positionSeconds <= ITEM_END_SECONDS
 
 /**
  * Whether a stream that stopped at [placeMs] has really ended; otherwise it was cut off. Lengths are 0 if unknown.

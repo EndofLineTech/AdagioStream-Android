@@ -16,13 +16,15 @@ interface AudiobookFilePlayer {
      * player's active source as [source]. [startPositionMs] is the offset
      * WITHIN THIS FILE (applied at open via `:start-time`, like the library
      * path). [rate] is the playback speed to apply — libVLC resets the rate on
-     * every media change, so it must be re-applied per file load.
+     * every media change, so it must be re-applied per file load. [renewUrl]: the token in [streamUrl] may have
+     * expired, so a streamed file is opened with a fresh address.
      */
     fun playAudiobookFile(
         streamUrl: String,
         source: PlaybackSource.Audiobook,
         startPositionMs: Long = 0L,
         rate: Float = 1.0f,
+        renewUrl: Boolean = false,
     )
 
     /**
@@ -43,6 +45,12 @@ interface AudiobookFilePlayer {
 
     /** Nothing more is tried to open what follows the ended item: shows [message], and Play tries again. */
     fun giveUpNext(message: String)
+
+    /**
+     * The listener chose something else, which may yet fail to open: the loaded item, cut off before, no longer
+     * starts by itself, only with their play.
+     */
+    fun cancelReopen()
 
     /** Stops playback entirely. */
     fun stop()

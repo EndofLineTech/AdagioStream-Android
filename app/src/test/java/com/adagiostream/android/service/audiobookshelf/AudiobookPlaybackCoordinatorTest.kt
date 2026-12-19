@@ -70,7 +70,12 @@ class AudiobookPlaybackCoordinatorTest {
         val offMain = mutableListOf<String>()
         private fun touched(what: String) { if (!onMain) offMain += what }
 
-        override fun playAudiobookFile(streamUrl: String, source: PlaybackSource.Audiobook, startPositionMs: Long, rate: Float) {
+        lateinit var sourceFlow: MutableStateFlow<PlaybackSource?>
+
+        override fun playAudiobookFile(
+            streamUrl: String, source: PlaybackSource.Audiobook, startPositionMs: Long, rate: Float, renewUrl: Boolean,
+        ) {
+            sourceFlow.value = source
             touched("play")
             played += Play(streamUrl, source, startPositionMs, rate)
             calls += "play"
@@ -96,6 +101,12 @@ class AudiobookPlaybackCoordinatorTest {
         override fun stop() {
             touched("stop")
             stopCount++
+        }
+
+        var reopensCancelled = 0
+        override fun cancelReopen() {
+            touched("cancel reopen")
+            reopensCancelled++
         }
 
         var gaveUp: String? = null
@@ -168,8 +179,10 @@ class AudiobookPlaybackCoordinatorTest {
         queue = ABSProgressSyncQueue(File(tmp.root, "queue.json"))
         playerState = MutableStateFlow(PlaybackState.Playing)
         sourceFlow = MutableStateFlow(null)
+        player.sourceFlow = sourceFlow
         nowMs = 0L
         api = mockk()
+        every { api.auth } returns mockk(relaxed = true)
         coEvery { api.openPlaybackSession(any(), any(), any(), any()) } returns session()
         coEvery { api.syncSession(any(), any(), any(), any()) } returns Unit
         coEvery { api.closeSession(any()) } returns Unit
@@ -951,6 +964,37 @@ class AudiobookPlaybackCoordinatorTest {
         c.onFileEnded() // natural finish
 
         assertEquals(listOf("show1" to "ep1"), offline.deletedEpisodes)
+    }
+
+    @Test
+    fun `a finished download is deleted once the next episode starts, not while the listener can still go back`() = runTest {
+        for (then in listOf("next", "seek", "again", "another book", "stop")) {
+            setUp()
+            stubEpisodeSessions()
+            var online = false
+            coEvery { api.openPlaybackSession("show1", "ep2", any(), any()) } coAnswers {
+                if (online) episodeSession("esess2") else throw IOException("offline")
+            }
+            coEvery { api.openPlaybackSession("book2", any(), any(), any()) } returns session("sess2")
+            val offline = FakeOfflineSource()
+            val c = coordinator(offline, fakePersistence(AppSettings(autoDeleteEpisodeAfterPlayed = true)))
+            c.playPodcastEpisode(account, "show1", "ep1", podcastContext())
+            player.positionMs = 1_800_000
+            playerState.value = PlaybackState.Buffering
+            c.onFileEnded()
+            pass(10_000)
+            assertEquals("$then: still looking", emptyList<Any>(), offline.deletedEpisodes)
+            online = true
+            when (then) {
+                "next" -> pass(20_000)
+                "seek" -> { c.seekTo(600.0); pass(20_000); c.stop() }
+                "again" -> c.playPodcastEpisode(account, "show1", "ep1", podcastContext())
+                "another book" -> c.playAudiobook(account, "book2")
+                "stop" -> c.stop()
+            }
+            val expected = if (then == "seek" || then == "again") emptyList() else listOf("show1" to "ep1")
+            assertEquals(then, expected, offline.deletedEpisodes)
+        }
     }
 
     @Test

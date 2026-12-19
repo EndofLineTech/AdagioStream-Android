@@ -99,7 +99,11 @@ object AudiobookshelfModule {
                 }
             },
             offlineBooks = offlineBooks,
-        ).also { wrapper.onListenerPlay = it::onListenerPlay }
+        ).also {
+            wrapper.onListenerPlay = it::onListenerPlay
+            wrapper.freshAudiobookUrl = it::freshFileUrl
+            wrapper.isChoiceOpening = it::isChoiceOpening
+        }
     }
 
     /**
