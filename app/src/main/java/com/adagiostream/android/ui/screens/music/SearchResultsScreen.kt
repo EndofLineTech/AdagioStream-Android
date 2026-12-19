@@ -44,6 +44,10 @@ import com.adagiostream.android.service.navidrome.Album
 import com.adagiostream.android.service.navidrome.Artist
 import com.adagiostream.android.service.navidrome.NavidromeSearchResult
 import com.adagiostream.android.service.navidrome.Track
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import com.adagiostream.android.ui.components.A11yLabels
 
 /**
  * Full-text search screen (baw.4.1).
@@ -95,7 +99,7 @@ fun SearchResultsScreen(
                         focusedIndicatorColor = Color.Transparent,
                         unfocusedIndicatorColor = Color.Transparent,
                     ),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Search music library" },
                 )
             },
             actions = {
@@ -263,7 +267,8 @@ private fun SearchSectionHeader(title: String) {
         color = MaterialTheme.colorScheme.primary,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .semantics { heading() },
     )
     HorizontalDivider()
 }
@@ -368,7 +373,7 @@ private fun SearchTrackRow(
         IconButton(onClick = onAddToPlaylist, modifier = Modifier.size(40.dp)) {
             Icon(
                 imageVector = Icons.Default.MoreVert,
-                contentDescription = "Add to playlist",
+                contentDescription = "Add ${track.title} to a playlist",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp),
             )

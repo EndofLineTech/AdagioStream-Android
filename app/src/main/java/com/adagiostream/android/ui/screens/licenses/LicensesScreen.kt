@@ -34,6 +34,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
+import com.adagiostream.android.ui.components.A11yLabels
 
 private data class LicenseEntry(
     val name: String,
@@ -137,6 +141,7 @@ private fun LicenseCard(entry: LicenseEntry) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .semantics { stateDescription = A11yLabels.expandedState(expanded) }
             .clickable { expanded = !expanded },
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceVariant,
@@ -160,7 +165,7 @@ private fun LicenseCard(entry: LicenseEntry) {
                 }
                 Icon(
                     imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = if (expanded) "Collapse" else "Expand",
+                    contentDescription = null, // state is on the row
                 )
             }
 

@@ -288,7 +288,7 @@ private fun PlaylistRow(
             IconButton(onClick = { showMenu = true }) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.PlaylistPlay,
-                    contentDescription = "More options",
+                    contentDescription = "More options for ${playlist.name}",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp),
                 )

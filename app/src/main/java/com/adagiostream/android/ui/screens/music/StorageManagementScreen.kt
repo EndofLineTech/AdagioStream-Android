@@ -36,6 +36,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 
 /**
  * Storage-management screen (baw.6.2) — lists downloaded content with per-item
@@ -115,7 +118,8 @@ fun StorageManagementScreen(
                         Text(
                             text = "Audiobooks",
                             style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
+                            modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp)
+                                .semantics { heading() },
                         )
                     }
                     items(audiobooks, key = { "abs:${it.libraryItemId}" }) { book ->
@@ -193,7 +197,7 @@ private fun DownloadedRow(
         IconButton(onClick = onDelete) {
             Icon(
                 Icons.Filled.Delete,
-                contentDescription = "Delete download",
+                contentDescription = "Delete $title",
                 tint = MaterialTheme.colorScheme.error,
             )
         }

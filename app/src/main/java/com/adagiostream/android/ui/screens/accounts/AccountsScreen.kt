@@ -38,6 +38,9 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 
 @Composable
 fun AccountsScreen(
@@ -93,6 +96,7 @@ fun AccountsScreen(
                     Text(
                         text = "Accounts",
                         style = MaterialTheme.typography.headlineMedium,
+                        modifier = Modifier.semantics { heading() },
                     )
                 }
                 IconButton(onClick = { viewModel.reload() }) {
@@ -173,6 +177,7 @@ private fun AccountCard(
             Switch(
                 checked = account.isEnabled,
                 onCheckedChange = { onToggleEnabled() },
+                modifier = Modifier.semantics { contentDescription = "Enable ${account.name}" },
             )
             Column(
                 modifier = Modifier
@@ -201,7 +206,7 @@ private fun AccountCard(
             IconButton(onClick = onEdit) {
                 Icon(
                     Icons.Default.Edit,
-                    contentDescription = "Edit",
+                    contentDescription = "Edit ${account.name}",
                 )
             }
             IconButton(onClick = onDelete) {

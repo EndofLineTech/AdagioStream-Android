@@ -46,6 +46,11 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.adagiostream.android.service.navidrome.NavidromeCoverArtRequest
 import com.adagiostream.android.service.navidrome.Track
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import com.adagiostream.android.ui.components.A11yLabels
 
 /**
  * Album detail screen — shows tracks for a single album (baw.2.3).
@@ -281,7 +286,14 @@ private fun DownloadAllButton(
         Button(
             onClick = onDownloadAll,
             enabled = !allDownloaded,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().semantics {
+                if (allDownloaded) {
+                    contentDescription = "All tracks downloaded"
+                } else {
+                    contentDescription = "Download all tracks in this album"
+                    stateDescription = A11yLabels.downloadAllProgress(completed, tracks.size)
+                }
+            },
         ) {
             Icon(
                 imageVector = Icons.Filled.Download,
@@ -317,7 +329,13 @@ private fun TrackRow(
             text = track.trackNumber?.toString() ?: "–",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(28.dp),
+            modifier = Modifier.width(28.dp).then(
+                if (track.trackNumber != null) {
+                    Modifier.semantics { contentDescription = "Track ${track.trackNumber}" }
+                } else {
+                    Modifier.clearAndSetSemantics { }
+                },
+            ),
         )
 
         Spacer(modifier = Modifier.width(12.dp))
@@ -335,6 +353,7 @@ private fun TrackRow(
                     text = "▶ ${track.playCount}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.semantics { contentDescription = A11yLabels.playedTimes(track.playCount) },
                 )
             }
         }
@@ -343,7 +362,7 @@ private fun TrackRow(
         StarButton(starred = track.starred ?: false, onToggle = onToggleStar, itemName = track.title)
 
         // Download button — 5 states (baw.6.2)
-        TrackDownloadButton(state = downloadState, onTap = { onDownloadTap(downloadState) })
+        TrackDownloadButton(state = downloadState, onTap = { onDownloadTap(downloadState) }, title = track.title)
 
         if (track.duration != null) {
             Spacer(modifier = Modifier.width(8.dp))
@@ -358,7 +377,7 @@ private fun TrackRow(
         IconButton(onClick = onAddToPlaylist, modifier = Modifier.size(36.dp)) {
             Icon(
                 imageVector = Icons.Default.MoreVert,
-                contentDescription = "Add to playlist",
+                contentDescription = "Add ${track.title} to a playlist",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),
             )

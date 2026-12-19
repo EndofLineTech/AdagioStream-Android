@@ -45,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -52,6 +53,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.adagiostream.android.model.CustomPlaylistEntry
 import com.adagiostream.android.model.CustomPlaylistGroup
 import com.adagiostream.android.ui.components.RetryableAsyncImage
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -201,7 +205,7 @@ private fun GroupHeader(
             text = group.name,
             style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).semantics { heading() },
         )
         Text(
             text = "${group.entries.size}",
@@ -209,11 +213,11 @@ private fun GroupHeader(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         IconButton(onClick = onAddEntry) {
-            Icon(Icons.Default.Add, contentDescription = "Add stream", modifier = Modifier.size(20.dp))
+            Icon(Icons.Default.Add, contentDescription = "Add stream to ${group.name}", modifier = Modifier.size(20.dp))
         }
         Box {
             IconButton(onClick = { showMenu = true }) {
-                Icon(Icons.Default.Edit, contentDescription = "Options", modifier = Modifier.size(20.dp))
+                Icon(Icons.Default.Edit, contentDescription = "Options for ${group.name}", modifier = Modifier.size(20.dp))
             }
             DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                 DropdownMenuItem(
@@ -250,7 +254,7 @@ private fun EntryRow(
             if (entry.logoURL != null) {
                 RetryableAsyncImage(
                     model = entry.logoURL,
-                    contentDescription = entry.name,
+                    contentDescription = null, // the name is read from the row
                     modifier = Modifier
                         .size(40.dp)
                         .clip(RoundedCornerShape(4.dp)),
@@ -281,10 +285,12 @@ private fun EntryRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    // Visible, but never spoken: the address can carry a username, password or token (matches iOS).
+                    modifier = Modifier.clearAndSetSemantics { },
                 )
             }
             IconButton(onClick = onDelete) {
-                Icon(Icons.Default.Delete, contentDescription = "Remove", modifier = Modifier.size(20.dp))
+                Icon(Icons.Default.Delete, contentDescription = "Remove ${entry.name}", modifier = Modifier.size(20.dp))
             }
         }
     }

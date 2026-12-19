@@ -50,6 +50,8 @@ import com.adagiostream.android.service.audiobookshelf.episodeProgressState
 import com.adagiostream.android.ui.screens.audiobooks.AbsLoadState
 import com.adagiostream.android.ui.screens.audiobooks.AudiobookCover
 import com.adagiostream.android.ui.screens.podcasts.PodcastLibraryViewModel.BrowseMode
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
 
 /**
  * One podcast library (beads_adagio-59p.2.1): a By Show | Recent Episodes
@@ -174,7 +176,7 @@ private fun ShowGrid(
                         Text(
                             text = "Continue Listening",
                             style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.padding(bottom = 8.dp),
+                            modifier = Modifier.padding(bottom = 8.dp).semantics { heading() },
                         )
                         ContinueListeningShelf(
                             entries = continueListening,
