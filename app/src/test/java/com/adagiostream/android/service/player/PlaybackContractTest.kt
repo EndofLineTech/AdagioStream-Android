@@ -470,4 +470,27 @@ class PlaybackContractTest {
         assertFalse(PlaybackContract.sleepPauseApplies(radio, book.libraryItemId)) // music/radio took over
         assertFalse(PlaybackContract.sleepPauseApplies(null, book.libraryItemId))
     }
+
+    // ---- session listening timer reset (beads_adagio-5p5; iOS AudioPlayerService) ----
+
+    @Test
+    fun `radio listening time resets only when the channel changes`() {
+        assertFalse(PlaybackContract.resetsListeningTime(radio, PlaybackSource.Radio(channel))) // retry / replay
+        assertTrue(PlaybackContract.resetsListeningTime(radio, PlaybackSource.Radio(TestFixtures.makeChannel(id = "ch-2"))))
+        assertTrue(PlaybackContract.resetsListeningTime(null, radio)) // after stop
+        assertTrue(PlaybackContract.resetsListeningTime(library(), radio))
+    }
+
+    @Test
+    fun `library listening time resets on every track start`() {
+        assertTrue(PlaybackContract.resetsListeningTime(library(), library()))
+        assertTrue(PlaybackContract.resetsListeningTime(radio, library()))
+    }
+
+    @Test
+    fun `audiobook listening time carries across files of the same book`() {
+        assertFalse(PlaybackContract.resetsListeningTime(book, book.copy(chapterTitle = "Ch 2")))
+        assertTrue(PlaybackContract.resetsListeningTime(book, book.copy(libraryItemId = "book-2")))
+        assertTrue(PlaybackContract.resetsListeningTime(radio, book))
+    }
 }

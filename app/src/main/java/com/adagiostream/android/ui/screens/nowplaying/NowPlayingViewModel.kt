@@ -216,6 +216,7 @@ class NowPlayingViewModel @Inject constructor(
 
     val timeShiftMs: StateFlow<Long> = vlcPlayer.timeShiftMs
     val listeningTimeMs: StateFlow<Long> = vlcPlayer.listeningTimeMs
+    val listeningSegmentStartMs: StateFlow<Long> = vlcPlayer.listeningSegmentStartMs
 
     fun togglePlayPause() = vlcPlayer.togglePlayPause()
     fun stop() = vlcPlayer.stop()

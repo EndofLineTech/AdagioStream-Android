@@ -77,6 +77,7 @@ internal fun AudiobookNowPlayingSheet(
 ) {
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
     val listeningTimeMs by viewModel.listeningTimeMs.collectAsStateWithLifecycle()
+    val listeningSegmentStartMs by viewModel.listeningSegmentStartMs.collectAsStateWithLifecycle()
     val speed by viewModel.audiobookSpeed.collectAsStateWithLifecycle()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -190,7 +191,7 @@ internal fun AudiobookNowPlayingSheet(
             Spacer(modifier = Modifier.height(8.dp))
             SleepTimerMenu(hasChapters = hasChapters, viewModel = viewModel)
 
-            rememberListeningTime(accumulatedMs = listeningTimeMs, isPlaying = isActive)?.let {
+            rememberListeningTime(accumulatedMs = listeningTimeMs, segmentStartMs = listeningSegmentStartMs)?.let {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = it,

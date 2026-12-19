@@ -115,7 +115,12 @@ class VLCPlayerWrapper(
     // Listening timer — tracks actual playback time (excludes pause/buffer)
     private val _listeningTimeMs = kotlinx.coroutines.flow.MutableStateFlow(0L)
     val listeningTimeMs: kotlinx.coroutines.flow.StateFlow<Long> = _listeningTimeMs
-    private var listeningSegmentStartTime: Long = 0L
+    // Running segment start (0 = not running), exposed so a surface opened mid-session shows the full time (beads_adagio-5p5).
+    private val _listeningSegmentStartMs = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val listeningSegmentStartMs: kotlinx.coroutines.flow.StateFlow<Long> = _listeningSegmentStartMs
+    private var listeningSegmentStartTime: Long
+        get() = _listeningSegmentStartMs.value
+        set(value) { _listeningSegmentStartMs.value = value }
 
     // Time-shift buffer
     private val timeShiftBuffer = TimeShiftBuffer(context.cacheDir, OkHttpClient())
@@ -718,16 +723,16 @@ class VLCPlayerWrapper(
         playlistExpansions = 0
         resolvedStreamUrl = null
 
+        val source = PlaybackSource.Radio(channel)
+        startListeningSession(PlaybackContract.resetsListeningTime(_playbackSource.value, source))
         _currentChannel.value = channel
-        _playbackSource.value = PlaybackSource.Radio(channel)
+        _playbackSource.value = source
         _playbackState.value = PlaybackState.Buffering
         _bitrateKbps.value = 0f
         peakBitrateKbps = 0f
         _streamStartedAt.value = System.currentTimeMillis()
         _timeShiftMs.value = 0L
         pausedAtSystemTime = 0L
-        _listeningTimeMs.value = 0L
-        listeningSegmentStartTime = 0L
 
         ContextCompat.startForegroundService(
             context, Intent(context, AudioPlaybackService::class.java)
@@ -794,6 +799,7 @@ class VLCPlayerWrapper(
         playlistExpansions = 0
         resolvedStreamUrl = null
 
+        startListeningSession(PlaybackContract.resetsListeningTime(_playbackSource.value, source))
         // Library, not radio: clear the channel so live-only logic (network
         // reconnect, EndReached-as-error, XM polling) stays dormant.
         _currentChannel.value = null
@@ -804,8 +810,6 @@ class VLCPlayerWrapper(
         _streamStartedAt.value = System.currentTimeMillis()
         _timeShiftMs.value = 0L
         pausedAtSystemTime = 0L
-        _listeningTimeMs.value = 0L
-        listeningSegmentStartTime = 0L
 
         ContextCompat.startForegroundService(
             context, Intent(context, AudioPlaybackService::class.java)
@@ -874,6 +878,7 @@ class VLCPlayerWrapper(
         resolvedStreamUrl = null
         onDemandRate = rate
 
+        startListeningSession(PlaybackContract.resetsListeningTime(_playbackSource.value, source))
         // On-demand, not radio: clear the channel so live-only logic stays dormant.
         _currentChannel.value = null
         _playbackSource.value = source
@@ -883,8 +888,6 @@ class VLCPlayerWrapper(
         _streamStartedAt.value = System.currentTimeMillis()
         _timeShiftMs.value = 0L
         pausedAtSystemTime = 0L
-        _listeningTimeMs.value = 0L
-        listeningSegmentStartTime = 0L
 
         ContextCompat.startForegroundService(
             context, Intent(context, AudioPlaybackService::class.java)
@@ -1160,6 +1163,16 @@ class VLCPlayerWrapper(
     private fun playerTimeMs(): Long = if (gens.isStale) -1L else mediaPlayer.time
     private fun playerLengthMs(): Long = if (gens.isStale) -1L else mediaPlayer.length
     private fun playerIsPlaying(): Boolean = !gens.isStale && mediaPlayer.isPlaying
+
+    /** Zeroes the session timer, or folds the running segment in and keeps counting (beads_adagio-5p5). */
+    private fun startListeningSession(reset: Boolean) {
+        if (reset) {
+            _listeningTimeMs.value = 0L
+            listeningSegmentStartTime = 0L
+        } else {
+            accumulateListeningSegment()
+        }
+    }
 
     private fun accumulateListeningSegment() {
         if (listeningSegmentStartTime > 0L) {
