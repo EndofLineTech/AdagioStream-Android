@@ -696,6 +696,7 @@ class AccountManager @Inject constructor(
     /**
      * Publishes [fullEpg] with each short guide replacing its channel's entries. Ended programmes are
      * dropped, and this runs again when the next one ends, so a finished short guide hides nothing.
+     * delay() stands still in deep sleep, so the wait checks the clock at least once a minute.
      */
     private fun publishEpg() {
         val now = clock()
@@ -715,7 +716,7 @@ class AccountManager @Inject constructor(
         shortEpgExpiry?.cancel()
         val nextEnd = shortEpg.values.flatMap { it.second }.minOfOrNull { it.end } ?: return
         shortEpgExpiry = scope.launch {
-            delay((nextEnd - now).coerceAtLeast(1_000))
+            while (clock() < nextEnd) delay((nextEnd - clock()).coerceIn(1, 60_000))
             publishEpg()
         }
     }

@@ -17,6 +17,7 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.Dispatcher
@@ -360,5 +361,18 @@ class AccountManagerXtreamShortEpgTest {
         val epg = manager.epgEntries.value
         assertEquals("Guide One", epg.epgFor(liveChannel(manager, "one"))?.single()?.title)
         assertEquals("Guide One", epg.epgFor(channel(null))?.single()?.title)
+    }
+
+    @Test
+    fun `an ended short EPG goes within a minute of waking from deep sleep`() = runTest {
+        server1.dispatcher = recordingDispatcher(shortEpg1, guideTitle = "Guide One")
+        val manager = manager(listOf(xtream("one", server1, "user1")))
+        manager.awaitInitialLoad()
+        manager.loadXtreamEPGForChannel(liveChannel(manager, "one"))
+
+        manager.clock = { now() + 7_200_000 } // the wall clock moved on while delay() stood still
+        advanceTimeBy(60_001)
+
+        assertEquals("Guide One", manager.epgEntries.value.epgFor(liveChannel(manager, "one"))?.single()?.title)
     }
 }
