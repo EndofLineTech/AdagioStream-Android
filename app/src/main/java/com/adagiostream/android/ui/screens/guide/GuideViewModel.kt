@@ -73,12 +73,8 @@ class GuideViewModel @Inject constructor(
         }
     }
 
-    /** Tunes to [channel], mirroring ChannelsViewModel.playChannel's group-context lookup. */
-    fun playChannel(channel: Channel) {
-        val groupChannels = accountManager.groups.value
-            .find { it.name == channel.group }
-            ?.channels
-            ?: emptyList()
+    /** Tunes to [channel] within [groupChannels], the group the user tapped (as Live does). */
+    fun playChannel(channel: Channel, groupChannels: List<Channel>) {
         vlcPlayer.setChannelList(groupChannels)
         vlcPlayer.play(channel)
     }

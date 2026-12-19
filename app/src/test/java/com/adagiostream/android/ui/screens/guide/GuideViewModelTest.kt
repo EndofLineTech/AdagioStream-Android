@@ -1,6 +1,12 @@
 package com.adagiostream.android.ui.screens.guide
 
 import com.adagiostream.android.testutil.TestFixtures
+import com.adagiostream.android.service.account.AccountManager
+import com.adagiostream.android.service.player.VLCPlayerWrapper
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -98,5 +104,24 @@ class GuideViewModelTest {
 
         assertNull(info.current)
         assertEquals(emptyList<Any>(), info.upcoming)
+    }
+
+    // parity-t68.28: next/previous must use the group that was tapped, not a lookup by channel.group.
+    @Test
+    fun `playChannel hands the player the tapped group's channels`() {
+        val accountManager = mockk<AccountManager> {
+            every { isLoading } returns MutableStateFlow(false)
+            every { error } returns MutableStateFlow(null)
+        }
+        val player = mockk<VLCPlayerWrapper>(relaxed = true)
+        val viewModel = GuideViewModel(accountManager, player)
+        val a = TestFixtures.makeChannel(id = "a", group = "News")
+        val b = TestFixtures.makeChannel(id = "b", group = "News")
+        val tapped = listOf(a, b) // e.g. a By Provider group whose name differs from channel.group
+
+        viewModel.playChannel(b, tapped)
+
+        verify { player.setChannelList(tapped) }
+        verify { player.play(b) }
     }
 }
