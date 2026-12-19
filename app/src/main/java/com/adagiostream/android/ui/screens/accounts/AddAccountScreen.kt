@@ -56,6 +56,10 @@ import com.adagiostream.android.ui.components.SegmentLabel
 import androidx.core.net.toUri
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -254,7 +258,11 @@ fun AddAccountScreen(
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().toggleable(
+                                value = stripStreamIDs,
+                                role = Role.Switch,
+                                onValueChange = { viewModel.setStripStreamIDs(it) },
+                            ),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -271,7 +279,7 @@ fun AddAccountScreen(
                             }
                             Switch(
                                 checked = stripStreamIDs,
-                                onCheckedChange = { viewModel.setStripStreamIDs(it) },
+                                onCheckedChange = null, // the whole row toggles
                             )
                         }
                     } else {
@@ -302,6 +310,7 @@ fun AddAccountScreen(
                     text = msg,
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
 
@@ -320,7 +329,7 @@ fun AddAccountScreen(
             ) {
                 if (isSaving) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(20.dp).semantics { contentDescription = "Saving" },
                         strokeWidth = 2.dp,
                         color = MaterialTheme.colorScheme.onPrimary,
                     )
@@ -398,8 +407,7 @@ private fun SubsonicForm(
         enabled = !testing && host.isNotBlank() && username.isNotBlank() && password.isNotBlank(),
         modifier = Modifier
             .fillMaxWidth()
-            .height(48.dp)
-            .semantics { contentDescription = "Test Connection" },
+            .height(48.dp),
     ) {
         if (testing) {
             CircularProgressIndicator(
@@ -463,8 +471,7 @@ private fun AudiobookshelfForm(
         enabled = !checking && !testing && host.isNotBlank(),
         modifier = Modifier
             .fillMaxWidth()
-            .height(48.dp)
-            .semantics { contentDescription = "Check Server" },
+            .height(48.dp),
     ) {
         if (checking) {
             CircularProgressIndicator(
@@ -484,7 +491,7 @@ private fun AudiobookshelfForm(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = Icons.Default.ErrorOutline,
-                    contentDescription = "Server check failed",
+                    contentDescription = null, // the message beside it says what failed
                     tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(18.dp),
                 )
@@ -536,8 +543,7 @@ private fun AudiobookshelfForm(
                         username.isNotBlank() && password.isNotBlank(),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
-                        .semantics { contentDescription = "Test Connection" },
+                        .height(48.dp),
                 ) {
                     if (testing) {
                         CircularProgressIndicator(
@@ -561,8 +567,7 @@ private fun AudiobookshelfForm(
                     enabled = !testing && host.isNotBlank(),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
-                        .semantics { contentDescription = "Sign in with SSO" },
+                        .height(48.dp),
                 ) {
                     if (testing && !discoveryState.supportsLocal) {
                         CircularProgressIndicator(
@@ -599,10 +604,13 @@ private fun ConnectionTestResult(state: ConnectionTestState) {
     when (state) {
         is ConnectionTestState.Success -> {
             Spacer(modifier = Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Icon(
                     imageVector = Icons.Default.CheckCircle,
-                    contentDescription = "Connection successful",
+                    contentDescription = null, // the text beside it says the same
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp),
                 )
@@ -617,7 +625,10 @@ private fun ConnectionTestResult(state: ConnectionTestState) {
 
         is ConnectionTestState.Error -> {
             Spacer(modifier = Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Icon(
                     imageVector = Icons.Default.ErrorOutline,
                     contentDescription = "Connection failed",

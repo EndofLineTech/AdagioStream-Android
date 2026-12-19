@@ -117,14 +117,14 @@ fun NavidromePlaylistDetailScreen(
                     IconButton(onClick = { viewModel.playAllPlaylistTracks() }) {
                         Icon(
                             imageVector = Icons.Default.PlayArrow,
-                            contentDescription = "Play all",
+                            contentDescription = "Play playlist from beginning",
                         )
                     }
                     // "Download All" — bulk enqueue the whole playlist (baw.6.2).
                     IconButton(onClick = { downloadsViewModel.downloadAll(tracks) }) {
                         Icon(
                             imageVector = Icons.Filled.Download,
-                            contentDescription = "Download all",
+                            contentDescription = "Download all tracks in this playlist",
                         )
                     }
                 }
@@ -354,7 +354,7 @@ private fun PlaylistTrackRow(
         StarButton(starred = track.starred ?: false, onToggle = onToggleStar, itemName = track.title)
 
         // Download button — 5 states (baw.6.2)
-        TrackDownloadButton(state = downloadState, onTap = { onDownloadTap(downloadState) })
+        TrackDownloadButton(state = downloadState, onTap = { onDownloadTap(downloadState) }, title = track.title)
 
         if (track.duration != null) {
             Spacer(modifier = Modifier.width(8.dp))
@@ -370,7 +370,7 @@ private fun PlaylistTrackRow(
             IconButton(onClick = { showMenu = true }, modifier = Modifier.size(40.dp)) {
                 Icon(
                     imageVector = Icons.Default.MoreVert,
-                    contentDescription = "More options",
+                    contentDescription = "More options for ${track.title}",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp),
                 )

@@ -40,6 +40,9 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.adagiostream.android.service.audiobookshelf.AbsLibraryItem
 import com.adagiostream.android.ui.screens.music.DownloadUiState
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
 
 /**
  * Audiobook detail screen (beads_adagio-59p.1.4): cover, title, author,
@@ -88,7 +91,7 @@ fun AudiobookDetailScreen(
             AbsLoadState.Empty,
             -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+                    CircularProgressIndicator(modifier = Modifier.semantics { contentDescription = "Loading audiobook" })
                 }
             }
 
@@ -191,6 +194,7 @@ private fun BookDetail(
 
         DownloadAffordance(
             state = downloadState,
+            title = metadata?.title ?: "Untitled",
             onDownload = onDownload,
             onDelete = onDeleteDownload,
         )
@@ -228,6 +232,7 @@ private fun BookDetail(
 @Composable
 private fun DownloadAffordance(
     state: DownloadUiState,
+    title: String,
     onDownload: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -259,7 +264,7 @@ private fun DownloadAffordance(
                 IconButton(onClick = onDelete) {
                     Icon(
                         imageVector = Icons.Filled.Close,
-                        contentDescription = "Cancel download",
+                        contentDescription = "Cancel download of $title",
                     )
                 }
             }

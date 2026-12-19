@@ -46,6 +46,9 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.CustomPlaylist
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -189,7 +192,7 @@ private fun SectionHeader(title: String) {
         text = title,
         style = MaterialTheme.typography.titleSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).semantics { heading() },
     )
 }
 
@@ -232,12 +235,12 @@ private fun M3UAccountRow(
                 )
             }
             IconButton(onClick = onEdit) {
-                Icon(Icons.Default.Edit, contentDescription = "Edit account")
+                Icon(Icons.Default.Edit, contentDescription = "Edit ${account.name}")
             }
             IconButton(onClick = onDelete) {
                 Icon(
                     Icons.Default.Delete,
-                    contentDescription = "Delete account",
+                    contentDescription = "Delete ${account.name}",
                     tint = MaterialTheme.colorScheme.error,
                 )
             }
@@ -289,7 +292,7 @@ private fun PlaylistRow(
             }
             Box {
                 IconButton(onClick = { showMenu = true }) {
-                    Icon(Icons.Default.Edit, contentDescription = "Options")
+                    Icon(Icons.Default.Edit, contentDescription = "Options for ${playlist.name}")
                 }
                 DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                     DropdownMenuItem(

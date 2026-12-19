@@ -45,6 +45,8 @@ import com.adagiostream.android.ui.theme.AdagioStreamTheme
 import com.adagiostream.android.util.UrlSanitizer
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 
 @AndroidEntryPoint
 class ShareReceiverActivity : ComponentActivity() {
@@ -157,7 +159,7 @@ private fun ShareReceiverScreen(
             } else {
                 Text("Select group in \"${playlist.name}\":", style = MaterialTheme.typography.labelMedium)
                 TextButton(onClick = { selectedPlaylist = null }) {
-                    Text("< Back")
+                    Text("< Back", modifier = Modifier.semantics { contentDescription = "Back to playlists" })
                 }
                 LazyColumn {
                     items(playlist.groups) { group ->

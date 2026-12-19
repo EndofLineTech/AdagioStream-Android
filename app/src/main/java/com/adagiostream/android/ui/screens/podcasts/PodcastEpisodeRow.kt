@@ -29,6 +29,8 @@ import com.adagiostream.android.service.audiobookshelf.formatPubDate
 import com.adagiostream.android.ui.screens.audiobooks.formatBookDuration
 import com.adagiostream.android.ui.screens.music.DownloadUiState
 import com.adagiostream.android.ui.screens.music.TrackDownloadButton
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 
 /**
  * One podcast episode list row (beads_adagio-59p.2.1) — port of iOS
@@ -52,6 +54,9 @@ fun PodcastEpisodeRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .semantics {
+                if (progressState == EpisodeProgressState.Unplayed) stateDescription = "Unplayed"
+            }
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.Top,
@@ -131,6 +136,6 @@ fun PodcastEpisodeRow(
 
         // Trailing download affordance (bead .2.3) — reuses the music
         // TrackDownloadButton state machine (download / spinner / delete).
-        TrackDownloadButton(state = downloadState, onTap = onDownloadTap)
+        TrackDownloadButton(state = downloadState, onTap = onDownloadTap, title = episode.title ?: "Episode")
     }
 }
