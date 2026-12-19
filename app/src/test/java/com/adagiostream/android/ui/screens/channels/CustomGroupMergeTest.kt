@@ -42,6 +42,8 @@ class CustomGroupMergeTest {
 
     private val server = MockWebServer()
     private val persistence = mockk<PersistenceService>(relaxed = true)
+    /** Added to a.m3u on its next download. */
+    @Volatile private var extraEntries = emptyList<Pair<String, String>>()
     private val playlists = MutableStateFlow(
         listOf(
             playlist("News" to "Beta", "Mine" to "Own 1"),
@@ -66,7 +68,7 @@ class CustomGroupMergeTest {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val entries = when (request.url.encodedPath) {
-                    "/a.m3u" -> listOf("News" to "Alpha", "News" to "Gamma", "Sport" to "Goal")
+                    "/a.m3u" -> listOf("News" to "Alpha", "News" to "Gamma", "Sport" to "Goal") + extraEntries
                     else -> listOf("Mine" to "Theirs", "Extra" to "More")
                 }
                 return MockResponse.Builder().body(
@@ -123,19 +125,62 @@ class CustomGroupMergeTest {
     }
 
     @Test
-    fun `Group Management counts both and hiding the group hides both`() = runBlocking {
+    fun `Group Management counts and hides only the provider's channels`() = runBlocking {
         val manager = manager()
         val items = withTimeout(10_000) {
             mainDispatcherRule.track(GroupManagementViewModel(manager)).groupItems.first { it.isNotEmpty() }
         }
-        assertEquals(listOf("News" to 3, "Sport" to 1), items.map { it.name to it.channelCount })
+        assertEquals(listOf("News" to 2, "Sport" to 1), items.map { it.name to it.channelCount })
 
         manager.toggleGroupEnabled("News")
-        assertEquals(listOf("Sport", "Mine"), live(manager).map { it.name })
+        assertGroups(manager, "Sport" to listOf("Goal"), "News" to listOf("Beta"), "Mine" to listOf("Own 1", "Own 2"))
+        manager.toggleGroupEnabled("News")
+        assertEquals(listOf("News", "Sport", "Mine"), live(manager).map { it.name })
+    }
+
+    /** Live and the Guide show exactly [expected], in this order, with each name once. */
+    private suspend fun assertGroups(manager: AccountManager, vararg expected: Pair<String, List<String>>) {
+        assertEquals(expected.toList(), live(manager).map { g -> g.name to g.channels.map { it.name } })
+        assertEquals(expected.toList(), guide(manager).map { g -> g.name to g.channels.map { it.channel.name } })
+    }
+
+    private fun savedGroups(vararg enabled: String) {
+        coEvery { persistence.loadSettingsResult() } returns
+            SettingsLoadResult.MigrationUninitialized(AppSettings(enabledGroups = enabled.toSet()))
     }
 
     @Test
-    fun `adding an account whose group has a custom group's name does not hide the custom group`() = runBlocking {
+    fun `a custom group stays when the provider group was already hidden`() = runBlocking {
+        savedGroups("Sport")
+        val manager = manager()
+        val expected = arrayOf("Sport" to listOf("Goal"), "News" to listOf("Beta"), "Mine" to listOf("Own 1", "Own 2"))
+        assertGroups(manager, *expected)
+        manager.loadAllChannels()
+        assertGroups(manager, *expected)
+    }
+
+    @Test
+    fun `a refresh that brings in a hidden provider group keeps the custom group`() = runBlocking {
+        savedGroups("News", "Sport")
+        val manager = manager()
+        extraEntries = listOf("Mine" to "Theirs")
+        manager.loadAllChannels()
+        assertGroups(
+            manager,
+            "News" to listOf("Alpha", "Beta", "Gamma"), "Sport" to listOf("Goal"), "Mine" to listOf("Own 1", "Own 2"),
+        )
+    }
+
+    @Test
+    fun `a new custom group named like a hidden provider group shows`() = runBlocking {
+        savedGroups("News")
+        val manager = manager()
+        playlists.value = listOf(playlist("Sport" to "My Match"))
+        assertGroups(manager, "News" to listOf("Alpha", "Gamma"), "Sport" to listOf("My Match"))
+    }
+
+    @Test
+    fun `an added account's group with a custom group's name is not new`() = runBlocking {
         val manager = manager()
         assertEquals(1, manager.addAccount(account("b")).newGroupCount) // Extra; Mine is not new
         assertEquals(listOf("Mine", "News", "Sport"), live(manager).map { it.name })

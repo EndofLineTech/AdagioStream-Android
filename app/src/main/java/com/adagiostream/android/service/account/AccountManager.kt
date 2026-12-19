@@ -97,12 +97,13 @@ class AccountManager @Inject constructor(
 
     /**
      * What Live and the Guide list: [groups], then the custom playlist groups. Same name = one group
-     * (as on iOS), because the name is the list and expand key; hiding it hides the custom channels too.
+     * (as on iOS), because the name is the list and expand key. Hiding a group hides only the provider's channels;
+     * the custom ones stay under that name.
      */
     private val _groupsWithCustom = MutableStateFlow<List<ChannelGroup>>(emptyList())
     val groupsWithCustom: StateFlow<List<ChannelGroup>> = _groupsWithCustom.asStateFlow()
 
-    /** Channels per [allGroupNames] entry, hidden groups and same-named custom groups included. */
+    /** Provider channels (the ones hiding affects) per [allGroupNames] entry, hidden groups included. */
     private val _groupChannelCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
     val groupChannelCounts: StateFlow<Map<String, Int>> = _groupChannelCounts.asStateFlow()
 
@@ -378,7 +379,7 @@ class AccountManager @Inject constructor(
         persistenceService.saveAccounts(updated)
         loadAllChannels()
 
-        // A custom playlist group's name is not new: hiding it would hide the user's own channels.
+        // A custom playlist group's name is not new (as on iOS): the account's channels join that group.
         val customNames = customChannels().mapTo(mutableSetOf()) { it.group }
         val (customGroups, newGroups) = (_allGroupNames.value - existingGroups).partition { it in customNames }
         // When enableAllGroups is true (first-time setup), ensure all groups are enabled
@@ -1016,10 +1017,10 @@ class AccountManager @Inject constructor(
             }
 
         val custom = customChannels().map { it.copy(isFavorite = favoriteKey(it) in favoriteIds) }.groupBy { it.group }
-        _groupChannelCounts.value = allGrouped.mapValues { (name, channels) -> channels.size + custom[name].orEmpty().size }
+        _groupChannelCounts.value = allGrouped.mapValues { (_, channels) -> channels.size }
         _groupsWithCustom.value = _groups.value.map { group ->
             custom[group.name]?.let { group.copy(channels = sortChannels(group.channels + it)) } ?: group
-        } + (custom - allGrouped.keys).map { (name, channels) -> ChannelGroup(name, channels) }
+        } + (custom - filteredGrouped.keys).map { (name, channels) -> ChannelGroup(name, channels) }
     }
 
     private fun sortChannels(channels: List<Channel>): List<Channel> = when (sortMode) {
