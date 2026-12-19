@@ -150,7 +150,7 @@ class AccountManagerCancelledLoadTest {
         hold = true
         val job = CoroutineScope(Dispatchers.Main + Job()).launch { manager.loadAllChannels() }
         assertTrue(started.await(10, TimeUnit.SECONDS))
-        manager.resetAll()
+        manager.deleteAllData()
         release.countDown()
         withTimeout(10_000) { job.join() }
         assertEquals(emptyList<String>(), manager.names())
@@ -161,7 +161,7 @@ class AccountManagerCancelledLoadTest {
     fun `a reset clears the favourite groups`() = runBlocking {
         val manager = manager()
         manager.toggleGroupFavorite("G-a")
-        manager.resetAll()
+        manager.deleteAllData()
         assertEquals(emptyList<String>(), manager.favoriteGroupNames.value)
     }
 

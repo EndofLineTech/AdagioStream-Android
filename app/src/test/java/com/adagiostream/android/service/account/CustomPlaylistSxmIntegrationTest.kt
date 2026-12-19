@@ -12,6 +12,7 @@ import com.adagiostream.android.ui.screens.settings.buildSxmGroupEditorState
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runCurrent
@@ -47,7 +48,7 @@ class CustomPlaylistSxmIntegrationTest {
 
     @Test
     fun `real custom group operations persist reload and never transfer selection on rename`() = runTest {
-        val persistence = PersistenceService(context, json, isUpgradeInstall = { false })
+        val persistence = PersistenceService(context, json, isUpgradeInstall = { false }, ioDispatcher = Dispatchers.Unconfined)
         persistence.saveSettings(AppSettings(sxmChannelGroups = setOf("Custom SXM")))
         val customManager = CustomPlaylistManager(persistence)
         val metadata = mockk<SXMMetadataService>(relaxed = true)

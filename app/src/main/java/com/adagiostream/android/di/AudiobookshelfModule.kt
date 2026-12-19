@@ -91,14 +91,7 @@ object AudiobookshelfModule {
                     tokenPersistScope.launch {
                         // Persist-only: a token rotation must not re-fetch every
                         // channel list (review M2).
-                        accountManager.get().updateAccountCredentials(
-                            account.copy(
-                                type = abs.copy(
-                                    accessToken = tokens?.accessToken,
-                                    refreshToken = tokens?.refreshToken,
-                                ),
-                            ),
-                        )
+                        accountManager.get().updateAccountTokens(account.id, abs, tokens)
                     }
                 }
             },

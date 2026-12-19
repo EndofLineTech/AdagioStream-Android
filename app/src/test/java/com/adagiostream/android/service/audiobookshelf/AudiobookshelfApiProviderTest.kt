@@ -25,7 +25,7 @@ import org.junit.Test
  * rotation re-emits keep the same instance; account edits/deletes evict via
  * the [AccountManager.addAccountEditListener] hook so a re-login's fresh
  * tokens are picked up; rotation persistence writes through
- * [AccountManager.updateAccountCredentials] (never [AccountManager
+ * [AccountManager.updateAccountTokens] (never [AccountManager
  * .updateAccount], which would evict and reload channels).
  *
  * No network — hosts are plain strings and token state is inspected via
@@ -121,18 +121,15 @@ class AudiobookshelfApiProviderTest {
     }
 
     @Test
-    fun `rotation persists through updateAccountCredentials only`() = runTest {
+    fun `rotation persists through updateAccountTokens only`() = runTest {
         accountsFlow.value = listOf(account())
         provider.apiFrom(accountsFlow.value)
 
         tokenCallbacks.last().invoke(AudiobookshelfAuth.Tokens("acc-9", "ref-9"))
 
         coVerify(exactly = 1) {
-            accountManager.updateAccountCredentials(
-                match {
-                    val abs = it.type as AccountType.Audiobookshelf
-                    it.id == "abs-1" && abs.accessToken == "acc-9" && abs.refreshToken == "ref-9"
-                },
+            accountManager.updateAccountTokens(
+                "abs-1", account().type as AccountType.Audiobookshelf, AudiobookshelfAuth.Tokens("acc-9", "ref-9"),
             )
         }
         // Never the evicting/channel-reloading path.
@@ -157,11 +154,9 @@ class AudiobookshelfApiProviderTest {
         // …then a definitive failure clears the in-memory pair.
         tokenCallbacks.last().invoke(null)
 
-        coVerify(exactly = 1) { accountManager.updateAccountCredentials(any()) }
+        coVerify(exactly = 1) { accountManager.updateAccountTokens(any(), any(), any()) }
         coVerify(exactly = 1) {
-            accountManager.updateAccountCredentials(
-                match { (it.type as AccountType.Audiobookshelf).accessToken == "acc-2" },
-            )
+            accountManager.updateAccountTokens(any(), any(), AudiobookshelfAuth.Tokens("acc-2", "ref-2"))
         }
     }
 

@@ -106,6 +106,7 @@ fun SettingsScreen(
     val favoriteChannels by viewModel.favoriteChannels.collectAsStateWithLifecycle()
     val sxmChannelGroups by viewModel.sxmChannelGroups.collectAsStateWithLifecycle()
     val settingsSaveError by viewModel.settingsSaveError.collectAsStateWithLifecycle()
+    val deleteError by viewModel.deleteError.collectAsStateWithLifecycle()
     var showClearFavoritesDialog by remember { mutableStateOf(false) }
     var showDeleteStep1 by remember { mutableStateOf(false) }
     var showDeleteStep2 by remember { mutableStateOf(false) }
@@ -867,6 +868,15 @@ fun SettingsScreen(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text("Delete All My Data")
+        }
+
+        deleteError?.let { message ->
+            Spacer(modifier = Modifier.height(12.dp))
+            SettingsSaveErrorCard(
+                message = message,
+                onRetry = viewModel::deleteAllData,
+                onDismiss = viewModel::clearDeleteError,
+            )
         }
 
         FooterText("Permanently deletes all app data including accounts, favorites, playlists, settings, cached images, and logs. This cannot be undone.")

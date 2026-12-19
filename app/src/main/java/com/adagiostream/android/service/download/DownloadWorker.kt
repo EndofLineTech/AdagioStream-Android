@@ -86,8 +86,9 @@ class DownloadWorker(
         val files = deps.fileStore()
         val repo = deps.libraryRepository()
 
-        // Resolve the active Subsonic account from disk (survives process death).
-        val subsonic = deps.persistenceService().loadAccounts()
+        // Resolve the active Subsonic account from disk (survives process death). None, or none
+        // readable right now, ends this run; the rows stay queued for the next time the drainer is started.
+        val subsonic = deps.persistenceService().loadAccountsOrEmpty()
             .filter { it.isEnabled }
             .firstNotNullOfOrNull { it.type as? AccountType.Subsonic }
             ?: return Result.failure()

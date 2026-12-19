@@ -1,0 +1,151 @@
+package com.adagiostream.android.service.playlist
+
+import com.adagiostream.android.model.CustomPlaylist
+import com.adagiostream.android.model.CustomPlaylistEntry
+import com.adagiostream.android.service.persistence.PersistenceService
+import com.adagiostream.android.testutil.MainDispatcherRule
+import io.mockk.coEvery
+import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.SerializationException
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Rule
+import org.junit.Test
+import java.io.IOException
+
+/** beads_adagio-8c9: a playlist change that can't be stored is undone and reported, and does not crash. */
+@OptIn(ExperimentalCoroutinesApi::class)
+class CustomPlaylistManagerSaveTest {
+    @get:Rule
+    val mainDispatcherRule = MainDispatcherRule()
+
+    @Test
+    fun `a failed save undoes the change and says so until the next one works`() = runTest {
+        var stored = listOf(CustomPlaylist(name = "Old"))
+        var full = true
+        val persistence = mockk<PersistenceService> {
+            coEvery { loadCustomPlaylistsResult() } answers { Result.success(stored) }
+            coEvery { saveCustomPlaylists(any()) } answers {
+                if (full) throw IOException("https://u:p@secret.example")
+                stored = firstArg()
+            }
+        }
+        val manager = CustomPlaylistManager(persistence)
+
+        manager.createPlaylist("New")
+        assertEquals(listOf("Old"), manager.playlists.value.map { it.name })
+        assertEquals("Could not save your playlists.", manager.saveError.value)
+
+        full = false
+        manager.createPlaylist("New")
+        assertEquals(listOf("Old", "New"), manager.playlists.value.map { it.name })
+        assertEquals(stored, manager.playlists.value)
+        assertNull(manager.saveError.value)
+    }
+
+    private val old = CustomPlaylist(name = "Old")
+    private var onDisk = listOf(old)
+
+    @Test
+    fun `changes made during the read at launch are added to the stored playlists, in order`() = runTest {
+        val read = CompletableDeferred<Unit>()
+        val persistence = mockk<PersistenceService> {
+            coEvery { loadCustomPlaylistsResult() } coAnswers { onDisk.let { read.await(); Result.success(it) } }
+            coEvery { saveCustomPlaylists(any()) } answers { onDisk = firstArg() }
+        }
+        val manager = CustomPlaylistManager(persistence)
+
+        manager.renamePlaylist(old.id, "Renamed")
+        val new = manager.createPlaylist("New")
+        val group = manager.addGroup("Group", new.id)!!
+        manager.addEntry(CustomPlaylistEntry(name = "Shared", streamURL = "https://a.example/1"), group.id, new.id)
+        assertEquals(listOf(old), onDisk)
+
+        read.complete(Unit)
+        assertEquals(listOf("Renamed", "New"), onDisk.map { it.name })
+        assertEquals(listOf("Shared"), onDisk[1].groups.single().entries.map { it.name })
+        assertEquals(onDisk, manager.playlists.value)
+    }
+
+    @Test
+    fun `a change made while another is being stored is kept when that one fails`() = runTest {
+        val firstSave = CompletableDeferred<Unit>()
+        val persistence = mockk<PersistenceService> {
+            coEvery { loadCustomPlaylistsResult() } answers { Result.success(onDisk) }
+            coEvery { saveCustomPlaylists(any()) } coAnswers {
+                if (!firstSave.isCompleted) {
+                    firstSave.await()
+                    throw IOException("full")
+                }
+                onDisk = firstArg()
+            }
+        }
+        val manager = CustomPlaylistManager(persistence)
+
+        manager.createPlaylist("Fails")
+        manager.createPlaylist("Kept")
+        firstSave.complete(Unit)
+
+        assertEquals(listOf("Old", "Kept"), onDisk.map { it.name })
+        assertEquals(onDisk, manager.playlists.value)
+    }
+
+    @Test
+    fun `deleting everything waits for a change being stored and later ones start from an empty list`() = runTest {
+        val save = CompletableDeferred<Unit>()
+        val persistence = mockk<PersistenceService> {
+            coEvery { loadCustomPlaylistsResult() } answers { Result.success(onDisk) }
+            coEvery { saveCustomPlaylists(any()) } coAnswers {
+                save.await()
+                onDisk = firstArg()
+            }
+        }
+        val manager = CustomPlaylistManager(persistence)
+
+        manager.createPlaylist("Before")
+        val reset = launch(UnconfinedTestDispatcher(testScheduler)) { manager.resetAll() }
+        manager.createPlaylist("After")
+        save.complete(Unit)
+        reset.join()
+
+        assertEquals(listOf("After"), onDisk.map { it.name })
+        assertEquals(onDisk, manager.playlists.value)
+    }
+
+    private fun persistence(read: () -> Result<List<CustomPlaylist>>) = mockk<PersistenceService> {
+        coEvery { loadCustomPlaylistsResult() } answers { read() }
+        coEvery { saveCustomPlaylists(any()) } answers { onDisk = firstArg() }
+    }
+
+    @Test
+    fun `playlists that can't be read for a moment are never replaced, and are read again at the next change`() = runTest {
+        var readable = false
+        val manager = CustomPlaylistManager(
+            persistence { if (readable) Result.success(onDisk) else Result.failure(IOException("busy")) },
+        )
+
+        manager.createPlaylist("Refused")
+        assertEquals(listOf(old), onDisk)
+        assertEquals("Could not save your playlists.", manager.saveError.value)
+
+        readable = true
+        manager.createPlaylist("New")
+        assertEquals(listOf("Old", "New"), onDisk.map { it.name })
+        assertEquals(onDisk, manager.playlists.value)
+        assertNull(manager.saveError.value)
+        assertNull(manager.loadError.value)
+    }
+
+    @Test
+    fun `playlists that are broken for good don't keep new ones from being saved`() = runTest {
+        val manager = CustomPlaylistManager(persistence { Result.failure(SerializationException("broken")) })
+        manager.createPlaylist("New")
+        assertEquals(listOf("New"), onDisk.map { it.name })
+        assertNull(manager.saveError.value)
+    }
+}

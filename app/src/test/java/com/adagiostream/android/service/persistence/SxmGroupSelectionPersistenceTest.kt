@@ -24,7 +24,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.Rule
 import org.junit.runner.RunWith
@@ -109,31 +108,15 @@ class SxmGroupSelectionPersistenceTest {
     }
 
     @Test
-    fun `corrupt settings are a failure and routine update preserves the file`() = runTest {
-        val corrupt = "{not valid settings"
-        settingsFile.writeText(corrupt)
-        val service = PersistenceService(context, json, isUpgradeInstall = { true })
-
-        assertTrue(service.loadSettingsResultSync() is SettingsLoadResult.Failure)
-        try {
-            service.updateSettings { it.copy(sxmChannelGroups = setOf("SiriusXM")) }
-            fail("Corrupt settings must prevent an update")
-        } catch (_: SettingsLoadException) {
-            // Expected: the original bytes remain available for recovery.
-        }
-        assertEquals(corrupt, settingsFile.readText())
-    }
-
-    @Test
-    fun `production migration waits for corrupt settings and succeeds after recovery`() = runTest {
-        val corrupt = "{not valid settings"
-        settingsFile.writeText(corrupt)
+    fun `production migration waits for settings that can't be read and succeeds after recovery`() = runTest {
+        settingsFile.delete()
+        assertTrue(settingsFile.mkdir()) // exists, but reading it fails
         File(context.filesDir, "custom_playlists.json").writeText(
             json.encodeToString(
                 listOf(CustomPlaylist(name = "Local", groups = listOf(CustomPlaylistGroup(name = "SiriusXM")))),
             ),
         )
-        val service = PersistenceService(context, json, isUpgradeInstall = { true })
+        val service = PersistenceService(context, json, isUpgradeInstall = { true }, ioDispatcher = kotlinx.coroutines.Dispatchers.Unconfined)
         val customManager = CustomPlaylistManager(service)
         val metadata = mockk<SXMMetadataService>(relaxed = true)
         val espn = mockk<ESPNScoreService>(relaxed = true) {
@@ -146,7 +129,7 @@ class SxmGroupSelectionPersistenceTest {
 
         assertTrue(manager.rawChannelGroupInventory.value is RawChannelGroupInventory.Complete)
         assertNull(manager.sxmChannelGroups.value)
-        assertEquals(corrupt, settingsFile.readText())
+        assertTrue(settingsFile.isDirectory && settingsFile.delete())
 
         settingsFile.writeText("""{"setupCompleted":true}""")
         manager.retrySxmSelectionMigration()

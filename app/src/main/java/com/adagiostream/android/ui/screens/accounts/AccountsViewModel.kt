@@ -17,6 +17,7 @@ class AccountsViewModel @Inject constructor(
 ) : ViewModel() {
 
     val accounts: StateFlow<List<Account>> = accountManager.accounts
+    val accountsError: StateFlow<String?> = accountManager.accountsError
     val isLoading: StateFlow<Boolean> = accountManager.isLoading
 
     fun toggleAccountEnabled(accountId: String) {
