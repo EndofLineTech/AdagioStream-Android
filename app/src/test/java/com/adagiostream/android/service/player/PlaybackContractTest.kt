@@ -361,7 +361,8 @@ class PlaybackContractTest {
         for (source in listOf(library(), book, radio, null)) {
             assertEquals(ToggleAction.Pause, PlaybackContract.toggleAction(PlaybackState.Playing, source))
             assertEquals(ToggleAction.Resume, PlaybackContract.toggleAction(PlaybackState.Paused, source))
-            assertEquals(ToggleAction.PlayChannel, PlaybackContract.toggleAction(PlaybackState.Buffering, source))
+            val buffering = if (source is PlaybackSource.Library || source is PlaybackSource.Audiobook) ToggleAction.Pause else ToggleAction.PlayChannel
+            assertEquals(buffering, PlaybackContract.toggleAction(PlaybackState.Buffering, source))
             assertEquals(ToggleAction.Pause, PlaybackContract.toggleAction(PlaybackState.CatchingUp, source))
         }
     }

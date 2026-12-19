@@ -313,4 +313,24 @@ class OpeningPositionTest : FakeVlcTest() {
         assertEquals("seeking", 100.0, c.globalPositionSeconds(), 0.0)
         main.cancel()
     }
+
+    @Test
+    fun `an item that is still opening shows pause, and pausing it keeps it from starting`() {
+        val track = PlaybackSource.Library(TestFixtures.makeTracks(1), 0)
+        val book = PlaybackSource.Audiobook("b", "B", null, null, 400.0, null, fileEndSeconds = 400.0)
+        for (source in listOf(track, book)) {
+            opens {
+                if (source === track) wrapper.playLibraryTrack("http://127.0.0.1/t", track, 30_000)
+                else wrapper.playAudiobookFile("http://127.0.0.1/b", book, 30_000, 1f)
+            }
+            assertEquals(ToggleAction.Pause, PlaybackContract.toggleAction(state, source))
+            val before = stops.get()
+            wrapper.togglePlayPause()
+            assertEquals(PlaybackState.Paused, state)
+            await("stopped") { stops.get() > before }
+            assertEquals(30_000, wrapper.currentPositionMs())
+            opens { wrapper.togglePlayPause() }
+            assertEquals(30_000, wrapper.currentPositionMs())
+        }
+    }
 }

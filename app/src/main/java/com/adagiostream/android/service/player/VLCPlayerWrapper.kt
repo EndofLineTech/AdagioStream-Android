@@ -840,11 +840,6 @@ class VLCPlayerWrapper(
                     val positionMs = currentPositionMs() // pending start while opening
                     val rate = onDemandRate
                     notChosen { pause() } // before capturing: pause() drops any pending capture
-                    if (opening) {
-                        isSwitchingChannels = true // ignore the stop's stale events
-                        stopPlayer()
-                        _playbackState.value = PlaybackState.Paused
-                    }
                     focus.capture(source, onDemandStreamUrl, positionMs, rate, playerStopped = opening)
                 }
             }
@@ -1491,6 +1486,9 @@ class VLCPlayerWrapper(
         if (playerIsPlaying()) {
             listeningTimer.fold()
             command { it.pause() }
+        } else if (isOpeningOnDemand(_playbackSource.value, _playbackState.value, isPlaying = false, hasReceivedPlayingEvent)) {
+            haltPlayer() // it would start by itself; play opens it again
+            _playbackState.value = PlaybackState.Paused
         }
     }
 

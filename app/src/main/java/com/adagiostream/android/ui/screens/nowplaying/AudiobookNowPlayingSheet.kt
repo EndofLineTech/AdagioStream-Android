@@ -53,7 +53,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.service.audiobookshelf.AbsChapter
 import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
+import com.adagiostream.android.service.player.PlaybackContract
 import com.adagiostream.android.service.player.PlaybackSource
+import com.adagiostream.android.service.player.ToggleAction
 import com.adagiostream.android.ui.components.RetryableAsyncImage
 import com.adagiostream.android.util.rememberListeningTime
 import kotlinx.coroutines.delay
@@ -82,7 +84,7 @@ internal fun AudiobookNowPlayingSheet(
 
     // Plain read: chapters only change with the book, and a new book recomposes via [book].
     val hasChapters = viewModel.audiobookChapters().isNotEmpty()
-    val isActive = playbackState is PlaybackState.Playing || playbackState is PlaybackState.CatchingUp
+    val isActive = PlaybackContract.toggleAction(playbackState, book) == ToggleAction.Pause
     // Keyed on the book: a book change closes the list, so a tap can't seek book B
     // to a chapter read from book A. (Chapter changes keep the same libraryItemId.)
     var showChapters by remember(book.libraryItemId) { mutableStateOf(false) }

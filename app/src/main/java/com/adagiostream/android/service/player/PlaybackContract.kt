@@ -216,7 +216,10 @@ object PlaybackContract {
         is PlaybackState.Error, PlaybackState.Idle ->
             if (source is PlaybackSource.Library || source is PlaybackSource.Audiobook) ToggleAction.ReopenOnDemand
             else ToggleAction.PlayChannel
-        PlaybackState.Buffering -> ToggleAction.PlayChannel
+        // An item being opened or looked up can be paused; Play would do nothing.
+        PlaybackState.Buffering ->
+            if (source is PlaybackSource.Library || source is PlaybackSource.Audiobook) ToggleAction.Pause
+            else ToggleAction.PlayChannel
     }
 
     /**
