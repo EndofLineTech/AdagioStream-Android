@@ -42,7 +42,6 @@ class GuideViewModel @Inject constructor(
 ) : ViewModel() {
 
     val isLoading: StateFlow<Boolean> = accountManager.isLoading
-    val error: StateFlow<String?> = accountManager.error
     val loadError: StateFlow<String?> = accountManager.loadError
     val providerGroupCount: StateFlow<Int> = accountManager.groupChannelCounts
         .map { it.size }

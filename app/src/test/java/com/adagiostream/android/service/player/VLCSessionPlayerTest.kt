@@ -3,8 +3,12 @@ package com.adagiostream.android.service.player
 import android.os.Looper
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.Channel
+import com.adagiostream.android.model.EPGEntry
 import com.adagiostream.android.model.PlaybackState
+import com.adagiostream.android.model.epgKey
+import com.adagiostream.android.service.account.AccountManager
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -157,5 +161,29 @@ class VLCSessionPlayerTest {
         assertEquals("1:20 behind live", subtitle())
         assertEquals("Jazz FM", player.mediaMetadata.title.toString())
         assertEquals(true, player.playWhenReady)
+    }
+
+    /** beads_adagio-uwh: the stream id stands in for a missing guide id, as in Live and the Guide. */
+    @Test
+    fun `the session title is the programme of a channel without a guide id`() {
+        val channel = Channel(id = "x:7", name = "Jazz FM", streamURL = "http://a", group = "Jazz", xtreamStreamId = 7, accountId = "x")
+        val now = System.currentTimeMillis()
+        val show = EPGEntry("stream:7", "Late Night Jazz", null, now - 60_000, now + 600_000)
+        val accounts = mockk<AccountManager>(relaxed = true) {
+            every { epgEntries } returns MutableStateFlow(mapOf(channel.epgKey() to listOf(show)))
+            every { trackMetadata } returns MutableStateFlow(emptyMap())
+            every { appSettings } returns MutableStateFlow(AppSettings())
+        }
+        val wrapper = mockk<VLCPlayerWrapper>(relaxed = true) {
+            every { playbackSource } returns MutableStateFlow(PlaybackSource.Radio(channel))
+            every { playbackState } returns MutableStateFlow<PlaybackState>(PlaybackState.Playing)
+            every { timeShiftStatus } returns MutableStateFlow<TimeShiftStatus?>(null)
+            every { currentChannel } returns MutableStateFlow<Channel?>(channel)
+            every { channelList } returns MutableStateFlow(listOf(channel))
+        }
+        val player = VLCSessionPlayer(wrapper, accountManager = accounts)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("Late Night Jazz", player.mediaMetadata.title.toString())
+        assertEquals("Jazz FM", player.mediaMetadata.artist.toString())
     }
 }

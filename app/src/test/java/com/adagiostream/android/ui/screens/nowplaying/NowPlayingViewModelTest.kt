@@ -3,6 +3,7 @@ package com.adagiostream.android.ui.screens.nowplaying
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.EPGEntry
 import com.adagiostream.android.model.PlaybackState
+import com.adagiostream.android.model.epgKey
 import com.adagiostream.android.service.account.AccountManager
 import com.adagiostream.android.service.navidrome.Track
 import com.adagiostream.android.service.player.CastManager
@@ -227,5 +228,19 @@ class NowPlayingViewModelTest {
         val vm = createViewModel()
         vm.seekTo(15_000L)
         verify { vlcPlayer.seekToPositionMs(15_000L) }
+    }
+
+    // beads_adagio-uwh: the stream id stands in for a missing guide id, as in Live and the Guide.
+    @Test
+    fun `currentEPGEntries finds the programme of a channel without a guide id`() = runTest {
+        val channel = TestFixtures.makeChannel(epgChannelID = null, xtreamStreamId = 7).copy(accountId = "acct")
+        epgEntriesFlow.value = mapOf(channel.epgKey() to listOf(TestFixtures.makeEPGEntry(title = "Live Show")))
+        val vm = createViewModel()
+        backgroundScope.launch(mainDispatcherRule.dispatcher) { vm.currentEPGEntries.collect {} }
+
+        currentChannelFlow.value = channel
+        advanceUntilIdle()
+
+        assertEquals(listOf("Live Show"), vm.currentEPGEntries.value.map { it.title })
     }
 }

@@ -1,0 +1,72 @@
+package com.adagiostream.android.service.player
+
+import com.adagiostream.android.model.Channel
+import com.adagiostream.android.model.ChannelGroup
+import com.adagiostream.android.model.CustomPlaylist
+import com.adagiostream.android.model.CustomPlaylistGroup
+
+internal const val ROOT_ID = "root"
+internal const val FAVORITES_ID = "favorites"
+internal const val CUSTOM_PLAYLIST_PREFIX = "custom_playlist_"
+internal const val CUSTOM_GROUP_PREFIX = "custom_group_"
+
+/**
+ * Starts the id of a channel's row in Favorites. Any other row has the channel's own id, and each channel is
+ * in only one other list, so the id alone says which list was tapped. Remembering the last list loaded
+ * can't: the car loads lists nobody opened, and loads open ones again on a refresh.
+ */
+internal const val FAVORITE_ITEM_PREFIX = "favorites/"
+
+/**
+ * The list next and previous step through once [channel] is chosen: favorites when tapped there, else the
+ * one it is shown in, whatever the grouping (parity-t68.39).
+ */
+internal fun channelListFor(
+    channel: Channel,
+    fromFavorites: Boolean,
+    groups: List<ChannelGroup>,
+    channels: List<Channel>,
+    playlists: List<CustomPlaylist>,
+): List<Channel> {
+    fun List<Channel>.hasChannel() = any { it.id == channel.id }
+    return channels.filter { it.isFavorite }.takeIf { fromFavorites && it.hasChannel() }
+        ?: playlists.flatMap { it.groups }.map { it.asChannels() }.find { it.hasChannel() }
+        ?: groups.map { it.channels }.find { it.hasChannel() }
+        ?: channels.filter { it.group == channel.group } // in a hidden group
+}
+
+private fun CustomPlaylistGroup.asChannels() = entries.map { it.asChannel(name) }
+
+/**
+ * What each radio list in the car shows, by the id it is browsed under (beads_adagio-aoq). The second line
+ * of a channel (song, score, programme) is left out: it has its own, slower refresh.
+ */
+internal fun carLists(
+    groups: List<ChannelGroup>,
+    channels: List<Channel>,
+    playlists: List<CustomPlaylist>,
+): Map<String, List<Any>> = buildMap {
+    // The car doesn't mark favorites, so a new one must not refresh the group it is in.
+    fun shown(list: List<Channel>) = list.map { it.copy(isFavorite = false) }
+    groups.forEach { put(it.name, shown(it.channels)) }
+    playlists.forEach { playlist ->
+        playlist.groups.forEach { put("$CUSTOM_GROUP_PREFIX${it.id}", it.asChannels()) }
+        // As onGetChildren: one group opens straight onto its entries.
+        put(
+            "$CUSTOM_PLAYLIST_PREFIX${playlist.id}",
+            playlist.groups.singleOrNull()?.asChannels() ?: playlist.groups.filter { it.entries.isNotEmpty() },
+        )
+    }
+    val favorites = channels.filter { it.isFavorite }
+    put(FAVORITES_ID, shown(favorites))
+    put(
+        ROOT_ID,
+        listOf(favorites.size) +
+            playlists.map { playlist -> Triple(playlist.id, playlist.name, playlist.groups.sumOf { it.entries.size }) } +
+            groups.map { it.name to it.channels.size },
+    )
+}
+
+/** The lists that differ between [old] and [new], with their new size: 0 for one that went away. */
+internal fun changedLists(old: Map<String, List<Any>>, new: Map<String, List<Any>>): Map<String, Int> =
+    (old.keys + new.keys).filter { old[it] != new[it] }.associateWith { new[it]?.size ?: 0 }
