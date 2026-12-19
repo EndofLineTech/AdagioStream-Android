@@ -252,6 +252,8 @@ object PlaybackContract {
     ): ResumeRoute = when {
         castOwnsTransport(isCasting, hasChannel) -> ResumeRoute.CastPlay
         hasFocusCapture -> ResumeRoute.FocusPlan
+        // It plays by itself once connected, e.g. when a Bluetooth headset sends Play as it connects.
+        state is PlaybackState.Buffering -> ResumeRoute.Ignore
         needsReopenOnResume(source, state, hasReceivedPlayingEvent) -> ResumeRoute.Reopen
         // Radio Error: dead media — play(channel) resets retries and opens fresh.
         state is PlaybackState.Error && hasChannel -> ResumeRoute.PlayChannel
@@ -337,7 +339,7 @@ enum class TerminalGuard {
 enum class ToggleAction { Pause, Resume, PlayChannel, ReopenOnDemand }
 
 /** Outcome of [PlaybackContract.resumeRoute]. */
-enum class ResumeRoute { CastPlay, FocusPlan, Reopen, PlayChannel, Radio, ResumeLocal }
+enum class ResumeRoute { CastPlay, FocusPlan, Ignore, Reopen, PlayChannel, Radio, ResumeLocal }
 
 /** Outcome of [PlaybackContract.focusResumePlan]. */
 sealed interface FocusResumePlan {

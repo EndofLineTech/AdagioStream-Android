@@ -1,6 +1,7 @@
 package com.adagiostream.android.service.player
 
 import android.app.Application
+import android.content.Intent
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.os.Looper
@@ -281,6 +282,30 @@ class TimeShiftWrapperTest : FakeVlcTest() {
     }
 
     @Test
+    fun `a station that failed and was paused stays silent when the network is back, until play`() {
+        val pauses = listOf<() -> Unit>(
+            { context.sendBroadcast(Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY)) }, // unplugged
+            { wrapper.pause() },
+            { wrapper.pause(buffer = false) },
+        )
+        for (pause in pauses) LiveServer().use { server ->
+            failUntilError(server)
+            pause()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(PlaybackState.Paused, state)
+            val connections = server.sockets.size
+            networkChanged()
+            advance(10_000)
+            Thread.sleep(200)
+            assertEquals(connections, server.sockets.size)
+            assertEquals(PlaybackState.Paused, state)
+            wrapper.resume()
+            await("live") { server.sockets.size == connections + 1 }
+            wrapper.stop()
+        }
+    }
+
+    @Test
     fun `a retry that is due can't undo a pause`() {
         playLive()
         air(3)
@@ -475,6 +500,23 @@ class TimeShiftWrapperTest : FakeVlcTest() {
         opens { live.send(mp3Frames(10)) }
         vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
         assertEquals(PlaybackState.Playing, state)
+    }
+
+    @Test
+    fun `a play command while the station connects or waits for a retry changes nothing`() {
+        startConnecting()
+        wrapper.resume() // a headset that has just connected
+        opens { live.send(mp3Frames(10)) }
+        assertEquals("only the station was opened", 1, plays.get())
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 1
+        vlc(MediaPlayer.Event.EncounteredError)
+        wrapper.resume()
+        assertEquals(PlaybackState.Buffering, state)
+        advance(2_000)
+        await("retried") { live.sockets.size == 2 }
+        opens { live.send(mp3Frames(10)) }
+        assertEquals(2, plays.get())
     }
 
     @Test
@@ -765,6 +807,27 @@ class TimeShiftWrapperTest : FakeVlcTest() {
             played = 1
             if (connection == 3) vlc(MediaPlayer.Event.EncounteredError).also { assertEquals(PlaybackState.Buffering, state) }
         }
+    }
+
+    @Test
+    fun `changing the buffer after a pause too short to count restarts the station, behind live it doesn't`() {
+        playLive()
+        wrapper.pause()
+        advance(600)
+        wrapper.resume()
+        assertEquals(PlaybackState.Playing, state)
+        wrapper.updateBufferDuration(6)
+        advance(2_000)
+        await("restarted") { live.sockets.size == 2 }
+        opens { live.send(mp3Frames(10)) }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 1
+        pauseAndCapture(5)
+        resumeBehind()
+        wrapper.updateBufferDuration(7)
+        advance(2_000)
+        assertEquals(PlaybackState.CatchingUp, state)
+        assertEquals(2, live.sockets.size)
     }
 
     @Test

@@ -385,6 +385,14 @@ class PlaybackContractTest {
     }
 
     @Test
+    fun `resume - what is connecting is left alone, unless an interruption holds it`() {
+        for (source in listOf(radio, library(), book)) for (played in listOf(true, false)) {
+            assertEquals(ResumeRoute.Ignore, route(PlaybackState.Buffering, source, played = played))
+            assertEquals(ResumeRoute.FocusPlan, route(PlaybackState.Buffering, source, capture = true, played = played))
+        }
+    }
+
+    @Test
     fun `resume - cast owns transport only when a channel is loaded`() {
         for (state in listOf(PlaybackState.Paused, PlaybackState.Error("x"), PlaybackState.Idle)) {
             assertEquals(ResumeRoute.CastPlay, route(state, radio, casting = true))

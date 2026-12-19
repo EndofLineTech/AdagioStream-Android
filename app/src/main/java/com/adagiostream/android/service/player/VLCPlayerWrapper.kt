@@ -736,7 +736,7 @@ class VLCPlayerWrapper(
             (fired as? SleepTimer.EndOfChapter)?.let { ((it.chapterEnd - book.fileStartSeconds) * 1000).toLong() }
         }?.takeIf { currentPositionMs() - it < FAR_PAST_MS } // never give up progress for a wrong chapter end
         val positionMs = chapterEndMs ?: currentPositionMs()
-        itemEndMs()?.let { if (it > 0 && it - positionMs <= SleepTimer.END_MS) return holdAtEnd() }
+        if (isAtEnd(positionMs)) return holdAtEnd()
         pause(buffer = false)
         chapterEndMs?.let(::seekToPositionMs)
         // As after an interruption: by morning the server may have closed the stream, so play may have to re-open it.
@@ -766,6 +766,14 @@ class VLCPlayerWrapper(
         is PlaybackSource.Audiobook -> ((source.fileEndSeconds - source.fileStartSeconds) * 1000).toLong()
         is PlaybackSource.Library -> maxOf(playerLengthMs(), (source.currentTrack.duration ?: 0) * 1000L)
         is PlaybackSource.Radio, null -> null
+    }
+
+    /** The player knows its file best. Metadata can be short, so a position past that end isn't the end. */
+    private fun isAtEnd(positionMs: Long): Boolean {
+        val metadataEndMs = itemEndMs() ?: return false
+        val lengthMs = playerLengthMs()
+        return if (lengthMs > 0) lengthMs - positionMs <= SleepTimer.END_MS
+        else metadataEndMs > 0 && metadataEndMs - positionMs in 0..SleepTimer.END_MS
     }
 
     private fun startBitratePolling() {
@@ -807,7 +815,7 @@ class VLCPlayerWrapper(
         if (clamped == bufferDurationSeconds) return
         bufferDurationSeconds = clamped
         // Applies at the next start: restarting would lose the saved audio, and a receiver has its own buffer.
-        if (timeShift != null || castOwnsTransport) return
+        if (isBehind || castOwnsTransport) return
 
         // The caching options belong to each opened stream ([applyLiveOptions]); on-demand content has none.
         val state = _playbackState.value
@@ -1018,7 +1026,7 @@ class VLCPlayerWrapper(
     /** We recognised the stream, but libVLC hasn't played any of it. */
     private fun isSilentStart() = pipe?.isFirst == true && !heardAudio()
 
-    /** Pauses radio that is starting or playing; on the buffered path the capture goes on. */
+    /** Pauses radio that is starting, playing or failed; on the buffered path the capture goes on. */
     private fun pauseRadio(interrupted: Boolean = false) {
         focus.cancel()
         val state = _playbackState.value
@@ -1027,6 +1035,8 @@ class VLCPlayerWrapper(
             timeShift?.let { it.interrupted = interrupted; updateHold(it) }
             return
         }
+        // Failed: nothing is playing, but the network coming back must not start it (see handleNetworkAvailable).
+        if (state is PlaybackState.Error) return pauseRadioWithoutBuffer()
         if (!PlaybackContract.countsListening(state) && state !is PlaybackState.Buffering) return
         val buffer = capture
         val heard = heardAudio()
@@ -1501,7 +1511,7 @@ class VLCPlayerWrapper(
         }
         if (_playbackSource.value is PlaybackSource.Radio) {
             if (buffer) pauseRadio()
-            else if (_playbackState.value !is PlaybackState.Idle && _playbackState.value !is PlaybackState.Error) pauseRadioWithoutBuffer()
+            else if (_playbackState.value !is PlaybackState.Idle) pauseRadioWithoutBuffer()
             return
         }
         if (awaitingNext && _playbackState.value is PlaybackState.Buffering) return holdAtEnd()
@@ -1548,6 +1558,7 @@ class VLCPlayerWrapper(
             ResumeRoute.Reopen -> reopenOnDemand(_playbackSource.value, onDemandStartPositionMs, onDemandRate)
             ResumeRoute.PlayChannel -> channel?.let { play(it) }
             ResumeRoute.Radio -> resumeRadio()
+            ResumeRoute.Ignore -> Unit
             ResumeRoute.CastPlay, ResumeRoute.ResumeLocal -> {
                 listeningTimer.start()
                 command { it.play() }

@@ -556,6 +556,31 @@ class SleepTimerWrapperTest : FakeVlcTest() {
     }
 
     @Test
+    fun `the end is the file's, whatever its metadata says`() {
+        for (source in listOf(library, book)) { // 180 s and 150 s by their metadata
+            playItem(source)
+            length = 200_000
+            time = 190_000
+            fire()
+            assertEquals("the rest of a longer file isn't lost", 190_000, wrapper.currentPositionMs())
+            playItem(source)
+            length = 0 // the player doesn't know either
+            fire()
+            assertEquals("past the end we know, so it wasn't the end", 190_000, wrapper.currentPositionMs())
+            for (end in listOf(200_000L, 140_000L)) {
+                ended = 0
+                playItem(source)
+                length = end
+                time = end - 500
+                fire()
+                wrapper.resume()
+                assertEquals("the end of $end ms", 1, ended)
+            }
+            length = 0
+        }
+    }
+
+    @Test
     fun `headphones connected during the fade don't end it`() {
         playLive()
         countdownWith(6_000)

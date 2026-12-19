@@ -158,12 +158,13 @@ class TimeShiftBufferTest {
         val live = live()
         val buf = buffer(live.url).apply { start() }
         live.connected()
-        thread(isDaemon = true) { buf.copyTo(ByteArrayOutputStream()) { Long.MAX_VALUE } }
+        val heard = ByteArrayOutputStream()
+        val reader = thread(isDaemon = true) { buf.copyTo(heard) { Long.MAX_VALUE } }
         fun arrive(frames: ByteArray) {
             val before = buf.end
             live.send(frames)
-            eventually("captured") { buf.end == before + frames.size }
-            Thread.sleep(50) // read
+            // Read, and the buffer knows: the reader is back at the edge, waiting for more.
+            eventually("read") { buf.end == before + frames.size && heard.size().toLong() == buf.end && reader.state == Thread.State.TIMED_WAITING }
         }
         arrive(mp3Frames(10))
         now.addAndGet(50) // too soon for a mark of its own
@@ -340,17 +341,16 @@ class TimeShiftBufferTest {
     @Test
     fun `hls - another network doesn't wait for the next poll`() {
         val first = AtomicLong(10)
-        val server = rolling(first)
+        val server = rolling(first, targetSeconds = 120) // a poll a minute, far beyond what we wait for
         val buf = buffer(server.url("/live.m3u8").toString()).apply { start() }
         eventually("segments") { buf.end == 3 * 3_760L }
         repeat(3) {
             val polls = server.requestCount
             buf.reconnect()
-            val askedNs = System.nanoTime()
             eventually("poll") { server.requestCount > polls }
-            assertTrue(System.nanoTime() - askedNs < 500_000_000) // polls are 1 s apart
         }
         first.set(11)
+        buf.reconnect()
         eventually("nothing twice, nothing missing") { buf.end == 4 * 3_760L }
     }
 
@@ -620,24 +620,31 @@ class TimeShiftBufferTest {
     }
 
     /** A live playlist of three 2 s segments from [first], or of none if that is [EMPTY]. Each [segment] carries its number. */
-    private fun rolling(first: AtomicLong, segment: (Int) -> ByteArray = ::segment) = serve { request ->
+    private fun rolling(first: AtomicLong, segment: (Int) -> ByteArray = ::segment, targetSeconds: Int = 2) = serve { request ->
         val path = request.url.encodedPath
         if (!path.endsWith(".m3u8")) body(segment(path.substringAfterLast('/').removeSuffix(".ts").toInt()))
         else first.get().let { f ->
-            body(("#EXTM3U\n#EXT-X-TARGETDURATION:2\n" + if (f == EMPTY) "#EXT-X-MEDIA-SEQUENCE:0\n" else
+            body(("#EXTM3U\n#EXT-X-TARGETDURATION:$targetSeconds\n" + if (f == EMPTY) "#EXT-X-MEDIA-SEQUENCE:0\n" else
                 "#EXT-X-MEDIA-SEQUENCE:$f\n" + (f..f + 2).joinToString("") { "#EXTINF:2,\n$it.ts\n" }).toByteArray())
         }
     }
     private val EMPTY = -1L
+
+    /** Waits until the capture has dealt with [n] playlists asked for from now on: the next request comes only after that. */
+    private fun MockWebServer.polled(n: Int) {
+        val asked = requestCount
+        eventually("$n polls") { requestCount > asked + n }
+    }
     private fun segment(n: Int) = tsPackets(20).also { it[5] = n.toByte() }
 
     @Test
     fun `hls - a playlist that is briefly out of date replays nothing`() {
         val first = AtomicLong(10)
-        val buf = buffer(rolling(first).url("/live.m3u8").toString()).apply { start() }
+        val server = rolling(first)
+        val buf = buffer(server.url("/live.m3u8").toString()).apply { start() }
         eventually("segments") { buf.end == 3 * 3_760L }
         first.set(9) // another server, a segment behind
-        Thread.sleep(2_500) // two polls
+        server.polled(2)
         assertEquals(3 * 3_760L, buf.end)
         first.set(11)
         eventually("next segment") { buf.end == 4 * 3_760L }
@@ -659,7 +666,7 @@ class TimeShiftBufferTest {
         eventually("segments") { buf.end == 3 * 3_760L }
         assertEquals("the first segments count, not the empty playlist", 6_000L, buf.cushionMs)
         first.set(EMPTY)
-        Thread.sleep(1_500) // a poll or two
+        server.polled(1)
         first.set(11)
         eventually("next segment") { buf.end >= 4 * 3_760L }
         assertArrayEquals("nothing twice", (10..13).map(::segment).reduce(ByteArray::plus), drainNow(buf))
@@ -677,10 +684,11 @@ class TimeShiftBufferTest {
         for (restarted in listOf(true, false)) {
             val first = AtomicLong(10)
             fun segment(n: Int) = clocked(n, if (n >= 13 && restarted) (n - 8) * 2 else n * 2)
-            val buf = buffer(rolling(first, ::segment).url("/live.m3u8").toString()).apply { start() }
+            val server = rolling(first, ::segment)
+            val buf = buffer(server.url("/live.m3u8").toString()).apply { start() }
             eventually("segments") { buf.end == 3 * 3_760L }
             first.set(8)
-            Thread.sleep(1_500) // a poll or two
+            server.polled(1)
             first.set(11)
             eventually("caught up") { buf.end == 4 * 3_760L }
             first.set(12)
@@ -701,10 +709,11 @@ class TimeShiftBufferTest {
     @Test
     fun `hls - a server that restarted slightly lower is followed again once nothing new has come for a while`() {
         val first = AtomicLong(10)
-        val buf = buffer(rolling(first).url("/live.m3u8").toString()).apply { start() }
+        val server = rolling(first)
+        val buf = buffer(server.url("/live.m3u8").toString()).apply { start() }
         eventually("segments") { buf.end == 3 * 3_760L }
         first.set(9)
-        Thread.sleep(1_500)
+        server.polled(1)
         assertEquals(3 * 3_760L, buf.end)
         now.addAndGet(7_000) // three target durations
         eventually("rejoined") { buf.end == 6 * 3_760L }
