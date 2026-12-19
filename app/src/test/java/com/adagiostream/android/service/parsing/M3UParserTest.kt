@@ -236,4 +236,25 @@ class M3UParserTest {
         assertEquals(1, channels.size)
         assertEquals("First", channels[0].name)
     }
+
+    @Test
+    fun `parseContent keeps channels whose URL has a space, pipe, caret or bare percent (beads_adagio-2jx)`() {
+        val urls = listOf(
+            "http://h/a b/live.m3u8", "http://h/live.ts|User-Agent=VLC&Referer=http://x", "http://h/a^b", "http://h/100%",
+        )
+        val m3u = urls.mapIndexed { i, u -> "#EXTINF:-1 tvg-logo=\"http://h/l o.png\",Ch$i\n$u" }
+            .joinToString("\n", prefix = "#EXTM3U\n")
+        val channels = parser.parseContent(m3u)
+        assertEquals(urls, channels.map { it.streamURL })
+        assertEquals("http://h/l o.png", channels[0].logoURL)
+    }
+
+    @Test
+    fun `parseContent still drops file, content and scheme-less entries (beads_adagio-2jx)`() {
+        val m3u = "#EXTINF:-1,A\nfile:///a b\n#EXTINF:-1,B\ncontent://x/a b\n#EXTINF:-1,C\n/sdcard/a b.mp3\n" +
+            "#EXTINF:-1 tvg-logo=\"file:///x y\",D\nhttp://h/d\n"
+        val channels = parser.parseContent(m3u)
+        assertEquals(listOf("D"), channels.map { it.name })
+        assertNull(channels[0].logoURL)
+    }
 }
