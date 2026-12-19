@@ -507,7 +507,7 @@ class AudiobookPlaybackCoordinator(
         } else {
             loadFileAt(target)
         }
-        scope.launch { syncAt(target, listened) }
+        scope.launch { syncAt(target, tl, listened) }
     }
 
     /** Skips to the next chapter start; no-op in/past the last chapter. */
@@ -564,7 +564,7 @@ class AudiobookPlaybackCoordinator(
         // book/episode) is an intentional, harmless double: syncAt is
         // idempotent on position (last-write-wins) and the second carries
         // zero additional timeListened.
-        scope.launch { syncNow(endGlobal) }
+        scope.launch { syncAt(endGlobal, tl) }
         // What comes next is being opened already.
         if (opening != null && timeline?.fileAfter(file) == null) return
         val ctx = podcastContext
@@ -661,25 +661,26 @@ class AudiobookPlaybackCoordinator(
         }
         val playing = playerState?.value is PlaybackState.Playing || playerState == null
         if (playing && clock() - lastSyncAtMs >= SYNC_INTERVAL_MS) {
-            scope.launch { syncNow(global) }
+            val playing = timeline
+            scope.launch { syncAt(global, playing) }
         }
     }
 
-    /**
-     * Syncs [global] to the live session with `timeListened` = the (never
-     * negative) MEDIA-position delta since the last sync — exact iOS parity
-     * with `AudioPlayerService.timeListened(sinceLastSynced:currentGlobal:)`:
-     * iOS reports media seconds, not wall clock, so at 2x speed 20s of real
-     * time reports 40s listened. Seeks bypass this via [syncAt] with the
-     * pre-seek delta (review B2).
-     */
-    internal suspend fun syncNow(global: Double = globalPositionSeconds()) {
-        syncAt(global, (global - lastSyncedGlobal).coerceAtLeast(0.0))
+    /** Syncs the current position, see [syncAt]. */
+    internal suspend fun syncNow() {
+        val (global, playing) = withContext(mainDispatcher) { globalPositionSeconds() to timeline }
+        syncAt(global, playing)
     }
 
     /**
-     * Reports position [global] + [timeListened] to the live session. On
-     * `SessionNotFound` (expired/foreign session) reopens via `/play` at the
+     * Reports position [global] on [playing] to the live session, unless another play has taken over since:
+     * every play has its own timeline. `timeListened` is by default the (never
+     * negative) MEDIA-position delta since the last sync — exact iOS parity
+     * with `AudioPlayerService.timeListened(sinceLastSynced:currentGlobal:)`:
+     * iOS reports media seconds, not wall clock, so at 2x speed 20s of real
+     * time reports 40s listened. Seeks pass the pre-seek delta (review B2).
+     *
+     * On `SessionNotFound` (expired/foreign session) reopens via `/play` at the
      * current position and retries once; on any other failure the update goes
      * to the offline queue instead of being dropped. Always resets the
      * throttle timer, so a forced sync (pause/seek/boundary) delays the next
@@ -689,66 +690,53 @@ class AudiobookPlaybackCoordinator(
     // lastSyncedGlobal and double-count/drop a few seconds of timeListened;
     // position is last-write and self-corrects on the next sync. Add a Mutex
     // only if server-side listening stats start mattering.
-    private suspend fun syncAt(global: Double, timeListened: Double) {
-        if (!active) return
-        val api = api ?: return
-        val itemId = libraryItemId ?: return
-        val epId = episodeId
-        val playing = timeline
-        lastSyncedGlobal = global
-        lastSyncAtMs = clock()
-        lastKnownPositions[progressKey(itemId, epId)] = global
+    private suspend fun syncAt(global: Double, playing: AudiobookTimeline?, timeListened: Double? = null) {
+        val now = withContext(mainDispatcher) {
+            if (timeline !== playing) return@withContext null
+            finalState()?.copy(global = global, timeListened = timeListened ?: (global - lastSyncedGlobal).coerceAtLeast(0.0))?.also {
+                lastSyncedGlobal = global
+                lastSyncAtMs = clock()
+                lastKnownPositions[progressKey(it.libraryItemId, it.episodeId)] = global
+            }
+        } ?: return
         // Review B1: cache UNCONDITIONALLY — online listening must keep the
         // download manifest's resume position fresh, or reboot + airplane mode
         // resumes at the stale download-time position. A WHERE-id no-op for
         // books that aren't downloaded (and for episodes not downloaded).
-        cachePositionToManifest(itemId, epId, global)
-        val sid = sessionId
-        if (sid == null) {
-            enqueueProgress(itemId, epId, global)
-            return
-        }
+        cachePositionToManifest(now.libraryItemId, now.episodeId, global)
+        if (now.sessionId == null) return enqueueFinal(now)
         try {
-            api.syncSession(sid, currentTime = global, timeListened = timeListened, duration = totalDuration)
+            now.api.syncSession(now.sessionId, currentTime = global, timeListened = now.timeListened, duration = now.duration)
         } catch (e: AudiobookshelfApiException.SessionNotFound) {
-            reopenSession(api, itemId, epId, playing, global, timeListened)
+            reopenSession(now, playing)
         } catch (e: Exception) {
-            enqueueProgress(itemId, epId, global)
+            enqueueIfCurrent(now, playing)
         }
     }
 
-    /** [playing]: the timeline [global] was read on. Every play has its own, so it says whether that play still goes on. */
-    private suspend fun reopenSession(api: AudiobookshelfApi, itemId: String, epId: String?, playing: AudiobookTimeline?, global: Double, timeListened: Double) {
+    private suspend fun reopenSession(now: FinalState, playing: AudiobookTimeline?) {
         try {
-            val session = api.openPlaybackSession(itemId, episodeId = epId, deviceId = deviceId())
+            val session = now.api.openPlaybackSession(now.libraryItemId, episodeId = now.episodeId, deviceId = deviceId())
             val reopened = session.id.takeIf { it.isNotEmpty() }
             val isCurrent = withContext(mainDispatcher) {
                 (active && timeline === playing).also { if (it) sessionId = reopened }
             }
             if (!isCurrent) { // its last place was sent or queued when it ended
-                reopened?.let { api.closeSession(it) }
+                reopened?.let { now.api.closeSession(it) }
                 return
             }
             reopened?.let {
-                api.syncSession(it, currentTime = global, timeListened = timeListened, duration = totalDuration)
+                now.api.syncSession(it, currentTime = now.global, timeListened = now.timeListened, duration = now.duration)
             }
-            DebugLogger.log("ABS sync: session reopened at ${global}s", DebugLogger.Category.PLAYER)
+            DebugLogger.log("ABS sync: session reopened at ${now.global}s", DebugLogger.Category.PLAYER)
         } catch (_: Exception) {
-            if (active && timeline === playing) enqueueProgress(itemId, epId, global)
+            enqueueIfCurrent(now, playing)
         }
     }
 
-    private fun enqueueProgress(itemId: String, epId: String?, global: Double) {
-        queue.enqueue(
-            AbsProgressUpdate.of(
-                libraryItemId = itemId,
-                episodeId = epId,
-                currentTime = global,
-                duration = totalDuration,
-                isFinished = totalDuration > 0 && global / totalDuration >= 1.0 - FINISHED_EPSILON,
-                lastUpdate = clock(),
-            ),
-        )
+    /** A play that ended meanwhile has sent or queued its last place: an older one must not replace it. */
+    private suspend fun enqueueIfCurrent(now: FinalState, playing: AudiobookTimeline?) {
+        if (withContext(mainDispatcher) { active && timeline === playing }) enqueueFinal(now)
     }
 
     /**
@@ -860,7 +848,7 @@ class AudiobookPlaybackCoordinator(
         }
     }
 
-    /** Captured end-of-session facts so finalize can run after state is cleared. */
+    /** One item's facts, captured so that a sync can run after the state is cleared or another item's. */
     private data class FinalState(
         val api: AudiobookshelfApi,
         val sessionId: String?,

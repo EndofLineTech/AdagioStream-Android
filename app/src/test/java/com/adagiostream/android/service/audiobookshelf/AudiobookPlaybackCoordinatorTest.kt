@@ -14,10 +14,12 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -25,6 +27,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -168,6 +171,7 @@ class AudiobookPlaybackCoordinatorTest {
     private fun coordinator(
         offlineBooks: OfflineAudiobookSource? = null,
         persistenceService: PersistenceService? = null,
+        scope: CoroutineScope = testScope,
     ) = AudiobookPlaybackCoordinator(
         player = player,
         queue = queue,
@@ -177,7 +181,7 @@ class AudiobookPlaybackCoordinatorTest {
         playbackSource = sourceFlow,
         listenerChoices = { player.choices },
         offlineBooks = offlineBooks,
-        scope = testScope,
+        scope = scope,
         mainDispatcher = main,
         clock = { nowMs },
     )
@@ -1220,5 +1224,45 @@ class AudiobookPlaybackCoordinatorTest {
         playerState.value = PlaybackState.Playing
         gate.complete(Unit)
         assertEquals(1, player.played.size)
+    }
+
+    @Test
+    fun `a sync that fails after a switch does not queue the old book with the new one's length`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var syncs = 0
+        coEvery { api.syncSession("sess1", any(), any(), any()) } coAnswers {
+            if (syncs++ == 0) gate.await()
+            throw IOException("gone")
+        }
+        coEvery { api.batchUpdateProgress(any()) } throws IOException("gone")
+        coEvery { api.openPlaybackSession("book2", any(), any(), any()) } returns
+            session("sess2").copy(audioTracks = listOf(track(0, 0.0, 40.0)), chapters = emptyList())
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        player.positionMs = 50_000
+        nowMs = 20_000
+        c.onTick() // parked
+        c.playAudiobook(account, "book2")
+        nowMs = 30_000
+        gate.complete(Unit)
+        val queued = queue.snapshot().single { it.libraryItemId == "book1" }
+        assertEquals(50.0, queued.currentTime, 0.0)
+        assertEquals(400.0, queued.duration, 0.0)
+        assertFalse(queued.isFinished)
+    }
+
+    @Test
+    fun `a position read for one book never reaches the next, however late its sync runs`() = runTest {
+        coEvery { api.openPlaybackSession("book2", any(), any(), any()) } returns session("sess2")
+        val later = TestCoroutineScheduler()
+        val c = coordinator(scope = CoroutineScope(StandardTestDispatcher(later)))
+        c.playAudiobook(account, "book1")
+        player.positionMs = 50_000
+        nowMs = 20_000
+        c.onTick()
+        c.playAudiobook(account, "book2")
+        later.runCurrent()
+        coVerify(exactly = 0) { api.syncSession("sess2", currentTime = 50.0, timeListened = any(), duration = any()) }
+        coVerify { api.syncSession("sess1", currentTime = 50.0, timeListened = any(), duration = 400.0) }
     }
 }
