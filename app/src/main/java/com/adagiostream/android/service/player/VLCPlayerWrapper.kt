@@ -321,6 +321,7 @@ class VLCPlayerWrapper(
     private var onDemandPausedAtMs = 0L
     /** Where the loaded book or episode file was cut off last. */
     private var cutAtMs: Long? = null
+    private var networkChangedSinceCut = false
     /** Until then the network's return opens a book or episode again whose stream was cut off; later it could surprise. */
     private var reopenUntilMs = 0L
     private var networkChangedAtMs = -NETWORK_CUT_MS
@@ -362,6 +363,7 @@ class VLCPlayerWrapper(
     }
 
     private fun handleNetworkAvailable() {
+        networkChangedSinceCut = true
         if (_playbackState.value is PlaybackState.Error && _playbackSource.value is PlaybackSource.Audiobook &&
             SystemClock.elapsedRealtime() < reopenUntilMs
         ) {
@@ -603,7 +605,7 @@ class VLCPlayerWrapper(
         // libVLC 3.x stats are 32-bit ints: read unsigned so a >2 GiB stream never goes negative.
         val readBytes = stats?.readBytes?.toUInt()?.toLong() ?: 0L
         val playedAbuffers = stats?.playedAbuffers?.toUInt()?.toLong() ?: 0L
-        // Opened again where it was cut off, and there is nothing left to play: handleEndReached() takes it as the end.
+        // Opened again where it was cut off, and there is nothing left to play: handleEndReached() decides.
         if (event == TerminalEvent.EndReached && readBytes > 0 && isAtCut(onDemandStartPositionMs)) return TerminalAction.Default
         val action = PlaybackContract.terminalEventAction(
             _playbackSource.value, event,
@@ -695,9 +697,8 @@ class VLCPlayerWrapper(
         // Music goes on to the next track, unless there is no network for that either.
         if (!isStreamed() || source !is PlaybackSource.Audiobook && connectivityManager.activeNetwork != null) return false
         val positionMs = currentPositionMs()
-        // The player knows its file best: the server's length can be too long. Without it, a second end at the same place is the end.
-        val lengthMs = playerLengthMs().takeIf { it > 0 } ?: itemEndMs() ?: return false
-        return !isItemEnd(positionMs / 1000.0, lengthMs / 1000.0) && !isAtCut(positionMs)
+        val secondStop = isAtCut(positionMs) && !networkChangedSinceCut && connectivityManager.activeNetwork != null
+        return !hasStreamEnded(positionMs, itemEndMs() ?: 0, playerLengthMs(), secondStop)
     }
 
     private fun cutOff() {
@@ -705,6 +706,7 @@ class VLCPlayerWrapper(
         fail(CUT_OFF_MESSAGE)
         if (_playbackSource.value !is PlaybackSource.Audiobook) return
         cutAtMs = onDemandStartPositionMs
+        networkChangedSinceCut = false
         val now = SystemClock.elapsedRealtime()
         reopenUntilMs = now + AUTO_START_LIMIT_MS
         // The network may have changed already while the player played on from its buffer.

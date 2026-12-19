@@ -1,6 +1,7 @@
 package com.adagiostream.android.service.player
 
 import com.adagiostream.android.model.PlaybackState
+import kotlin.math.abs
 
 /**
  * What was playing when a TRANSIENT focus loss paused it (beads_adagio-ir7.1).
@@ -85,6 +86,10 @@ const val AUTO_START_LIMIT_MS = 5 * 60_000L
 
 /** How close to its length an on-demand item counts as ended. */
 private const val ITEM_END_SECONDS = 10.0
+private const val STREAM_END_MS = (ITEM_END_SECONDS * 1000).toLong()
+
+/** How much of the server's length a stream may lack and still have ended. */
+private const val MAX_MISSING = 0.05
 
 /**
  * Whether [positionSeconds] is the end of an item of [lengthSeconds]: a stream that is cut off ends too,
@@ -92,6 +97,20 @@ private const val ITEM_END_SECONDS = 10.0
  */
 fun isItemEnd(positionSeconds: Double, lengthSeconds: Double) =
     lengthSeconds <= 0 || lengthSeconds - positionSeconds <= ITEM_END_SECONDS
+
+/**
+ * Whether a stream that stopped at [placeMs] has really ended; otherwise it was cut off. Lengths are 0 if unknown.
+ * The server's can be a little too long: then the player's own decides or, without one, a [secondStop] at that place.
+ */
+fun hasStreamEnded(placeMs: Long, serverLengthMs: Long, playerLengthMs: Long, secondStop: Boolean): Boolean {
+    val missingMs = serverLengthMs - placeMs
+    return when {
+        serverLengthMs <= 0 -> playerLengthMs <= 0 || playerLengthMs - placeMs <= STREAM_END_MS
+        missingMs <= STREAM_END_MS -> true
+        missingMs > serverLengthMs * MAX_MISSING -> false
+        else -> if (playerLengthMs > 0) abs(playerLengthMs - placeMs) <= STREAM_END_MS else secondStop
+    }
+}
 
 internal fun isOnDemand(source: PlaybackSource?) = source != null && source !is PlaybackSource.Radio
 

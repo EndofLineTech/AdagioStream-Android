@@ -567,7 +567,7 @@ class OpeningPositionTest : FakeVlcTest() {
 
         for (bytes in listOf(0, 5_000)) {
             wrapper.stop()
-            playTo(1_500_000)
+            playTo(1_780_000)
             vlc(MediaPlayer.Event.EndReached)
             opens { wrapper.resume() }
             time = 0
@@ -734,5 +734,91 @@ class OpeningPositionTest : FakeVlcTest() {
         audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
         opens { wrapper.resume() }
         assertEquals(42_000, wrapper.currentPositionMs())
+    }
+
+    @Test
+    fun `a stream that stops too early is never the end, however often it stops there`() {
+        var ended = 0
+        wrapper.onAudiobookFileEnded = { ended++ }
+        val book = PlaybackSource.Audiobook("long", "B", null, null, 36_000.0, null, fileEndSeconds = 36_000.0)
+        fun stopsAt(ms: Long, playerLengthMs: Long, source: PlaybackSource.Audiobook = book, times: Int = 3) {
+            wrapper.stop()
+            opens { wrapper.playAudiobookFile("http://127.0.0.1/b", source, 0, 1f) }
+            repeat(times) {
+                heardTo(ms)
+                length = playerLengthMs
+                vlc(MediaPlayer.Event.EndReached)
+                assertEquals("$ms of $playerLengthMs, time ${it + 1}", 0, ended)
+                assertTrue("$state", state is PlaybackState.Error)
+                assertEquals(ms, wrapper.currentPositionMs())
+                opens { wrapper.resume() }
+            }
+        }
+        stopsAt(18_000_000, 0) // a tunnel
+        stopsAt(18_000_000, 36_000_000)
+        stopsAt(18_000_000, 18_000_500) // the player's length is far too short
+        stopsAt(35_000_000, 36_000_000) // little is missing, but the player knows there is more
+        stopsAt(925_000, 925_000, episode) // half a file
+        stopsAt(925_000, 0, episode)
+        length = 0
+
+        wrapper.stop()
+        opens { wrapper.playAudiobookFile("http://127.0.0.1/b", book, 0, 1f) }
+        heardTo(18_000_000)
+        vlc(MediaPlayer.Event.EndReached)
+        opens { wrapper.resume() }
+        time = 0
+        read = 5_000
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.EndReached) // data, but not a sound
+        assertEquals(0, ended)
+        assertTrue("$state", state is PlaybackState.Error)
+        assertEquals(18_000_000, wrapper.currentPositionMs())
+    }
+
+    @Test
+    fun `a second stop at a place counts only if the network was the same all along`() {
+        var ended = 0
+        wrapper.onAudiobookFileEnded = { ended++ }
+        fun stopAgain() {
+            heardTo(1_790_000)
+            vlc(MediaPlayer.Event.EndReached)
+        }
+        playTo(1_790_000)
+        vlc(MediaPlayer.Event.EndReached)
+        opens { networkIsBack() } // opens it again
+        stopAgain()
+        assertEquals("it changed after the stop", 0, ended)
+
+        opens { wrapper.resume() }
+        networkIsBack() // while it opens
+        opens { stopAgain() } // and once more at once
+        assertEquals("it changed while playing", 0, ended)
+
+        val network = shadowOf(context.getSystemService(ConnectivityManager::class.java))
+        @Suppress("DEPRECATION") val info = context.getSystemService(ConnectivityManager::class.java).activeNetworkInfo
+        network.setActiveNetworkInfo(null)
+        stopAgain()
+        assertEquals("it is gone", 0, ended)
+
+        network.setActiveNetworkInfo(info)
+        opens { wrapper.resume() }
+        stopAgain()
+        assertEquals("the same network", 1, ended)
+    }
+
+    @Test
+    fun `without the server's length the player's decides, and without both it is the end`() {
+        var ended = 0
+        wrapper.onAudiobookFileEnded = { ended++ }
+        val unknown = PlaybackSource.Audiobook("u", "U", null, null, 0.0, null)
+        for ((playerLengthMs, isEnd) in listOf(1_000_000L to false, 605_000L to true, 0L to true)) {
+            wrapper.stop()
+            ended = 0
+            opens { wrapper.playAudiobookFile("http://127.0.0.1/u", unknown, 0, 1f) }
+            heardTo(600_000)
+            length = playerLengthMs
+            vlc(MediaPlayer.Event.EndReached)
+            assertEquals("$playerLengthMs", if (isEnd) 1 else 0, ended)
+        }
     }
 }
