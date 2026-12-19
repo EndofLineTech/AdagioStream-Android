@@ -4,7 +4,6 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -48,6 +47,13 @@ import com.adagiostream.android.model.LovedTrack
 import com.adagiostream.android.ui.components.RetryableAsyncImage
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import com.adagiostream.android.ui.components.reorderActions
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.onLongClick
 
 @Composable
 fun LovedTracksScreen(
@@ -57,18 +63,19 @@ fun LovedTracksScreen(
     var localTracks by remember(lovedTracks) { mutableStateOf(lovedTracks) }
 
     val lazyListState = rememberLazyListState()
+    val move = { from: Int, to: Int ->
+        localTracks = localTracks.toMutableList().apply { add(to, removeAt(from)) }
+        viewModel.onReorder(from, to)
+    }
     val reorderableLazyListState = rememberReorderableLazyListState(lazyListState) { from, to ->
-        localTracks = localTracks.toMutableList().apply {
-            add(to.index, removeAt(from.index))
-        }
-        viewModel.onReorder(from.index, to.index)
+        move(from.index, to.index)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Text(
             text = "Loved",
             style = MaterialTheme.typography.headlineMedium,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).semantics { heading() },
         )
 
         if (lovedTracks.isEmpty()) {
@@ -105,7 +112,8 @@ fun LovedTracksScreen(
                             leadingContent = {
                                 IconButton(
                                     onClick = {},
-                                    modifier = Modifier.draggableHandle(),
+                                    // Hidden from TalkBack; the row offers Move Up / Move Down instead.
+                                    modifier = Modifier.draggableHandle().clearAndSetSemantics { },
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.DragHandle,
@@ -113,7 +121,11 @@ fun LovedTracksScreen(
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(4.dp))
+                                Spacer(
+                                    modifier = Modifier
+                                        .width(4.dp)
+                                        .reorderActions(index, localTracks.lastIndex, move),
+                                )
                             },
                         )
                     }
@@ -140,10 +152,12 @@ private fun LovedTrackItemWithMenu(
         LovedTrackItem(
             track = track,
             onDelete = onDelete,
-            modifier = modifier.combinedClickable(
-                onClick = {},
-                onLongClick = { showMenu = true },
-            ),
+            // Long press only: a tap does nothing, so the row must not read as tappable.
+            modifier = modifier
+                .pointerInput(Unit) { detectTapGestures(onLongPress = { showMenu = true }) }
+                .semantics(mergeDescendants = true) {
+                    onLongClick(label = "More options for ${track.title}") { showMenu = true; true }
+                },
             leadingContent = leadingContent,
         )
         DropdownMenu(
@@ -205,7 +219,7 @@ private fun LovedTrackItem(
         if (track.albumArtURL != null) {
             RetryableAsyncImage(
                 model = track.albumArtURL,
-                contentDescription = "${track.title} album art",
+                contentDescription = null, // the title is read from the row
                 modifier = Modifier
                     .size(48.dp)
                     .clip(RoundedCornerShape(8.dp)),
@@ -248,7 +262,7 @@ private fun LovedTrackItem(
         IconButton(onClick = onDelete) {
             Icon(
                 imageVector = Icons.Default.Delete,
-                contentDescription = "Remove",
+                contentDescription = "Remove ${track.title} from Loved",
                 tint = MaterialTheme.colorScheme.error,
             )
         }
