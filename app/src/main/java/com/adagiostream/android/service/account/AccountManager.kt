@@ -531,10 +531,8 @@ class AccountManager @Inject constructor(
                 }
             }
             if (generation != channelLoadGeneration.get()) return
-            // Only surface errors if no channels loaded at all
-            if (visibleChannels.isEmpty() && loadErrors.isNotEmpty()) {
-                _error.value = loadErrors.first()
-            }
+            // Only surface errors if no channels loaded at all, and never a disabled account's
+            if (visibleChannels.isEmpty() && enabledError != null) _error.value = enabledError
 
             val withFavorites = visibleChannels.map { channel ->
                 val favKey = favoriteKey(channel)
