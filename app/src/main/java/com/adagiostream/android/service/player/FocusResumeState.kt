@@ -80,7 +80,7 @@ class FocusResumeState(private val clock: () -> Long = System::currentTimeMillis
     }
 }
 
-private fun isOnDemand(source: PlaybackSource?) = source != null && source !is PlaybackSource.Radio
+internal fun isOnDemand(source: PlaybackSource?) = source != null && source !is PlaybackSource.Radio
 
 /**
  * A transient loss hit an on-demand item still opening/buffering (e.g. right

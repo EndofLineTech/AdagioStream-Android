@@ -260,6 +260,8 @@ class VLCPlayerWrapper(
         const val MAX_RETRIES = 3
         // libVLC updates its statistics every 250 ms; this long without new audio is a stall.
         const val STALL_MS = 1_500L
+        /** Paused longer than this, an HTTP item is opened again: servers commonly drop a stalled reader after 60 s. */
+        private const val SERVER_IDLE_MS = 55_000L
         /** More than a late tick at triple speed can pass a chapter end by. */
         const val FAR_PAST_MS = 10_000L
         const val DEBOUNCE_WINDOW_MS = 10_000L
@@ -288,6 +290,7 @@ class VLCPlayerWrapper(
     private var onDemandStartPositionMs: Long = 0L
     /** [IMedia.Stats.playedAbuffers] when [onDemandStartPositionMs] was set; every new item starts at 0. */
     private var buffersAtStartPosition = 0
+    private var onDemandPausedAtMs = 0L
     /** It did, and that stays so until the next open or seek. */
     private var landed = false
     /** The episode or file ended, and the coordinator is finding out what comes next. */
@@ -413,6 +416,14 @@ class VLCPlayerWrapper(
             isSwitchingChannels = false
             pipe?.opened = true
         }
+        // Paused for long, the server closed the stream: not the item's end. Play opens it again at
+        // onDemandStartPositionMs. An interruption has its own way to do that.
+        if (event.type in listOf(MediaPlayer.Event.EndReached, MediaPlayer.Event.EncounteredError) && hasReceivedPlayingEvent &&
+            isOnDemand(_playbackSource.value) && _playbackState.value is PlaybackState.Paused && focus.capture == null
+        ) {
+            hasReceivedPlayingEvent = false
+            return
+        }
         if (timeShift?.isPaused == true) when (event.type) {
             in START_EVENTS -> return
             // The held player lost its input; resume re-opens from the buffer, or live.
@@ -462,6 +473,8 @@ class VLCPlayerWrapper(
             // event must not undo a quick resume.
             MediaPlayer.Event.Paused -> if (_playbackSource.value !is PlaybackSource.Radio) {
                 DebugLogger.log("Paused", DebugLogger.Category.VLC)
+                onDemandStartPositionMs = currentPositionMs()
+                onDemandPausedAtMs = SystemClock.elapsedRealtime()
                 _playbackState.value = PlaybackState.Paused
                 stopBitratePolling()
                 listeningTimer.fold()
@@ -1544,6 +1557,11 @@ class VLCPlayerWrapper(
             ResumeRoute.PlayChannel -> channel?.let { play(it) }
             ResumeRoute.Radio -> resumeRadio()
             ResumeRoute.CastPlay, ResumeRoute.ResumeLocal -> {
+                // The server may have closed the connection; playing on would reach its end and skip to the next item.
+                if (isOnDemand(_playbackSource.value) && _playbackState.value is PlaybackState.Paused &&
+                    onDemandStreamUrl?.startsWith("http", ignoreCase = true) == true &&
+                    SystemClock.elapsedRealtime() - onDemandPausedAtMs > SERVER_IDLE_MS
+                ) return reopenOnDemand(_playbackSource.value, currentPositionMs(), onDemandRate)
                 listeningTimer.start()
                 command { it.play() }
             }

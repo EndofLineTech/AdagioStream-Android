@@ -364,4 +364,43 @@ class OpeningPositionTest : FakeVlcTest() {
         assertEquals("paused", 4, lookups)
         assertEquals("the ended episode is never started over", before, plays.get())
     }
+
+    @Test
+    fun `an item paused for hours is opened again where it was, not skipped`() {
+        val track = PlaybackSource.Library(TestFixtures.makeTracks(1), 0)
+        var ended = 0
+        wrapper.onLibraryTrackEnded = { ended++ }
+        fun pauseAt90(url: String) {
+            opens { wrapper.playLibraryTrack(url, track, 0) }
+            vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+            played = 100
+            time = 90_000
+            wrapper.pause()
+            await("paused") { !vlcPlaying }
+            vlc(MediaPlayer.Event.Paused)
+        }
+        pauseAt90("http://127.0.0.1/t")
+        advance(3_600_000)
+        val before = stops.get()
+        opens { wrapper.resume() }
+        assertTrue("re-opened", stops.get() > before)
+        assertEquals(90_000, wrapper.currentPositionMs())
+
+        pauseAt90("http://127.0.0.1/t") // the server closes the stream meanwhile
+        time = 0
+        vlc(MediaPlayer.Event.EndReached)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals("not skipped", 0, ended)
+        assertEquals(90_000, wrapper.currentPositionMs())
+        opens { wrapper.resume() }
+        assertEquals(90_000, wrapper.currentPositionMs())
+
+        for ((url, pauseMs) in listOf("http://127.0.0.1/t" to 20_000L, "file:///t.mp3" to 3_600_000L)) {
+            pauseAt90(url)
+            advance(pauseMs)
+            val stopped = stops.get()
+            opens { wrapper.resume() }
+            assertEquals("$url goes on in place", stopped, stops.get())
+        }
+    }
 }

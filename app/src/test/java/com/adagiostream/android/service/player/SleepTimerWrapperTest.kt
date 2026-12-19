@@ -218,8 +218,7 @@ class SleepTimerWrapperTest : FakeVlcTest() {
         vlc(MediaPlayer.Event.Paused)
         advance(60_000)
         assertEquals(200_000.0, left(), 1_500.0)
-        wrapper.resume()
-        vlcPlaying = true
+        opens { wrapper.resume() }
         vlc(MediaPlayer.Event.Playing)
         hear(10_000)
         assertEquals(190_000.0, left(), 2_500.0)
@@ -228,7 +227,7 @@ class SleepTimerWrapperTest : FakeVlcTest() {
         vlc(MediaPlayer.Event.Paused)
         advance(60_000)
         assertEquals(190_000.0, left(), 3_500.0)
-        focus(AudioManager.AUDIOFOCUS_GAIN)
+        opens { focus(AudioManager.AUDIOFOCUS_GAIN) }
         vlc(MediaPlayer.Event.Playing)
         hear(10_000)
         assertEquals(180_000.0, left(), 4_500.0)
@@ -246,7 +245,7 @@ class SleepTimerWrapperTest : FakeVlcTest() {
         vlc(MediaPlayer.Event.Paused)
         advance(5_000)
         ShadowSystemClock.simulateDeepSleep(Duration.ofHours(1))
-        wrapper.resume()
+        opens { wrapper.resume() }
         vlc(MediaPlayer.Event.Playing)
         hear(1_000) // the tick that was due all along
         assertEquals(200_000.0, (timer as Countdown).remainingMs.toDouble(), 3_000.0)
