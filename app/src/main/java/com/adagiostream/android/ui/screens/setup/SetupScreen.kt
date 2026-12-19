@@ -71,6 +71,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.first
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
 
 @Composable
 fun SetupScreen(
@@ -219,7 +224,7 @@ private fun ConnectionTypeStep(
                 TextButton(onClick = onBack) {
                     Icon(
                         Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
+                        contentDescription = null, // "Back" text sits beside it
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(modifier = Modifier.width(4.dp))
@@ -353,7 +358,7 @@ private fun AccountDetailsStep(
                 TextButton(onClick = onBack) {
                     Icon(
                         Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
+                        contentDescription = null, // "Back" text sits beside it
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(modifier = Modifier.width(4.dp))
@@ -457,6 +462,7 @@ private fun AccountDetailsStep(
                     text = msg,
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
 
@@ -471,7 +477,7 @@ private fun AccountDetailsStep(
             ) {
                 if (isSaving) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(20.dp).semantics { contentDescription = "Adding account" },
                         strokeWidth = 2.dp,
                         color = MaterialTheme.colorScheme.onPrimary,
                     )
@@ -559,6 +565,7 @@ private fun GroupSelectionStep(
                     Switch(
                         checked = group.isEnabled,
                         onCheckedChange = { viewModel.toggleGroupEnabled(group.name) },
+                        modifier = Modifier.semantics { contentDescription = "Enable ${group.name}" },
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {

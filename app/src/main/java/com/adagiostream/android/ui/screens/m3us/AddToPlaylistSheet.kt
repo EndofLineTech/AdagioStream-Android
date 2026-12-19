@@ -34,6 +34,8 @@ import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.model.CustomPlaylistGroup
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -101,7 +103,7 @@ fun AddToPlaylistSheet(
                 Text("Select group in \"${playlist.name}\":", style = MaterialTheme.typography.labelMedium)
                 Spacer(modifier = Modifier.height(8.dp))
                 TextButton(onClick = { selectedPlaylist = null }) {
-                    Text("< Back to playlists")
+                    Text("< Back to playlists", modifier = Modifier.semantics { contentDescription = "Back to playlists" })
                 }
                 LazyColumn {
                     items(playlist.groups) { group ->

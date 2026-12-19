@@ -27,9 +27,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.adagiostream.android.model.epgFor
 import com.adagiostream.android.ui.components.ChannelListItem
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import com.adagiostream.android.ui.components.reorderActions
+import androidx.compose.foundation.lazy.itemsIndexed
 
 /**
  * Favorites management screen (beads_adagio-15x.1).
@@ -50,11 +56,12 @@ fun FavoritesScreen(
     var localFavorites by remember(favorites) { mutableStateOf(favorites) }
 
     val lazyListState = rememberLazyListState()
+    val move = { from: Int, to: Int ->
+        localFavorites = localFavorites.toMutableList().apply { add(to, removeAt(from)) }
+        viewModel.onReorder(from, to)
+    }
     val reorderableLazyListState = rememberReorderableLazyListState(lazyListState) { from, to ->
-        localFavorites = localFavorites.toMutableList().apply {
-            add(to.index, removeAt(from.index))
-        }
-        viewModel.onReorder(from.index, to.index)
+        move(from.index, to.index)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -67,7 +74,7 @@ fun FavoritesScreen(
             Text(
                 text = "Favorites",
                 style = MaterialTheme.typography.headlineMedium,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).semantics { heading() },
             )
         }
 
@@ -87,10 +94,10 @@ fun FavoritesScreen(
                 state = lazyListState,
                 modifier = Modifier.fillMaxSize(),
             ) {
-                items(localFavorites, key = { it.id }) { channel ->
+                itemsIndexed(localFavorites, key = { _, c -> c.id }) { index, channel ->
                     ReorderableItem(reorderableLazyListState, key = channel.id) {
-                        val epgProgram = channel.epgChannelID?.let { epgId ->
-                            epgEntries[epgId]?.firstOrNull { it.isCurrentlyAiring }?.title
+                        val epgProgram = channel.epgChannelID?.let { _ ->
+                            epgEntries.epgFor(channel)?.firstOrNull { it.isCurrentlyAiring }?.title
                         }
                         ChannelListItem(
                             channel = channel,
@@ -103,7 +110,8 @@ fun FavoritesScreen(
                             leadingContent = {
                                 IconButton(
                                     onClick = {},
-                                    modifier = Modifier.draggableHandle(),
+                                    // Hidden from TalkBack; the row offers Move Up / Move Down instead.
+                                    modifier = Modifier.draggableHandle().clearAndSetSemantics { },
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.DragHandle,
@@ -111,7 +119,11 @@ fun FavoritesScreen(
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(4.dp))
+                                Spacer(
+                                    modifier = Modifier
+                                        .width(4.dp)
+                                        .reorderActions(index, localFavorites.lastIndex, move),
+                                )
                             },
                         )
                     }

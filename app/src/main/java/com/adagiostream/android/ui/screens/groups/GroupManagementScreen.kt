@@ -38,6 +38,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import com.adagiostream.android.ui.components.reorderActions
+import androidx.compose.foundation.lazy.itemsIndexed
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -72,7 +78,7 @@ fun GroupManagementScreen(
                 onValueChange = { viewModel.updateSearchQuery(it) },
                 placeholder = { Text("Search groups...") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Search groups" },
                 singleLine = true,
             )
 
@@ -118,19 +124,23 @@ fun GroupManagementScreen(
                     Text(
                         text = "Favorites",
                         style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp).semantics { heading() },
                     )
                 }
 
-                items(favoriteGroups, key = { "fav_${it.name}" }) { group ->
+                itemsIndexed(favoriteGroups, key = { _, g -> "fav_${g.name}" }) { index, group ->
                     ReorderableItem(reorderableState, key = "fav_${group.name}") {
                         GroupRow(
                             group = group,
                             onToggleEnabled = { viewModel.toggleEnabled(group.name) },
                             onToggleFavorite = { viewModel.toggleFavorite(group.name) },
+                            // Move Up / Move Down for TalkBack; indices are within the favorites list.
+                            nameModifier = Modifier.reorderActions(
+                                index, favoriteGroups.lastIndex, viewModel::onReorder, mergeDescendants = true,
+                            ),
                             dragHandle = {
                                 IconButton(
-                                    modifier = Modifier.draggableHandle(),
+                                    modifier = Modifier.draggableHandle().clearAndSetSemantics { },
                                     onClick = {},
                                 ) {
                                     Icon(Icons.Default.DragHandle, contentDescription = "Reorder")
@@ -155,7 +165,7 @@ fun GroupManagementScreen(
                 Text(
                     text = if (favoriteGroups.isNotEmpty()) "Other Groups" else "Groups",
                     style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp).semantics { heading() },
                 )
             }
 
@@ -175,6 +185,7 @@ private fun GroupRow(
     group: GroupItem,
     onToggleEnabled: () -> Unit,
     onToggleFavorite: () -> Unit,
+    nameModifier: Modifier = Modifier,
     dragHandle: @Composable (() -> Unit)? = null,
 ) {
     Row(
@@ -190,11 +201,12 @@ private fun GroupRow(
         Switch(
             checked = group.isEnabled,
             onCheckedChange = { onToggleEnabled() },
+            modifier = Modifier.semantics { contentDescription = "Enable ${group.name}" },
         )
 
         Spacer(modifier = Modifier.width(12.dp))
 
-        Column(modifier = Modifier.weight(1f)) {
+        Column(modifier = Modifier.weight(1f).then(nameModifier)) {
             Text(
                 text = group.name,
                 style = MaterialTheme.typography.bodyLarge,
@@ -210,13 +222,13 @@ private fun GroupRow(
             if (group.isFavorite) {
                 Icon(
                     imageVector = Icons.Default.RemoveCircle,
-                    contentDescription = "Remove from favorites",
+                    contentDescription = "Remove ${group.name} from favorites",
                     tint = MaterialTheme.colorScheme.error,
                 )
             } else {
                 Icon(
                     imageVector = Icons.Default.AddCircle,
-                    contentDescription = "Add to favorites",
+                    contentDescription = "Add ${group.name} to favorites",
                     tint = Color(0xFF4CAF50),
                 )
             }

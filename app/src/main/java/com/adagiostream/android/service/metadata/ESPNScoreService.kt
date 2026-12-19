@@ -2,6 +2,7 @@ package com.adagiostream.android.service.metadata
 
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.EPGEntry
+import com.adagiostream.android.model.epgFor
 import com.adagiostream.android.model.ESPNGameInfo
 import com.adagiostream.android.model.ESPNLeague
 import com.adagiostream.android.model.ESPNScoreboardResponse
@@ -33,7 +34,7 @@ class ESPNScoreService(private val client: OkHttpClient) {
     /** Lowercase team displayName → list of channel IDs */
     private var teamToChannelIDs: Map<String, List<String>> = emptyMap()
     /** Sports channels with EPG data that weren't matched by team name — EPG fallback candidates. */
-    private var epgCandidateChannels: Map<String, String> = emptyMap() // channelID → epgChannelID
+    private var epgCandidateChannels: Map<String, Channel> = emptyMap() // channelID → channel (EPG lookup is account-scoped)
     /** Pre-compiled search tokens per ESPN team displayName for EPG title matching. */
     private var teamTokenCache: MutableMap<String, TeamSearchTokens> = mutableMapOf()
     /** EPG data supplier, set by AccountManager after channel load. */
@@ -96,7 +97,7 @@ class ESPNScoreService(private val client: OkHttpClient) {
         val matchedChannelIDs = teamToChannelIDs.values.flatten().toSet()
         epgCandidateChannels = sportsChannels
             .filter { it.epgChannelID != null && it.id !in matchedChannelIDs }
-            .associate { it.id to it.epgChannelID!! }
+            .associate { it.id to it }
 
         DebugLogger.log(
             "Matched ${teamToChannelIDs.size} team names from ${sportsChannels.size} sports channels, ${epgCandidateChannels.size} EPG fallback candidates",
@@ -322,9 +323,9 @@ class ESPNScoreService(private val client: OkHttpClient) {
 
         var epgMatched = 0
 
-        for ((channelID, epgID) in epgCandidateChannels) {
+        for ((channelID, epgChannel) in epgCandidateChannels) {
             if (games.containsKey(channelID)) continue
-            val currentEntry = epgData[epgID]?.firstOrNull { it.isCurrentlyAiring } ?: continue
+            val currentEntry = epgData.epgFor(epgChannel)?.firstOrNull { it.isCurrentlyAiring } ?: continue
             val title = currentEntry.title
 
             var matched = false

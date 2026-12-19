@@ -41,6 +41,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
 import com.adagiostream.android.service.navidrome.SubsonicGenre
 import com.adagiostream.android.service.navidrome.Track
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import com.adagiostream.android.ui.components.A11yLabels
 
 /**
  * Genre detail screen — shows songs for a single genre (baw.2.4).
@@ -218,6 +222,7 @@ private fun GenreTrackRow(
                     text = "▶ ${track.playCount}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.semantics { contentDescription = A11yLabels.playedTimes(track.playCount) },
                 )
             }
         }
@@ -238,7 +243,7 @@ private fun GenreTrackRow(
         IconButton(onClick = onAddToPlaylist, modifier = Modifier.size(36.dp)) {
             Icon(
                 imageVector = Icons.Default.MoreVert,
-                contentDescription = "Add to playlist",
+                contentDescription = "Add ${track.title} to a playlist",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),
             )

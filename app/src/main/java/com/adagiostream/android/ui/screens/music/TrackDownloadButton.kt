@@ -13,6 +13,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 
 /**
  * The per-track download button (baw.6.2) — a port of iOS TrackDownloadButton.swift.
@@ -28,12 +30,16 @@ import androidx.compose.ui.unit.dp
 fun TrackDownloadButton(
     state: DownloadUiState,
     onTap: () -> Unit,
+    title: String,
 ) {
-    IconButton(onClick = onTap, modifier = Modifier.size(36.dp)) {
+    IconButton(
+        onClick = onTap,
+        modifier = Modifier.size(36.dp).semantics { contentDescription = trackDownloadLabel(state, title) },
+    ) {
         when (state) {
             DownloadUiState.NOT_DOWNLOADED -> Icon(
                 imageVector = Icons.Filled.Download,
-                contentDescription = "Download",
+                contentDescription = null, // the button carries the label
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp),
             )
@@ -45,19 +51,27 @@ fun TrackDownloadButton(
 
             DownloadUiState.COMPLETED -> Icon(
                 imageVector = Icons.Filled.CheckCircle,
-                contentDescription = "Downloaded — tap to delete",
+                contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(20.dp),
             )
 
             DownloadUiState.FAILED -> Icon(
                 imageVector = Icons.Filled.ErrorOutline,
-                contentDescription = "Download failed — tap to retry",
+                contentDescription = null,
                 tint = MaterialTheme.colorScheme.error,
                 modifier = Modifier.size(20.dp),
             )
         }
     }
+}
+
+internal fun trackDownloadLabel(state: DownloadUiState, title: String): String = when (state) {
+    DownloadUiState.NOT_DOWNLOADED -> "Download $title"
+    DownloadUiState.QUEUED -> "Queued — tap to cancel download of $title"
+    DownloadUiState.DOWNLOADING -> "Downloading $title — tap to cancel"
+    DownloadUiState.COMPLETED -> "Downloaded — tap to delete $title"
+    DownloadUiState.FAILED -> "Download failed — tap to retry $title"
 }
 
 /**
