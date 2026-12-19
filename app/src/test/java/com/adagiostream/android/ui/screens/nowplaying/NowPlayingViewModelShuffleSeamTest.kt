@@ -6,6 +6,7 @@ import com.adagiostream.android.service.player.CastManager
 import com.adagiostream.android.service.player.MusicPlaybackCoordinator
 import com.adagiostream.android.service.player.MusicQueueManager
 import com.adagiostream.android.service.player.PlaybackSource
+import com.adagiostream.android.service.player.RepeatMode
 import com.adagiostream.android.service.player.VLCPlayerWrapper
 import com.adagiostream.android.testutil.MainDispatcherRule
 import com.adagiostream.android.testutil.TestFixtures
@@ -19,6 +20,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -104,5 +106,27 @@ class NowPlayingViewModelShuffleSeamTest {
         assertEquals(tracks, vm.libraryQueue.value)
 
         job.cancel()
+    }
+
+    @Test
+    fun `toggleShuffle and cycleRepeatMode drive the shared coordinator state (adagio-now)`() = runTest {
+        val queue = MusicQueueManager()
+        val coordinator = MusicPlaybackCoordinator(queue, vlcPlayer)
+        val vm = NowPlayingViewModel(vlcPlayer, accountManager, castManager, coordinator, mockk(relaxed = true))
+        coordinator.playAlbum(TestFixtures.makeTracks(3), startIndex = 0, api = api)
+
+        vm.toggleShuffle()
+        assertTrue(coordinator.shuffleEnabled)
+        assertTrue(queue.shuffleEnabled)
+        vm.toggleShuffle()
+        assertFalse(vm.isShuffleEnabled.value)
+
+        assertEquals(RepeatMode.Off, vm.repeatMode.value)
+        vm.cycleRepeatMode()
+        assertEquals(RepeatMode.All, queue.repeatMode)
+        vm.cycleRepeatMode()
+        assertEquals(RepeatMode.One, vm.repeatMode.value)
+        vm.cycleRepeatMode()
+        assertEquals(RepeatMode.Off, coordinator.repeatMode)
     }
 }

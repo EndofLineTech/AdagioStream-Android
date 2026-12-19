@@ -15,6 +15,7 @@ import com.adagiostream.android.service.navidrome.Track
 import com.adagiostream.android.service.player.CastManager
 import com.adagiostream.android.service.player.MusicPlaybackCoordinator
 import com.adagiostream.android.service.player.PlaybackSource
+import com.adagiostream.android.service.player.RepeatMode
 import com.adagiostream.android.service.player.VLCPlayerWrapper
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
@@ -87,6 +88,13 @@ class NowPlayingViewModel @Inject constructor(
      * Tap-to-jump stays canonical in both modes.
      */
     val isShuffleEnabled: StateFlow<Boolean> = musicPlaybackCoordinator.shuffleEnabledFlow
+
+    /** Library repeat mode — same coordinator state the notification / Android Auto buttons use (beads_adagio-now). */
+    val repeatMode: StateFlow<RepeatMode> = musicPlaybackCoordinator.repeatModeFlow
+
+    /** Same semantics as the session's TOGGLE_SHUFFLE / CYCLE_REPEAT commands, so every surface stays in sync (beads_adagio-now). */
+    fun toggleShuffle() = musicPlaybackCoordinator.setShuffle(!musicPlaybackCoordinator.shuffleEnabled)
+    fun cycleRepeatMode() = musicPlaybackCoordinator.setRepeatMode(musicPlaybackCoordinator.repeatMode.next)
 
     /** The active library track, or null when not playing library content (baw.9.3). */
     val currentLibraryTrack: StateFlow<Track?> = playbackSource
