@@ -1612,7 +1612,8 @@ class VLCPlayerWrapper(
     private val castOwnsTransport get() = PlaybackContract.castOwnsTransport(castManager.isCasting.value, _currentChannel.value != null)
 
     fun resume() {
-        listenerChoices++
+        // Media3 sends play even when it found nothing to resume: not a choice against a book being opened.
+        if (_playbackSource.value != null || _currentChannel.value != null) listenerChoices++
         focus.releaseSleepHold() // explicit user play from any surface (UI, session, notification, Auto)
         if (heldAtEnd) {
             heldAtEnd = false

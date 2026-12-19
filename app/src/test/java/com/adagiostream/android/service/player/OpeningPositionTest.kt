@@ -489,4 +489,12 @@ class OpeningPositionTest : FakeVlcTest() {
         assertEquals(PlaybackState.Paused, state)
         assertTrue(wrapper.listenerChoices > before)
     }
+
+    @Test
+    fun `play with nothing loaded, as Media3 sends it, and the startup station are nobody's choice`() {
+        wrapper.resume()
+        assertEquals(0, wrapper.listenerChoices)
+        wrapper.playStartupStation(station, listOf(station))
+        assertEquals(0, wrapper.listenerChoices)
+    }
 }
