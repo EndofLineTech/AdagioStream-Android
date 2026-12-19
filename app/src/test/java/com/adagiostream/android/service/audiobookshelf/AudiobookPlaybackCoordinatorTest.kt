@@ -96,6 +96,12 @@ class AudiobookPlaybackCoordinatorTest {
             stopCount++
         }
 
+        var gaveUp: String? = null
+        override fun giveUpNext(message: String) {
+            touched("give up")
+            gaveUp = message
+        }
+
         val retargets = mutableListOf<Double?>()
 
         override fun retargetSleepTimer(chapterEnd: Double?) {
@@ -1302,5 +1308,84 @@ class AudiobookPlaybackCoordinatorTest {
         c.playAudiobook(account, "book2")
         coVerify(exactly = 1) { api.syncSession("sess1", any(), any(), any()) }
         coVerify(exactly = 1) { api.closeSession("sess1") }
+    }
+
+    // ---- the next episode can't be opened -----------------------------------
+
+    /** Plays ep1 to its end with ep2 failing to open until [works] says so. */
+    private suspend fun endWithoutNext(works: () -> Boolean): AudiobookPlaybackCoordinator {
+        stubEpisodeSessions()
+        coEvery { api.openPlaybackSession("show1", "ep2", any(), any()) } coAnswers {
+            if (works()) episodeSession("esess2") else throw IOException("offline")
+        }
+        val c = coordinator()
+        c.playPodcastEpisode(account, "show1", "ep1", podcastContext())
+        player.positionMs = 1_800_000
+        playerState.value = PlaybackState.Buffering
+        c.onFileEnded()
+        assertEquals(1, player.played.size)
+        return c
+    }
+
+    @Test
+    fun `an episode that can't be opened is tried again by itself`() = runTest {
+        var online = false
+        endWithoutNext { online }
+        testScope.advanceTimeBy(60_000)
+        assertEquals(1, player.played.size)
+        online = true
+        testScope.advanceTimeBy(16_000)
+        assertEquals("Episode Two", player.lastPlay!!.source.bookTitle)
+        assertNull(player.gaveUp)
+    }
+
+    @Test
+    fun `one play tries it again at once`() = runTest {
+        var online = false
+        val c = endWithoutNext { online }
+        online = true
+        player.choices++
+        c.onFileEnded() // what the player's play does here
+        assertEquals("Episode Two", player.lastPlay!!.source.bookTitle)
+        testScope.advanceTimeBy(60_000)
+        assertEquals("once", 2, player.played.size)
+    }
+
+    @Test
+    fun `nothing is tried again after a pause or stop`() = runTest {
+        for (how in listOf("pause", "stop", "player stop")) {
+            setUp()
+            var online = false
+            val c = endWithoutNext { online }
+            supersede(how, c)
+            online = true
+            testScope.advanceTimeBy(60_000)
+            assertEquals(how, 1, player.played.size)
+        }
+    }
+
+    @Test
+    fun `after ten minutes it gives up and says so`() = runTest {
+        endWithoutNext { false }
+        testScope.advanceTimeBy(11 * 60_000)
+        assertEquals("Couldn't open the next episode", player.gaveUp)
+        coVerify(atMost = 45) { api.openPlaybackSession("show1", "ep2", any(), any()) }
+        assertTrue(player.offMain.toString(), player.offMain.isEmpty())
+    }
+
+    @Test
+    fun `an item that ends while a chosen one fails to open goes on as usual`() = runTest {
+        stubEpisodeSessions()
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.openPlaybackSession("book2", any(), any(), any()) } coAnswers { gate.await(); throw IOException("offline") }
+        val c = coordinator()
+        c.playPodcastEpisode(account, "show1", "ep1", podcastContext())
+        launch(UnconfinedTestDispatcher(testScheduler)) { c.playAudiobook(account, "book2") }
+        player.positionMs = 1_800_000
+        playerState.value = PlaybackState.Buffering
+        c.onFileEnded()
+        assertEquals(1, player.played.size)
+        gate.complete(Unit)
+        assertEquals("Episode Two", player.lastPlay!!.source.bookTitle)
     }
 }

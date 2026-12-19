@@ -314,6 +314,7 @@ class VLCPlayerWrapper(
     }
 
     private fun handleNetworkAvailable() {
+        if (isFindingNext() && _playbackState.value is PlaybackState.Buffering) return onDemandEnded()
         val channel = _currentChannel.value ?: return
         if (!PlaybackContract.shouldReconnectOnNetwork(_playbackState.value, isSwitchingChannels, castManager.isCasting.value)) return
         DebugLogger.log("Network available — auto-reconnecting ${channel.name}", DebugLogger.Category.PLAYER)
@@ -658,6 +659,23 @@ class VLCPlayerWrapper(
         }
     }
 
+    /** A book's or episode's file has ended and what follows has not opened yet, or could not be. */
+    private fun isFindingNext() = awaitingNext && _playbackSource.value is PlaybackSource.Audiobook &&
+        (_playbackState.value is PlaybackState.Buffering || _playbackState.value is PlaybackState.Error)
+
+    override fun giveUpNext(message: String) {
+        if (!isFindingNext()) return
+        onDemandStartPositionMs = itemEndMs()
+        hasReceivedPlayingEvent = false
+        _playbackState.value = PlaybackState.Error(message)
+    }
+
+    private fun itemEndMs(): Long = when (val source = _playbackSource.value) {
+        is PlaybackSource.Audiobook -> ((source.fileEndSeconds - source.fileStartSeconds) * 1000).toLong()
+        is PlaybackSource.Library -> maxOf(playerLengthMs(), (source.currentTrack.duration ?: 0) * 1000L)
+        is PlaybackSource.Radio, null -> 0L
+    }
+
     private fun onDemandEnded() {
         DebugLogger.log("On-demand item ended, auto-advancing", DebugLogger.Category.VLC)
         // Finding the next episode can take a moment; the sleep timer must not fire into it.
@@ -733,11 +751,8 @@ class VLCPlayerWrapper(
         DebugLogger.log("Paused at the end of the item", DebugLogger.Category.PLAYER)
         awaitingNext = false
         listenerChoices++
-        val endMs = when (val source = _playbackSource.value) {
-            is PlaybackSource.Audiobook -> ((source.fileEndSeconds - source.fileStartSeconds) * 1000).toLong()
-            is PlaybackSource.Library -> maxOf(playerLengthMs(), (source.currentTrack.duration ?: 0) * 1000L)
-            is PlaybackSource.Radio, null -> return
-        }
+        if (_playbackSource.value is PlaybackSource.Radio || _playbackSource.value == null) return
+        val endMs = itemEndMs()
         focus.cancel()
         haltPlayer()
         heldAtEnd = true
@@ -1501,6 +1516,7 @@ class VLCPlayerWrapper(
             heldAtEnd = false
             return onDemandEnded()
         }
+        if (isFindingNext()) return onDemandEnded() // never the ended item again
         val channel = _currentChannel.value
         val route = PlaybackContract.resumeRoute(
             _playbackState.value, _playbackSource.value, castManager.isCasting.value,

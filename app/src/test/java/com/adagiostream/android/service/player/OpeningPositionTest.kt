@@ -3,6 +3,7 @@ package com.adagiostream.android.service.player
 import android.app.Application
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.net.ConnectivityManager
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.PlaybackState
@@ -332,5 +333,35 @@ class OpeningPositionTest : FakeVlcTest() {
             opens { wrapper.togglePlayPause() }
             assertEquals(30_000, wrapper.currentPositionMs())
         }
+    }
+
+    @Test
+    fun `play, the network coming back and giving up all lead to another lookup`() {
+        var lookups = 0
+        wrapper.onAudiobookFileEnded = { lookups++ }
+        val episode = PlaybackSource.Audiobook("b", "E", null, null, 400.0, null, fileEndSeconds = 400.0, episodeId = "e")
+        opens { wrapper.playAudiobookFile("http://127.0.0.1/e", episode, 0, 1f) }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 100
+        vlc(MediaPlayer.Event.EndReached)
+        assertEquals(1, lookups)
+        val before = plays.get()
+        wrapper.resume()
+        assertEquals("play", 2, lookups)
+        val network = shadowOf(context.getSystemService(ConnectivityManager::class.java))
+        fun networkIsBack() { network.networkCallbacks.forEach { it.onAvailable(mockk(relaxed = true)) }; advance(0) }
+        networkIsBack()
+        assertEquals("network", 3, lookups)
+        wrapper.giveUpNext("No")
+        assertEquals(PlaybackState.Error("No"), state)
+        assertEquals(400_000, wrapper.currentPositionMs())
+        networkIsBack()
+        assertEquals("given up", 3, lookups)
+        wrapper.togglePlayPause()
+        assertEquals("retry", 4, lookups)
+        wrapper.pause()
+        networkIsBack()
+        assertEquals("paused", 4, lookups)
+        assertEquals("the ended episode is never started over", before, plays.get())
     }
 }
