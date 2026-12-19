@@ -11,7 +11,7 @@
         android:id="@+id/widget_artwork"
         android:layout_width="48dp"
         android:layout_height="48dp"
-        android:contentDescription="Channel artwork"
+        android:contentDescription="Open Adagio Stream"
         android:scaleType="centerCrop"
         android:src="@mipmap/ic_launcher" />
 
@@ -47,10 +47,10 @@
 
     <ImageButton
         android:id="@+id/widget_play_pause"
-        android:layout_width="40dp"
-        android:layout_height="40dp"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
         android:background="?android:attr/selectableItemBackgroundBorderless"
-        android:contentDescription="Play/Pause"
+        android:contentDescription="Play"
         android:src="@android:drawable/ic_media_play" />
 
 </LinearLayout>

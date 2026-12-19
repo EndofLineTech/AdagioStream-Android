@@ -344,6 +344,16 @@ class PlaybackContractTest {
             run(library(), 1, played = false, captured = true, TerminalEvent.EndReached, TerminalEvent.Stopped))
     }
 
+    /** beads_adagio-ayw: icon and label say what a tap does, also while something opens. */
+    @Test
+    fun `the button pauses exactly when a tap does`() {
+        for (state in listOf(PlaybackState.Playing, PlaybackState.CatchingUp, PlaybackState.Buffering, PlaybackState.Paused, PlaybackState.Idle, PlaybackState.Error("e"))) {
+            for (source in listOf(null, radio, library(), book)) {
+                assertEquals("$state", PlaybackContract.toggleAction(state, source) == ToggleAction.Pause, PlaybackContract.buttonPauses(state))
+            }
+        }
+    }
+
     // ---- toggleAction (beads_adagio-ir7.2 review B1) ----------------------
 
     @Test

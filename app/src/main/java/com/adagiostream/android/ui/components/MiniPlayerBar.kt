@@ -16,15 +16,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Bedtime
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -54,10 +51,8 @@ import com.adagiostream.android.model.ESPNGameInfo
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.model.TrackMetadata
 import com.adagiostream.android.service.player.JUMP_TO_LIVE
-import com.adagiostream.android.service.player.PlaybackContract
 import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.service.player.TimeShiftStatus
-import com.adagiostream.android.service.player.ToggleAction
 import com.adagiostream.android.service.player.radioStatusText
 import com.adagiostream.android.ui.theme.glassBackground
 import com.adagiostream.android.util.rememberListeningTime
@@ -91,12 +86,13 @@ fun MiniPlayerBar(
             .glassBackground(),
     ) {
             if (playbackState is PlaybackState.Buffering) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                // Radio says so in its status line.
+                BufferingBar(if (source is PlaybackSource.Radio) Modifier.clearAndSetSemantics {} else Modifier)
             }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClickLabel = "Open Now Playing", onClick = onClick)
+                    .clickable(onClickLabel = "open Now Playing", onClick = onClick)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -160,8 +156,6 @@ fun MiniPlayerBar(
                                 modifier = Modifier.timeShiftSemantics(timeShift),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
                         } else if (trackMetadata != null) {
                             Text(
@@ -185,7 +179,7 @@ fun MiniPlayerBar(
                             )
                         } else {
                             val castPrefix = if (isCasting && castDeviceName != null) "Casting to $castDeviceName" else null
-                            val statusText = when {
+                            val status = when {
                                 castPrefix != null && playbackState is PlaybackState.Playing -> castPrefix
                                 castPrefix != null -> "$castPrefix \u00B7 ${when (playbackState) {
                                     is PlaybackState.Buffering -> "Buffering..."
@@ -193,11 +187,13 @@ fun MiniPlayerBar(
                                     else -> ""
                                 }}"
                                 playbackState is PlaybackState.Buffering -> "Buffering..."
-                                playbackState is PlaybackState.Playing -> if (listeningTime != null) "Playing \u00B7 $listeningTime" else "Playing"
+                                playbackState is PlaybackState.Playing -> "Playing"
                                 else -> ""
                             }
                             Text(
-                                text = statusText,
+                                text = if (status == "Playing" && listeningTime != null) "$status \u00B7 $listeningTime" else status,
+                                // Without the time, which TalkBack would speak every second.
+                                modifier = Modifier.semantics { contentDescription = status.replace(" \u00B7 ", ", ") },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -214,18 +210,14 @@ fun MiniPlayerBar(
                     )
                 }
 
-                if (source is PlaybackSource.Radio) CastButton(modifier = Modifier.size(36.dp))
+                if (source is PlaybackSource.Radio) CastButton(modifier = Modifier.size(48.dp))
 
                 if (showLiveButton(source, timeShift != null)) {
                     LiveButton(onClick = onSeekToLive, style = MaterialTheme.typography.labelSmall)
                 }
 
                 IconButton(onClick = onPlayPause) {
-                    val isActive = PlaybackContract.toggleAction(playbackState, source) == ToggleAction.Pause
-                    Icon(
-                        imageVector = if (isActive) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (isActive) "Pause" else "Play",
-                    )
+                    PlayPauseIcon(playbackState)
                 }
 
                 IconButton(onClick = onStop) {

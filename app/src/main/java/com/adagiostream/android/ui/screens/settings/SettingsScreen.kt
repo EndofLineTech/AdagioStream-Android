@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -52,7 +53,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -135,6 +143,7 @@ fun SettingsScreen(
         Text(
             text = "Settings",
             style = MaterialTheme.typography.headlineMedium,
+            modifier = Modifier.semantics { heading() },
         )
 
         settingsSaveError?.let { message ->
@@ -178,7 +187,7 @@ fun SettingsScreen(
                     }
                     Icon(
                         Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = "Go to Accounts",
+                        contentDescription = null,
                     )
                 }
             }
@@ -206,7 +215,7 @@ fun SettingsScreen(
                     )
                     Icon(
                         Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = "Go to Groups",
+                        contentDescription = null,
                     )
                 }
             }
@@ -259,6 +268,7 @@ fun SettingsScreen(
         Text(
             text = "Theme",
             style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.semantics { heading() },
         )
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -288,6 +298,7 @@ fun SettingsScreen(
         Text(
             text = "Text Size",
             style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.semantics { heading() },
         )
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -303,7 +314,8 @@ fun SettingsScreen(
                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = textSizeExpanded) },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
+                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                    .semantics { contentDescription = "Text Size" },
             )
             ExposedDropdownMenu(
                 expanded = textSizeExpanded,
@@ -332,6 +344,7 @@ fun SettingsScreen(
         Text(
             text = "Artwork Display",
             style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.semantics { heading() },
         )
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -357,6 +370,7 @@ fun SettingsScreen(
         Text(
             text = "Channel Grouping",
             style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.semantics { heading() },
         )
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -386,6 +400,7 @@ fun SettingsScreen(
         Text(
             text = "Channel Sorting",
             style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.semantics { heading() },
         )
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -411,6 +426,7 @@ fun SettingsScreen(
         Text(
             text = "Group Sorting",
             style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.semantics { heading() },
         )
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -436,6 +452,7 @@ fun SettingsScreen(
         Text(
             text = "Sort Prefixes",
             style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.semantics { heading() },
         )
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -456,6 +473,7 @@ fun SettingsScreen(
         Text(
             text = "Stream Quality",
             style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.semantics { heading() },
         )
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -477,6 +495,7 @@ fun SettingsScreen(
         Text(
             text = "Buffer Duration",
             style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.semantics { heading() },
         )
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -492,12 +511,15 @@ fun SettingsScreen(
                 onValueChangeFinished = { viewModel.updateBufferDuration(seconds) },
                 valueRange = 5f..15f,
                 steps = 9,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).semantics {
+                    contentDescription = "Buffer Duration"
+                    stateDescription = "$seconds seconds"
+                },
             )
             Text(
                 text = "${seconds}s",
                 style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.padding(start = 12.dp),
+                modifier = Modifier.padding(start = 12.dp).clearAndSetSemantics {}, // the slider says it
             )
         }
 
@@ -506,6 +528,7 @@ fun SettingsScreen(
         Text(
             text = "Startup Stream",
             style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.semantics { heading() },
         )
         FooterText("Auto-play a favorite channel on launch.")
         Spacer(modifier = Modifier.height(8.dp))
@@ -521,6 +544,7 @@ fun SettingsScreen(
         Text(
             text = "Live Data",
             style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.semantics { heading() },
         )
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -533,6 +557,7 @@ fun SettingsScreen(
         Text(
             text = "Live Sports Score Updates",
             style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.semantics { heading() },
         )
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -547,7 +572,7 @@ fun SettingsScreen(
                         count = espnOptions.size,
                     ),
                 ) {
-                    Text(text = if (seconds == 0) "Off" else "${seconds}s")
+                    if (seconds == 0) Text("Off") else Text("${seconds}s", modifier = Modifier.semantics { contentDescription = "$seconds seconds" })
                 }
             }
         }
@@ -564,6 +589,7 @@ fun SettingsScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .toggleable(settings.preferLiveScoresOverMetadata, role = Role.Switch) { viewModel.updatePreferLiveScores(it) }
                     .padding(16.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
@@ -575,7 +601,7 @@ fun SettingsScreen(
                 )
                 Switch(
                     checked = settings.preferLiveScoresOverMetadata,
-                    onCheckedChange = { viewModel.updatePreferLiveScores(it) },
+                    onCheckedChange = null,
                 )
             }
         }
@@ -588,6 +614,7 @@ fun SettingsScreen(
             Text(
                 text = "Podcast Episode Order",
                 style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.semantics { heading() },
             )
             Spacer(modifier = Modifier.height(8.dp))
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
@@ -611,6 +638,7 @@ fun SettingsScreen(
             Text(
                 text = "When an Episode Ends",
                 style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.semantics { heading() },
             )
             Spacer(modifier = Modifier.height(8.dp))
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
@@ -632,7 +660,10 @@ fun SettingsScreen(
             // ---- Auto-delete episode after played (beads_adagio-59p.2.3) ----
             Spacer(modifier = Modifier.height(16.dp))
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .toggleable(settings.autoDeleteEpisodeAfterPlayed, role = Role.Switch) { viewModel.updateAutoDeleteEpisodeAfterPlayed(it) }
+                    .heightIn(min = 48.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -643,7 +674,7 @@ fun SettingsScreen(
                 )
                 Switch(
                     checked = settings.autoDeleteEpisodeAfterPlayed,
-                    onCheckedChange = { viewModel.updateAutoDeleteEpisodeAfterPlayed(it) },
+                    onCheckedChange = null,
                 )
             }
             FooterText("Automatically remove a downloaded episode's local copy once it finishes playing.")
@@ -654,6 +685,7 @@ fun SettingsScreen(
         Text(
             text = "SiriusXM Metadata Source",
             style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.semantics { heading() },
         )
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -679,6 +711,7 @@ fun SettingsScreen(
         Text(
             text = "Now Playing Refresh Interval",
             style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.semantics { heading() },
         )
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -692,7 +725,7 @@ fun SettingsScreen(
                         count = AppSettings.SXM_POLL_INTERVAL_OPTIONS.size,
                     ),
                 ) {
-                    Text(text = "$seconds")
+                    Text(text = "$seconds", modifier = Modifier.semantics { contentDescription = "$seconds seconds" })
                 }
             }
         }
@@ -706,6 +739,7 @@ fun SettingsScreen(
             Text(
                 text = "Downloaded Music",
                 style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.semantics { heading() },
             )
             Spacer(modifier = Modifier.height(8.dp))
             Card(
@@ -728,7 +762,7 @@ fun SettingsScreen(
                     )
                     Icon(
                         Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = "Go to Downloaded Music",
+                        contentDescription = null,
                     )
                 }
             }
@@ -744,6 +778,7 @@ fun SettingsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .toggleable(settings.offlineMode, role = Role.Switch) { viewModel.updateOfflineMode(it) }
                         .padding(16.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
@@ -755,7 +790,7 @@ fun SettingsScreen(
                     )
                     Switch(
                         checked = settings.offlineMode,
-                        onCheckedChange = { viewModel.updateOfflineMode(it) },
+                        onCheckedChange = null,
                     )
                 }
             }
@@ -803,6 +838,7 @@ fun SettingsScreen(
         Text(
             text = "Your Data",
             style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.semantics { heading() },
         )
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -889,7 +925,7 @@ fun SettingsScreen(
                     )
                     Icon(
                         Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = "Go to Privacy Policy",
+                        contentDescription = null,
                     )
                 }
             }
@@ -917,7 +953,7 @@ fun SettingsScreen(
                     )
                     Icon(
                         Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = "Go to Licenses",
+                        contentDescription = null,
                     )
                 }
             }
@@ -1022,20 +1058,20 @@ internal fun SxmChannelGroupsSettingsCard(selection: Set<String>?, onClick: () -
             }
             Icon(
                 Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = "Edit SiriusXM Channel Groups",
+                contentDescription = null,
             )
         }
     }
 }
 
 @Composable
-private fun SettingsSaveErrorCard(message: String, onRetry: () -> Unit, onDismiss: () -> Unit) {
+internal fun SettingsSaveErrorCard(message: String, onRetry: () -> Unit, onDismiss: () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
-            Text(message, color = MaterialTheme.colorScheme.onErrorContainer)
+            Text(message, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             Row(modifier = Modifier.align(Alignment.End)) {
                 TextButton(onClick = onDismiss) { Text("Dismiss") }
                 TextButton(onClick = onRetry) { Text("Retry") }
@@ -1049,7 +1085,7 @@ internal fun SectionHeader(title: String) {
     Text(
         text = title,
         style = MaterialTheme.typography.titleLarge,
-        modifier = Modifier.padding(top = 24.dp, bottom = 12.dp),
+        modifier = Modifier.padding(top = 24.dp, bottom = 12.dp).semantics { heading() },
     )
 }
 
@@ -1077,6 +1113,7 @@ internal fun DebugLogsSection(viewModel: SettingsViewModel) {
         Text(
             text = "Android Auto Browse Order",
             style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.semantics { heading() },
         )
         Spacer(modifier = Modifier.height(8.dp))
         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
@@ -1101,6 +1138,7 @@ internal fun DebugLogsSection(viewModel: SettingsViewModel) {
     Text(
         text = "Debug Logs",
         style = MaterialTheme.typography.titleMedium,
+        modifier = Modifier.semantics { heading() },
     )
     Spacer(modifier = Modifier.height(8.dp))
 
@@ -1112,7 +1150,10 @@ internal fun DebugLogsSection(viewModel: SettingsViewModel) {
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .toggleable(settings.debugLoggingEnabled, role = Role.Switch) { viewModel.updateDebugLogging(it) }
+                    .heightIn(min = 48.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1129,7 +1170,7 @@ internal fun DebugLogsSection(viewModel: SettingsViewModel) {
                 }
                 Switch(
                     checked = settings.debugLoggingEnabled,
-                    onCheckedChange = { viewModel.updateDebugLogging(it) },
+                    onCheckedChange = null,
                 )
             }
             Spacer(modifier = Modifier.height(12.dp))
@@ -1211,6 +1252,7 @@ private fun StatRow(label: String, value: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .semantics(mergeDescendants = true) {}
             .padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -1247,7 +1289,8 @@ private fun StartupStreamPicker(
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
             modifier = Modifier
                 .fillMaxWidth()
-                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
+                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                .semantics { contentDescription = "Startup Stream" },
         )
         ExposedDropdownMenu(
             expanded = expanded,
@@ -1294,7 +1337,7 @@ internal fun SortPrefixEditor(
                 IconButton(onClick = {
                     onPrefixesChanged(prefixes.toMutableList().also { it.removeAt(index) })
                 }) {
-                    Icon(Icons.Default.Close, contentDescription = "Remove")
+                    Icon(Icons.Default.Close, contentDescription = "Remove prefix $prefix")
                 }
             }
         }
@@ -1307,7 +1350,7 @@ internal fun SortPrefixEditor(
                 value = newPrefix,
                 onValueChange = { newPrefix = it },
                 placeholder = { Text("New prefix...") },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).semantics { contentDescription = "New prefix" },
                 singleLine = true,
             )
             Spacer(modifier = Modifier.width(8.dp))
@@ -1319,7 +1362,7 @@ internal fun SortPrefixEditor(
                     }
                 },
             ) {
-                Icon(Icons.Default.Add, contentDescription = "Add")
+                Icon(Icons.Default.Add, contentDescription = "Add prefix")
             }
         }
     }
