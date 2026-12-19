@@ -1,5 +1,6 @@
 package com.adagiostream.android.service.player
 
+import com.adagiostream.android.model.CarResume
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.service.navidrome.Track
 import com.adagiostream.android.service.persistence.LastPlayed
@@ -26,6 +27,9 @@ object ResumptionPolicy {
             val positionMs: Long,
             val albumTitle: String?,
         ) : Plan
+
+        /** A podcast episode of the show [itemId] when [episodeId] is set. Its launcher knows the place. */
+        data class ResumeAudiobook(val itemId: String, val episodeId: String? = null) : Plan
         object NothingToResume : Plan
     }
 
@@ -34,9 +38,18 @@ object ResumptionPolicy {
      * @param hasSubsonicApi whether a Subsonic account/API is currently resolvable —
      *   without it a library track's stream URL can't be built, so resume is a no-op.
      */
-    fun resolve(lastPlayed: LastPlayed?, channels: List<Channel>, hasSubsonicApi: Boolean): Plan {
+    fun resolve(
+        lastPlayed: LastPlayed?,
+        channels: List<Channel>,
+        hasSubsonicApi: Boolean,
+        hasAudiobookshelf: Boolean = false,
+    ): Plan {
         return when (lastPlayed) {
             null -> Plan.NothingToResume
+            is LastPlayed.Audiobook ->
+                if (hasAudiobookshelf) Plan.ResumeAudiobook(lastPlayed.itemId) else Plan.NothingToResume
+            is LastPlayed.PodcastEpisode ->
+                if (hasAudiobookshelf) Plan.ResumeAudiobook(lastPlayed.showId, lastPlayed.episodeId) else Plan.NothingToResume
             is LastPlayed.Channel -> {
                 val channel = channels.find { it.id == lastPlayed.channelId }
                 if (channel != null) Plan.ResumeChannel(channel) else Plan.NothingToResume
@@ -60,3 +73,12 @@ object ResumptionPolicy {
         }
     }
 }
+
+/** iOS's `carPlayResumeDecision`: what the setting wants plays only if nothing at all speaks against it. */
+internal fun shouldResumeInCar(
+    setting: CarResume,
+    targetExists: Boolean,
+    somethingLoaded: Boolean,
+    isInCall: Boolean,
+    alreadyTried: Boolean,
+): Boolean = setting != CarResume.OFF && targetExists && !somethingLoaded && !isInCall && !alreadyTried

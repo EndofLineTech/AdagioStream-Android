@@ -2,6 +2,9 @@ package com.adagiostream.android.ui.screens.settings
 
 import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.AppearanceMode
+import com.adagiostream.android.model.CarResume
+import com.adagiostream.android.model.CarResumeStation
+import com.adagiostream.android.model.ChannelGroup
 import com.adagiostream.android.model.SortMode
 import com.adagiostream.android.model.TextSizeMode
 import com.adagiostream.android.service.account.AccountManager
@@ -10,6 +13,7 @@ import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.SettingsLoadException
 import com.adagiostream.android.service.player.VLCPlayerWrapper
 import com.adagiostream.android.testutil.MainDispatcherRule
+import com.adagiostream.android.testutil.TestFixtures
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -116,6 +120,41 @@ class SettingsViewModelTest {
         assertFalse(vm.settings.value.saveAudioWhenPaused)
         verify { vlcPlayerWrapper.saveAudioWhenPaused = false }
         assertFalse(updatedSettings.last().saveAudioWhenPaused)
+    }
+
+    // --- Android Auto, On Reconnect (parity-t68.14) ---
+
+    @Test
+    fun `the car resume setting and its station are persisted, and the station outlives the setting`() = runTest {
+        val vm = createViewModel()
+        advanceUntilIdle()
+        vm.updateCarResume(CarResume.SPECIFIC_STATION)
+        vm.updateCarResumeStation(TestFixtures.makeChannel(id = "x:2", name = "News", streamURL = "http://h/user/pass/2"))
+        vm.updateCarResume(CarResume.OFF)
+        advanceUntilIdle()
+        assertEquals(CarResumeStation("x:2", "News"), updatedSettings.last().carResumeStation)
+        assertEquals(CarResume.OFF, updatedSettings.last().carResume)
+
+        vm.updateCarResumeStation(null)
+        advanceUntilIdle()
+        assertNull(updatedSettings.last().carResumeStation)
+    }
+
+    @Test
+    fun `the station row shows the channel's name now, the saved one while it is gone, or Choose`() {
+        val news = TestFixtures.makeChannel(id = "x:2", name = "News 24")
+        assertEquals("News 24", carResumeStationLabel(CarResumeStation("x:2", "News"), listOf(news)))
+        assertEquals("News", carResumeStationLabel(CarResumeStation("x:2", "News"), emptyList()))
+        assertEquals("Choose\u2026", carResumeStationLabel(null, listOf(news)))
+    }
+
+    @Test
+    fun `searching the station picker keeps the groups that match`() {
+        val news = TestFixtures.makeChannel(id = "x:2", name = "World News")
+        val jazz = TestFixtures.makeChannel(id = "x:1", name = "Jazz")
+        val groups = listOf(ChannelGroup("Music", listOf(jazz)), ChannelGroup("Talk", listOf(news, jazz)))
+        assertEquals(groups, stationSearch(groups, " "))
+        assertEquals(listOf(ChannelGroup("Talk", listOf(news))), stationSearch(groups, "news"))
     }
 
     // --- Appearance Mode ---

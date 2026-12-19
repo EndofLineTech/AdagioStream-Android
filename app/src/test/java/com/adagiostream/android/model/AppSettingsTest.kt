@@ -147,4 +147,21 @@ class AppSettingsTest {
         assertEquals(true, decoded.debugLoggingEnabled)
         assertEquals(false, decoded.hasSeenTabReorgTip)
     }
+
+    /** parity-t68.14: AC1 and AC7. */
+    @Test
+    fun `settings saved before the car resume setting load whole, with it off`() {
+        val old = """{"setupCompleted":true,"bufferDurationSeconds":12,"startupStreamID":"x:1","enabledGroups":["A"]}"""
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val loaded = json.decodeFromString<AppSettings>(old)
+        assertEquals(AppSettings(setupCompleted = true, bufferDurationSeconds = 12, startupStreamID = "x:1", enabledGroups = setOf("A")), loaded)
+        assertEquals(CarResume.OFF, loaded.carResume)
+        val chosen = loaded.copy(carResume = CarResume.SPECIFIC_STATION, carResumeStation = CarResumeStation("x:2", "News"))
+        assertEquals(chosen, json.decodeFromString<AppSettings>(json.encodeToString(AppSettings.serializer(), chosen)))
+    }
+
+    @Test
+    fun `the car resume options read as on iOS`() {
+        assertEquals(listOf("Off", "Last Played", "Specific Station"), CarResume.entries.map { it.displayName })
+    }
 }

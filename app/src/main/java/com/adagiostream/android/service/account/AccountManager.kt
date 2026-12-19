@@ -92,6 +92,10 @@ class AccountManager @Inject constructor(
     private val _channels = MutableStateFlow<List<Channel>>(emptyList())
     val channels: StateFlow<List<Channel>> = _channels.asStateFlow()
 
+    /** Every channel that isn't hidden, in account order, then those of the user's own playlists (iOS: `visibleChannels`). */
+    val visibleChannels: List<Channel>
+        get() = (_channels.value.filter { isGroupEnabled(it.group) } + customChannels()).distinctBy { it.id }
+
     private val _groups = MutableStateFlow<List<ChannelGroup>>(emptyList())
     val groups: StateFlow<List<ChannelGroup>> = _groups.asStateFlow()
 

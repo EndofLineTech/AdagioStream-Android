@@ -292,6 +292,7 @@ class AccountManagerProviderInventoryTest {
         assertEquals(setOf("G2"), storedSettings.enabledGroups)
         assertEquals(listOf("acct"), manager.groups.value.map { it.name })
         assertEquals(listOf("Two"), manager.groups.value.single().channels.map { it.name })
+        assertEquals("the car resumes only these", listOf("Two"), manager.visibleChannels.map { it.name })
 
         manager.updateGroupingMode(com.adagiostream.android.model.ChannelGroupingMode.ALL_GROUPS)
         assertEquals(listOf("G2"), manager.groups.value.map { it.name })
