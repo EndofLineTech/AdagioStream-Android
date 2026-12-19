@@ -351,7 +351,7 @@ class TimeShiftBuffer(
             }
             if (marks.isEmpty() || now - marks.last().ms >= MARK_MS) marks += Mark(end, now)
             end += bytes.size
-            val oldest = segments.firstOrNull()?.start ?: memory.first().start
+            val oldest = oldest()
             while (marks.size > 1 && marks[1].offset <= oldest) marks.removeFirst()
             while (breaks.isNotEmpty() && breaks.first() < oldest) breaks.removeFirst()
             lastByteMs = now
@@ -360,6 +360,9 @@ class TimeShiftBuffer(
         }
         if (isFirst && !closed) onEvent(Event.Playable)
     }
+
+    /** The first byte still kept. Holds [lock]. */
+    private fun oldest() = segments.firstOrNull()?.start ?: memory.firstOrNull()?.start ?: end
 
     /** Holds [lock]. Without space: memory is enough while live, and a pause is a plain one (E17). */
     private fun moveToFiles() {
@@ -483,7 +486,10 @@ class TimeShiftBuffer(
      */
     fun copyTo(sink: OutputStream, fromMs: Long? = null, fromOffset: Long = 0, maxIdleMs: () -> Long): Long? {
         var position = fromOffset
-        if (fromMs != null) position = synchronized(lock) { (marks.lastOrNull { it.ms <= fromMs } ?: marks.firstOrNull())?.offset } ?: return null
+        if (fromMs != null) position = synchronized(lock) {
+            val mark = marks.lastOrNull { it.ms <= fromMs } ?: marks.firstOrNull() ?: return null
+            maxOf(mark.offset, oldest()) // what followed the oldest mark may be gone already
+        }
         // Stations cut in anywhere, and in a pipe libVLC knows the format only by how it begins.
         val probe = ByteArray(PROBE)
         var probed = 0

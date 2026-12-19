@@ -154,6 +154,28 @@ class TimeShiftBufferTest {
     }
 
     @Test
+    fun `a player reopened while live starts with the oldest audio still there`() {
+        val live = live()
+        val buf = buffer(live.url).apply { start() }
+        live.connected()
+        thread(isDaemon = true) { buf.copyTo(ByteArrayOutputStream()) { Long.MAX_VALUE } }
+        fun arrive(frames: ByteArray) {
+            val before = buf.end
+            live.send(frames)
+            eventually("captured") { buf.end == before + frames.size }
+            Thread.sleep(50) // read
+        }
+        arrive(mp3Frames(10))
+        now.addAndGet(50) // too soon for a mark of its own
+        arrive(mp3Frames(10))
+        now.addAndGet(975) // the first is now older than the 1 s cushion, the second isn't
+        arrive(mp3Frames(10))
+        val out = ByteArrayOutputStream()
+        thread(isDaemon = true) { buf.copyTo(out, fromMs = now.get() - buf.cushionMs) { Long.MAX_VALUE } }
+        eventually("both that are left") { out.size() == 2 * 4_170 }
+    }
+
+    @Test
     fun `audio the player hasn't read is never dropped - it goes to files past the memory limit`() {
         val live = live()
         val buf = buffer(live.url, maxMemoryBytes = 20_000).apply { start() }
