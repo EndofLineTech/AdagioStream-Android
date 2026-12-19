@@ -154,16 +154,8 @@ class ChannelsViewModel @Inject constructor(
         }
     }
 
-    fun playChannel(channel: Channel) {
-        val groupChannels = accountManager.groups.value
-            .find { it.name == channel.group }
-            ?.channels
-            ?: playlistManager.playlists.value
-                .flatMap { it.groups }
-                .find { it.name == channel.group }
-                ?.entries
-                ?.map { it.asChannel(channel.group) }
-            ?: emptyList()
+    /** Tunes to [channel] within [groupChannels], the section the user tapped (as Guide does). */
+    fun playChannel(channel: Channel, groupChannels: List<Channel>) {
         vlcPlayer.setChannelList(groupChannels)
         vlcPlayer.play(channel)
     }

@@ -228,7 +228,7 @@ fun ChannelsScreen(
                                 }
                                 ChannelListItem(
                                     channel = channel,
-                                    onClick = { viewModel.playChannel(channel) },
+                                    onClick = { viewModel.playChannel(channel, group.channels) },
                                     onFavoriteToggle = { viewModel.toggleFavorite(channel) },
                                     trackMetadata = feedMetadata[channel.id],
                                     espnGame = espnGames[channel.id],
