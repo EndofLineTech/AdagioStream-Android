@@ -47,7 +47,8 @@ Both `http://` and `https://` URLs are accepted. Most home Navidrome
 instances run on a local IP over plain http (e.g. `http://192.168.1.10:4533`
 on port 4533 by default); the app supports that.
 
-When you enter an `http://` URL, the app shows a warning: *"This connection
+When you enter an `http://` server URL (Xtream, Navidrome/Subsonic or
+Audiobookshelf), the app shows a warning: *"This connection
 is not encrypted. Your credentials and library info could be visible on the
 network. Use https if your server supports it."*
 

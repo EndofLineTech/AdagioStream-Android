@@ -188,7 +188,7 @@ fun AddAccountScreen(
                     name = name,
                     passwordVisible = passwordVisible,
                     onPasswordVisibilityToggle = { passwordVisible = !passwordVisible },
-                    showHttpWarning = viewModel.isHostCleartextHttp(),
+                    showHttpWarning = viewModel.showsCleartextWarning(),
                     discoveryState = absDiscoveryState,
                     connectionTestState = connectionTestState,
                     onHostChange = { viewModel.setHost(it) },
@@ -207,7 +207,7 @@ fun AddAccountScreen(
                     name = name,
                     passwordVisible = passwordVisible,
                     onPasswordVisibilityToggle = { passwordVisible = !passwordVisible },
-                    showHttpWarning = viewModel.isHostCleartextHttp(),
+                    showHttpWarning = viewModel.showsCleartextWarning(),
                     connectionTestState = connectionTestState,
                     onHostChange = { viewModel.setHost(it) },
                     onUsernameChange = { viewModel.setUsername(it) },
@@ -236,6 +236,7 @@ fun AddAccountScreen(
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
                         )
+                        if (viewModel.showsCleartextWarning()) CleartextHttpWarning()
                         Spacer(modifier = Modifier.height(12.dp))
                         OutlinedTextField(
                             value = username,
@@ -359,23 +360,7 @@ private fun SubsonicForm(
         enabled = !testing,
     )
 
-    if (showHttpWarning) {
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = Icons.Default.Warning,
-                contentDescription = "Warning",
-                tint = MaterialTheme.colorScheme.tertiary,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(modifier = Modifier.size(8.dp))
-            Text(
-                text = CLEARTEXT_HTTP_WARNING,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
+    if (showHttpWarning) CleartextHttpWarning()
 
     Spacer(modifier = Modifier.height(12.dp))
     OutlinedTextField(
@@ -470,24 +455,7 @@ private fun AudiobookshelfForm(
         enabled = !checking && !testing,
     )
 
-    if (showHttpWarning) {
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = Icons.Default.Warning,
-                contentDescription = "Warning",
-                tint = MaterialTheme.colorScheme.tertiary,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(modifier = Modifier.size(8.dp))
-            Text(
-                text = "http is unencrypted — your password and session tokens travel " +
-                    "in the clear. Use https if your server supports it.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
+    if (showHttpWarning) CleartextHttpWarning()
 
     Spacer(modifier = Modifier.height(16.dp))
     OutlinedButton(
@@ -698,4 +666,24 @@ private fun PasswordField(
             }
         },
     )
+}
+
+/** Non-blocking http:// warning shown under a server URL field (also used by first-run setup). */
+@Composable
+internal fun CleartextHttpWarning() {
+    Spacer(modifier = Modifier.height(8.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+            imageVector = Icons.Default.Warning,
+            contentDescription = "Warning",
+            tint = MaterialTheme.colorScheme.tertiary,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(modifier = Modifier.size(8.dp))
+        Text(
+            text = CLEARTEXT_HTTP_WARNING,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }

@@ -23,10 +23,13 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 import javax.inject.Inject
 
-/** Shown under the server URL field on http://. Same copy as iOS (beads_adagio-2pa). */
+/** Shown under the server URL field on http:// for Xtream, Subsonic and Audiobookshelf. Same copy as iOS (beads_adagio-2pa, beads_adagio-izx). */
 internal const val CLEARTEXT_HTTP_WARNING =
     "This connection is not encrypted. Your credentials and library info could be " +
         "visible on the network. Use https if your server supports it."
+
+internal fun isCleartextHttpUrl(url: String): Boolean =
+    url.trim().startsWith("http://", ignoreCase = true)
 
 @HiltViewModel
 class AddAccountViewModel @Inject constructor(
@@ -242,9 +245,12 @@ class AddAccountViewModel @Inject constructor(
         pendingSso = null
     }
 
-    /** True when the entered Subsonic host uses cleartext http (drives the in-UI warning). */
-    fun isHostCleartextHttp(): Boolean =
-        _host.value.trim().startsWith("http://", ignoreCase = true)
+    /** True when the entered server host uses cleartext http. */
+    fun isHostCleartextHttp(): Boolean = isCleartextHttpUrl(_host.value)
+
+    /** Drives the in-UI warning: host-based types only; M3U/EPG URLs never warn (PO, beads_adagio-izx). */
+    fun showsCleartextWarning(): Boolean =
+        (_isXtream.value || _isSubsonic.value || _isAudiobookshelf.value) && isHostCleartextHttp()
 
     fun isValid(): Boolean {
         return when {
