@@ -5,6 +5,7 @@ import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.epgKey
+import com.adagiostream.android.model.sharedGuideId
 import com.adagiostream.android.model.ChannelGroup
 import com.adagiostream.android.model.EPGEntry
 import com.adagiostream.android.model.LovedTrack
@@ -40,6 +41,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -93,6 +95,18 @@ class AccountManager @Inject constructor(
     private val _groups = MutableStateFlow<List<ChannelGroup>>(emptyList())
     val groups: StateFlow<List<ChannelGroup>> = _groups.asStateFlow()
 
+    /**
+     * What Live and the Guide list: [groups], then the custom playlist groups. Same name = one group
+     * (as on iOS), because the name is the list and expand key. Hiding a group hides only the provider's channels;
+     * the custom ones stay under that name.
+     */
+    private val _groupsWithCustom = MutableStateFlow<List<ChannelGroup>>(emptyList())
+    val groupsWithCustom: StateFlow<List<ChannelGroup>> = _groupsWithCustom.asStateFlow()
+
+    /** Provider channels (the ones hiding affects) per [allGroupNames] entry, hidden groups included. */
+    private val _groupChannelCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val groupChannelCounts: StateFlow<Map<String, Int>> = _groupChannelCounts.asStateFlow()
+
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
@@ -104,6 +118,11 @@ class AccountManager @Inject constructor(
 
     // Account that supplied each shared (bare-id) EPG entry, so only it can refresh that entry.
     private var sharedEpgOwner = mapOf<String, String>()
+    // Full guides only; epgEntries is this with the short guides on top.
+    private var fullEpg = mapOf<String, List<EPGEntry>>()
+    // On-demand short guides since the last full load, by epgKey.
+    private val shortEpg = linkedMapOf<String, Pair<Channel, List<EPGEntry>>>()
+    private var shortEpgExpiry: Job? = null
     // Last good guide per account with the details it was downloaded for (iOS epgByProvider).
     private val epgByAccount = mutableMapOf<String, Pair<AccountType, Map<String, List<EPGEntry>>>>()
 
@@ -209,6 +228,8 @@ class AccountManager @Inject constructor(
         _accounts.value = emptyList()
         _channels.value = emptyList()
         _groups.value = emptyList()
+        _groupsWithCustom.value = emptyList()
+        _groupChannelCounts.value = emptyMap()
         _allGroupNames.value = emptySet()
         _lovedTracks.value = emptyList()
         _trackMetadata.value = emptyMap()
@@ -218,6 +239,7 @@ class AccountManager @Inject constructor(
         enabledGroups = null
         _enabledGroupNames.value = null
         favoriteGroupOrder = mutableListOf()
+        _favoriteGroupNames.value = emptyList()
         sortPrefixes = listOf("Radio: ", "TV: ")
         sortMode = SortMode.ALPHABETICAL
         groupSortMode = SortMode.ALPHABETICAL
@@ -272,6 +294,7 @@ class AccountManager @Inject constructor(
             favoriteIds = persistenceService.loadFavoriteIds().toMutableList()
             _favoriteKeys.value = favoriteIds.toSet()
             _lovedTracks.value = persistenceService.loadLovedTracks()
+            rebuildGroups() // custom groups show during the first load, with their favourites marked
             loadAllChannels()
             _initialLoadComplete.complete(Unit)
         }
@@ -281,6 +304,7 @@ class AccountManager @Inject constructor(
                 customPlaylistManager.isLoaded,
                 customPlaylistManager.loadError,
             ) { _, _, _ -> Unit }.collect {
+                rebuildGroups()
                 refreshRawInventoryAndSxm()
             }
         }
@@ -355,22 +379,18 @@ class AccountManager @Inject constructor(
         persistenceService.saveAccounts(updated)
         loadAllChannels()
 
-        val newGroups = _allGroupNames.value - existingGroups
+        // A custom playlist group's name is not new (as on iOS): the account's channels join that group.
+        val customNames = customChannels().mapTo(mutableSetOf()) { it.group }
+        val (customGroups, newGroups) = (_allGroupNames.value - existingGroups).partition { it in customNames }
         // When enableAllGroups is true (first-time setup), ensure all groups are enabled
         if (enableAllGroups) {
             enabledGroups = null
             _enabledGroupNames.value = null
             saveGroupSettings()
             rebuildGroups()
-        } else if (existingGroups.isNotEmpty() && newGroups.isNotEmpty()) {
-            for (groupName in newGroups) {
-                if (enabledGroups == null) {
-                    // Initialize enabledGroups with all existing groups (excluding new ones)
-                    enabledGroups = (existingGroups).toMutableSet()
-                } else {
-                    // New groups are already not in enabledGroups, so they're disabled
-                }
-            }
+        } else if (existingGroups.isNotEmpty() && (newGroups.isNotEmpty() || enabledGroups != null)) {
+            // Anything not in enabledGroups is hidden, so new groups only have to be left out.
+            enabledGroups = ((enabledGroups ?: existingGroups) + customGroups).toMutableSet()
             _enabledGroupNames.value = enabledGroups?.toSet()
             saveGroupSettings()
             rebuildGroups()
@@ -446,9 +466,15 @@ class AccountManager @Inject constructor(
     /**
      * Reloads every account's channels and guide. Not cancellable by the caller: a load half done when a
      * screen closes would leave Live without a deleted, toggled or added account's change (a load that
-     * this one superseded never publishes), so it runs to the end and publishes once.
+     * this one superseded never publishes), so it runs to the end and publishes once. When a newer load
+     * replaces this one, returns after that one: callers such as [addAccount] read the result.
      */
-    suspend fun loadAllChannels() = withContext(NonCancellable) { loadChannelsAndGuide() }
+    suspend fun loadAllChannels() {
+        withContext(NonCancellable) {
+            loadChannelsAndGuide()
+            _isLoading.first { !it }
+        }
+    }
 
     private suspend fun loadChannelsAndGuide() {
         val generation = channelLoadGeneration.incrementAndGet()
@@ -655,23 +681,43 @@ class AccountManager @Inject constructor(
         val config = account.type as? AccountType.XtreamCodes ?: return
 
         try {
-            val entries = xtreamApi.getShortEPG(streamId, config)
+            val entries = xtreamApi.getShortEPG(streamId, config).filter { it.end > clock() }
             if (entries.isNotEmpty()) {
-                val updated = _epgEntries.value.toMutableMap()
-                updated[channel.epgKey()] = entries
-                // Shared entry: fill a gap, or refresh what this account supplied; never take another's.
-                val bare = channel.epgChannelID ?: channel.id
-                val owner = sharedEpgOwner[bare]
-                if (owner == null || owner == channel.accountId) {
-                    updated[bare] = entries
-                    sharedEpgOwner = sharedEpgOwner + (bare to channel.accountId.orEmpty())
-                }
-                _epgEntries.value = updated
+                shortEpg[channel.epgKey()] = channel to entries
+                publishEpg()
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             // Silently fail — EPG is best-effort
+        }
+    }
+
+    /**
+     * Publishes [fullEpg] with each short guide replacing its channel's entries. Ended programmes are
+     * dropped, and this runs again when the next one ends, so a finished short guide hides nothing.
+     * delay() stands still in deep sleep, so the wait checks the clock at least once a minute.
+     */
+    private fun publishEpg() {
+        val now = clock()
+        shortEpg.replaceAll { _, (channel, entries) -> channel to entries.filter { it.end > now } }
+        shortEpg.values.removeAll { (_, entries) -> entries.isEmpty() }
+        val merged = fullEpg.toMutableMap()
+        val owners = sharedEpgOwner.toMutableMap()
+        for ((key, short) in shortEpg) {
+            val (channel, entries) = short
+            merged[key] = entries
+            // Shared entry: fill a gap, or refresh what this account supplied; never take another's.
+            val shared = channel.sharedGuideId ?: continue
+            if (owners.getOrPut(shared) { channel.accountId.orEmpty() } == channel.accountId) merged[shared] = entries
+        }
+        _epgEntries.value = merged
+
+        shortEpgExpiry?.cancel()
+        val nextEnd = shortEpg.values.flatMap { it.second }.minOfOrNull { it.end } ?: return
+        shortEpgExpiry = scope.launch {
+            while (clock() < nextEnd) delay((nextEnd - clock()).coerceIn(1, 60_000))
+            publishEpg()
         }
     }
 
@@ -721,7 +767,9 @@ class AccountManager @Inject constructor(
             }
         }
         sharedEpgOwner = owners
-        _epgEntries.value = allEntries
+        fullEpg = allEntries
+        shortEpg.clear()
+        publishEpg()
     }
 
     fun isTrackLoved(artist: String, title: String): Boolean {
@@ -948,16 +996,7 @@ class AccountManager @Inject constructor(
         }
 
         _groups.value = filteredGrouped
-            .map { (name, channels) ->
-                val sorted = when (sortMode) {
-                    SortMode.ACCOUNT_ORDER -> channels
-                    SortMode.NATURAL -> channels.sortedWith(
-                        Comparator { a, b -> naturalCompare(strippedName(a.name), strippedName(b.name)) },
-                    )
-                    SortMode.ALPHABETICAL -> channels.sortedBy { strippedName(it.name) }
-                }
-                ChannelGroup(name, sorted)
-            }
+            .map { (name, channels) -> ChannelGroup(name, sortChannels(channels)) }
             .let { groups ->
                 val sorted = when (groupSortMode) {
                     SortMode.ACCOUNT_ORDER -> groups
@@ -977,6 +1016,20 @@ class AccountManager @Inject constructor(
                     sorted
                 }
             }
+
+        val custom = customChannels().map { it.copy(isFavorite = favoriteKey(it) in favoriteIds) }.groupBy { it.group }
+        _groupChannelCounts.value = allGrouped.mapValues { (_, channels) -> channels.size }
+        _groupsWithCustom.value = _groups.value.map { group ->
+            custom[group.name]?.let { group.copy(channels = sortChannels(group.channels + it)) } ?: group
+        } + (custom - filteredGrouped.keys).map { (name, channels) -> ChannelGroup(name, channels) }
+    }
+
+    private fun sortChannels(channels: List<Channel>): List<Channel> = when (sortMode) {
+        SortMode.ACCOUNT_ORDER -> channels
+        SortMode.NATURAL -> channels.sortedWith(
+            Comparator { a, b -> naturalCompare(strippedName(a.name), strippedName(b.name)) },
+        )
+        SortMode.ALPHABETICAL -> channels.sortedBy { strippedName(it.name) }
     }
 
     private fun customChannels(): List<Channel> = rawCustomChannels(customPlaylistManager.playlists.value)

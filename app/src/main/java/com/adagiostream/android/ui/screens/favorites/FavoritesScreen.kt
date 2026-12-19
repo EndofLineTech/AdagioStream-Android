@@ -96,9 +96,7 @@ fun FavoritesScreen(
             ) {
                 itemsIndexed(localFavorites, key = { _, c -> c.id }) { index, channel ->
                     ReorderableItem(reorderableLazyListState, key = channel.id) {
-                        val epgProgram = channel.epgChannelID?.let { _ ->
-                            epgEntries.epgFor(channel)?.firstOrNull { it.isCurrentlyAiring }?.title
-                        }
+                        val epgProgram = epgEntries.epgFor(channel)?.firstOrNull { it.isCurrentlyAiring }?.title
                         ChannelListItem(
                             channel = channel,
                             onClick = { viewModel.playChannel(channel) },

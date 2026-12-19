@@ -193,9 +193,7 @@ fun ChannelsScreen(
                         }
                         if (favoritesExpanded) {
                             items(favorites, key = { "pinned_favorite_${it.id}" }) { channel ->
-                                val epgProgram = channel.epgChannelID?.let { _ ->
-                                    epgEntries.epgFor(channel)?.firstOrNull { it.isCurrentlyAiring }?.title
-                                }
+                                val epgProgram = epgEntries.epgFor(channel)?.firstOrNull { it.isCurrentlyAiring }?.title
                                 ChannelListItem(
                                     channel = channel,
                                     onClick = { favoritesViewModel.playChannel(channel) },
@@ -232,9 +230,7 @@ fun ChannelsScreen(
                                 items = group.channels,
                                 key = { "channel_${it.id}" },
                             ) { channel ->
-                                val epgProgram = channel.epgChannelID?.let { _ ->
-                                    epgEntries.epgFor(channel)?.firstOrNull { it.isCurrentlyAiring }?.title
-                                }
+                                val epgProgram = epgEntries.epgFor(channel)?.firstOrNull { it.isCurrentlyAiring }?.title
                                 ChannelListItem(
                                     channel = channel,
                                     onClick = { viewModel.playChannel(channel, group.channels) },

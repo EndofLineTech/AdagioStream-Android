@@ -15,6 +15,7 @@ import io.mockk.mockk
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -154,5 +155,28 @@ class AccountManagerCancelledLoadTest {
         withTimeout(10_000) { job.join() }
         assertEquals(emptyList<String>(), manager.names())
         assertEquals(false, manager.isLoading.value)
+    }
+
+    @Test
+    fun `a reset clears the favourite groups`() = runBlocking {
+        val manager = manager()
+        manager.toggleGroupFavorite("G-a")
+        manager.resetAll()
+        assertEquals(emptyList<String>(), manager.favoriteGroupNames.value)
+    }
+
+    @Test
+    fun `an added account's groups start hidden when a refresh replaces its load`() = runBlocking {
+        val manager = manager()
+        hold = true
+        val added = CoroutineScope(Dispatchers.Main + Job()).async { manager.addAccount(account("c")) }
+        assertTrue(started.await(10, TimeUnit.SECONDS))
+        // The refresh is held too, so the replaced load returns first.
+        val refresh = CoroutineScope(Dispatchers.Main + Job()).launch { manager.loadAllChannels() }
+        release.countDown()
+        withTimeout(10_000) { refresh.join() }
+
+        assertEquals(1, withTimeout(10_000) { added.await() }.newGroupCount)
+        assertEquals(listOf("G-a", "G-b"), manager.groups.value.map { it.name })
     }
 }
