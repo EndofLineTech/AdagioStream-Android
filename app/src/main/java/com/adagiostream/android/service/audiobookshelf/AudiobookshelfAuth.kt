@@ -2,9 +2,11 @@ package com.adagiostream.android.service.audiobookshelf
 
 import com.adagiostream.android.util.DebugLogger
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -13,6 +15,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Audiobookshelf JWT auth: login, refresh with token ROTATION, and a
@@ -59,14 +62,13 @@ class AudiobookshelfAuth(
 
     /** The newest pair stored for this sign-in: another session may have refreshed the one held here, which ends it. */
     @Volatile
-    var storedTokens: () -> Tokens? = { null }
+    var storedTokens: (() -> Tokens?)? = null
 
     @Volatile
     private var tokens: Tokens? = initialTokens
 
-    /** The last pair held, also after the server refused it: [storedTokens] must bring another one. */
-    @Volatile
-    private var lastTokens: Tokens? = initialTokens
+    /** Every pair held so far, also refused ones: [storedTokens] must bring another one. */
+    private val heldTokens = ConcurrentHashMap.newKeySet<Tokens>().apply { initialTokens?.let(::add) }
 
     private val refreshMutex = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
@@ -174,26 +176,26 @@ class AudiobookshelfAuth(
      * Refreshes at most once for a wave of concurrent 401s. If someone already
      * rotated the pair since this caller's 401 (its access token changed), the
      * caller skips the refresh and just retries with the new token. Another session's newer pair is
-     * taken instead of a refresh, and after a refused one. Returns whether it was.
+     * taken instead of a refresh. Returns whether it was.
      */
     private suspend fun refreshIfNeeded(staleAccessToken: String): Boolean = refreshMutex.withLock {
         val current = tokens?.accessToken
         if (current != null && current != staleAccessToken) return false // already rotated
         if (takeStored()) return true
-        try {
-            refresh()
-            false
-        } catch (e: AudiobookshelfApiException.ReauthRequired) {
-            if (!takeStored()) throw e
-            true
-        }
+        refresh()
+        false
     }
 
     private fun takeStored(): Boolean {
-        val stored = storedTokens()?.takeIf { it != lastTokens } ?: return false
+        val stored = storedTokens?.invoke()?.takeIf { heldTokens.add(it) } ?: return false
         tokens = stored
-        lastTokens = stored
         return true
+    }
+
+    /** [takeStored], also if another session refreshed at this very moment and its pair is still being stored. */
+    private suspend fun awaitStored(): Boolean {
+        if (storedTokens == null) return false
+        return withTimeoutOrNull(STORING_MS) { while (!takeStored()) delay(50) } != null
     }
 
     /**
@@ -226,6 +228,7 @@ class AudiobookshelfAuth(
         response.use { resp ->
             when {
                 resp.code in 400..499 -> {
+                    if (awaitStored()) return@withContext
                     // Definitive rejection — the pair is dead.
                     forgetTokens()
                     throw AudiobookshelfApiException.ReauthRequired
@@ -255,7 +258,7 @@ class AudiobookshelfAuth(
 
     private fun persist(pair: Tokens) {
         tokens = pair
-        lastTokens = pair
+        heldTokens += pair
         notifyTokensChanged(pair)
     }
 
@@ -307,6 +310,9 @@ class AudiobookshelfAuth(
     private data class LoginRequest(val username: String, val password: String)
 
     companion object {
+        /** How long another session may take to store the tokens it got. */
+        private const val STORING_MS = 2_000L
+
         internal val JSON_MEDIA_TYPE = "application/json".toMediaType()
     }
 }

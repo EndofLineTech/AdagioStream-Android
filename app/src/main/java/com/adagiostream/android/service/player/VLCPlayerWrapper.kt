@@ -344,6 +344,8 @@ class VLCPlayerWrapper(
     private var networkChangedAtMs = -NETWORK_CUT_MS
     /** The stop after which a file is to open, while its address is asked for: see [openWithFreshUrl]. */
     private var awaitingUrlGen: Int? = null
+    /** The listener moved in the loaded file, and [reopenAfterSeek] has not been tried for that yet. */
+    private var mayReopenAfterSeek = false
     /** The Cast receiver was paused, here or there, and has not played since. */
     private var castPaused = false
     /** The episode or file ended, and the coordinator is finding out what comes next. */
@@ -696,6 +698,7 @@ class VLCPlayerWrapper(
 
     /** On-demand failure: halt, tell the user, never auto-advance. */
     private fun fail(message: String) {
+        if (reopenAfterSeek()) return
         stopBitratePolling()
         // Mid-track error: Retry re-opens at onDemandStartPositionMs, so keep our place.
         onDemandStartPositionMs = failurePositionMs(hasLanded(), playerTimeMs(), onDemandStartPositionMs)
@@ -720,7 +723,21 @@ class VLCPlayerWrapper(
         return !hasStreamEnded(positionMs, itemEndMs() ?: 0, playerLengthMs(), secondStop)
     }
 
+    /**
+     * A seek makes libVLC ask the server again, at the address the file was opened with. If the token in it has
+     * expired the stream ends there, before more than a moment is heard, so the file is opened at the target with a
+     * fresh address. Once for each seek. Returns whether it was.
+     */
+    private fun reopenAfterSeek(): Boolean {
+        val heard = (mediaStats()?.playedAbuffers ?: 0) - buffersAtStartPosition
+        val source = _playbackSource.value as? PlaybackSource.Audiobook ?: return false
+        if (!mayReopenAfterSeek || heard >= LANDED_BUFFERS || listenerPause != 0 || isChoiceOpening()) return false
+        reopenOnDemand(source, onDemandStartPositionMs, onDemandRate)
+        return true
+    }
+
     private fun cutOff() {
+        if (reopenAfterSeek()) return
         DebugLogger.log("Stream cut off at ${currentPositionMs()}ms", DebugLogger.Category.PLAYER)
         fail(CUT_OFF_MESSAGE)
         if (_playbackSource.value !is PlaybackSource.Audiobook) return
@@ -1564,6 +1581,7 @@ class VLCPlayerWrapper(
         onDemandStartPositionMs = startPositionMs
         buffersAtStartPosition = 0
         landed = false
+        mayReopenAfterSeek = false
         awaitingNext = false
         playlistExpansions = 0
         resolvedStreamUrl = null
@@ -1595,7 +1613,8 @@ class VLCPlayerWrapper(
 
     /**
      * The token in a streamed file's address may have expired since the book was opened, so a new address is asked
-     * for first: on every reopen, and for every next file. Anything that opens or stops the player meanwhile, such as a pause, takes the place of [gen].
+     * for first: on every reopen, and for every next file. Anything that opens or stops the player meanwhile, such as
+     * a pause, takes the place of [gen].
      */
     private fun openWithFreshUrl(gen: Int) {
         val freshUrl = freshAudiobookUrl ?: return openAudiobookMedia(gen)
@@ -1606,6 +1625,7 @@ class VLCPlayerWrapper(
             val url = withTimeoutOrNull(FRESH_URL_LIMIT_MS) { request.await() } ?: Result.failure(AudiobookshelfApiException.TimedOut)
             if (!gens.isLatest(gen)) return@launch
             awaitingUrlGen = null
+            mayReopenAfterSeek = false // a seek during the wait is part of this attempt
             url.onSuccess {
                 onDemandStreamUrl = it
                 openAudiobookMedia(gen)
@@ -1678,6 +1698,7 @@ class VLCPlayerWrapper(
         // reported position and any re-open honour it.
         onDemandStartPositionMs = target
         landed = false
+        mayReopenAfterSeek = isStreamed()
         buffersAtStartPosition = if (hasReceivedPlayingEvent) mediaStats()?.playedAbuffers ?: 0 else 0
     }
 

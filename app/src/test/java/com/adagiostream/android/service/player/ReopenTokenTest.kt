@@ -7,20 +7,26 @@ import android.os.SystemClock
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.PlaybackState
+import com.adagiostream.android.service.account.AccountManager
 import com.adagiostream.android.service.audiobookshelf.ABSProgressSyncQueue
 import com.adagiostream.android.service.audiobookshelf.AbsAudioTrack
 import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
 import com.adagiostream.android.service.audiobookshelf.AudiobookTimeline
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApi
+import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiProvider
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfAuth
 import com.adagiostream.android.service.audiobookshelf.OfflineAudiobook
 import com.adagiostream.android.service.audiobookshelf.OfflineAudiobookSource
+import com.adagiostream.android.testutil.TestFixtures
 import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -127,7 +133,10 @@ class ReopenTokenTest : FakeVlcTest() {
 
     private var server = Server()
     private var main = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private lateinit var account: Account
+    private val stored = MutableStateFlow<List<Account>>(emptyList())
+    private var account: Account
+        get() = stored.value.single()
+        set(value) { stored.value = listOf(value) }
     private lateinit var coordinator: AudiobookPlaybackCoordinator
 
     private fun api(tokens: AudiobookshelfAuth.Tokens?, onChanged: (AudiobookshelfAuth.Tokens?) -> Unit): AudiobookshelfApi {
@@ -395,6 +404,181 @@ class ReopenTokenTest : FakeVlcTest() {
         await("failed") { server.answered.any { "/bad/play" in it } && !coordinator.isChoiceOpening() }
         cut()
         opens { networkIsBack() }
+    }
+
+    /** What libVLC makes of a seek whose request the server refuses: the stream just ends, at the target. */
+    private fun seekFails(event: Int = MediaPlayer.Event.EndReached) {
+        await("sought") { time == wrapper.currentPositionMs() }
+        vlc(event)
+    }
+
+    @Test
+    fun `a seek after the token expired goes on at its target by itself, once`() {
+        val targets = listOf(230.0, 170.0, 385.0)
+        for (target in targets) for (event in listOf(MediaPlayer.Event.EndReached, MediaPlayer.Event.EncounteredError)) {
+            start()
+            server.expire()
+            coordinator.seekTo(target)
+            opens { seekFails(event) }
+            assertOpened("$target", "/b/f0", (target * 1000).toLong())
+            assertFalse("no error", state is PlaybackState.Error)
+            vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.EncounteredError)
+            assertTrue("only once: $state", state is PlaybackState.Error)
+            assertNothingElseOpens()
+            assertEquals("the target stays the place", (target * 1000).toLong(), wrapper.currentPositionMs())
+        }
+    }
+
+    private fun assertNothingElseOpens() {
+        RecordingMedia.opened.clear()
+        assertNothingOpens("after that")
+    }
+
+    @Test
+    fun `several quick seeks after the token expired end at the last target`() {
+        start()
+        server.expire()
+        server.held = "/api/libraries"
+        coordinator.seekTo(230.0)
+        coordinator.seekTo(260.0)
+        seekFails()
+        assertEquals(PlaybackState.Buffering, state)
+        coordinator.seekTo(290.0)
+        coordinator.seekTo(150.0)
+        opens { server.gate.countDown() }
+        assertOpened("the last", "/b/f0", 150_000)
+        // It plays there, and the next seek has its own attempt.
+        time = 150_000
+        hearTo(160_000)
+        played += 100
+        server.expire()
+        RecordingMedia.opened.clear()
+        coordinator.seekTo(190.0)
+        opens { seekFails() }
+        assertOpened("again", "/b/f0", 190_000)
+    }
+
+    @Test
+    fun `a seek that works opens nothing, and a cut after it is a cut`() {
+        start()
+        coordinator.seekTo(230.0)
+        await("sought") { time == 230_000L }
+        assertNothingOpens("the token is good")
+        assertEquals(PlaybackState.Playing, state)
+        played += 60
+        time = 240_000
+        cut()
+        assertNothingOpens("cut")
+        assertEquals(240_000, wrapper.currentPositionMs())
+    }
+
+    @Test
+    fun `music that fails after a seek in a book is not opened again`() {
+        start()
+        coordinator.seekTo(230.0)
+        opens { wrapper.playLibraryTrack("http://127.0.0.1/t", PlaybackSource.Library(TestFixtures.makeTracks(1), 0), 0) }
+        played = 0
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.EncounteredError)
+        assertTrue("$state", state is PlaybackState.Error)
+        RecordingMedia.opened.clear()
+        assertNothingOpens("music")
+    }
+
+    @Test
+    fun `without the server a seek shows the error once, with its target as the place`() {
+        start()
+        server.isDown = true
+        coordinator.seekTo(230.0)
+        seekFails()
+        await("error") { state is PlaybackState.Error }
+        assertNothingOpens("down")
+        assertTrue("$state", state is PlaybackState.Error)
+        assertEquals(230_000, wrapper.currentPositionMs())
+    }
+
+    @Test
+    fun `pause, stop or another choice after a seek wins`() {
+        val actions = mapOf<String, () -> Unit>(
+            "pause" to { wrapper.pause() },
+            "stop" to { wrapper.stop() },
+            "a choice" to { server.held = "/bad/play"; choose("bad") },
+        )
+        for (whenDone in listOf("before it fails", "while the server is asked")) for ((what, act) in actions) {
+            start()
+            server.expire()
+            coordinator.seekTo(230.0)
+            await("sought") { time == 230_000L }
+            if (whenDone == "before it fails") {
+                act()
+                vlc(MediaPlayer.Event.EndReached)
+            } else {
+                server.held = "/api/"
+                vlc(MediaPlayer.Event.EndReached)
+                assertEquals(PlaybackState.Buffering, state)
+                act()
+            }
+            assertNothingOpens("$what $whenDone")
+            assertFalse("$what $whenDone", state is PlaybackState.Buffering)
+            server.gate.countDown()
+            assertNothingOpens("$what $whenDone, later")
+            if (what == "stop") continue
+            assertEquals("$what $whenDone", 230_000, wrapper.currentPositionMs())
+            opens { wrapper.resume() }
+            assertOpened("$what $whenDone, play", "/b/f0", 230_000)
+        }
+    }
+
+    /** The library's API, as the app makes it. */
+    private fun library(): AudiobookshelfApi {
+        val manager = mockk<AccountManager>(relaxed = true) {
+            every { accounts } returns stored
+            coEvery { updateAccountTokens(any(), any(), any()) } answers { store(thirdArg()) }
+        }
+        return AudiobookshelfApiProvider(manager) { _, _, _, tokens, onChanged -> api(tokens, onChanged) }.apiFrom(stored.value)!!
+    }
+
+    private fun loads(what: String, api: AudiobookshelfApi) {
+        val load = main.async(Dispatchers.IO) { runCatching { api.getLibraries() } }
+        await(what) { load.isCompleted }
+        val error = runBlocking { withTimeout(1_000) { load.await() } }.exceptionOrNull()
+        assertEquals(what, null, error?.javaClass?.simpleName)
+    }
+
+    @Test
+    fun `the library still loads after the player refreshed the sign-in first, and the player after the library`() {
+        start()
+        val library = library()
+        repeat(2) {
+            server.expire()
+            advance(21_000) // the player's periodic sync
+            await("the player refreshed") { server.takes(signIn.accessToken) }
+            loads("library", library)
+            server.expire()
+            loads("library first", library)
+            await("stored") { server.takes(signIn.accessToken) }
+            server.answered.clear()
+            advance(21_000)
+            await("the player synced") { "/api/session/s-b/sync 200" in server.answered }
+        }
+        assertFalse("nothing was refused", "/auth/refresh 401" in server.answered)
+    }
+
+    @Test
+    fun `when both refresh at the same time, both go on`() {
+        start()
+        val library = library()
+        server.expire()
+        server.held = "/auth/refresh"
+        val load = main.async(Dispatchers.IO) { runCatching { library.getLibraries() } }
+        advance(21_000)
+        await("both refused") { server.answered.count { it.endsWith(" 401") } >= 2 }
+        Thread.sleep(100)
+        server.gate.countDown()
+        await("one refresh refused") { "/auth/refresh 401" in server.answered }
+        await("library") { load.isCompleted }
+        assertTrue("the library", runBlocking { withTimeout(1_000) { load.await() } }.isSuccess)
+        await("the player") { "/api/session/s-b/sync 200" in server.answered }
+        assertTrue("stored", server.takes(signIn.accessToken))
     }
 
     @Test

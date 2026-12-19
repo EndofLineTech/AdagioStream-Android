@@ -78,25 +78,30 @@ class AudiobookshelfApiProvider @Inject constructor(
         cached?.let { existing ->
             if (cachedAccountId == account.id && cachedHost == abs.host) return existing
         }
-        val tokens = if (abs.accessToken != null && abs.refreshToken != null) {
-            AudiobookshelfAuth.Tokens(accessToken = abs.accessToken, refreshToken = abs.refreshToken)
-        } else {
-            null
-        }
         val accountId = account.id
+        var signIn = abs
         return factory.create(
             host = abs.host,
             username = abs.username,
             // No stored password — ABS accounts persist only the token pair.
             password = null,
-            tokens = tokens,
-            onTokensChanged = { rotated -> persistTokens(accountId, abs, rotated) },
+            tokens = tokensOf(abs),
+            onTokensChanged = { rotated -> persistTokens(accountId, signIn, rotated) },
         ).also {
+            // The player has its own session, and refreshes the same sign-in.
+            it.auth.storedTokens = {
+                (accountManager.accounts.value.find { stored -> stored.id == accountId }?.type as? AccountType.Audiobookshelf)
+                    ?.takeIf { stored -> stored.host == abs.host && stored.username == abs.username }
+                    ?.let { stored -> signIn = stored; tokensOf(stored) }
+            }
             cached = it
             cachedAccountId = accountId
             cachedHost = abs.host
         }
     }
+
+    private fun tokensOf(abs: AccountType.Audiobookshelf): AudiobookshelfAuth.Tokens? =
+        AudiobookshelfAuth.Tokens(abs.accessToken ?: return null, abs.refreshToken ?: return null)
 
     /** Writes the rotated token pair back to the encrypted store. */
     private fun persistTokens(accountId: String, signIn: AccountType.Audiobookshelf, tokens: AudiobookshelfAuth.Tokens?) {

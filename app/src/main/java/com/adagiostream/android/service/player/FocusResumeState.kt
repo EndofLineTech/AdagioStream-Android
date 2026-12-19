@@ -118,6 +118,9 @@ internal fun isOnDemand(source: PlaybackSource?) = source != null && source !is 
 fun isOpeningOnDemand(source: PlaybackSource?, state: PlaybackState, isPlaying: Boolean, hasReceivedPlayingEvent: Boolean) =
     isOnDemand(source) && !isPlaying && !hasReceivedPlayingEvent && state is PlaybackState.Buffering
 
+/** This much audio put out since an open or seek can't be from before it. */
+internal const val LANDED_BUFFERS = 50
+
 /**
  * Whether an on-demand item really is where its player says. libVLC sends Playing, and reports the old place
  * (0 for a new item), before it has sought to [targetMs]. [buffersHeard] counts audio put out since the open
@@ -125,7 +128,7 @@ fun isOpeningOnDemand(source: PlaybackSource?, state: PlaybackState, isPlaying: 
  * is so much that the seek must have failed: then the player is right, wherever it is.
  */
 fun hasLanded(buffersHeard: Int, playerTimeMs: Long, targetMs: Long) =
-    buffersHeard >= 50 || buffersHeard > 0 && playerTimeMs - targetMs in -1_000L..10_000L
+    buffersHeard >= LANDED_BUFFERS || buffersHeard > 0 && playerTimeMs - targetMs in -1_000L..10_000L
 
 /**
  * Before its first Playing event an on-demand item is at (or headed to) its
