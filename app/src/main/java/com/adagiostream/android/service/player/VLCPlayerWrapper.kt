@@ -98,6 +98,9 @@ class VLCPlayerWrapper(
      */
     var onAudiobookFileEnded: (() -> Unit)? = null
 
+    /** The listener's play has ended their pause, see [listenerPause]. */
+    var onListenerPlay: (() -> Unit)? = null
+
     private val _bitrateKbps = kotlinx.coroutines.flow.MutableStateFlow(0f)
     val bitrateKbps: kotlinx.coroutines.flow.StateFlow<Float> = _bitrateKbps
 
@@ -1667,7 +1670,13 @@ class VLCPlayerWrapper(
     private val castOwnsTransport get() = PlaybackContract.castOwnsTransport(castManager.isCasting.value, _currentChannel.value != null)
 
     fun resume() {
+        val wasPaused = listenerPause != 0
         listenerPause = 0 // and no choice: a book being opened still starts
+        resumeLoaded()
+        if (wasPaused) onListenerPlay?.invoke() // last: an item that had ended asks for the next one first
+    }
+
+    private fun resumeLoaded() {
         focus.releaseSleepHold() // explicit user play from any surface (UI, session, notification, Auto)
         if (heldAtEnd) {
             heldAtEnd = false

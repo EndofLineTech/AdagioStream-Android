@@ -99,7 +99,7 @@ object AudiobookshelfModule {
                 }
             },
             offlineBooks = offlineBooks,
-        )
+        ).also { wrapper.onListenerPlay = it::onListenerPlay }
     }
 
     /**

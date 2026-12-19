@@ -32,8 +32,11 @@ class ABSProgressSyncQueue(private val file: File) {
     private val lock = Any()
     private var pending: List<AbsProgressUpdate> = load()
 
-    /** When the newest place the server has was read, by item and episode. */
-    private val sent = mutableMapOf<Pair<String, String?>, Long>()
+    /** The newest place the server has, by item and episode. */
+    private val sent = mutableMapOf<Pair<String, String?>, AbsProgressUpdate>()
+
+    private fun noteSent(update: AbsProgressUpdate) =
+        sent.merge(update.libraryItemId to update.episodeId, update, ::maxOf)
 
     private fun load(): List<AbsProgressUpdate> = try {
         if (file.exists()) json.decodeFromString(file.readText()) else emptyList()
@@ -67,24 +70,24 @@ class ABSProgressSyncQueue(private val file: File) {
 
     /**
      * Adds [update], deduping to one entry per `(libraryItemId, episodeId)`
-     * and keeping the entry with the newest [AbsProgressUpdate.lastUpdate]
+     * and keeping the newest entry
      * (a stale update never replaces a newer queued one).
      */
     fun enqueue(update: AbsProgressUpdate) {
         synchronized(lock) {
-            if (update.lastUpdate < (sent[update.libraryItemId to update.episodeId] ?: Long.MIN_VALUE)) return
+            sent[update.libraryItemId to update.episodeId]?.let { if (update < it) return }
             val existing = pending.firstOrNull { it.sameItemAs(update) }
-            if (existing != null && existing.lastUpdate >= update.lastUpdate) return
+            if (existing != null && existing >= update) return
             pending = pending.filterNot { it.sameItemAs(update) } + update
             persist()
         }
     }
 
-    /** The server has the place read at [readAt]: an older one, queued or still to come, must not rewind it. */
-    fun synced(libraryItemId: String, episodeId: String?, readAt: Long) {
+    /** The server has [update]: an older one, queued or still to come, must not rewind it. */
+    fun synced(update: AbsProgressUpdate) {
         synchronized(lock) {
-            sent.merge(libraryItemId to episodeId, readAt, ::maxOf)
-            val left = pending.filterNot { it.libraryItemId == libraryItemId && it.episodeId == episodeId && it.lastUpdate <= readAt }
+            noteSent(update)
+            val left = pending.filterNot { it.sameItemAs(update) && it <= update }
             if (left.size == pending.size) return
             pending = left
             persist()
@@ -118,7 +121,7 @@ class ABSProgressSyncQueue(private val file: File) {
         return try {
             api.batchUpdateProgress(batch)
             synchronized(lock) {
-                for (update in batch) sent.merge(update.libraryItemId to update.episodeId, update.lastUpdate, ::maxOf)
+                batch.forEach(::noteSent)
                 pending = pending.filterNot { it in batch }
                 persist()
             }

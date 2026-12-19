@@ -921,4 +921,20 @@ class TimeShiftWrapperTest : FakeVlcTest() {
         pauseAndCapture(3)
         resumeBehind()
     }
+
+    @Test
+    fun `play on a paused station tells so at once, also when it plays on from its buffer`() {
+        var plays = 0
+        wrapper.onListenerPlay = { plays++ }
+        playLive()
+        pauseAndCapture(5)
+        wrapper.resume()
+        assertEquals(PlaybackState.CatchingUp, state)
+        assertEquals(1, plays)
+        wrapper.resume()
+        assertEquals("only after a pause", 1, plays)
+        focusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        focusChange(AudioManager.AUDIOFOCUS_GAIN)
+        assertEquals("not the player by itself", 1, plays)
+    }
 }

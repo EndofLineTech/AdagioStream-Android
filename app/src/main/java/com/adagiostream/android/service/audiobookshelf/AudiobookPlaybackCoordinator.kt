@@ -94,9 +94,6 @@ class AudiobookPlaybackCoordinator(
         /** Throttle between periodic session syncs while playing. */
         const val SYNC_INTERVAL_MS = 20_000L
 
-        /** Progress fraction at/above which a book counts as finished (iOS: 1% epsilon). */
-        const val FINISHED_EPSILON = 0.01
-
         private const val TICK_MS = 1_000L
 
         /** Waits between tries to open the next item, the last one repeated until [AUTO_START_LIMIT_MS]. */
@@ -173,10 +170,10 @@ class AudiobookPlaybackCoordinator(
     /** The listener's own choice, if it could not be opened and the active item [ended]: this comes next, not its successor. */
     private var chosenNext: (suspend (Request) -> Boolean)? = null
 
-    /** The listener's own choice that a pause kept from starting: the next play opens it. */
-    private var held: Pair<Request, suspend (Request) -> Boolean>? = null
+    /** The listener's own choice that a pause kept from starting: the next play opens it, if it comes soon. */
+    private var held: Request? = null
 
-    private fun takeHeld() = held?.takeIf { it.first.isLast() }?.second.also { held = null }
+    private fun takeHeld() = held?.takeIf { it.isLast() && clock() < it.heldUntil }?.choice.also { held = null }
 
     /** Refreshed token pairs by the one each replaced, which the server no longer takes. */
     private val refreshed = ConcurrentHashMap<AudiobookshelfAuth.Tokens, AudiobookshelfAuth.Tokens>()
@@ -191,7 +188,12 @@ class AudiobookPlaybackCoordinator(
      * [stop] here takes its place, and so does one in the player. What the player does by itself, such as
      * going on to the next track, does not. Neither does pause, which only holds it until play.
      */
-    private inner class Request(private val deadline: Long = Long.MAX_VALUE) {
+    private inner class Request(
+        private val deadline: Long = Long.MAX_VALUE,
+        /** The listener's own, see [held]. */
+        val choice: (suspend (Request) -> Boolean)? = null,
+    ) {
+        val heldUntil = clock() + AUTO_START_LIMIT_MS
         private val id = requests.incrementAndGet()
         private val choices = listenerChoices()
         private val earlierPause = listenerPause()
@@ -203,6 +205,12 @@ class AudiobookPlaybackCoordinator(
 
         /** Call on [mainDispatcher], right before acting on it. */
         fun isWanted(): Boolean = isLast() && !isHeld() && clock() < deadline
+
+        /** [isWanted] for a play that is ready. One that is held is kept now: play can come at any moment. */
+        fun mayStart(): Boolean {
+            if (choice != null && isLast() && isHeld()) held = this
+            return isWanted()
+        }
     }
 
     /** The session [syncPrevious] has closed: still [sessionId] unless a later sync reopened it. */
@@ -249,9 +257,6 @@ class AudiobookPlaybackCoordinator(
             scope.launch {
                 var prev: PlaybackState? = null
                 flow.collect { state ->
-                    if (state is PlaybackState.Playing) {
-                        withContext(mainDispatcher) { if (listenerPause() == 0) takeHeld() else null }?.let { scope.launch { playChosen(it) } }
-                    }
                     if (active) {
                         if ((state is PlaybackState.Paused || state is PlaybackState.Error) && prev is PlaybackState.Playing) {
                             scope.launch { syncNow() }
@@ -320,10 +325,15 @@ class AudiobookPlaybackCoordinator(
         playChosen { startPlayback(account, showLibraryItemId, episodeId, context, resumeOverride, it) }
     }
 
+    /** The listener's play ended a pause. Call on [mainDispatcher]. */
+    fun onListenerPlay() {
+        takeHeld()?.let { scope.launch { playChosen(it) } }
+    }
+
     private suspend fun playChosen(play: suspend (Request) -> Boolean) {
         val request = withContext(mainDispatcher) {
             chosenNext = null
-            Request()
+            Request(choice = play)
         }
         var started = false
         try {
@@ -334,7 +344,7 @@ class AudiobookPlaybackCoordinator(
                 withContext(mainDispatcher) {
                     if (!request.isLast()) return@withContext
                     if (request.isHeld()) {
-                        held = request to play
+                        held = request
                     } else if (ended) {
                         chosenNext = play
                         openNext(play)
@@ -441,7 +451,7 @@ class AudiobookPlaybackCoordinator(
                 return false
             }
             return withContext(mainDispatcher) {
-                request.isWanted().also { if (it) startOffline(api, offline, resumeOverride, pendingPosition, ctx, episodeId) }
+                request.mayStart().also { if (it) startOffline(api, offline, resumeOverride, pendingPosition, ctx, episodeId) }
             }
         }
         // A podcast episode is a single-file, no-chapter session by contract.
@@ -454,7 +464,7 @@ class AudiobookPlaybackCoordinator(
             return false
         }
         val started = withContext(mainDispatcher) {
-            request.isWanted().also {
+            request.mayStart().also {
                 if (it) startOnline(api, account, session, timeline, libraryItemId, episodeId, ctx, resumeOverride, pendingPosition)
             }
         }
@@ -765,7 +775,7 @@ class AudiobookPlaybackCoordinator(
             publishSource(global)
         }
         val playing = playerState?.value is PlaybackState.Playing || playerState == null
-        if (playing && clock() - lastSyncAtMs >= SYNC_INTERVAL_MS) {
+        if (playing && clock() - lastSyncAtMs !in 0 until SYNC_INTERVAL_MS) { // negative: the clock was set back
             val playing = timeline
             scope.launch { syncAt(global, playing) }
         }
@@ -962,11 +972,24 @@ class AudiobookPlaybackCoordinator(
         val duration: Double,
         /** When [global] was read. */
         val readAt: Long,
+        val readOrder: Long,
+    )
+
+    private var reads = 0L
+
+    private fun FinalState.update() = AbsProgressUpdate.of(
+        libraryItemId = libraryItemId,
+        episodeId = episodeId,
+        currentTime = global,
+        duration = duration,
+        isFinished = duration > 0 && isItemEnd(global, duration),
+        lastUpdate = readAt,
+        readOrder = readOrder,
     )
 
     private suspend fun FinalState.sync(session: String) {
         api.syncSession(session, currentTime = global, timeListened = timeListened, duration = duration)
-        queue.synced(libraryItemId, episodeId, readAt)
+        queue.synced(update())
     }
 
     private fun finalState(): FinalState? {
@@ -980,6 +1003,7 @@ class AudiobookPlaybackCoordinator(
             timeListened = (lastObservedGlobal - lastSyncedGlobal).coerceAtLeast(0.0),
             duration = totalDuration,
             readAt = clock(),
+            readOrder = ++reads,
         )
     }
 
@@ -1021,18 +1045,7 @@ class AudiobookPlaybackCoordinator(
         f.sessionId?.let { f.api.closeSession(it) } // best-effort by contract
     }
 
-    private fun enqueueFinal(f: FinalState) {
-        queue.enqueue(
-            AbsProgressUpdate.of(
-                libraryItemId = f.libraryItemId,
-                episodeId = f.episodeId,
-                currentTime = f.global,
-                duration = f.duration,
-                isFinished = f.duration > 0 && f.global / f.duration >= 1.0 - FINISHED_EPSILON,
-                lastUpdate = f.readAt,
-            ),
-        )
-    }
+    private fun enqueueFinal(f: FinalState) = queue.enqueue(f.update())
 
     /** Fire-and-forget finalize — the stop/Idle path. Idempotent via [active]. */
     private fun finalizeSession() {

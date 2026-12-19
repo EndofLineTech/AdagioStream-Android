@@ -1187,7 +1187,7 @@ class AudiobookPlaybackCoordinatorTest {
             c.syncNow()
             coVerify { api.syncSession("sess1", currentTime = 30.0, timeListened = any(), duration = 400.0) }
             player.pause = 0 // play: the picked one
-            playerState.value = PlaybackState.Playing
+            c.onListenerPlay()
             assertEquals("book2", player.lastPlay!!.source.libraryItemId)
         }
     }
@@ -1260,7 +1260,7 @@ class AudiobookPlaybackCoordinatorTest {
         launch(UnconfinedTestDispatcher(testScheduler)) { c.playAudiobook(account, "book2") }
         supersede("pause", c)
         player.pause = 0 // and play
-        playerState.value = PlaybackState.Playing
+        c.onListenerPlay()
         playerState.value = PlaybackState.Buffering
         c.onFileEnded()
         gate.complete(Unit)
@@ -1283,7 +1283,8 @@ class AudiobookPlaybackCoordinatorTest {
             pass(20_000)
             assertEquals("paused", 1, player.played.size)
             player.pause = 0
-            if (atEnd) c.onFileEnded() else playerState.value = PlaybackState.Playing
+            if (atEnd) c.onFileEnded()
+            c.onListenerPlay()
             pass(20_000)
             assertEquals("at the end: $atEnd", listOf("show1", "book2"), player.played.map { it.source.libraryItemId })
         }
@@ -1629,5 +1630,113 @@ class AudiobookPlaybackCoordinatorTest {
         offline = true
         listenTo(80)
         assertEquals("newer", 80.0, queue.snapshot().single().currentTime, 0.0)
+    }
+
+    @Test
+    fun `a book held by a pause starts with play, also over a buffered station, and never later`() = runTest {
+        for (wait in listOf(0L, 4 * 60_000L, 6 * 60_000L)) {
+            setUp()
+            sourceFlow.value = PlaybackSource.Radio(TestFixtures.makeChannel())
+            val gate = CompletableDeferred<Unit>()
+            coEvery { api.openPlaybackSession("book2", any(), any(), any()) } coAnswers { gate.await(); session("sess2") }
+            val c = coordinator()
+            launch(UnconfinedTestDispatcher(testScheduler)) { c.playAudiobook(account, "book2") }
+            player.pause++
+            playerState.value = PlaybackState.Paused
+            gate.complete(Unit)
+            pass(wait)
+            assertEquals("paused", 0, player.played.size)
+            player.pause = 0
+            playerState.value = PlaybackState.CatchingUp
+            c.onListenerPlay()
+            assertEquals("after $wait ms", if (wait < 5 * 60_000) 1 else 0, player.played.size)
+            val played = player.played.size
+            pass(60_000)
+            playerState.value = PlaybackState.Playing // live again
+            assertEquals("later", played, player.played.size)
+        }
+    }
+
+    @Test
+    fun `an expired pick does not follow the old item either`() = runTest {
+        stubEpisodeSessions()
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.openPlaybackSession("book2", any(), any(), any()) } coAnswers { gate.await(); session("sess2") }
+        val c = coordinator()
+        c.playPodcastEpisode(account, "show1", "ep1", podcastContext())
+        launch(UnconfinedTestDispatcher(testScheduler)) { c.playAudiobook(account, "book2") }
+        supersede("pause", c)
+        gate.complete(Unit)
+        pass(6 * 60_000)
+        player.pause = 0
+        c.onFileEnded()
+        c.onListenerPlay()
+        assertEquals("Episode Two", player.lastPlay!!.source.bookTitle)
+    }
+
+    @Test
+    fun `play while the session opened during a pause is being closed still starts the book`() = runTest {
+        val closing = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.openPlaybackSession("book2", any(), any(), any()) } coAnswers { gate.await(); session("sess2") }
+        coEvery { api.closeSession("sess2") } coAnswers { closing.await() }
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        launch(UnconfinedTestDispatcher(testScheduler)) { c.playAudiobook(account, "book2") }
+        supersede("pause", c)
+        gate.complete(Unit)
+        player.pause = 0
+        c.onListenerPlay()
+        playerState.value = PlaybackState.Playing
+        assertEquals(listOf("book1", "book2"), player.played.map { it.source.libraryItemId })
+        closing.complete(Unit)
+        pass(10_000)
+        assertEquals("once", 2, player.played.size)
+    }
+
+    @Test
+    fun `places are kept and sent after the phone's clock was set back`() = runTest {
+        var offline = false
+        coEvery { api.syncSession("sess1", any(), any(), any()) } coAnswers { if (offline) throw IOException("offline") }
+        coEvery { api.batchUpdateProgress(any()) } throws IOException("offline")
+        val c = coordinator()
+        nowMs = 3_600_000
+        c.playAudiobook(account, "book1")
+        player.positionMs = 25_000
+        c.syncNow()
+        offline = true
+        nowMs = 1_000
+        player.positionMs = 30_000
+        c.onTick()
+        assertEquals("the server has an older one", 30.0, queue.snapshot().single().currentTime, 0.0)
+        nowMs = 500
+        player.positionMs = 40_000
+        c.syncNow()
+        assertEquals("an older one was queued", 40.0, queue.snapshot().single().currentTime, 0.0)
+        assertEquals(500L, queue.snapshot().single().lastUpdate)
+
+        queue = ABSProgressSyncQueue(File(tmp.root, "queue.json")) // the app was started again
+        nowMs = 100
+        val again = coordinator()
+        again.playAudiobook(account, "book1")
+        player.positionMs = 60_000
+        again.syncNow()
+        assertEquals("queued before the start", 60.0, queue.snapshot().single().currentTime, 0.0)
+    }
+
+    @Test
+    fun `a long book cut off minutes before its end is not queued as finished`() = runTest {
+        coEvery { api.openPlaybackSession("book1", any(), any(), any()) } returns
+            session().copy(audioTracks = listOf(track(0, 0.0, 36_000.0)), chapters = emptyList(), duration = 36_000.0)
+        coEvery { api.syncSession("sess1", any(), any(), any()) } throws IOException("offline")
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        player.positionMs = 35_700_000
+        playerState.value = PlaybackState.Error("cut")
+        assertEquals(35_700.0, queue.snapshot().single().currentTime, 0.0)
+        assertFalse(queue.snapshot().single().isFinished)
+        player.positionMs = 35_995_000
+        c.syncNow()
+        assertTrue("within 10 s", queue.snapshot().single().isFinished)
     }
 }
