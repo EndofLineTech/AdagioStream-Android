@@ -16,6 +16,9 @@ import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -43,6 +46,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
@@ -52,6 +58,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.adagiostream.android.model.ArtworkDisplayMode
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.service.player.PlaybackSource
+import com.adagiostream.android.service.player.RepeatMode
 import com.adagiostream.android.ui.components.BaseballDiamond
 import com.adagiostream.android.ui.components.CastButton
 import com.adagiostream.android.ui.components.RetryableAsyncImage
@@ -372,8 +379,13 @@ private fun LibraryNowPlayingSheet(
     val artworkUrl by viewModel.libraryArtworkUrl.collectAsStateWithLifecycle()
     val albumTitle by viewModel.libraryAlbumTitle.collectAsStateWithLifecycle()
     val durationMs by viewModel.libraryDurationMs.collectAsStateWithLifecycle()
+<<<<<<< HEAD
     val listeningTimeMs by viewModel.listeningTimeMs.collectAsStateWithLifecycle()
     val listeningSegmentStartMs by viewModel.listeningSegmentStartMs.collectAsStateWithLifecycle()
+=======
+    val isShuffleEnabled by viewModel.isShuffleEnabled.collectAsStateWithLifecycle()
+    val repeatMode by viewModel.repeatMode.collectAsStateWithLifecycle()
+>>>>>>> origin/main
     var showUpNext by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val currentTrack = track ?: return
@@ -520,6 +532,40 @@ private fun LibraryNowPlayingSheet(
                         Icons.Default.Stop,
                         contentDescription = "Stop",
                         modifier = Modifier.size(36.dp),
+                    )
+                }
+            }
+
+            // Shuffle + Repeat row (beads_adagio-now; iOS NowPlayingView libraryTransportControls).
+            // Library-only: radio and audiobooks/podcasts render other sheets, as on iOS.
+            Spacer(modifier = Modifier.height(16.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(40.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val activeTint = MaterialTheme.colorScheme.primary
+                val inactiveTint = MaterialTheme.colorScheme.onSurfaceVariant
+                IconButton(
+                    onClick = { viewModel.toggleShuffle() },
+                    modifier = Modifier.semantics {
+                        selected = isShuffleEnabled
+                        stateDescription = if (isShuffleEnabled) "on" else "off"
+                    },
+                ) {
+                    Icon(
+                        Icons.Default.Shuffle,
+                        contentDescription = "Shuffle",
+                        tint = if (isShuffleEnabled) activeTint else inactiveTint,
+                    )
+                }
+                IconButton(
+                    onClick = { viewModel.cycleRepeatMode() },
+                    modifier = Modifier.semantics { stateDescription = repeatMode.name.lowercase() },
+                ) {
+                    Icon(
+                        if (repeatMode == RepeatMode.One) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                        contentDescription = "Repeat",
+                        tint = if (repeatMode != RepeatMode.Off) activeTint else inactiveTint,
                     )
                 }
             }
