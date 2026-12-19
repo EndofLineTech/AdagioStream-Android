@@ -121,8 +121,9 @@ class AccountManager @Inject constructor(
     // Full guides only; epgEntries is this with the short guides on top.
     private var fullEpg = mapOf<String, List<EPGEntry>>()
     // On-demand short guides since the last full load, by epgKey.
-    private val shortEpg = linkedMapOf<String, Pair<Channel, List<EPGEntry>>>()
+    private val shortEpg = linkedMapOf<String, ShortGuide>()
     private var shortEpgExpiry: Job? = null
+    private data class ShortGuide(val channel: Channel, val entries: List<EPGEntry>, val type: AccountType)
     // Last good guide per account with the details it was downloaded for (iOS epgByProvider).
     private val epgByAccount = mutableMapOf<String, Pair<AccountType, Map<String, List<EPGEntry>>>>()
 
@@ -683,7 +684,7 @@ class AccountManager @Inject constructor(
         try {
             val entries = xtreamApi.getShortEPG(streamId, config).filter { it.end > clock() }
             if (entries.isNotEmpty()) {
-                shortEpg[channel.epgKey()] = channel to entries
+                shortEpg[channel.epgKey()] = ShortGuide(channel, entries, account.type)
                 publishEpg()
             }
         } catch (e: CancellationException) {
@@ -700,8 +701,8 @@ class AccountManager @Inject constructor(
      */
     private fun publishEpg() {
         val now = clock()
-        shortEpg.replaceAll { _, (channel, entries) -> channel to entries.filter { it.end > now } }
-        shortEpg.values.removeAll { (_, entries) -> entries.isEmpty() }
+        shortEpg.replaceAll { _, short -> short.copy(entries = short.entries.filter { it.end > now }) }
+        shortEpg.values.removeAll { it.entries.isEmpty() }
         val merged = fullEpg.toMutableMap()
         val owners = sharedEpgOwner.toMutableMap()
         for ((key, short) in shortEpg) {
@@ -714,7 +715,7 @@ class AccountManager @Inject constructor(
         _epgEntries.value = merged
 
         shortEpgExpiry?.cancel()
-        val nextEnd = shortEpg.values.flatMap { it.second }.minOfOrNull { it.end } ?: return
+        val nextEnd = shortEpg.values.flatMap { it.entries }.minOfOrNull { it.end } ?: return
         shortEpgExpiry = scope.launch {
             while (clock() < nextEnd) delay((nextEnd - clock()).coerceIn(1, 60_000))
             publishEpg()
@@ -768,7 +769,12 @@ class AccountManager @Inject constructor(
         }
         sharedEpgOwner = owners
         fullEpg = allEntries
-        shortEpg.clear()
+        // As iOS setEPG: a short guide goes when the new full guide covers its channel, or its account was
+        // edited, disabled or deleted; a channel the guide does not cover keeps its listings.
+        shortEpg.entries.removeAll { (key, short) ->
+            val account = _accounts.value.find { it.id == short.channel.accountId }
+            account?.isEnabled != true || account.type != short.type || allEntries[key].orEmpty().isNotEmpty()
+        }
         publishEpg()
     }
 

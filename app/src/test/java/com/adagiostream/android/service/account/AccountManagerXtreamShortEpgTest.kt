@@ -375,4 +375,49 @@ class AccountManagerXtreamShortEpgTest {
 
         assertEquals("Guide One", manager.epgEntries.value.epgFor(liveChannel(manager, "one"))?.single()?.title)
     }
+
+    // Outlasts the virtual time a refresh spends waiting.
+    private val LONG = 30L * 24 * 3_600
+
+    // beads_adagio-4mc: a refresh drops only the short guides the new full guide covers (iOS setEPG).
+    @Test
+    fun `refresh keeps the short guide of a channel the full guide does not cover`() = runTest {
+        server1.dispatcher = recordingDispatcher(shortEpg1, guideId = "null", shortEndsInSec = LONG)
+        val manager = manager(listOf(xtream("one", server1, "user1")))
+        manager.awaitInitialLoad()
+        manager.loadXtreamEPGForChannel(liveChannel(manager, "one"))
+
+        manager.loadAllChannels()
+
+        assertEquals("Show", manager.epgEntries.value.epgFor(liveChannel(manager, "one"))?.single()?.title)
+    }
+
+    @Test
+    fun `refresh replaces the short guide of a channel the full guide covers`() = runTest {
+        server1.dispatcher = recordingDispatcher(shortEpg1, guideTitle = "Guide One", shortEndsInSec = LONG)
+        val manager = manager(listOf(xtream("one", server1, "user1")))
+        manager.awaitInitialLoad()
+        manager.loadXtreamEPGForChannel(liveChannel(manager, "one"))
+
+        manager.loadAllChannels()
+
+        assertEquals("Guide One", manager.epgEntries.value.epgFor(liveChannel(manager, "one"))?.single()?.title)
+    }
+
+    @Test
+    fun `edited or disabled accounts lose their short guides on refresh`() = runTest {
+        server1.dispatcher = recordingDispatcher(shortEpg1, guideId = "null", shortEndsInSec = LONG)
+        val manager = manager(listOf(xtream("one", server1, "user1")))
+        manager.awaitInitialLoad()
+        manager.loadXtreamEPGForChannel(liveChannel(manager, "one"))
+        val ch = liveChannel(manager, "one")
+
+        manager.updateAccount(xtream("one", server1, "user1b"))
+        assertEquals(null, manager.epgEntries.value.epgFor(ch))
+
+        manager.loadXtreamEPGForChannel(liveChannel(manager, "one"))
+        assertEquals("Show", manager.epgEntries.value.epgFor(ch)?.single()?.title)
+        manager.toggleAccountEnabled("one")
+        assertEquals(null, manager.epgEntries.value.epgFor(ch))
+    }
 }
