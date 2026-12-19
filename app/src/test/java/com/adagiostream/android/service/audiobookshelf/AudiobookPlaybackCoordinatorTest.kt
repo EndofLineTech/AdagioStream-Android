@@ -192,9 +192,13 @@ class AudiobookPlaybackCoordinatorTest {
         clock = { nowMs },
     )
 
+    /** What Main does before it gets to the next dispatch. */
+    private var beforeMain = {}
+
     /** Stands for the Main thread: runs at once, and tells [player] so. */
     private val main = object : CoroutineDispatcher() {
         override fun dispatch(context: CoroutineContext, block: Runnable) {
+            beforeMain()
             val before = player.onMain
             player.onMain = true
             try { block.run() } finally { player.onMain = before }
@@ -626,6 +630,18 @@ class AudiobookPlaybackCoordinatorTest {
         coVerify(exactly = 1) { api.closeSession("sess1") }
         assertTrue(player.stopCount > 0)
         assertNull(c.nowPlaying.value)
+    }
+
+    @Test
+    fun `a book that is stopped just before it opens stays stopped`() = runTest {
+        val c = coordinator()
+        beforeMain = { c.stop() }
+        c.playAudiobook(account, "book1", resumeOverride = 80.0)
+        assertEquals(emptyList<Any>(), player.played)
+        var ticks = 0
+        beforeMain = { ticks++ }
+        testScope.advanceTimeBy(5_000)
+        assertEquals(0, ticks)
     }
 
     // ---- speed -------------------------------------------------------------

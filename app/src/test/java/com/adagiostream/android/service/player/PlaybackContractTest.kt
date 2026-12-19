@@ -357,12 +357,11 @@ class PlaybackContractTest {
     }
 
     @Test
-    fun `toggle - Playing and behind-live pause, Paused resumes, Buffering keeps the channel path`() {
+    fun `toggle - Playing, behind live and connecting pause, Paused resumes`() {
         for (source in listOf(library(), book, radio, null)) {
             assertEquals(ToggleAction.Pause, PlaybackContract.toggleAction(PlaybackState.Playing, source))
             assertEquals(ToggleAction.Resume, PlaybackContract.toggleAction(PlaybackState.Paused, source))
-            val buffering = if (source is PlaybackSource.Library || source is PlaybackSource.Audiobook) ToggleAction.Pause else ToggleAction.PlayChannel
-            assertEquals(buffering, PlaybackContract.toggleAction(PlaybackState.Buffering, source))
+            assertEquals(ToggleAction.Pause, PlaybackContract.toggleAction(PlaybackState.Buffering, source))
             assertEquals(ToggleAction.Pause, PlaybackContract.toggleAction(PlaybackState.CatchingUp, source))
         }
     }
@@ -383,6 +382,14 @@ class PlaybackContractTest {
         assertEquals(ResumeRoute.Reopen, route(PlaybackState.Error("x"), library(), casting = true))
         assertEquals(ResumeRoute.Reopen, route(PlaybackState.Error("x"), book, casting = true))
         assertEquals(ResumeRoute.ResumeLocal, route(PlaybackState.Paused, library(), casting = true))
+    }
+
+    @Test
+    fun `resume - what is connecting is left alone, unless an interruption holds it`() {
+        for (source in listOf(radio, library(), book)) for (played in listOf(true, false)) {
+            assertEquals(ResumeRoute.Ignore, route(PlaybackState.Buffering, source, played = played))
+            assertEquals(ResumeRoute.FocusPlan, route(PlaybackState.Buffering, source, capture = true, played = played))
+        }
     }
 
     @Test
@@ -433,13 +440,13 @@ class PlaybackContractTest {
     }
 
     @Test
-    fun `permanent focus loss keeps radio that is playing, behind or paused, and stops the rest`() {
-        for (state in listOf(PlaybackState.Playing, PlaybackState.CatchingUp, PlaybackState.Paused)) {
+    fun `permanent focus loss keeps radio that is playing, behind, paused or connecting, and stops the rest`() {
+        for (state in listOf(PlaybackState.Playing, PlaybackState.CatchingUp, PlaybackState.Paused, PlaybackState.Buffering)) {
             assertTrue(PlaybackContract.pausesOnFocusLoss(radio, state))
             assertFalse(PlaybackContract.pausesOnFocusLoss(library(), state))
             assertFalse(PlaybackContract.pausesOnFocusLoss(book, state))
         }
-        assertFalse(PlaybackContract.pausesOnFocusLoss(radio, PlaybackState.Buffering))
+        assertFalse(PlaybackContract.pausesOnFocusLoss(radio, PlaybackState.Error("x")))
         assertFalse(PlaybackContract.pausesOnFocusLoss(null, PlaybackState.Playing))
     }
 

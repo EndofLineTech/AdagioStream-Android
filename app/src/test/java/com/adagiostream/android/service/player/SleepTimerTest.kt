@@ -103,12 +103,13 @@ class SleepTimerTest {
     private var stopped = false
     private var position = 0.0
     private var system = 7.0
+    private var output = "speaker"
     private val volumes = mutableListOf<Int>()
     private val fired = mutableListOf<SleepTimer>()
     private val toasts = mutableListOf<String>()
     private val runner = SleepTimerRunner(
         scope = ts.backgroundScope, clock = { ts.testScheduler.currentTime },
-        isAudible = { audible }, isStopped = { stopped }, bookPosition = { position }, systemVolume = { system },
+        isAudible = { audible }, isStopped = { stopped }, bookPosition = { position }, systemVolume = { SystemVolume(output, system) },
         setVolume = { volumes += it }, pause = { fired += it },
     )
     private val timer get() = runner.timer.value
@@ -211,6 +212,22 @@ class SleepTimerTest {
     }
 
     @Test
+    fun `another station chosen while paused in the fade starts at full volume too`() {
+        countdownWith(5_000)
+        state(PlaybackState.Paused)
+        pass(1_000)
+        runner.onSource(PlaybackSource.Radio(radio.channel.copy(id = "other")))
+        state(PlaybackState.Buffering)
+        state(PlaybackState.Playing)
+        assertTrue("still in the fade", SleepTimer.fadePercent(timer) < 100)
+        assertEquals(100, volume)
+        pass(2_000)
+        assertEquals(100, volume)
+        pass(5_000)
+        assertEquals("and it still pauses at 0", 1, fired.size)
+    }
+
+    @Test
     fun `Off or another duration during the fade gives the volume back at once`() {
         countdownWith(3_000)
         runner.choose(Countdown(30))
@@ -251,6 +268,18 @@ class SleepTimerTest {
         pass(3_000)
         assertEquals(1, fired.size)
         assertEquals(100, volume)
+    }
+
+    @Test
+    fun `headphones with another volume level are not the listener's change`() {
+        countdownWith(8_000)
+        output = "headphones"
+        system = 3.0
+        pass(2_000)
+        assertEquals("the fade goes on", 60.0, volume.toDouble(), 4.0)
+        system = 4.0
+        pass(400)
+        assertEquals("their volume was changed", 100, volume)
     }
 
     @Test
