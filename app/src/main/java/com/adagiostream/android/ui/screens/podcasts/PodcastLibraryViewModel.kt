@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
+import com.adagiostream.android.network.loadErrorMessage
 import com.adagiostream.android.service.account.AccountRepository
 import com.adagiostream.android.service.audiobookshelf.AbsEpisode
 import com.adagiostream.android.service.audiobookshelf.AbsMediaProgress
@@ -155,7 +156,7 @@ class PodcastLibraryViewModel @Inject constructor(
             } catch (e: AudiobookshelfApiException) {
                 _showsState.value = AbsLoadState.Error(e.userMessage)
             } catch (e: Exception) {
-                _showsState.value = AbsLoadState.Error(e.message ?: "Unknown error")
+                _showsState.value = AbsLoadState.Error(loadErrorMessage(e))
             }
         }
         // The shelf is SERVER-WIDE (items-in-progress spans all libraries),
@@ -218,7 +219,7 @@ class PodcastLibraryViewModel @Inject constructor(
             } catch (e: AudiobookshelfApiException) {
                 _recentState.value = AbsLoadState.Error(e.userMessage)
             } catch (e: Exception) {
-                _recentState.value = AbsLoadState.Error(e.message ?: "Unknown error")
+                _recentState.value = AbsLoadState.Error(loadErrorMessage(e))
             }
         }
     }

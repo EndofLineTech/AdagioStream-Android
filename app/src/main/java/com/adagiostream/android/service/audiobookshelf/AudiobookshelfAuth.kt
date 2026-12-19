@@ -132,7 +132,7 @@ class AudiobookshelfAuth(
      * callers), retries with the new token, and returns the retried response.
      * If no tokens are present it logs in first.
      *
-     * The caller owns closing the returned [Response].
+     * The caller owns closing the returned [Response], and must not read or close it on Main: use [fetch].
      */
     suspend fun execute(request: Request): Response = withContext(Dispatchers.IO) {
         if (tokens == null) {
@@ -152,6 +152,10 @@ class AudiobookshelfAuth(
         val newAccess = tokens?.accessToken ?: throw AudiobookshelfApiException.ReauthRequired
         perform(withBearer(request, newAccess))
     }
+
+    /** [execute], with the reply [read] and closed off the caller's thread: its body may still be arriving. */
+    suspend fun <T> fetch(request: Request, read: (Response) -> T): T =
+        withContext(Dispatchers.IO) { execute(request).use(read) }
 
     // -------------------------------------------------------------------------
     // Refresh (rotates the refresh token)

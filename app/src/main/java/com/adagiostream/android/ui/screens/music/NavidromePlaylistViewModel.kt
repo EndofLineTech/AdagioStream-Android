@@ -3,6 +3,7 @@ package com.adagiostream.android.ui.screens.music
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.model.AccountType
+import com.adagiostream.android.network.loadErrorMessage
 import com.adagiostream.android.service.account.AccountRepository
 import com.adagiostream.android.service.library.MusicLibraryRepository
 import com.adagiostream.android.service.library.starScope
@@ -124,7 +125,7 @@ class NavidromePlaylistViewModel @Inject constructor(
             } catch (e: NavidromeApiException) {
                 _playlistsState.value = LoadState.Error(e.playlistUserMessage)
             } catch (e: Exception) {
-                _playlistsState.value = LoadState.Error(e.message ?: "Unknown error")
+                _playlistsState.value = LoadState.Error(loadErrorMessage(e))
             }
         }
     }
@@ -183,7 +184,7 @@ class NavidromePlaylistViewModel @Inject constructor(
             } catch (e: NavidromeApiException) {
                 _playlistDetailState.value = LoadState.Error(e.playlistUserMessage)
             } catch (e: Exception) {
-                _playlistDetailState.value = LoadState.Error(e.message ?: "Unknown error")
+                _playlistDetailState.value = LoadState.Error(loadErrorMessage(e))
             }
         }
     }
@@ -442,7 +443,7 @@ class NavidromePlaylistViewModel @Inject constructor(
         } catch (e: NavidromeApiException) {
             _playlistsState.value = LoadState.Error(e.playlistUserMessage)
         } catch (e: Exception) {
-            _playlistsState.value = LoadState.Error(e.message ?: "Unknown error")
+            _playlistsState.value = LoadState.Error(loadErrorMessage(e))
         }
     }
 }

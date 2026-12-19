@@ -2,6 +2,7 @@ package com.adagiostream.android.ui.screens.audiobooks
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.adagiostream.android.network.loadErrorMessage
 import com.adagiostream.android.service.account.AccountRepository
 import com.adagiostream.android.service.audiobookshelf.AbsLibrary
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApi
@@ -88,7 +89,7 @@ class AudiobooksViewModel @Inject constructor(
             } catch (e: AudiobookshelfApiException) {
                 _librariesState.value = LibrariesState.Error(e.userMessage)
             } catch (e: Exception) {
-                _librariesState.value = LibrariesState.Error(e.message ?: "Unknown error")
+                _librariesState.value = LibrariesState.Error(loadErrorMessage(e))
             }
         }
     }
