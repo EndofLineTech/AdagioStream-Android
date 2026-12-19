@@ -38,6 +38,7 @@ class AccountCheckServerErrorTest {
     private val persistence = mockk<PersistenceService>(relaxed = true)
     private val streamRequests = AtomicInteger()
     private var auth = """{"user_info":{"auth":1,"status":"Active"}}"""
+    private var categories: () -> MockResponse = { json("[]") }
     private var streams: (Int) -> MockResponse = { status(500) }
 
     private fun status(code: Int) = MockResponse.Builder().code(code).build()
@@ -49,7 +50,7 @@ class AccountCheckServerErrorTest {
             override fun dispatch(request: RecordedRequest): MockResponse = when {
                 request.url.encodedPath != "/player_api.php" -> status(404)
                 request.url.queryParameter("action") == null -> json(auth)
-                request.url.queryParameter("action") == "get_live_categories" -> json("[]")
+                request.url.queryParameter("action") == "get_live_categories" -> categories()
                 else -> streams(streamRequests.incrementAndGet())
             }
         }
@@ -134,5 +135,13 @@ class AccountCheckServerErrorTest {
         val manager = manager(listOf(xtream))
         assertNull(manager.error.value)
         assertEquals(RawChannelGroupInventory.Complete(emptyMap()), manager.rawChannelGroupInventory.value)
+    }
+
+    @Test
+    fun `Xtream category list HTTP error fails the check but not a normal refresh`() = runTest {
+        streams = { json("""[{"stream_id":1,"name":"One"}]""") }
+        categories = { status(500) }
+        assertEquals("Mine: Server error (HTTP 500)", manager().checkError(xtream))
+        assertEquals(listOf("One"), manager(listOf(xtream)).channels.value.map { it.name })
     }
 }
