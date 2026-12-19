@@ -13,6 +13,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -70,12 +71,34 @@ import com.adagiostream.android.service.playlist.CustomPlaylistManager
 internal fun shouldShowPinnedFavorites(searchQuery: String, favoritesCount: Int): Boolean =
     searchQuery.isBlank() && favoritesCount > 0
 
-/** Why the list is empty. A load error wins, then "all hidden" (iOS order); a search with no match is plain empty. */
-internal fun emptyChannelsMessage(loadFailed: Boolean, searchQuery: String, providerGroupCount: Int): String = when {
-    loadFailed -> "Pull down to retry"
-    searchQuery.isBlank() && providerGroupCount > 0 ->
-        "All groups hidden. Enable groups in Settings > Manage Groups to see channels here."
-    else -> "No channels available"
+/** What an empty Live or Guide list says: [message] (null if already shown above), a [hint], or a Retry button. */
+internal data class EmptyListContent(
+    val message: String?,
+    val hint: String? = null,
+    val showRetry: Boolean = false,
+)
+
+/**
+ * Shared by Live and the Guide once loading is over. Order: a search with no match is plain empty; then a
+ * load error (with "Pull down to retry" where the screen can pull, else a Retry button); then
+ * every-group-hidden; else plain empty. [errorShownAbove] is the red line Live already shows, not repeated.
+ */
+internal fun emptyListContent(
+    searchQuery: String,
+    loadError: String?,
+    providerGroupCount: Int,
+    hasPullToRefresh: Boolean,
+    errorShownAbove: String?,
+): EmptyListContent = when {
+    searchQuery.isNotBlank() -> EmptyListContent("No channels available")
+    loadError != null -> EmptyListContent(
+        message = loadError.takeIf { it != errorShownAbove },
+        hint = "Pull down to retry".takeIf { hasPullToRefresh },
+        showRetry = !hasPullToRefresh,
+    )
+    providerGroupCount > 0 ->
+        EmptyListContent("All groups hidden. Enable groups in Settings > Manage Groups to see channels here.")
+    else -> EmptyListContent("No channels available")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -97,7 +120,7 @@ fun ChannelsScreen(
     val favorites by favoritesViewModel.favorites.collectAsStateWithLifecycle()
     val expandedGroups by viewModel.expandedGroups.collectAsStateWithLifecycle()
     val providerGroupCount by viewModel.providerGroupCount.collectAsStateWithLifecycle()
-    val loadFailed by viewModel.loadFailed.collectAsStateWithLifecycle()
+    val loadError by viewModel.loadError.collectAsStateWithLifecycle()
     var showEPGChannel by remember { mutableStateOf<Channel?>(null) }
     var addToPlaylistChannel by remember { mutableStateOf<Channel?>(null) }
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -180,11 +203,21 @@ fun ChannelsScreen(
                     verticalArrangement = Arrangement.Center,
                 ) {
                     item {
-                        Text(
-                            text = emptyChannelsMessage(error != null || loadFailed, searchQuery, providerGroupCount),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        val content = emptyListContent(
+                            searchQuery, loadError ?: error, providerGroupCount,
+                            hasPullToRefresh = true, errorShownAbove = error,
                         )
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            listOfNotNull(content.message, content.hint).forEach {
+                                Text(
+                                    text = it,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                )
+                            }
+                        }
                     }
                 }
             } else {

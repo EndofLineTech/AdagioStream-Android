@@ -71,7 +71,7 @@ class ChannelsViewModel @Inject constructor(
     val espnGames: StateFlow<Map<String, ESPNGameInfo>> = accountManager.espnGames
     val epgEntries: StateFlow<Map<String, List<EPGEntry>>> = accountManager.epgEntries
 
-    val loadFailed: StateFlow<Boolean> = accountManager.loadFailed
+    val loadError: StateFlow<String?> = accountManager.loadError
 
     /** Real provider groups, hidden ones included: non-zero with an empty list means all are hidden. */
     val providerGroupCount: StateFlow<Int> = accountManager.groupChannelCounts

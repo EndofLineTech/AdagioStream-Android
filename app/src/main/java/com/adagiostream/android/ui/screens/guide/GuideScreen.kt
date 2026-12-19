@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.Button
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,7 +40,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import com.adagiostream.android.ui.screens.channels.emptyChannelsMessage
+import com.adagiostream.android.ui.screens.channels.emptyListContent
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -60,8 +62,7 @@ fun GuideScreen(
 ) {
     val groups by viewModel.groups.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
-    val error by viewModel.error.collectAsStateWithLifecycle()
-    val loadFailed by viewModel.loadFailed.collectAsStateWithLifecycle()
+    val loadError by viewModel.loadError.collectAsStateWithLifecycle()
     val providerGroupCount by viewModel.providerGroupCount.collectAsStateWithLifecycle()
 
     Scaffold(
@@ -87,12 +88,25 @@ fun GuideScreen(
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 }
                 !hasAnyChannel -> {
-                    Text(
-                        text = emptyChannelsMessage(error != null || loadFailed, "", providerGroupCount),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.align(Alignment.Center),
+                    val content = emptyListContent(
+                        "", loadError, providerGroupCount, hasPullToRefresh = false, errorShownAbove = null,
                     )
+                    Column(
+                        modifier = Modifier.align(Alignment.Center).padding(horizontal = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        content.message?.let {
+                            Text(
+                                text = it,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                        if (content.showRetry) {
+                            Button(onClick = { viewModel.refresh() }) { Text("Retry") }
+                        }
+                    }
                 }
                 else -> {
                     LazyColumn(modifier = Modifier.fillMaxSize()) {

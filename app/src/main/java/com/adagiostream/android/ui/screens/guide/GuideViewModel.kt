@@ -43,7 +43,7 @@ class GuideViewModel @Inject constructor(
 
     val isLoading: StateFlow<Boolean> = accountManager.isLoading
     val error: StateFlow<String?> = accountManager.error
-    val loadFailed: StateFlow<Boolean> = accountManager.loadFailed
+    val loadError: StateFlow<String?> = accountManager.loadError
     val providerGroupCount: StateFlow<Int> = accountManager.groupChannelCounts
         .map { it.size }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)

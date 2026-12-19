@@ -113,9 +113,12 @@ class AccountManager @Inject constructor(
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
-    /** An enabled account failed to load. Unlike [error], set even when other accounts loaded (iOS loadFailed). */
-    private val _loadFailed = MutableStateFlow(false)
-    val loadFailed: StateFlow<Boolean> = _loadFailed.asStateFlow()
+    /**
+     * The first enabled account's load error in list order ("Failed to load <name>: <fixed wording>", no address
+     * or login), null when none failed. Unlike [error], set even when other accounts loaded.
+     */
+    private val _loadError = MutableStateFlow<String?>(null)
+    val loadError: StateFlow<String?> = _loadError.asStateFlow()
 
     private val _epgEntries = MutableStateFlow<Map<String, List<EPGEntry>>>(emptyMap())
     val epgEntries: StateFlow<Map<String, List<EPGEntry>>> = _epgEntries.asStateFlow()
@@ -235,7 +238,7 @@ class AccountManager @Inject constructor(
         _groups.value = emptyList()
         _groupsWithCustom.value = emptyList()
         _groupChannelCounts.value = emptyMap()
-        _loadFailed.value = false
+        _loadError.value = null
         _allGroupNames.value = emptySet()
         _lovedTracks.value = emptyList()
         _trackMetadata.value = emptyMap()
@@ -496,7 +499,7 @@ class AccountManager @Inject constructor(
             val visibleChannels = mutableListOf<Channel>()
             val inventoryChannels = mutableListOf<Channel>()
             val loadErrors = mutableListOf<String>()
-            var enabledFailed = false
+            var enabledError: String? = null
             val channelAccounts = _accounts.value.filter {
                 it.type is AccountType.M3U || it.type is AccountType.XtreamCodes
             }
@@ -522,8 +525,9 @@ class AccountManager @Inject constructor(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    loadErrors.add("Failed to load ${account.name}: ${channelLoadErrorMessage(e)}")
-                    if (account.isEnabled) enabledFailed = true
+                    val message = "Failed to load ${account.name}: ${channelLoadErrorMessage(e)}"
+                    loadErrors.add(message)
+                    if (account.isEnabled && enabledError == null) enabledError = message
                 }
             }
             if (generation != channelLoadGeneration.get()) return
@@ -542,7 +546,7 @@ class AccountManager @Inject constructor(
             rebuildGroups()
             channelAccountCount = channelAccounts.size
             channelLoadErrors = loadErrors.toList()
-            _loadFailed.value = enabledFailed
+            _loadError.value = enabledError
             providerInventoryLoaded = true
             refreshRawInventoryAndSxm(generation)
             loadEPG(generation)
