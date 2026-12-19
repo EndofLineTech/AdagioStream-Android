@@ -65,6 +65,10 @@ class VLCSessionPlayer(
         scope.launch {
             vlcWrapper.playbackSource.collect { invalidateState() }
         }
+        // The station that is on can be chosen from another list, which changes nothing else.
+        scope.launch {
+            vlcWrapper.channelList.collect { invalidateState() }
+        }
         // Observe VLC state changes + metadata updates and invalidate SimpleBasePlayer state
         scope.launch {
             combine(
@@ -399,7 +403,7 @@ class VLCSessionPlayer(
             val liveDynamic = PlaybackContract.isDynamic(source)
 
             // Build playlist from channel list so Media3 exposes skip next/previous actions
-            val channels = vlcWrapper.channelList
+            val channels = vlcWrapper.channelList.value
             if (channels.size > 1) {
                 val currentIndex = channels.indexOfFirst { it.id == currentChannel.id }.coerceAtLeast(0)
                 val playlistItems = channels.mapIndexed { index, ch ->
@@ -534,7 +538,7 @@ class VLCSessionPlayer(
             }
             else -> {
                 // Media3 may send COMMAND_SEEK_TO_MEDIA_ITEM with a specific index
-                val channels = vlcWrapper.channelList
+                val channels = vlcWrapper.channelList.value
                 if (mediaItemIndex in channels.indices) {
                     DebugLogger.log("handleSeek() - seeking to channel index $mediaItemIndex: ${channels[mediaItemIndex].name}", AUTO)
                     vlcWrapper.play(channels[mediaItemIndex])

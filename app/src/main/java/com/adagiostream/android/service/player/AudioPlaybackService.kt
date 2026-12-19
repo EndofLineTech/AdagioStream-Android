@@ -737,7 +737,7 @@ class AudioPlaybackService : MediaLibraryService() {
                         if (channel != null) {
                             DebugLogger.log("onConnect() - auto-playing startup channel: ${channel.name}", AUTO)
                             vlcPlayerWrapper.setChannelList(channelListForContext(channel))
-                            vlcPlayerWrapper.play(channel)
+                            vlcPlayerWrapper.playFromLive(channel)
                         }
                     }
                 }

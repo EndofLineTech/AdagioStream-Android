@@ -43,7 +43,7 @@ class SessionCommandRoutingTest {
             every { playbackState } returns MutableStateFlow<PlaybackState>(PlaybackState.Playing)
             every { currentChannel } returns MutableStateFlow(channel)
             every { timeShiftStatus } returns MutableStateFlow<TimeShiftStatus?>(null)
-            every { channelList } returns listOf(radioA, radioB)
+            every { channelList } returns MutableStateFlow(listOf(radioA, radioB))
         }
         val p = VLCSessionPlayer(wrapper, coordinator = music, audiobookCoordinator = books)
         shadowOf(Looper.getMainLooper()).idle()

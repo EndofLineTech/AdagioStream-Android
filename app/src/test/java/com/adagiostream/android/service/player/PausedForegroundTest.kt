@@ -4,12 +4,19 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.graphics.Bitmap
 import android.os.Looper
+import androidx.media3.common.MediaItem
+import androidx.media3.session.MediaController
+import androidx.media3.session.MediaSession
+import com.adagiostream.android.model.CustomPlaylistEntry
+import com.adagiostream.android.model.PlaybackState
 import io.mockk.mockk
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import okio.Buffer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -22,11 +29,13 @@ import java.util.concurrent.CountDownLatch
 
 /**
  * beads_adagio-6ir: the production [AudioPlaybackService], through Media3, keeps the foreground for a
- * paused buffer past Media3's own 10 min limit. Android's limits on it are not simulated.
+ * paused buffer past Media3's own 10 min limit, and the buffer itself when the car chooses its station
+ * again. Android's limits on it are not simulated.
  */
 @RunWith(RobolectricTestRunner::class)
 class PausedForegroundTest : FakeVlcTest() {
     private lateinit var service: ServiceController<AudioPlaybackService>
+    private lateinit var session: MediaSession
     private val sendArtwork = CountDownLatch(1)
     private val artwork = MockWebServer().apply {
         dispatcher = object : Dispatcher() {
@@ -41,7 +50,7 @@ class PausedForegroundTest : FakeVlcTest() {
 
     override fun createWrapper(): VLCPlayerWrapper {
         service = Robolectric.buildService(AudioPlaybackService::class.java).create()
-        service.get().run { addSession(onGetSession(mockk(relaxed = true))!!) } // as a connecting controller does
+        session = service.get().run { onGetSession(mockk(relaxed = true))!!.also(::addSession) } // as a connecting controller does
         return service.get().vlcPlayerWrapper
     }
 
@@ -87,5 +96,44 @@ class PausedForegroundTest : FakeVlcTest() {
         }
         advance(1_000)
         assertTrue(isForeground)
+    }
+
+    /** Android Auto's path: it sets the item it was given and plays, whatever is on already. */
+    @Test
+    fun `choosing the paused station in the car resumes from its saved audio`() {
+        val playlists = service.get().customPlaylistManager
+        val playlist = playlists.createPlaylist("p")
+        val group = playlists.addGroup("g", playlist.id)!!
+        val inCar = CustomPlaylistEntry(id = "car", name = "a", streamURL = live.url)
+        playlists.addEntry(inCar, group.id, playlist.id)
+        val connecting = MediaController.Builder(context, session.token).buildAsync()
+        await("connected") { connecting.isDone }
+        val car = connecting.get()
+        playLive()
+        val choose = {
+            car.setMediaItem(MediaItem.Builder().setMediaId(inCar.id).build())
+            car.prepare()
+            car.play()
+            await("chosen") { wrapper.currentChannel.value?.id == inCar.id && state == PlaybackState.CatchingUp }
+            advance(2_000) // the debounce of a restart
+            assertEquals(PlaybackState.CatchingUp, state)
+            assertNotNull(status)
+            assertEquals(1, live.sockets.size)
+        }
+        pauseAndCapture(5)
+        choose()
+        choose() // behind live: nothing happens
+        car.release()
+    }
+
+    @Test
+    fun `the station list of another section reaches the session when its station is on already`() {
+        playLive()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(1, session.player.mediaItemCount)
+        wrapper.setChannelList(listOf(station, channel("n", live.url + "/n")))
+        wrapper.play(station)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(2, session.player.mediaItemCount)
     }
 }

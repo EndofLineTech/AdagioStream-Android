@@ -15,7 +15,14 @@ data class Channel(
     val accountName: String? = null,
     // Owning Account.id; null for channels not loaded from a provider.
     val accountId: String? = null,
-)
+) {
+    /**
+     * The same stream in another group or playlist, which may give it its own id. Or the same id, as on
+     * iOS, since a refresh can change the URL; per account, because Xtream ids repeat across accounts.
+     */
+    fun isSameStation(other: Channel): Boolean =
+        streamURL == other.streamURL || (id == other.id && accountId == other.accountId)
+}
 
 /** EPG map key scoped to the owning account, so accounts sharing an epg id keep their own programmes. */
 fun Channel.epgKey(): String = "$accountId:${epgChannelID ?: id}"

@@ -13,6 +13,7 @@ import io.mockk.unmockkConstructor
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -51,7 +52,7 @@ class TimeShiftWrapperTest : FakeVlcTest() {
         assertEquals("capture disconnected", -1, live.sockets.last().getInputStream().read())
     }
 
-    @Test fun `another channel discards the buffer`() = assertDiscardedBy { wrapper.play(channel("b", live.url)) }
+    @Test fun `another channel discards the buffer`() = assertDiscardedBy { wrapper.play(channel("b", live.url + "/b")) }
 
     @Test fun `a library track discards the buffer`() =
         assertDiscardedBy { wrapper.playLibraryTrack("http://127.0.0.1/t", PlaybackSource.Library(TestFixtures.makeTracks(1), 0), 0) }
@@ -318,10 +319,98 @@ class TimeShiftWrapperTest : FakeVlcTest() {
 
     @Test fun `the sleep timer doesn't wait for our connection`() = assertSilentBeforeDisconnecting { wrapper.pause(buffer = false) }
 
+    // ---- choosing the station that is already on (spec section 3) --------------
+
+    /** [station] as another section lists it: M3U gives a repeated stream its own id. */
+    private val sameStream = channel("a#2", live.url).copy(group = "other")
+
+    /** Waits out the debounce; [action] must not have reopened anything. */
+    private fun assertNotRestarted(action: () -> Unit) {
+        val playsBefore = plays.get()
+        val stopsBefore = stops.get()
+        val before = state
+        action()
+        assertEquals(before, state)
+        advance(2_000)
+        assertEquals(before, state)
+        assertEquals(playsBefore, plays.get())
+        assertEquals(stopsBefore, stops.get())
+        assertEquals(1, live.sockets.size)
+    }
+
+    private fun assertTapResumes(tapped: Channel) {
+        playLive()
+        pauseAndCapture(5)
+        wrapper.play(tapped)
+        assertEquals(PlaybackState.CatchingUp, state)
+        await("un-paused") { plays.get() == 2 }
+        assertEquals(TimeShiftEvent.Resumed(status!!.ms), events.single())
+        advance(2_000)
+        assertEquals(1, live.sockets.size)
+        assertEquals(1, bufferDirs)
+        assertEquals(tapped, wrapper.currentChannel.value)
+    }
+
+    @Test fun `tapping the paused station resumes from its saved audio`() = assertTapResumes(station.copy(isFavorite = true))
+
+    @Test fun `tapping the paused stream in another group resumes too`() = assertTapResumes(sameStream)
+
+    @Test
+    fun `tapping the station behind live changes nothing but next and previous`() {
+        playLive()
+        pauseAndCapture(5)
+        resumeBehind()
+        await("un-paused") { plays.get() == 2 }
+        val next = channel("n", live.url + "/n")
+        assertNotRestarted {
+            wrapper.setChannelList(listOf(sameStream, next))
+            wrapper.play(sameStream)
+        }
+        assertNotNull(status)
+        wrapper.playNext()
+        assertEquals(next, wrapper.currentChannel.value)
+    }
+
+    @Test
+    fun `tapping the station playing live changes nothing`() {
+        playLive()
+        assertNotRestarted { wrapper.play(sameStream) }
+    }
+
+    @Test
+    fun `the same id on another account is another station`() =
+        assertDiscardedBy { wrapper.play(station.copy(streamURL = live.url + "/b", accountId = "other")) }
+
+    @Test
+    fun `tapping the station with nothing saved, stopped or in error starts it live`() {
+        val tap = {
+            val connections = live.sockets.size
+            wrapper.play(station)
+            assertEquals(PlaybackState.Buffering, state)
+            advance(2_000)
+            await("new connection") { live.sockets.size == connections + 1 }
+        }
+        playLive()
+        wrapper.pause(buffer = false)
+        assertEquals(PlaybackState.Paused, state)
+        tap()
+        wrapper.stop()
+        tap()
+        LiveServer().use { server ->
+            failUntilError(server)
+            val connections = server.sockets.size
+            wrapper.play(channel("f", server.url))
+            await("new connection") { advance(100); server.sockets.size == connections + 1 }
+        }
+    }
+
+    @Test
+    fun `startup play starts live even from saved audio`() = assertDiscardedBy { wrapper.playFromLive(station) }
+
     // ---- the direct path -----------------------------------------------------
 
     private fun assertDirect(channel: Channel) {
-        opens { wrapper.play(channel); advance(2_000) } // past the debounce
+        opens { wrapper.playFromLive(channel); advance(2_000) } // past the debounce
         vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
         played = 1
         wrapper.pause()
@@ -346,7 +435,7 @@ class TimeShiftWrapperTest : FakeVlcTest() {
         wrapper.saveAudioWhenPaused = false
         pauseAndCapture(5) // this start was buffered
         resumeBehind()
-        assertDirect(channel("b", live.url))
+        assertDirect(channel("b", live.url + "/b"))
         assertEquals("libVLC connects, not we", 1, live.sockets.size)
     }
 

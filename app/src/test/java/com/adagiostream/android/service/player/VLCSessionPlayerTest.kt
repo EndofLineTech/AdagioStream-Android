@@ -33,6 +33,7 @@ class VLCSessionPlayerTest {
             every { timeShiftStatus } returns MutableStateFlow<TimeShiftStatus?>(null)
             every { playbackState } returns MutableStateFlow<PlaybackState>(PlaybackState.Playing)
             every { currentChannel } returns MutableStateFlow<Channel?>(null)
+            every { channelList } returns MutableStateFlow(emptyList())
         }
 
         val player = VLCSessionPlayer(wrapper)
@@ -60,7 +61,7 @@ class VLCSessionPlayerTest {
             every { timeShiftStatus } returns MutableStateFlow<TimeShiftStatus?>(null)
             every { playbackState } returns MutableStateFlow<PlaybackState>(PlaybackState.Playing)
             every { currentChannel } returns MutableStateFlow<Channel?>(dupA)
-            every { channelList } returns listOf(dupA, dupB)
+            every { channelList } returns MutableStateFlow(listOf(dupA, dupB))
         }
 
         val player = VLCSessionPlayer(wrapper)
@@ -87,6 +88,7 @@ class VLCSessionPlayerTest {
             every { timeShiftStatus } returns MutableStateFlow<TimeShiftStatus?>(null)
             every { playbackState } returns state
             every { currentChannel } returns MutableStateFlow<Channel?>(null)
+            every { channelList } returns MutableStateFlow(emptyList())
         }
         val player = VLCSessionPlayer(wrapper)
         val errors = mutableListOf<PlaybackException?>()
@@ -138,7 +140,7 @@ class VLCSessionPlayerTest {
             every { playbackState } returns state
             every { timeShiftStatus } returns shift
             every { currentChannel } returns MutableStateFlow<Channel?>(channel)
-            every { channelList } returns listOf(channel)
+            every { channelList } returns MutableStateFlow(listOf(channel))
         }
         val player = VLCSessionPlayer(wrapper)
         fun subtitle(): String {
