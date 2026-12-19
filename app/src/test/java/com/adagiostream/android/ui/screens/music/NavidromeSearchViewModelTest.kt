@@ -58,6 +58,11 @@ class NavidromeSearchViewModelTest {
         override fun stop() {}
     }
 
+    private val starChangesFlow = kotlinx.coroutines.flow.MutableSharedFlow<com.adagiostream.android.service.library.StarChange>(extraBufferCapacity = 16)
+    private val fakeLibraryRepository = io.mockk.mockk<com.adagiostream.android.service.library.MusicLibraryRepository> {
+        io.mockk.every { starChanges } returns starChangesFlow
+    }
+
     private val fakeAccountsFlow = MutableStateFlow<List<Account>>(emptyList())
     private val fakeAccountRepository = object : AccountRepository {
         override val accounts: StateFlow<List<Account>> = fakeAccountsFlow
@@ -94,6 +99,7 @@ class NavidromeSearchViewModelTest {
                 fakeTrackPlayer,
             ),
             persistenceService = fakePersistenceService,
+            libraryRepository = fakeLibraryRepository,
         )
         mainDispatcherRule.track(viewModel)
     }
@@ -271,6 +277,33 @@ class NavidromeSearchViewModelTest {
 
             cancelAndIgnoreRemainingEvents()
         }
+    }
+
+    @Test
+    fun `a star recorded on another screen updates the album and song results`() = runTest {
+        setSubsonicAccount()
+        server.enqueue(mockOk(SEARCH_OK_FIXTURE))
+        viewModel.searchState.test(timeout = 10.seconds) {
+            assertEquals(NavidromeSearchViewModel.SearchState.Idle, awaitItem())
+            viewModel.onQueryChanged("radiohead")
+            awaitSettled(NavidromeSearchViewModel.SearchState.Loading)
+            cancelAndIgnoreRemainingEvents()
+        }
+        val before = viewModel.searchResults.value!!
+        val albumId = before.albums.first().id
+        val trackId = before.tracks.first().id
+
+        val scope = "${server.url("/").toString().trimEnd('/')}|alice"
+        starChangesFlow.emit(com.adagiostream.android.service.library.StarChange("other|bob", com.adagiostream.android.service.navidrome.StarTarget.ALBUM, albumId, true))
+        assertEquals(false, viewModel.searchResults.value!!.albums.first { it.id == albumId }.starred) // other account
+        starChangesFlow.emit(com.adagiostream.android.service.library.StarChange(scope, com.adagiostream.android.service.navidrome.StarTarget.SONG, albumId, true))
+        assertEquals(false, viewModel.searchResults.value!!.albums.first { it.id == albumId }.starred) // wrong kind
+        starChangesFlow.emit(com.adagiostream.android.service.library.StarChange(scope, com.adagiostream.android.service.navidrome.StarTarget.ALBUM, albumId, true))
+        starChangesFlow.emit(com.adagiostream.android.service.library.StarChange(scope, com.adagiostream.android.service.navidrome.StarTarget.SONG, trackId, true))
+
+        val after = viewModel.searchResults.value!!
+        assertEquals(true, after.albums.first { it.id == albumId }.starred)
+        assertEquals(true, after.tracks.first { it.id == trackId }.starred)
     }
 
     @Test

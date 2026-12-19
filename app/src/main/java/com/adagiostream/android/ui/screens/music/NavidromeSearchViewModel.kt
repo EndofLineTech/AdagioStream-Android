@@ -4,6 +4,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.service.account.AccountRepository
+import com.adagiostream.android.service.library.MusicLibraryRepository
+import com.adagiostream.android.service.library.starScope
+import com.adagiostream.android.service.library.withStar
 import com.adagiostream.android.service.navidrome.NavidromeApi
 import com.adagiostream.android.service.navidrome.NavidromeApiException
 import com.adagiostream.android.service.navidrome.NavidromeApiFactory
@@ -17,6 +20,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -40,6 +44,7 @@ class NavidromeSearchViewModel @Inject constructor(
     private val navidromeApiFactory: NavidromeApiFactory,
     private val musicPlaybackCoordinator: MusicPlaybackCoordinator,
     private val persistenceService: PersistenceService,
+    private val libraryRepository: MusicLibraryRepository,
 ) : ViewModel() {
 
     /**
@@ -55,6 +60,9 @@ class NavidromeSearchViewModel @Inject constructor(
 
     private val _api = MutableStateFlow<NavidromeApi?>(null)
 
+    /** Account the current [_api] belongs to; star changes from another account are ignored (beads_adagio-x32). */
+    private var starScope: String? = null
+
     /** The active [NavidromeApi], or `null` if no Subsonic account is configured. */
     val api: StateFlow<NavidromeApi?> = _api.asStateFlow()
 
@@ -64,6 +72,7 @@ class NavidromeSearchViewModel @Inject constructor(
                 val subsonic = accounts
                     .filter { it.isEnabled }
                     .firstNotNullOfOrNull { it.type as? AccountType.Subsonic }
+                starScope = subsonic?.starScope
                 _api.value = subsonic?.let { s ->
                     navidromeApiFactory.create(s.host, s.username, s.password)
                 }
@@ -109,6 +118,18 @@ class NavidromeSearchViewModel @Inject constructor(
 
     private val _searchResults = MutableStateFlow<NavidromeSearchResult?>(null)
     val searchResults: StateFlow<NavidromeSearchResult?> = _searchResults.asStateFlow()
+
+    // A star toggled on an album/artist/playlist screen reaches these results through the repository (beads_adagio-x32).
+    init {
+        viewModelScope.launch {
+            libraryRepository.starChanges.collect { c ->
+                if (c.scope != starScope) return@collect
+                _searchResults.update { r ->
+                    r?.copy(albums = r.albums.map { it.withStar(c) }, tracks = r.tracks.map { it.withStar(c) })
+                }
+            }
+        }
+    }
 
     // -------------------------------------------------------------------------
     // Query input — 300ms manual debounce via Job cancellation

@@ -4,10 +4,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.service.account.AccountRepository
+import com.adagiostream.android.service.library.MusicLibraryRepository
+import com.adagiostream.android.service.library.starScope
+import com.adagiostream.android.service.library.withStar
 import com.adagiostream.android.service.navidrome.NavidromeApi
 import com.adagiostream.android.service.navidrome.NavidromeApiException
 import com.adagiostream.android.service.navidrome.NavidromeApiFactory
 import com.adagiostream.android.service.navidrome.NavidromePlaylist
+import com.adagiostream.android.service.navidrome.StarTarget
 import com.adagiostream.android.service.navidrome.Track
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.player.MusicPlaybackCoordinator
@@ -16,6 +20,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -42,6 +47,7 @@ class NavidromePlaylistViewModel @Inject constructor(
     private val navidromeApiFactory: NavidromeApiFactory,
     private val musicPlaybackCoordinator: MusicPlaybackCoordinator,
     private val persistenceService: PersistenceService,
+    private val libraryRepository: MusicLibraryRepository,
 ) : ViewModel() {
 
     /**
@@ -70,6 +76,9 @@ class NavidromePlaylistViewModel @Inject constructor(
     // -------------------------------------------------------------------------
 
     private val _api = MutableStateFlow<NavidromeApi?>(null)
+
+    /** Account the current [_api] belongs to; star changes from another account are ignored (beads_adagio-x32). */
+    private var starScope: String? = null
     val api: StateFlow<NavidromeApi?> = _api.asStateFlow()
 
     init {
@@ -78,6 +87,7 @@ class NavidromePlaylistViewModel @Inject constructor(
                 val subsonic = accounts
                     .filter { it.isEnabled }
                     .firstNotNullOfOrNull { it.type as? AccountType.Subsonic }
+                starScope = subsonic?.starScope
                 _api.value = subsonic?.let { s ->
                     navidromeApiFactory.create(s.host, s.username, s.password)
                 }
@@ -133,6 +143,16 @@ class NavidromePlaylistViewModel @Inject constructor(
 
     private val _playlistTracks = MutableStateFlow<List<Track>>(emptyList())
     val playlistTracks: StateFlow<List<Track>> = _playlistTracks.asStateFlow()
+
+    // A track starred on another screen reaches this list through the repository (beads_adagio-x32).
+    init {
+        viewModelScope.launch {
+            libraryRepository.starChanges.collect { c ->
+                if (c.scope != starScope) return@collect
+                _playlistTracks.update { l -> l.map { it.withStar(c) } }
+            }
+        }
+    }
 
     private val _playlistDetailState = MutableStateFlow<LoadState>(LoadState.Idle)
     val playlistDetailState: StateFlow<LoadState> = _playlistDetailState.asStateFlow()
@@ -209,6 +229,7 @@ class NavidromePlaylistViewModel @Inject constructor(
             return
         }
         val currentApi = _api.value ?: return
+        val scope = starScope ?: return
         if (!starsInFlight.add(track.id)) return
         val wasStarred = track.starred ?: false
         fun apply(starred: Boolean) {
@@ -217,7 +238,8 @@ class NavidromePlaylistViewModel @Inject constructor(
         apply(!wasStarred)
         viewModelScope.launch {
             try {
-                if (wasStarred) currentApi.unstar(track.id) else currentApi.star(track.id)
+                if (wasStarred) currentApi.unstar(track.id, StarTarget.SONG) else currentApi.star(track.id, StarTarget.SONG)
+                libraryRepository.setStarred(scope, StarTarget.SONG, track.id, !wasStarred)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

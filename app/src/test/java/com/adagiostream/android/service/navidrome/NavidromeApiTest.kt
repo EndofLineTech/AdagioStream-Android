@@ -245,16 +245,36 @@ class NavidromeApiTest {
     @Test
     fun `star callsCorrectEndpoint`() = runTest {
         server.enqueue(mockResponse(200, okEnvelope))
-        api.star("song-2")
+        api.star("song-2", StarTarget.SONG)
         val request = server.takeRequest()
         assertEquals("/rest/star.view", request.url.encodedPath)
         assertEquals("song-2", request.url.queryParameter("id"))
     }
 
     @Test
+    fun `star and unstar send the id parameter Subsonic defines for each kind`() = runTest {
+        for ((target, param) in listOf(
+            StarTarget.SONG to "id",
+            StarTarget.ALBUM to "albumId",
+            StarTarget.ARTIST to "artistId",
+        )) {
+            server.enqueue(mockResponse(200, okEnvelope))
+            api.star("x1", target)
+            server.enqueue(mockResponse(200, okEnvelope))
+            api.unstar("x1", target)
+            for (path in listOf("/rest/star.view", "/rest/unstar.view")) {
+                val request = server.takeRequest()
+                assertEquals(path, request.url.encodedPath)
+                assertEquals("x1", request.url.queryParameter(param))
+                assertEquals(1, request.url.queryParameterNames.count { it in setOf("id", "albumId", "artistId") })
+            }
+        }
+    }
+
+    @Test
     fun `unstar callsCorrectEndpoint`() = runTest {
         server.enqueue(mockResponse(200, okEnvelope))
-        api.unstar("song-3")
+        api.unstar("song-3", StarTarget.SONG)
         val request = server.takeRequest()
         assertEquals("/rest/unstar.view", request.url.encodedPath)
         assertEquals("song-3", request.url.queryParameter("id"))
