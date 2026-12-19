@@ -138,6 +138,13 @@ class SetupViewModel @Inject constructor(
         }
     }
 
+    private var saveJob: kotlinx.coroutines.Job? = null
+
+    /** Cancels an in-flight add/validation; nothing is saved and the typed values stay. */
+    fun cancelSave() {
+        saveJob?.cancel()
+    }
+
     fun saveAccount() {
         if (!isFormValid()) {
             _errorMessage.value = "Please fill in all required fields"
@@ -147,7 +154,7 @@ class SetupViewModel @Inject constructor(
         _isSaving.value = true
         _errorMessage.value = null
 
-        viewModelScope.launch {
+        saveJob = viewModelScope.launch {
             try {
                 val type = if (_isXtream.value) {
                     AccountType.XtreamCodes(
@@ -168,6 +175,8 @@ class SetupViewModel @Inject constructor(
                     type = type,
                 )
 
+                // Load the channels and reject an empty list before saving (iOS parity).
+                accountManager.validateAccount(account)
                 val result = accountManager.addAccount(account, enableAllGroups = true)
                 _addedGroupCount.value = result.newGroupCount
 

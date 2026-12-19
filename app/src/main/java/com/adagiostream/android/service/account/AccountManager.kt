@@ -330,6 +330,18 @@ class AccountManager @Inject constructor(
         val newGroupCount: Int,
     )
 
+    /**
+     * Pre-save check for M3U/Xtream accounts (parity-t68.30); other types are validated by their
+     * connection test. Throws [AccountValidationException] and never touches the saved accounts.
+     */
+    suspend fun validateAccount(account: Account) {
+        when (val type = account.type) {
+            is AccountType.M3U -> validateChannelAccount(account.name) { m3uParser.parse(type.url) }
+            is AccountType.XtreamCodes -> validateChannelAccount(account.name) { xtreamApi.getChannels(type) }
+            else -> Unit
+        }
+    }
+
     suspend fun addAccount(account: Account, enableAllGroups: Boolean = false): AddAccountResult {
         val existingGroups = _allGroupNames.value.toSet()
         val updated = _accounts.value + account

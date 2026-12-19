@@ -337,6 +337,12 @@ fun AddAccountScreen(
                     Text("Save")
                 }
             }
+            if (isSaving) {
+                TextButton(
+                    onClick = { viewModel.cancelSave() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Cancel") }
+            }
         }
     }
 }

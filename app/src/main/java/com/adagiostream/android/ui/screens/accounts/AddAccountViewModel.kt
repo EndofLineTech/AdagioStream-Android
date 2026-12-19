@@ -16,6 +16,8 @@ import com.adagiostream.android.service.navidrome.NavidromeApiException
 import com.adagiostream.android.service.navidrome.NavidromeApiFactory
 import com.adagiostream.android.util.UrlSanitizer
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -470,6 +472,13 @@ class AddAccountViewModel @Inject constructor(
             e.message ?: "SSO sign-in failed. Please try again."
     }
 
+    private var saveJob: Job? = null
+
+    /** Cancels an in-flight save/validation; nothing is persisted and the typed values stay. */
+    fun cancelSave() {
+        saveJob?.cancel()
+    }
+
     fun save() {
         if (!isValid()) {
             _errorMessage.value = "Please fill in all required fields"
@@ -493,7 +502,7 @@ class AddAccountViewModel @Inject constructor(
         _isSaving.value = true
         _errorMessage.value = null
 
-        viewModelScope.launch {
+        saveJob = viewModelScope.launch {
             try {
                 when {
                     _isAudiobookshelf.value -> UrlSanitizer.requireHttpUrl(_host.value.trim())
@@ -547,7 +556,15 @@ class AddAccountViewModel @Inject constructor(
                     id = editAccountId ?: UUID.randomUUID().toString(),
                     name = resolvedName,
                     type = type,
+                    // An edit must not re-enable an account the user disabled.
+                    isEnabled = editAccountId
+                        ?.let { id -> accountManager.accounts.value.find { it.id == id }?.isEnabled }
+                        ?: true,
                 )
+
+                // M3U/Xtream: load the channels and reject an empty list before touching the saved
+                // accounts (iOS parity). A failure leaves any existing account as it was.
+                accountManager.validateAccount(account)
 
                 if (isEditing) {
                     accountManager.updateAccount(account)
@@ -560,6 +577,8 @@ class AddAccountViewModel @Inject constructor(
                         _saveComplete.value = true
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _errorMessage.value = UrlSanitizer.redact(e.message ?: "Failed to save account")
             } finally {

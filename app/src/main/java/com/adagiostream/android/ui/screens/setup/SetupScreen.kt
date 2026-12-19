@@ -485,6 +485,12 @@ private fun AccountDetailsStep(
                     Text("Add Account")
                 }
             }
+            if (isSaving) {
+                TextButton(
+                    onClick = { viewModel.cancelSave() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Cancel") }
+            }
 
             Spacer(modifier = Modifier.height(24.dp))
         }
