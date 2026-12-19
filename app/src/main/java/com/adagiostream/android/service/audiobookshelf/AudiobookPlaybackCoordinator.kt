@@ -150,6 +150,9 @@ class AudiobookPlaybackCoordinator(
     @Volatile
     private var opening: Request? = null
 
+    /** A book or episode was chosen and isn't loaded yet, so the player can't show it. */
+    val isOpening: Boolean get() = opening != null
+
     /**
      * A play still looking for its episode or session. Any later play or [stop] takes its place, and so do
      * a pause, the player's stop and music or radio: those are read off the player itself, since its flows

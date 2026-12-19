@@ -98,6 +98,7 @@ fun SettingsScreen(
     val bitrateKbps by viewModel.bitrateKbps.collectAsStateWithLifecycle()
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
     val favoriteChannels by viewModel.favoriteChannels.collectAsStateWithLifecycle()
+    val stationGroups by viewModel.stationGroups.collectAsStateWithLifecycle()
     val sxmChannelGroups by viewModel.sxmChannelGroups.collectAsStateWithLifecycle()
     val settingsSaveError by viewModel.settingsSaveError.collectAsStateWithLifecycle()
     var showClearFavoritesDialog by remember { mutableStateOf(false) }
@@ -513,6 +514,16 @@ fun SettingsScreen(
             selectedId = settings.startupStreamID,
             favorites = favoriteChannels,
             onSelected = { viewModel.updateStartupStream(it) },
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        CarResumeSettings(
+            mode = settings.carResume,
+            station = settings.carResumeStation,
+            groups = stationGroups,
+            onMode = viewModel::updateCarResume,
+            onStation = viewModel::updateCarResumeStation,
         )
 
         Spacer(modifier = Modifier.height(16.dp))

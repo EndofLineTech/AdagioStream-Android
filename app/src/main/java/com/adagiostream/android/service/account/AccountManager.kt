@@ -92,6 +92,15 @@ class AccountManager @Inject constructor(
     private val _channels = MutableStateFlow<List<Channel>>(emptyList())
     val channels: StateFlow<List<Channel>> = _channels.asStateFlow()
 
+    /** Every channel that isn't hidden, in account order, then those of the user's own playlists (iOS: `visibleChannels`). */
+    val visibleChannels: List<Channel>
+        get() = (_channels.value.filter { isGroupEnabled(it.group) } + customChannels()).distinctBy { it.id }
+
+    /** What next and previous step through after [channel] when nobody chose it in a list (parity-t68.58). */
+    fun listWithoutTap(channel: Channel): List<Channel> =
+        visibleChannels.takeIf { shown -> shown.any { it.id == channel.id } }
+            ?: _channels.value.filter { it.group == channel.group } // in a hidden group
+
     private val _groups = MutableStateFlow<List<ChannelGroup>>(emptyList())
     val groups: StateFlow<List<ChannelGroup>> = _groups.asStateFlow()
 

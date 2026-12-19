@@ -1198,4 +1198,19 @@ class AudiobookPlaybackCoordinatorTest {
         coVerify(exactly = 0) { api.syncSession("reopened", any(), any(), any()) }
         coVerify { api.closeSession("reopened") }
     }
+
+    /** parity-t68.14 */
+    @Test
+    fun `a chosen book counts as opening until it is loaded or has failed`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.openPlaybackSession("book1", any(), any(), any()) } coAnswers { gate.await(); session() }
+        val c = coordinator()
+        assertEquals(false, c.isOpening)
+        val play = launch { c.playAudiobook(account, "book1") }
+        runCurrent()
+        assertTrue(c.isOpening)
+        gate.complete(Unit)
+        play.join()
+        assertEquals(false, c.isOpening)
+    }
 }

@@ -8,7 +8,10 @@ import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.AppearanceMode
 import com.adagiostream.android.model.ArtworkDisplayMode
 import com.adagiostream.android.model.AutoSourceOrder
+import com.adagiostream.android.model.CarResume
+import com.adagiostream.android.model.CarResumeStation
 import com.adagiostream.android.model.Channel
+import com.adagiostream.android.model.ChannelGroup
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.model.SXMMetadataSource
 import com.adagiostream.android.model.SortMode
@@ -303,6 +306,20 @@ class SettingsViewModel @Inject constructor(
         save()
     }
 
+    /** Android Auto's On Reconnect (parity-t68.14). */
+    fun updateCarResume(mode: CarResume) {
+        _settings.value = _settings.value.copy(carResume = mode)
+        save()
+    }
+
+    fun updateCarResumeStation(channel: Channel?) {
+        _settings.value = _settings.value.copy(carResumeStation = channel?.let { CarResumeStation(it.id, it.name) })
+        save()
+    }
+
+    /** What the station picker lists: the groups of the Channels tab. */
+    val stationGroups: StateFlow<List<ChannelGroup>> = accountManager.groupsWithCustom
+
     val channels: StateFlow<List<Channel>> = accountManager.channels
 
     fun reloadChannels() {
@@ -319,7 +336,7 @@ class SettingsViewModel @Inject constructor(
         hasAttemptedStartupStream = true
         val streamId = _settings.value.startupStreamID ?: return
         val channel = accountManager.channels.value.find { it.id == streamId } ?: return
-        vlcPlayerWrapper.playStartupStation(channel, accountManager.channels.value)
+        vlcPlayerWrapper.playStartupStation(channel, accountManager.listWithoutTap(channel))
     }
 
     fun clearAllFavorites() {
@@ -476,3 +493,12 @@ class SettingsViewModel @Inject constructor(
         }
     }
 }
+
+internal fun carResumeStationLabel(station: CarResumeStation?, channels: List<Channel>): String =
+    if (station == null) "Choose\u2026" else channels.find { it.id == station.id }?.name ?: station.name
+
+/** The picker's groups with the channels whose name has [query] in it. */
+internal fun stationSearch(groups: List<ChannelGroup>, query: String): List<ChannelGroup> =
+    if (query.isBlank()) groups
+    else groups.map { group -> group.copy(channels = group.channels.filter { it.name.contains(query.trim(), ignoreCase = true) }) }
+        .filter { it.channels.isNotEmpty() }

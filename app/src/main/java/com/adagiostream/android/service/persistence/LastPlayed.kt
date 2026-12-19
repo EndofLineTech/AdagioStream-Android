@@ -15,6 +15,9 @@ import kotlinx.serialization.Serializable
  * with next/prev still working — [Track] is already `@Serializable` and a
  * queue (one album's worth of tracks) is cheap to persist verbatim, so this
  * stores the queue rather than re-deriving it from a bare track id.
+ *
+ * Books and episodes are only their ids (parity-t68.14): the place comes from the server or the
+ * download, and everything else about them may hold the account's token.
  */
 @Serializable
 sealed interface LastPlayed {
@@ -31,4 +34,12 @@ sealed interface LastPlayed {
         val positionMs: Long = 0L,
         val albumTitle: String? = null,
     ) : LastPlayed
+
+    @Serializable
+    @SerialName("audiobook")
+    data class Audiobook(val itemId: String) : LastPlayed
+
+    @Serializable
+    @SerialName("podcast_episode")
+    data class PodcastEpisode(val showId: String, val episodeId: String) : LastPlayed
 }

@@ -1102,7 +1102,7 @@ class VLCPlayerWrapper(
         val shift = timeShift
         val buffer = capture
         if (shift == null || buffer == null) return playLiveNow(channel)
-        startRadioService() // Android 16 stops it 10 min into a pause; the buffer outlives it
+        startPlaybackService() // Android 16 stops it 10 min into a pause; the buffer outlives it
         val now = SystemClock.elapsedRealtime()
         val plan = TimeShiftPolicy.resumePlan(shift.playerHeld, now - shift.pausedAtMs, shift.heardAtMs, buffer.snapshot())
         DebugLogger.log("TimeShift: resume after ${now - shift.pausedAtMs}ms: $plan", DebugLogger.Category.TIMESHIFT)
@@ -1134,8 +1134,8 @@ class VLCPlayerWrapper(
         _timeShiftEvents.tryEmit(TimeShiftEvent.Resumed(delayMs))
     }
 
-    /** Android refuses this from the background, e.g. when a long call ends after it stopped the service. */
-    private fun startRadioService() {
+    /** Android refuses this from the background, e.g. when a long call ends after it stopped the service, or for a resume in the car. */
+    private fun startPlaybackService() {
         try {
             ContextCompat.startForegroundService(context, Intent(context, AudioPlaybackService::class.java))
         } catch (e: IllegalStateException) {
@@ -1194,6 +1194,7 @@ class VLCPlayerWrapper(
             DebugLogger.log("play(): ${channel.name} is already on ($state)", DebugLogger.Category.PLAYER)
             // Next and previous go from where it was chosen, which may list it under another id.
             _currentChannel.value = channel
+            lastChannel = channel
             _playbackSource.value = PlaybackSource.Radio(channel)
             if (hasSavedAudio) resume()
             return
@@ -1211,6 +1212,8 @@ class VLCPlayerWrapper(
     /** Starts [channel] live, even if it is already on. */
     fun playFromLive(channel: Channel) {
         DebugLogger.log("playFromLive(): channel=${channel.name}, buffer=${bufferDurationSeconds}s, url=${UrlSanitizer.redact(channel.streamURL)}", DebugLogger.Category.PLAYER)
+
+        lastChannel = channel
 
         // Cancel any pending debounced play
         pendingPlayJob?.cancel()
@@ -1267,7 +1270,7 @@ class VLCPlayerWrapper(
         peakBitrateKbps = 0f
         _streamStartedAt.value = System.currentTimeMillis()
 
-        startRadioService()
+        startPlaybackService()
 
         if (castManager.isCasting.value) {
             DebugLogger.log("doPlay(): casting ${channel.name} to Cast device", DebugLogger.Category.PLAYER)
@@ -1344,9 +1347,7 @@ class VLCPlayerWrapper(
         peakBitrateKbps = 0f
         _streamStartedAt.value = System.currentTimeMillis()
 
-        ContextCompat.startForegroundService(
-            context, Intent(context, AudioPlaybackService::class.java)
-        )
+        startPlaybackService()
 
         val focusResult = audioManager.requestAudioFocus(audioFocusRequest)
         if (focusResult != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
@@ -1420,9 +1421,7 @@ class VLCPlayerWrapper(
         peakBitrateKbps = 0f
         _streamStartedAt.value = System.currentTimeMillis()
 
-        ContextCompat.startForegroundService(
-            context, Intent(context, AudioPlaybackService::class.java)
-        )
+        startPlaybackService()
 
         val focusResult = audioManager.requestAudioFocus(audioFocusRequest)
         if (focusResult != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
@@ -1612,9 +1611,14 @@ class VLCPlayerWrapper(
         resetFocus()
     }
 
+    /** The last station, for next and previous after Stop, as on iOS (parity-t68.58). */
+    private var lastChannel: Channel? = null
+
+    private fun skipFrom(): Channel? = _currentChannel.value ?: lastChannel.takeIf { _playbackSource.value == null }
+
     /** Wraps from the last channel to the first, as on iOS (parity-t68.41). */
     fun playNext() {
-        val current = _currentChannel.value ?: return
+        val current = skipFrom() ?: return
         val channelList = _channelList.value
         val index = channelList.indexOfFirst { it.id == current.id }
         DebugLogger.log("playNext(): current=${current.name}, index=$index, listSize=${channelList.size}", DebugLogger.Category.PLAYER)
@@ -1625,7 +1629,7 @@ class VLCPlayerWrapper(
 
     /** Wraps from the first channel to the last. */
     fun playPrevious() {
-        val current = _currentChannel.value ?: return
+        val current = skipFrom() ?: return
         val channelList = _channelList.value
         val index = channelList.indexOfFirst { it.id == current.id }
         DebugLogger.log("playPrevious(): current=${current.name}, index=$index, listSize=${channelList.size}", DebugLogger.Category.PLAYER)
