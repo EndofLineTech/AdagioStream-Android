@@ -84,6 +84,7 @@ fun MainScreen(
     val libraryArtworkUrl by nowPlayingViewModel.libraryArtworkUrl.collectAsStateWithLifecycle()
     val libraryDurationMs by nowPlayingViewModel.libraryDurationMs.collectAsStateWithLifecycle()
     val listeningTimeMs by nowPlayingViewModel.listeningTimeMs.collectAsStateWithLifecycle()
+    val listeningSegmentStartMs by nowPlayingViewModel.listeningSegmentStartMs.collectAsStateWithLifecycle()
     val trackMetadata by nowPlayingViewModel.currentTrackMetadata.collectAsStateWithLifecycle()
     val espnGame by nowPlayingViewModel.currentESPNGame.collectAsStateWithLifecycle()
     val isTimeShifted by nowPlayingViewModel.isTimeShifted.collectAsStateWithLifecycle()
@@ -129,6 +130,7 @@ fun MainScreen(
                                 libraryDurationMs = libraryDurationMs,
                                 positionMs = nowPlayingViewModel::currentPositionMs,
                                 listeningTimeMs = listeningTimeMs,
+                                listeningSegmentStartMs = listeningSegmentStartMs,
                                 trackMetadata = trackMetadata,
                                 espnGame = espnGame,
                                 artworkDisplayMode = settings.artworkDisplayMode,

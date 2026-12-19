@@ -60,6 +60,7 @@ fun MiniPlayerBar(
     libraryDurationMs: Long? = null,
     positionMs: () -> Long = { 0L },
     listeningTimeMs: Long = 0L,
+    listeningSegmentStartMs: Long = 0L,
     trackMetadata: TrackMetadata? = null,
     espnGame: ESPNGameInfo? = null,
     artworkDisplayMode: ArtworkDisplayMode = ArtworkDisplayMode.COVER_ART,
@@ -128,8 +129,7 @@ fun MiniPlayerBar(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        val isActive = playbackState is PlaybackState.Playing || playbackState is PlaybackState.CatchingUp
-                        val listeningTime = rememberListeningTime(accumulatedMs = listeningTimeMs, isPlaying = isActive)
+                        val listeningTime = rememberListeningTime(accumulatedMs = listeningTimeMs, segmentStartMs = listeningSegmentStartMs)
                         if (playbackState is PlaybackState.Error) {
                             // beads_adagio-ir7.3 (iOS evf): the error replaces the subtitle.
                             Text(

@@ -26,28 +26,33 @@ fun rememberElapsedTime(startedAt: Long?): String? {
     return formatElapsed(elapsed)
 }
 
-/** Ticks every second while playing and returns formatted listening duration, or null when not tracking. */
+/**
+ * Ticks every second while a segment is running and returns the formatted session
+ * listening time, or null when nothing has been listened to yet.
+ *
+ * [segmentStartMs] is the player's own segment start (0 = paused/stopped), so a
+ * surface opened mid-session shows the full time rather than counting from the
+ * moment it was composed (beads_adagio-5p5).
+ */
 @Composable
-fun rememberListeningTime(accumulatedMs: Long, isPlaying: Boolean): String? {
-    if (accumulatedMs == 0L && !isPlaying) return null
+fun rememberListeningTime(accumulatedMs: Long, segmentStartMs: Long): String? {
+    if (accumulatedMs == 0L && segmentStartMs == 0L) return null
 
-    var extraMs by remember { mutableLongStateOf(0L) }
+    var now by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
 
-    LaunchedEffect(isPlaying) {
-        if (isPlaying) {
-            val segmentStart = System.currentTimeMillis()
-            while (true) {
-                extraMs = System.currentTimeMillis() - segmentStart
-                delay(1_000L)
-            }
-        } else {
-            extraMs = 0L
+    LaunchedEffect(segmentStartMs) {
+        while (segmentStartMs > 0L) {
+            now = android.os.SystemClock.elapsedRealtime()
+            delay(1_000L)
         }
     }
 
-    val totalSeconds = ((accumulatedMs + extraMs) / 1000L).coerceAtLeast(0)
-    return formatElapsed(totalSeconds)
+    return formatElapsed(listeningElapsedMs(accumulatedMs, segmentStartMs, now) / 1000L)
 }
+
+/** Accumulated time plus the running segment, if any (iOS: start.addingTimeInterval(-accumulated)). */
+internal fun listeningElapsedMs(accumulatedMs: Long, segmentStartMs: Long, nowMs: Long): Long =
+    accumulatedMs + if (segmentStartMs > 0L) (nowMs - segmentStartMs).coerceAtLeast(0L) else 0L
 
 internal fun formatElapsed(totalSeconds: Long): String {
     val h = totalSeconds / 3600

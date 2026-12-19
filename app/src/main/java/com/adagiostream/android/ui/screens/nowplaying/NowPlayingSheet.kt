@@ -77,6 +77,7 @@ fun NowPlayingSheet(
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
     val currentChannel by viewModel.currentChannel.collectAsStateWithLifecycle()
     val listeningTimeMs by viewModel.listeningTimeMs.collectAsStateWithLifecycle()
+    val listeningSegmentStartMs by viewModel.listeningSegmentStartMs.collectAsStateWithLifecycle()
     val isFavorite by viewModel.isFavorite.collectAsStateWithLifecycle()
     val trackMetadata by viewModel.currentTrackMetadata.collectAsStateWithLifecycle()
     val isTimeShifted by viewModel.isTimeShifted.collectAsStateWithLifecycle()
@@ -168,8 +169,7 @@ fun NowPlayingSheet(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            val isActive = playbackState is PlaybackState.Playing || playbackState is PlaybackState.CatchingUp
-            val listeningTime = rememberListeningTime(accumulatedMs = listeningTimeMs, isPlaying = isActive)
+            val listeningTime = rememberListeningTime(accumulatedMs = listeningTimeMs, segmentStartMs = listeningSegmentStartMs)
             val statusText = when (playbackState) {
                 is PlaybackState.Buffering -> "Buffering..."
                 is PlaybackState.Playing -> if (listeningTime != null) "Playing \u00B7 $listeningTime" else "Playing"
@@ -379,6 +379,8 @@ private fun LibraryNowPlayingSheet(
     val artworkUrl by viewModel.libraryArtworkUrl.collectAsStateWithLifecycle()
     val albumTitle by viewModel.libraryAlbumTitle.collectAsStateWithLifecycle()
     val durationMs by viewModel.libraryDurationMs.collectAsStateWithLifecycle()
+    val listeningTimeMs by viewModel.listeningTimeMs.collectAsStateWithLifecycle()
+    val listeningSegmentStartMs by viewModel.listeningSegmentStartMs.collectAsStateWithLifecycle()
     val isShuffleEnabled by viewModel.isShuffleEnabled.collectAsStateWithLifecycle()
     val repeatMode by viewModel.repeatMode.collectAsStateWithLifecycle()
     var showUpNext by remember { mutableStateOf(false) }
@@ -462,6 +464,17 @@ private fun LibraryNowPlayingSheet(
                     positionMs = viewModel::currentPositionMs,
                     durationMs = durationMs!!,
                     onSeek = viewModel::seekTo,
+                )
+            }
+
+            // Session listening timer (beads_adagio-5p5; iOS NowPlayingView) — same
+            // source and format as the radio/audiobook sheets and mini player.
+            rememberListeningTime(accumulatedMs = listeningTimeMs, segmentStartMs = listeningSegmentStartMs)?.let {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = if (playbackState is PlaybackState.Paused) "Paused \u00B7 $it" else it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
 
