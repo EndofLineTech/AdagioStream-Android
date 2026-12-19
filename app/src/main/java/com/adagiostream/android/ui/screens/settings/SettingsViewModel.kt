@@ -349,6 +349,13 @@ class SettingsViewModel @Inject constructor(
     private val _dataDeleted = MutableStateFlow(false)
     val dataDeleted: StateFlow<Boolean> = _dataDeleted.asStateFlow()
 
+    private val _deleteError = MutableStateFlow<String?>(null)
+    val deleteError: StateFlow<String?> = _deleteError.asStateFlow()
+
+    fun clearDeleteError() {
+        _deleteError.value = null
+    }
+
     fun clearDataDeleted() {
         _dataDeleted.value = false
     }
@@ -452,13 +459,31 @@ class SettingsViewModel @Inject constructor(
 
     fun deleteAllData() {
         viewModelScope.launch {
+            _deleteError.value = null
             vlcPlayerWrapper.stop()
-            accountManager.deleteAllData()
             // E6: also clear the Navidrome cache DB + downloaded files (delete-all path).
-            downloadManager.deleteAll()
-            musicLibraryRepository.clearLibraryCache()
+            val steps = listOf<suspend () -> Unit>(
+                accountManager::deleteAllData,
+                downloadManager::deleteAll,
+                musicLibraryRepository::clearLibraryCache,
+            )
+            // Each one, also when another fails.
+            val failed = steps.count { step ->
+                try {
+                    step()
+                    false
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    true
+                }
+            }
             DebugLogger.clearLogs()
-            _dataDeleted.value = true
+            if (failed == 0) {
+                _dataDeleted.value = true
+            } else {
+                _deleteError.value = "Some of your data could not be deleted. Try again."
+            }
         }
     }
 

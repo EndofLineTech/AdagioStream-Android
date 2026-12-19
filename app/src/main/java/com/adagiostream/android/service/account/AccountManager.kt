@@ -257,11 +257,12 @@ class AccountManager @Inject constructor(
         }
     }
 
-    private fun resetAll() {
+    private suspend fun resetAll() {
+        // First: from here to the deletion nothing waits, so no playlist change gets in between.
+        customPlaylistManager.resetAll()
         // A load still running must not publish the old channels after the reset.
         channelLoadGeneration.incrementAndGet()
         _isLoading.value = false
-        customPlaylistManager.resetAll()
         _accounts.value = emptyList()
         accountsUnreadable = null
         _accountsError.value = null
@@ -276,6 +277,8 @@ class AccountManager @Inject constructor(
         _feedMetadata.value = emptyMap()
         favoriteIds = mutableListOf()
         _favoriteKeys.value = emptySet()
+        favoritesUnread = false
+        lovedTracksUnread = false
         enabledGroups = null
         _enabledGroupNames.value = null
         favoriteGroupOrder = mutableListOf()
@@ -306,6 +309,9 @@ class AccountManager @Inject constructor(
     private val storedStateRead = CompletableDeferred<Unit>()
     private val accountsMutex = Mutex()
     private val savedListsMutex = Mutex()
+    /** The stored favourites or saved songs were not read, so those in memory must not be saved over them. */
+    private var favoritesUnread = true
+    private var lovedTracksUnread = true
     /** The settings could not be read, so the group choices in memory are defaults. */
     private var groupSettingsUnread = false
     /**
@@ -398,9 +404,7 @@ class AccountManager @Inject constructor(
             _sxmChannelGroups.value = settings.sxmChannelGroups
             useGroupSettings(settings)
             accountsMutex.withLock { readAccounts() }
-            favoriteIds = persistenceService.loadFavoriteIds().toMutableList()
-            _favoriteKeys.value = favoriteIds.toSet()
-            _lovedTracks.value = persistenceService.loadLovedTracks()
+            savedListsMutex.withLock { readSavedLists() }
             storedStateRead.complete(Unit)
             rebuildGroups() // custom groups show during the first load, with their favourites marked
             loadAllChannels()
@@ -608,6 +612,7 @@ class AccountManager @Inject constructor(
             accountsMutex.withLock {
                 if (accountsUnreadable != null) readAccounts() else _accountsError.value = null
             }
+            savedListsMutex.withLock { readSavedLists() }
             loadChannelsAndGuide()
             _isLoading.first { !it }
         }
@@ -697,15 +702,39 @@ class AccountManager @Inject constructor(
         }
     }
 
+    /** Reads the favourites and saved songs that were not read yet. Call with [savedListsMutex] held. */
+    private suspend fun readSavedLists() {
+        if (favoritesUnread) {
+            runCatching { persistenceService.loadFavoriteIds() }.onSuccess {
+                favoritesUnread = false
+                setFavorites(it)
+            }
+        }
+        if (lovedTracksUnread) {
+            runCatching { persistenceService.loadLovedTracks() }.onSuccess {
+                lovedTracksUnread = false
+                _lovedTracks.value = it
+            }
+        }
+    }
+
     /**
      * Changes the favourites or the saved songs: one change at a time, after the read at launch, which replaces
      * both. [change] stores first and then sets the memory, so a failed save changes nothing; it is only
-     * reported, without the cause, which can quote an address.
+     * reported, without the cause, which can quote an address. While the stored ones are [unread], the change is
+     * refused and they are read again: made on an empty list, it could remove what it was meant to add.
      */
-    private suspend fun changeSaved(what: String, change: suspend () -> Unit) = withContext(NonCancellable) {
+    private suspend fun changeSaved(
+        what: String,
+        unread: () -> Boolean,
+        change: suspend () -> Unit,
+    ) = withContext(NonCancellable) {
         storedStateRead.await()
         savedListsMutex.withLock {
             try {
+                val refused = unread()
+                readSavedLists()
+                check(!refused)
                 change()
             } catch (_: Exception) {
                 DebugLogger.log("Could not save $what", DebugLogger.Category.GENERAL)
@@ -725,7 +754,7 @@ class AccountManager @Inject constructor(
         rebuildGroups()
     }
 
-    suspend fun toggleFavorite(channel: Channel) = changeSaved("favorites") {
+    suspend fun toggleFavorite(channel: Channel) = changeSaved("favorites", ::favoritesUnread) {
         val key = favoriteKey(channel)
         val updated = if (key in favoriteIds) favoriteIds - key else favoriteIds + key
         persistenceService.saveFavoriteIds(updated)
@@ -734,7 +763,7 @@ class AccountManager @Inject constructor(
 
     suspend fun reorderFavorites(fromIndex: Int, toIndex: Int) {
         if (fromIndex == toIndex) return
-        changeSaved("favorites") {
+        changeSaved("favorites", ::favoritesUnread) {
             val updated = favoriteIds.toMutableList().apply { add(toIndex, removeAt(fromIndex)) }
             persistenceService.saveFavoriteIds(updated)
             favoriteIds = updated
@@ -745,7 +774,7 @@ class AccountManager @Inject constructor(
         return favoriteIds.indexOf(favoriteKey(channel))
     }
 
-    suspend fun clearAllFavorites() = changeSaved("favorites") {
+    suspend fun clearAllFavorites() = changeSaved("favorites", ::favoritesUnread) {
         persistenceService.clearAllFavorites()
         setFavorites(emptyList())
     }
@@ -998,11 +1027,12 @@ class AccountManager @Inject constructor(
         return _lovedTracks.value.any { it.artist == artist && it.title == title }
     }
 
-    private suspend fun changeLovedTracks(change: (List<LovedTrack>) -> List<LovedTrack>) = changeSaved("saved songs") {
-        val updated = change(_lovedTracks.value)
-        persistenceService.saveLovedTracks(updated)
-        _lovedTracks.value = updated
-    }
+    private suspend fun changeLovedTracks(change: (List<LovedTrack>) -> List<LovedTrack>) =
+        changeSaved("saved songs", ::lovedTracksUnread) {
+            val updated = change(_lovedTracks.value)
+            persistenceService.saveLovedTracks(updated)
+            _lovedTracks.value = updated
+        }
 
     suspend fun toggleLovedTrack(track: TrackMetadata, channelName: String) = changeLovedTracks { tracks ->
         val existing = tracks.find { it.artist == track.artist && it.title == track.title }

@@ -55,7 +55,7 @@ class AccountManagerProviderInventoryTest {
         every { playlists } returns MutableStateFlow(emptyList())
         every { isLoaded } returns MutableStateFlow(true)
         every { loadError } returns MutableStateFlow(null)
-        every { resetAll() } returns Unit
+        coEvery { resetAll() } returns Unit
     }
     private val audiobookDownloads = mockk<AudiobookDownloadActions>(relaxed = true)
     private var storedSettings = AppSettings(sxmChannelGroups = null)

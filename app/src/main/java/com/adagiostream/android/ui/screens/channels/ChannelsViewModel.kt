@@ -113,18 +113,24 @@ class ChannelsViewModel @Inject constructor(
     }
 
     fun toggleGroupExpanded(key: String) {
-        setExpandedGroups(toggleExpandKey(_expandedGroups.value, key))
+        // By what is shown: the stored groups can differ when they could not be read.
+        val expanded = key in _expandedGroups.value
+        setExpandedGroups { if ((key in it) == expanded) toggleExpandKey(it, key) else it }
     }
 
     fun expandAllGroups() {
-        setExpandedGroups(allSectionKeys(filteredGroups.value.map { it.name }).toSet())
+        val all = allSectionKeys(filteredGroups.value.map { it.name }).toSet()
+        setExpandedGroups { all }
     }
 
     fun collapseAllGroups() {
-        setExpandedGroups(emptySet())
+        setExpandedGroups { emptySet() }
     }
 
-    private fun setExpandedGroups(keys: Set<String>) {
+    private var lastExpandChange: Any? = null
+
+    /** [change] is made on the stored groups, so that defaults shown after a failed read never replace them. */
+    private fun setExpandedGroups(change: (Set<String>) -> Set<String>) {
         // While searching, every section renders expanded regardless of stored
         // state, so any expand-state mutation would silently corrupt it: a
         // header toggle or Collapse All changes nothing visibly yet rewrites
@@ -132,10 +138,12 @@ class ChannelsViewModel @Inject constructor(
         // search-filtered subset of groups. Guarded here so every mutation
         // path is a no-op mid-search.
         if (_searchQuery.value.isNotBlank()) return
-        _expandedGroups.value = keys
+        _expandedGroups.value = change(_expandedGroups.value)
+        lastExpandChange = change
         viewModelScope.launch {
             try {
-                persistenceService.updateSettings { it.copy(expandedGroups = keys) }
+                val stored = persistenceService.updateSettings { it.copy(expandedGroups = change(it.expandedGroups)) }
+                if (lastExpandChange === change) _expandedGroups.value = stored.expandedGroups
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {

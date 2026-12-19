@@ -340,4 +340,53 @@ class AccountManagerAccountSafetyTest {
         coVerify(exactly = 1) { persistence.loadSettingsResult() }
         assertEquals(listOf(a, b), manager.accounts.value)
     }
+
+    @Test
+    fun `favorites and saved songs that can't be read for a moment are never replaced`() = runTest {
+        var favorites = listOf("old")
+        var songs = listOf(saved("Old"))
+        var busy = true
+        coEvery { persistence.loadFavoriteIds() } answers { if (busy) throw java.io.IOException("busy"); favorites }
+        coEvery { persistence.saveFavoriteIds(any()) } answers { favorites = firstArg() }
+        coEvery { persistence.clearAllFavorites() } answers { favorites = emptyList() }
+        coEvery { persistence.loadLovedTracks() } answers { if (busy) throw java.io.IOException("busy"); songs }
+        coEvery { persistence.saveLovedTracks(any()) } answers { songs = firstArg() }
+        firstRead.complete(Unit)
+        val manager = manager()
+        manager.awaitInitialLoad()
+        assertEquals(stored, manager.accounts.value)
+
+        manager.toggleFavorite(x)
+        manager.clearAllFavorites()
+        assertEquals("Could not save your favorites.", manager.error.value)
+        manager.toggleLovedTrack(song, "C")
+        assertEquals("Could not save your saved songs.", manager.error.value)
+        assertEquals(listOf("old"), favorites)
+        assertEquals(listOf("Old"), songs.map { it.artist })
+
+        // Readable again: the next try shows the stored lists, and is refused as it was made on an empty one.
+        busy = false
+        manager.clearAllFavorites()
+        assertEquals(setOf("old"), manager.favoriteKeys.value)
+        assertEquals(listOf("old"), favorites)
+        manager.toggleFavorite(x)
+        assertEquals(2, favorites.size)
+        manager.toggleLovedTrack(song, "C")
+        assertEquals(listOf("Old", "New"), songs.map { it.artist })
+        assertEquals(songs, manager.lovedTracks.value)
+    }
+
+    @Test
+    fun `reload reads favorites and saved songs that could not be read`() = runTest {
+        coEvery { persistence.loadFavoriteIds() } throws java.io.IOException("busy")
+        coEvery { persistence.loadLovedTracks() } throws java.io.IOException("busy")
+        firstRead.complete(Unit)
+        val manager = manager()
+        manager.awaitInitialLoad()
+        coEvery { persistence.loadFavoriteIds() } returns listOf("old")
+        coEvery { persistence.loadLovedTracks() } returns listOf(saved("Old"))
+        manager.loadAllChannels()
+        assertEquals(setOf("old"), manager.favoriteKeys.value)
+        assertEquals(listOf(saved("Old")), manager.lovedTracks.value)
+    }
 }

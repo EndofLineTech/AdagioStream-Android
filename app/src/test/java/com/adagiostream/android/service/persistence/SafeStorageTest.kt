@@ -292,4 +292,51 @@ class SafeStorageTest {
         save!!.join()
         assertTrue(service.loadSettingsSync().debugLoggingEnabled)
     }
+
+    @Test
+    fun `lists that can't be read for a moment are an error, not empty`() = runTest {
+        service.saveFavoriteIds(listOf("old"))
+        service.saveLovedTracks(listOf(LovedTrack(artist = "A", title = "T", channelName = "C")))
+        service.saveCustomPlaylists(listOf(CustomPlaylist(name = "P")))
+        val reads = mapOf<String, suspend () -> Any?>(
+            "favorites.json" to { service.loadFavoriteIds() },
+            "loved_tracks.json" to { service.loadLovedTracks() },
+            "custom_playlists.json" to { service.loadCustomPlaylistsResult().getOrThrow() },
+        )
+        for ((name, read) in reads) {
+            val file = File(context.filesDir, name)
+            val good = File(context.filesDir, "good")
+            assertTrue(file.renameTo(good) && file.mkdir()) // exists, but reading it fails
+            assertTrue(name, runCatching { read() }.exceptionOrNull() is java.io.IOException)
+            assertTrue(file.delete() && good.renameTo(file))
+            assertEquals(name, 1, (read() as List<*>).size)
+        }
+    }
+
+    @Test
+    fun `delete all data removes the rest when one file can't be deleted, and says so`() = runTest {
+        service.saveAccounts(all)
+        val stuck = File(context.filesDir, "favorites.json").apply { mkdir() }
+        val inIt = File(stuck, "x").apply { writeText("x") }
+        service.saveCustomPlaylists(listOf(CustomPlaylist(name = "P")))
+
+        assertTrue(runCatching { service.deleteAllData() }.isFailure)
+        assertFalse(accountsFile.exists())
+        assertEquals(emptyList<CustomPlaylist>(), service.loadCustomPlaylists())
+
+        assertTrue(inIt.delete())
+        service.deleteAllData()
+        assertFalse(stuck.exists())
+    }
+
+    @Test
+    fun `delete all data removes everything else when the new settings can't be written`() = runTest {
+        service.saveAccounts(all)
+        service.saveSettings(AppSettings(debugLoggingEnabled = true))
+        blockWritesOf("settings.json")
+        File(context.noBackupFilesDir, "settings.json.tmp/x").writeText("x")
+        assertTrue(runCatching { service.deleteAllData() }.isFailure)
+        assertFalse(accountsFile.exists())
+        assertFalse(settingsFile.exists())
+    }
 }

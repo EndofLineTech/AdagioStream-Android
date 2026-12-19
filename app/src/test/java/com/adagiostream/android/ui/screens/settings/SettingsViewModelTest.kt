@@ -428,4 +428,29 @@ class SettingsViewModelTest {
         coVerify(exactly = 0) { persistenceService.deleteAllData() }
         assertTrue(vm.dataDeleted.value)
     }
+
+    @Test
+    fun `delete all data goes on after a failure and does not say that everything is gone`() = runTest {
+        val vm = createViewModel()
+        val failures = listOf<suspend io.mockk.MockKMatcherScope.() -> Unit>(
+            { accountManager.deleteAllData() },
+            { downloadManager.deleteAll() },
+            { musicLibraryRepository.clearLibraryCache() },
+        )
+        for (failing in failures) {
+            coEvery(failing) throws java.io.IOException("full")
+            vm.deleteAllData()
+            advanceUntilIdle()
+            assertFalse(vm.dataDeleted.value)
+            assertEquals("Some of your data could not be deleted. Try again.", vm.deleteError.value)
+            coEvery(failing) returns Unit
+        }
+        coVerify(exactly = 3) { downloadManager.deleteAll() }
+        coVerify(exactly = 3) { musicLibraryRepository.clearLibraryCache() }
+
+        vm.deleteAllData()
+        advanceUntilIdle()
+        assertTrue(vm.dataDeleted.value)
+        assertNull(vm.deleteError.value)
+    }
 }

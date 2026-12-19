@@ -24,6 +24,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.KeyStore
@@ -104,7 +105,12 @@ class PersistenceService(
             }
             val copy = File(context.noBackupFilesDir, "${file.name}.${System.currentTimeMillis()}$UNREADABLE")
             try {
-                if (file in unreadFiles && file.exists()) file.copyTo(copy)
+                if (file in unreadFiles && file.exists()) {
+                    copy.outputStream().use { out ->
+                        file.inputStream().use { it.copyTo(out) }
+                        out.fd.sync()
+                    }
+                }
                 Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
             } catch (e: Exception) {
                 copy.delete() // the original is still in its place
@@ -281,17 +287,22 @@ class PersistenceService(
         }
     }
 
-    suspend fun loadFavoriteIds(): List<String> = mutex.withLock {
-        try {
-            if (favoritesFile.exists()) {
-                tracked(favoritesFile) { json.decodeFromString<List<String>>(favoritesFile.readText()) }
-            } else {
-                emptyList()
-            }
-        } catch (_: Exception) {
+    /**
+     * The list stored in [file]. Content that is broken for good reads as empty; the next save keeps a copy of it.
+     * Throws when the file can't be read for the moment: then it must not be saved over.
+     */
+    private inline fun <reified T> readList(file: File): List<T> {
+        if (!file.exists()) return emptyList()
+        val raw = tracked(file) { file.readText() }
+        return try {
+            tracked(file) { json.decodeFromString<List<T>>(raw) }
+        } catch (_: IllegalArgumentException) {
             emptyList()
         }
     }
+
+    /** Throws when the stored ones can't be read for the moment; see [readList]. */
+    suspend fun loadFavoriteIds(): List<String> = mutex.withLock { readList(favoritesFile) }
 
     suspend fun saveFavoriteIds(ids: List<String>) = mutex.withLock {
         write(favoritesFile, json.encodeToString(ids))
@@ -407,17 +418,8 @@ class PersistenceService(
     private val lovedTracksFile: File
         get() = File(context.filesDir, "loved_tracks.json")
 
-    suspend fun loadLovedTracks(): List<LovedTrack> = mutex.withLock {
-        try {
-            if (lovedTracksFile.exists()) {
-                tracked(lovedTracksFile) { json.decodeFromString<List<LovedTrack>>(lovedTracksFile.readText()) }
-            } else {
-                emptyList()
-            }
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
+    /** Throws when the stored ones can't be read for the moment; see [readList]. */
+    suspend fun loadLovedTracks(): List<LovedTrack> = mutex.withLock { readList(lovedTracksFile) }
 
     suspend fun saveLovedTracks(tracks: List<LovedTrack>) = mutex.withLock {
         write(lovedTracksFile, json.encodeToString(tracks))
@@ -493,7 +495,10 @@ class PersistenceService(
         runCatching { readCustomPlaylists() }.getOrDefault(emptyList())
     }
 
-    /** Preserves load failure so complete-inventory migration cannot consume partial local data. */
+    /**
+     * Preserves load failure so complete-inventory migration cannot consume partial local data. An
+     * IllegalArgumentException means broken for good; after any other failure, don't save over the stored ones.
+     */
     suspend fun loadCustomPlaylistsResult(): Result<List<CustomPlaylist>> = mutex.withLock {
         runCatching { readCustomPlaylists() }
     }
@@ -502,8 +507,9 @@ class PersistenceService(
         write(customPlaylistsFile, json.encodeToString(playlists))
     }
 
+    /** Deletes what it can, and throws when something is left. */
     suspend fun deleteAllData() = mutex.withLock {
-        listOf(
+        val files = listOf(
             encryptedAccountsFile,
             legacyEncryptedFile,
             legacyAccountsFile,
@@ -514,7 +520,8 @@ class PersistenceService(
             lastPlayedFile,
             lastPlayedPositionFile,
             customPlaylistsFile,
-        ).forEach { file ->
+        )
+        files.forEach { file ->
             if (file.exists()) {
                 if (file == encryptedAccountsFile || file == legacyEncryptedFile || file == legacyAccountsFile) {
                     secureDelete(file)
@@ -537,9 +544,10 @@ class PersistenceService(
             if (file.name.endsWith(TEMPORARY)) file.delete()
         }
         // Not the whole folder: WorkManager keeps its database there.
-        context.noBackupFilesDir.listFiles()?.forEach { file ->
-            if (file.name.endsWith(TEMPORARY) || file.name.endsWith(UNREADABLE)) file.delete()
-        }
+        val copies = context.noBackupFilesDir.listFiles().orEmpty()
+            .filter { it.name.endsWith(TEMPORARY) || it.name.endsWith(UNREADABLE) }
+        copies.forEach { it.delete() }
+        val left = (files + copies).any { it.exists() }
 
         // A key that no longer works would keep new accounts from being saved.
         runCatching { keyStore.deleteEntry(KEYSTORE_ALIAS) }
@@ -548,5 +556,6 @@ class PersistenceService(
         // reports that this package was upgraded in the past.
         val resetSettings = AppSettings(sxmChannelGroups = emptySet())
         write(settingsFile, json.encodeToString(resetSettings)) { _settings.value = resetSettings }
+        if (left) throw IOException("Not everything could be deleted")
     }
 }
