@@ -701,6 +701,34 @@ class NavidromePlaylistViewModelTest {
     }
 
     // -------------------------------------------------------------------------
+    // Track star toggle (beads_adagio-4ik; iOS PlaylistBrowseView TrackRowView)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `toggleStar flips the playlist track optimistically and calls star`() = runTest {
+        setSubsonicAccount()
+        server.enqueue(mockOk(PLAYLIST_DETAIL_FIXTURE))
+        viewModel.playlistDetailState.test(timeout = 10.seconds) {
+            assertEquals(NavidromePlaylistViewModel.LoadState.Idle, awaitItem())
+            viewModel.loadPlaylistDetail(
+                com.adagiostream.android.service.navidrome.NavidromePlaylist(id = "p1", name = "My Mix", songCount = 2),
+            )
+            awaitSettled(NavidromePlaylistViewModel.LoadState.Loading)
+            cancelAndIgnoreRemainingEvents()
+        }
+        server.takeRequest() // getPlaylist
+        server.enqueue(statusOk())
+
+        viewModel.toggleStar(viewModel.playlistTracks.value.first())
+
+        assertEquals(true, viewModel.playlistTracks.value.first().starred)
+        assertEquals(false, viewModel.playlistTracks.value.last().starred)
+        val request = server.takeRequest()
+        assertEquals("/rest/star.view", request.url.encodedPath)
+        assertEquals("s1", request.url.queryParameter("id"))
+    }
+
+    // -------------------------------------------------------------------------
     // Fixtures
     // -------------------------------------------------------------------------
 

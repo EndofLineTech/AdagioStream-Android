@@ -78,6 +78,10 @@ fun ArtistDetailScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
             title = { Text(selectedArtist?.name ?: "Artist") },
+            // Artist star toggle (beads_adagio-4ik; iOS ArtistDetailView toolbar)
+            actions = {
+                selectedArtist?.let { StarButton(starred = it.starred, onToggle = viewModel::toggleArtistStar) }
+            },
             navigationIcon = {
                 IconButton(onClick = onBack) {
                     Icon(

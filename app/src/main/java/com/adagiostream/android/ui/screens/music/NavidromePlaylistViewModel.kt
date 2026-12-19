@@ -198,6 +198,26 @@ class NavidromePlaylistViewModel @Inject constructor(
         )
     }
 
+    /**
+     * Optimistically toggles [track]'s Navidrome star, reverting on failure
+     * (beads_adagio-4ik). Mirrors [NavidromeLibraryViewModel.toggleStar].
+     */
+    fun toggleStar(track: Track) {
+        val currentApi = browseApi() ?: return
+        val wasStarred = track.starred ?: false
+        fun apply(starred: Boolean) {
+            _playlistTracks.value = _playlistTracks.value.map { if (it.id == track.id) it.copy(starred = starred) else it }
+        }
+        apply(!wasStarred)
+        viewModelScope.launch {
+            try {
+                if (wasStarred) currentApi.unstar(track.id) else currentApi.star(track.id)
+            } catch (_: Exception) {
+                apply(wasStarred)
+            }
+        }
+    }
+
     /** Plays the playlist from the first track. */
     fun playAllPlaylistTracks() {
         val first = _playlistTracks.value.firstOrNull() ?: return

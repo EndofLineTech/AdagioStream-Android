@@ -319,6 +319,7 @@ private fun SearchAlbumRow(album: Album, onClick: () -> Unit) {
                 )
             }
         }
+        StarredIndicator(album.starred)
     }
 }
 
@@ -352,6 +353,7 @@ private fun SearchTrackRow(
                 )
             }
         }
+        StarredIndicator(track.starred == true)
 
         if (track.duration != null) {
             Spacer(modifier = Modifier.width(8.dp))

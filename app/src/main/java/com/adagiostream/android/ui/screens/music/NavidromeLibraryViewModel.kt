@@ -630,6 +630,35 @@ class NavidromeLibraryViewModel @Inject constructor(
         }
     }
 
+    /** Toggles the open album's star — album detail header (beads_adagio-4ik; iOS AlbumDetailView). */
+    fun toggleAlbumStar() {
+        val album = _selectedAlbum.value ?: return
+        toggleStar(album.id, album.starred) { starred ->
+            _selectedAlbum.value = _selectedAlbum.value?.let { if (it.id == album.id) it.copy(starred = starred) else it }
+        }
+    }
+
+    /** Toggles the open artist's star — artist detail top bar (beads_adagio-4ik; iOS ArtistDetailView). */
+    fun toggleArtistStar() {
+        val artist = _selectedArtist.value ?: return
+        toggleStar(artist.id, artist.starred) { starred ->
+            _selectedArtist.value = _selectedArtist.value?.let { if (it.id == artist.id) it.copy(starred = starred) else it }
+        }
+    }
+
+    /** Optimistic star/unstar of [id]: [apply] the new state now, re-[apply] the old one on failure. */
+    private fun toggleStar(id: String, current: Boolean, apply: (Boolean) -> Unit) {
+        val api = browseApi() ?: return
+        apply(!current)
+        viewModelScope.launch {
+            try {
+                if (!current) api.star(id) else api.unstar(id)
+            } catch (_: Exception) {
+                apply(current)
+            }
+        }
+    }
+
     /** Replaces the track with matching id in all in-memory track lists. */
     private fun updateTrackInLists(updated: Track) {
         _albumTracks.value = _albumTracks.value.map { if (it.id == updated.id) updated else it }

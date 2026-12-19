@@ -1228,6 +1228,60 @@ class NavidromeLibraryViewModelTest {
     }
 
     // -------------------------------------------------------------------------
+    // Album / artist star toggle (beads_adagio-4ik; iOS NavidromeStarButton)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `loadTracks exposes album starred state and toggleAlbumStar unstars it`() = runTest {
+        setSubsonicAccount()
+        server.enqueue(mockOk(ALBUM_DETAIL_FIXTURE.replace("\"year\": 1997,", "\"year\": 1997, \"starred\": \"2024-01-01T00:00:00Z\",")))
+        viewModel.tracksState.test(timeout = 10.seconds) {
+            assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
+            viewModel.loadTracks("al1")
+            awaitSettled(NavidromeLibraryViewModel.LoadState.Loading)
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertTrue(viewModel.selectedAlbum.value!!.starred)
+        server.takeRequest() // getAlbum
+
+        server.enqueue(mockOk("""{"subsonic-response":{"status":"ok","version":"1.16.1"}}"""))
+        viewModel.toggleAlbumStar()
+
+        assertEquals(false, viewModel.selectedAlbum.value!!.starred) // optimistic
+        val request = server.takeRequest()
+        assertEquals("/rest/unstar.view", request.url.encodedPath)
+        assertEquals("al1", request.url.queryParameter("id"))
+    }
+
+    @Test
+    fun `toggleArtistStar stars the artist and reverts on API error`() = runTest {
+        setSubsonicAccount()
+        server.enqueue(mockOk(ARTIST_DETAIL_FIXTURE))
+        viewModel.albumsState.test(timeout = 10.seconds) {
+            assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
+            viewModel.loadAlbums("ar1")
+            awaitSettled(NavidromeLibraryViewModel.LoadState.Loading)
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(false, viewModel.selectedArtist.value!!.starred)
+        server.takeRequest() // getArtist
+
+        server.enqueue(
+            mockOk("""{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":40,"message":"Forbidden"}}}"""),
+        )
+        viewModel.selectedArtist.test(timeout = 10.seconds) {
+            assertEquals(false, awaitItem()!!.starred)
+            viewModel.toggleArtistStar()
+            assertEquals(true, awaitItem()!!.starred)  // optimistic
+            assertEquals(false, awaitItem()!!.starred) // reverted
+            cancelAndIgnoreRemainingEvents()
+        }
+        val request = server.takeRequest()
+        assertEquals("/rest/star.view", request.url.encodedPath)
+        assertEquals("ar1", request.url.queryParameter("id"))
+    }
+
+    // -------------------------------------------------------------------------
     // Fixtures
     // -------------------------------------------------------------------------
 
