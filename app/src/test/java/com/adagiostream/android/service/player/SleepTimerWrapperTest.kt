@@ -349,7 +349,10 @@ class SleepTimerWrapperTest : FakeVlcTest() {
         assertEquals(Off, timer)
         await("paused") { !vlcPlaying }
         await("back to the boundary") { time == 60_000L }
+        vlc(MediaPlayer.Event.Paused, MediaPlayer.Event.Buffering) // libVLC re-buffers for the seek, paused or not
+        assertEquals(PlaybackState.Paused, state)
         assertEquals(0, ended)
+        opens { wrapper.togglePlayPause() }
     }
 
     @Test

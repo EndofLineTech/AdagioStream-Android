@@ -422,8 +422,9 @@ class PlaybackContractTest {
     // ---- time shift (beads_adagio-6ir) ------------------------------------
 
     @Test
-    fun `a buffering event only shows Buffering while no audio is playing`() {
-        for (state in listOf(PlaybackState.Playing, PlaybackState.CatchingUp)) {
+    fun `a buffering event only shows Buffering while audio is being opened`() {
+        // Paused: libVLC re-buffers after a seek, but sends nothing that would show Paused again.
+        for (state in listOf(PlaybackState.Playing, PlaybackState.CatchingUp, PlaybackState.Paused)) {
             assertFalse(PlaybackContract.showsBuffering(40f, state))
         }
         assertTrue(PlaybackContract.showsBuffering(40f, PlaybackState.Buffering))

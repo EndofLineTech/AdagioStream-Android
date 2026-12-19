@@ -271,9 +271,11 @@ object PlaybackContract {
     /**
      * Whether a libVLC Buffering event shows as Buffering: only before audio starts. Mid-playback
      * refills (live or behind live) send no new Playing event, so they would leave it stuck and
-     * stop the listening timer (beads_adagio-6ir).
+     * stop the listening timer (beads_adagio-6ir). So would the refill for a seek while paused,
+     * and the play button does nothing for a buffering on-demand item (beads_adagio-g9y).
      */
-    fun showsBuffering(percent: Float, state: PlaybackState): Boolean = percent < 100f && !countsListening(state)
+    fun showsBuffering(percent: Float, state: PlaybackState): Boolean =
+        percent < 100f && !countsListening(state) && state !is PlaybackState.Paused
 
     /** Permanent focus loss pauses loaded radio, keeping its buffer (time-shift spec E11); anything else stops. */
     fun pausesOnFocusLoss(source: PlaybackSource?, state: PlaybackState): Boolean =
