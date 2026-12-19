@@ -65,6 +65,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.adagiostream.android.ui.navigation.Screen
+import com.adagiostream.android.ui.screens.accounts.CleartextHttpWarning
+import com.adagiostream.android.ui.screens.accounts.isCleartextHttpUrl
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -399,6 +401,7 @@ private fun AccountDetailsStep(
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                 )
+                if (isCleartextHttpUrl(url)) CleartextHttpWarning()
                 Spacer(modifier = Modifier.height(12.dp))
                 OutlinedTextField(
                     value = username,
