@@ -33,6 +33,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -52,6 +53,7 @@ class AccountManagerCancelledLoadTest {
 
     /** Set to make the next a.m3u download wait for [release]. */
     @Volatile private var hold = false
+    private val requests = CopyOnWriteArrayList<String>()
     private val started = CountDownLatch(1)
     private val release = CountDownLatch(1)
 
@@ -60,6 +62,7 @@ class AccountManagerCancelledLoadTest {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val id = request.url.encodedPath.removePrefix("/").removeSuffix(".m3u")
+                requests.add(id)
                 if (hold && id == "a") {
                     started.countDown()
                     release.await(10, TimeUnit.SECONDS)
@@ -123,6 +126,21 @@ class AccountManagerCancelledLoadTest {
         val manager = manager()
         cancelHalfway(manager) { manager.deleteAccount("b") }
         assertEquals(listOf("a"), manager.names())
+    }
+
+    @Test
+    fun `a replaced load stops fetching the remaining accounts`() = runBlocking {
+        val manager = manager()
+        hold = true
+        val replaced = CoroutineScope(Dispatchers.Main + Job()).launch { manager.loadAllChannels() }
+        assertTrue(started.await(10, TimeUnit.SECONDS))
+        hold = false
+        withTimeout(10_000) { manager.loadAllChannels() }
+        requests.clear()
+        release.countDown()
+        withTimeout(10_000) { replaced.join() }
+        assertEquals(emptyList<String>(), requests.toList())
+        assertEquals(listOf("a", "b"), manager.names())
     }
 
     @Test

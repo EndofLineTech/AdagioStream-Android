@@ -101,14 +101,16 @@ class XtreamCodesApiTest {
     }
 
     @Test
-    fun `decodeIfBase64 decodes line-wrapped and unpadded base64`() {
+    fun `decodeIfBase64 decodes line-wrapped base64`() {
         val long = "A long description that the server wraps at 76 characters, as MIME base64 encoders do by default."
         assertEquals(long, api.decodeIfBase64(Base64.encodeToString(long.toByteArray(), Base64.DEFAULT)))
         assertEquals(long, api.decodeIfBase64(Base64.encodeToString(long.toByteArray(), Base64.CRLF)))
-        for (original in listOf("Morning News", "Morning Show", "Late Movie", "100% Sports")) {
-            val unpadded = Base64.encodeToString(original.toByteArray(), Base64.NO_WRAP or Base64.NO_PADDING)
-            assertEquals(original, api.decodeIfBase64(unpadded))
-        }
+    }
+
+    // iOS parity: base64 without its padding is not accepted, so these stay readable.
+    @Test
+    fun `decodeIfBase64 keeps plain titles whose length is not a multiple of four`() {
+        for (plain in listOf("WWE", "Rio", "THE")) assertEquals(plain, api.decodeIfBase64(plain))
     }
 
     @Test

@@ -20,8 +20,15 @@ import kotlinx.serialization.json.decodeFromStream
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
-/** The server rejected the login. iOS wording; the server's own text is not shown. */
-internal class XtreamAuthException : Exception("Authentication failed. Check your username and password.")
+/** The server rejected the login or the account is not active. Fixed text; the server's own is never shown. */
+internal class XtreamAuthException(status: String?) : Exception(
+    when (status?.lowercase()) {
+        "expired" -> "This account has expired."
+        "banned" -> "This account is banned."
+        "disabled" -> "This account is disabled."
+        else -> "Authentication failed. Check your username and password."
+    },
+)
 
 class XtreamCodesApi(private val client: OkHttpClient) {
 
@@ -43,7 +50,7 @@ class XtreamCodesApi(private val client: OkHttpClient) {
                 (status != null && status != "Active") ||
                 (preSaveCheck && status == null && authResponse.userInfo?.auth?.content == "0")
             ) {
-                throw XtreamAuthException()
+                throw XtreamAuthException(status)
             }
             val allowedFormats = authResponse.userInfo?.allowedOutputFormats ?: emptyList()
             val preferredExt = when {
@@ -153,8 +160,8 @@ class XtreamCodesApi(private val client: OkHttpClient) {
     }
 
     /**
-     * Xtream short-EPG titles/descriptions are base64 of UTF-8 text, sometimes line-wrapped or unpadded.
-     * The value is kept as is when it is not canonical base64 (spaces, quotes, %, "TV"), when the bytes are
+     * Xtream short-EPG titles/descriptions are base64 of UTF-8 text, sometimes line-wrapped.
+     * The value is kept as is when it is not padded base64 (spaces, quotes, %, "WWE"), when the bytes are
      * not valid UTF-8 ("Test") or hold control characters, or when a letters-only word decodes to a line
      * break or tab ("City").
      * ponytail: a plain word that decodes to printable text ("Kids", "Rick") is still decoded; telling it
@@ -163,11 +170,9 @@ class XtreamCodesApi(private val client: OkHttpClient) {
     @VisibleForTesting
     internal fun decodeIfBase64(value: String): String {
         val text = value.trim().replace("\r", "").replace("\n", "")
-        if (text.isEmpty()) return value
+        if (text.isEmpty() || text.length % 4 != 0) return value
         return try {
             val bytes = java.util.Base64.getDecoder().decode(text)
-            // The decoder ignores leftover bits; a real encoder never sets them, so this is a plain word.
-            if (java.util.Base64.getEncoder().encodeToString(bytes).trimEnd('=') != text.trimEnd('=')) return value
             val result = Charsets.UTF_8.newDecoder()
                 .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
                 .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)

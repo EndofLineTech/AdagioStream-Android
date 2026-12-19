@@ -107,8 +107,26 @@ class AccountCheckServerErrorTest {
     fun `wrong Xtream credentials use the iOS wording`() = runTest {
         auth = """{"user_info":{"auth":0}}"""
         assertEquals("Mine: Authentication failed. Check your username and password.", manager().checkError(xtream))
-        auth = """{"user_info":{"auth":0,"status":"Disabled"}}"""
-        assertEquals("Mine: Authentication failed. Check your username and password.", manager().checkError(xtream))
+    }
+
+    @Test
+    fun `known account statuses get their own text`() = runTest {
+        for ((status, text) in mapOf(
+            "Expired" to "This account has expired.",
+            "Banned" to "This account is banned.",
+            "Disabled" to "This account is disabled.",
+        )) {
+            auth = """{"user_info":{"auth":1,"status":"$status"}}"""
+            assertEquals("Mine: $text", manager().checkError(xtream))
+        }
+    }
+
+    @Test
+    fun `an unknown status or server error never shows the server's own text`() = runTest {
+        for (answer in listOf("""{"user_info":{"status":"see secret.example"}}""", """{"error":"see secret.example"}""")) {
+            auth = answer
+            assertEquals("Mine: Authentication failed. Check your username and password.", manager().checkError(xtream))
+        }
     }
 
     @Test

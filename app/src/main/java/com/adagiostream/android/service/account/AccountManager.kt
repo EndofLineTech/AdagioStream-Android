@@ -468,6 +468,7 @@ class AccountManager @Inject constructor(
                 it.type is AccountType.M3U || it.type is AccountType.XtreamCodes
             }
             for (account in channelAccounts) {
+                if (generation != channelLoadGeneration.get()) return // replaced by a newer load
                 try {
                     val channels = when (account.type) {
                         is AccountType.M3U -> m3uParser.parse(account.type.url)
