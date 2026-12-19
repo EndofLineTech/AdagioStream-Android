@@ -1,5 +1,6 @@
 package com.adagiostream.android.ui
 
+import android.widget.Toast
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.layout.Column
@@ -19,10 +20,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -31,6 +36,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.adagiostream.android.service.player.TimeShiftEvent
 import com.adagiostream.android.ui.components.AdagioSplashOverlay
 import com.adagiostream.android.ui.components.MiniPlayerBar
 import com.adagiostream.android.ui.components.miniPlayerSource
@@ -71,6 +77,8 @@ import com.adagiostream.android.ui.screens.settings.SettingsViewModel
 import com.adagiostream.android.ui.screens.settings.SxmChannelGroupsScreen
 import com.adagiostream.android.ui.screens.setup.SetupScreen
 import com.adagiostream.android.ui.theme.AdagioStreamTheme
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 
 @Composable
 fun MainScreen(
@@ -87,7 +95,7 @@ fun MainScreen(
     val listeningSegmentStartMs by nowPlayingViewModel.listeningSegmentStartMs.collectAsStateWithLifecycle()
     val trackMetadata by nowPlayingViewModel.currentTrackMetadata.collectAsStateWithLifecycle()
     val espnGame by nowPlayingViewModel.currentESPNGame.collectAsStateWithLifecycle()
-    val isTimeShifted by nowPlayingViewModel.isTimeShifted.collectAsStateWithLifecycle()
+    val timeShift by nowPlayingViewModel.timeShift.collectAsStateWithLifecycle()
     val isCasting by nowPlayingViewModel.isCasting.collectAsStateWithLifecycle()
     val castDeviceName by nowPlayingViewModel.castDeviceName.collectAsStateWithLifecycle()
     val channels by settingsViewModel.channels.collectAsStateWithLifecycle()
@@ -99,6 +107,25 @@ fun MainScreen(
         if (!hasAttemptedStartupStream && settings.startupStreamID != null && channels.isNotEmpty()) {
             hasAttemptedStartupStream = true
             settingsViewModel.playStartupStream()
+        }
+    }
+
+    // Time-shift moments (beads_adagio-6ir), only while the app is on screen. A toast, as a snackbar
+    // would be hidden behind the Now Playing sheet; TalkBack reads toasts itself.
+    val view = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            nowPlayingViewModel.timeShiftEvents.collectLatest { event ->
+                if (event == TimeShiftEvent.BackToLive) {
+                    val toast = Toast.makeText(view.context, event.announcement, Toast.LENGTH_LONG)
+                    toast.show()
+                    try { delay(3_000L) } finally { toast.cancel() }
+                } else {
+                    @Suppress("DEPRECATION") // the spec asks for a one-shot announcement; nothing else does that
+                    view.announceForAccessibility(event.announcement)
+                }
+            }
         }
     }
 
@@ -134,7 +161,7 @@ fun MainScreen(
                                 trackMetadata = trackMetadata,
                                 espnGame = espnGame,
                                 artworkDisplayMode = settings.artworkDisplayMode,
-                                isTimeShifted = isTimeShifted,
+                                timeShift = timeShift,
                                 isCasting = isCasting,
                                 castDeviceName = castDeviceName,
                                 onPlayPause = { nowPlayingViewModel.togglePlayPause() },

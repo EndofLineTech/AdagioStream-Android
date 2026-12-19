@@ -16,6 +16,11 @@ import kotlinx.serialization.encoding.Encoder
 data class AppSettings(
     val setupCompleted: Boolean = false,
     val bufferDurationSeconds: Int = 10,
+    /**
+     * Live radio plays through our own capture, so a pause keeps up to 2 minutes (beads_adagio-6ir).
+     * Off = libVLC opens stations itself, for a provider our requests don't work with.
+     */
+    val saveAudioWhenPaused: Boolean = true,
     val appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
     val textSizeMode: TextSizeMode = TextSizeMode.M,
     val sortMode: SortMode = SortMode.ALPHABETICAL,

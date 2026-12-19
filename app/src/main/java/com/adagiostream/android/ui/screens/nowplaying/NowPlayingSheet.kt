@@ -59,10 +59,13 @@ import com.adagiostream.android.model.ArtworkDisplayMode
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.service.player.RepeatMode
+import com.adagiostream.android.service.player.radioStatusText
 import com.adagiostream.android.ui.components.BaseballDiamond
 import com.adagiostream.android.ui.components.CastButton
+import com.adagiostream.android.ui.components.LiveButton
 import com.adagiostream.android.ui.components.RetryableAsyncImage
 import com.adagiostream.android.ui.components.showLiveButton
+import com.adagiostream.android.ui.components.timeShiftSemantics
 import com.adagiostream.android.util.BitrateFormatter
 import com.adagiostream.android.util.rememberListeningTime
 import kotlinx.coroutines.delay
@@ -80,7 +83,7 @@ fun NowPlayingSheet(
     val listeningSegmentStartMs by viewModel.listeningSegmentStartMs.collectAsStateWithLifecycle()
     val isFavorite by viewModel.isFavorite.collectAsStateWithLifecycle()
     val trackMetadata by viewModel.currentTrackMetadata.collectAsStateWithLifecycle()
-    val isTimeShifted by viewModel.isTimeShifted.collectAsStateWithLifecycle()
+    val timeShift by viewModel.timeShift.collectAsStateWithLifecycle()
     val isTrackLoved by viewModel.isTrackLoved.collectAsStateWithLifecycle()
     val espnGame by viewModel.currentESPNGame.collectAsStateWithLifecycle()
     val epgEntries by viewModel.currentEPGEntries.collectAsStateWithLifecycle()
@@ -170,16 +173,15 @@ fun NowPlayingSheet(
             Spacer(modifier = Modifier.height(8.dp))
 
             val listeningTime = rememberListeningTime(accumulatedMs = listeningTimeMs, segmentStartMs = listeningSegmentStartMs)
-            val statusText = when (playbackState) {
+            val statusText = radioStatusText(playbackState, timeShift) ?: when (playbackState) {
                 is PlaybackState.Buffering -> "Buffering..."
                 is PlaybackState.Playing -> if (listeningTime != null) "Playing \u00B7 $listeningTime" else "Playing"
-                is PlaybackState.Paused -> if (listeningTime != null) "Paused \u00B7 $listeningTime" else "Paused"
-                is PlaybackState.CatchingUp -> "Catching up..."
                 is PlaybackState.Error -> (playbackState as PlaybackState.Error).message
                 else -> ""
             }
             Text(
                 text = statusText,
+                modifier = Modifier.timeShiftSemantics(timeShift),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -274,7 +276,7 @@ fun NowPlayingSheet(
                 }
             }
 
-            if (playbackState is PlaybackState.Buffering || playbackState is PlaybackState.CatchingUp) {
+            if (playbackState is PlaybackState.Buffering) {
                 Spacer(modifier = Modifier.height(8.dp))
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
@@ -343,15 +345,9 @@ fun NowPlayingSheet(
                 }
             }
 
-            if (playbackSource?.let { showLiveButton(it, isTimeShifted) } == true) {
+            if (playbackSource?.let { showLiveButton(it, timeShift != null) } == true) {
                 Spacer(modifier = Modifier.height(12.dp))
-                TextButton(onClick = { viewModel.seekToLive() }) {
-                    Text(
-                        text = "LIVE",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
+                LiveButton(onClick = { viewModel.seekToLive() }, style = MaterialTheme.typography.labelLarge)
             }
 
             Spacer(modifier = Modifier.height(32.dp))

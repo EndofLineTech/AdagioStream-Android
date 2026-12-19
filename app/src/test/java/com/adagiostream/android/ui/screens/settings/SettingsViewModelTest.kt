@@ -25,6 +25,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -102,6 +103,19 @@ class SettingsViewModelTest {
         vm.updateBufferDuration(10)
         advanceUntilIdle()
         assertTrue(updatedSettings.any { it.bufferDurationSeconds == 10 })
+    }
+
+    // --- Save audio when paused (beads_adagio-6ir) ---
+
+    @Test
+    fun `updateSaveAudioWhenPaused reaches the player and is persisted`() = runTest {
+        val vm = createViewModel()
+        advanceUntilIdle()
+        vm.updateSaveAudioWhenPaused(false)
+        advanceUntilIdle()
+        assertFalse(vm.settings.value.saveAudioWhenPaused)
+        verify { vlcPlayerWrapper.saveAudioWhenPaused = false }
+        assertFalse(updatedSettings.last().saveAudioWhenPaused)
     }
 
     // --- Appearance Mode ---

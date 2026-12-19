@@ -37,6 +37,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -47,7 +52,10 @@ import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.ESPNGameInfo
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.model.TrackMetadata
+import com.adagiostream.android.service.player.JUMP_TO_LIVE
 import com.adagiostream.android.service.player.PlaybackSource
+import com.adagiostream.android.service.player.TimeShiftStatus
+import com.adagiostream.android.service.player.radioStatusText
 import com.adagiostream.android.ui.theme.glassBackground
 import com.adagiostream.android.util.rememberListeningTime
 import kotlinx.coroutines.delay
@@ -64,7 +72,7 @@ fun MiniPlayerBar(
     trackMetadata: TrackMetadata? = null,
     espnGame: ESPNGameInfo? = null,
     artworkDisplayMode: ArtworkDisplayMode = ArtworkDisplayMode.COVER_ART,
-    isTimeShifted: Boolean = false,
+    timeShift: TimeShiftStatus? = null,
     isCasting: Boolean = false,
     castDeviceName: String? = null,
     onPlayPause: () -> Unit,
@@ -130,12 +138,24 @@ fun MiniPlayerBar(
                             overflow = TextOverflow.Ellipsis,
                         )
                         val listeningTime = rememberListeningTime(accumulatedMs = listeningTimeMs, segmentStartMs = listeningSegmentStartMs)
+                        // Like an error, the time-shift status replaces the track line. While casting
+                        // "Casting to ..." keeps its own Paused text.
+                        val radioStatus = if (isCasting) null else radioStatusText(playbackState, timeShift)
                         if (playbackState is PlaybackState.Error) {
                             // beads_adagio-ir7.3 (iOS evf): the error replaces the subtitle.
                             Text(
                                 text = playbackState.message,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        } else if (radioStatus != null) {
+                            Text(
+                                text = radioStatus,
+                                modifier = Modifier.timeShiftSemantics(timeShift),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -170,8 +190,6 @@ fun MiniPlayerBar(
                                 }}"
                                 playbackState is PlaybackState.Buffering -> "Buffering..."
                                 playbackState is PlaybackState.Playing -> if (listeningTime != null) "Playing \u00B7 $listeningTime" else "Playing"
-                                playbackState is PlaybackState.Paused -> if (listeningTime != null) "Paused \u00B7 $listeningTime" else "Paused"
-                                playbackState is PlaybackState.CatchingUp -> "Catching up..."
                                 else -> ""
                             }
                             Text(
@@ -185,15 +203,8 @@ fun MiniPlayerBar(
 
                 if (source is PlaybackSource.Radio) CastButton(modifier = Modifier.size(36.dp))
 
-                if (showLiveButton(source, isTimeShifted)) {
-                    TextButton(
-                        onClick = onSeekToLive,
-                        colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
-                            contentColor = MaterialTheme.colorScheme.error,
-                        ),
-                    ) {
-                        Text("LIVE", style = MaterialTheme.typography.labelSmall)
-                    }
+                if (showLiveButton(source, timeShift != null)) {
+                    LiveButton(onClick = onSeekToLive, style = MaterialTheme.typography.labelSmall)
                 }
 
                 IconButton(onClick = onPlayPause) {
@@ -289,6 +300,27 @@ private fun LibraryProgressHairline(durationMs: Long?, positionMs: () -> Long) {
         )
     }
 }
+
+/** The LIVE pill (time-shift spec §7/§9). Material gives it the 48 dp touch target. */
+@Composable
+internal fun LiveButton(onClick: () -> Unit, style: TextStyle) {
+    TextButton(
+        onClick = onClick,
+        modifier = Modifier.semantics {
+            contentDescription = JUMP_TO_LIVE
+            onClick(label = "Skips ahead to the live broadcast", action = null)
+        },
+    ) {
+        Text("LIVE", style = style, color = MaterialTheme.colorScheme.error, modifier = Modifier.clearAndSetSemantics {})
+    }
+}
+
+/**
+ * Reads the status line as words, in 5 s steps while it counts up. Deliberately no live region:
+ * it would speak every step, and resuming is already announced once (MainScreen).
+ */
+internal fun Modifier.timeShiftSemantics(status: TimeShiftStatus?): Modifier =
+    if (status == null) this else semantics { contentDescription = status.spokenCoarse }
 
 /** LIVE (seek-to-live-edge) only makes sense for radio; on-demand has no live edge. */
 internal fun showLiveButton(source: PlaybackSource, isTimeShifted: Boolean): Boolean =

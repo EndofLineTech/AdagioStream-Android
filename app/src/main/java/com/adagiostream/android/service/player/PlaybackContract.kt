@@ -108,7 +108,7 @@ object PlaybackContract {
     fun focusResumePlan(capture: FocusCapture, current: PlaybackSource?, nowMs: Long, restartAfterMs: Long): FocusResumePlan {
         val captured = capture.source
         val same = when (captured) {
-            is PlaybackSource.Radio -> current is PlaybackSource.Radio && current.channel.id == captured.channel.id
+            is PlaybackSource.Radio -> current is PlaybackSource.Radio && current.channel.isSameStation(captured.channel)
             is PlaybackSource.Library -> current is PlaybackSource.Library && current.currentTrack.id == captured.currentTrack.id
             is PlaybackSource.Audiobook -> current is PlaybackSource.Audiobook && current.libraryItemId == captured.libraryItemId
         }
@@ -177,10 +177,10 @@ object PlaybackContract {
     fun isPlayableSubItemUri(uri: String?): Boolean = uri != null && UrlSanitizer.isSharableStreamUrl(uri)
 
     /**
-     * beads_adagio-4f3: the URL the time-shift capture and Cast use for a station: the
+     * beads_adagio-4f3: the URL Cast uses for a station: the
      * playlist entry VLC resolved ([resolvedEntry], set by a te9 expansion of [resolvedFor]),
      * else the channel URL. Only when [resolvedFor] is this channel's URL, so a stale entry
-     * never crosses stations. http(s) only: OkHttp and the Cast receiver speak nothing else.
+     * never crosses stations. http(s) only: the Cast receiver speaks nothing else.
      */
     fun liveStreamUrl(channelUrl: String, resolvedFor: String?, resolvedEntry: String?): String =
         resolvedEntry?.takeIf { resolvedFor == channelUrl && UrlSanitizer.isHttpUrl(it) } ?: channelUrl
@@ -211,12 +211,12 @@ object PlaybackContract {
      * no channel, so Error/Idle must re-open the loaded item, not replay a channel.
      */
     fun toggleAction(state: PlaybackState, source: PlaybackSource?): ToggleAction = when (state) {
-        PlaybackState.Playing -> ToggleAction.Pause
+        PlaybackState.Playing, PlaybackState.CatchingUp -> ToggleAction.Pause
         PlaybackState.Paused -> ToggleAction.Resume
         is PlaybackState.Error, PlaybackState.Idle ->
             if (source is PlaybackSource.Library || source is PlaybackSource.Audiobook) ToggleAction.ReopenOnDemand
             else ToggleAction.PlayChannel
-        PlaybackState.Buffering, PlaybackState.CatchingUp -> ToggleAction.PlayChannel
+        PlaybackState.Buffering -> ToggleAction.PlayChannel
     }
 
     /**
@@ -267,6 +267,7 @@ object PlaybackContract {
         needsReopenOnResume(source, state, hasReceivedPlayingEvent) -> ResumeRoute.Reopen
         // Radio Error: dead media — play(channel) resets retries and opens fresh.
         state is PlaybackState.Error && hasChannel -> ResumeRoute.PlayChannel
+        state is PlaybackState.Paused && source is PlaybackSource.Radio -> ResumeRoute.Radio
         else -> ResumeRoute.ResumeLocal
     }
 
@@ -279,15 +280,15 @@ object PlaybackContract {
         !switching && !casting && state is PlaybackState.Error
 
     /**
-     * Time shift after a local resume (PR #38 review). Pausing live radio puts it
-     * behind the live edge by the pause length; on-demand has no live edge, so
-     * its shift never grows (a non-zero shift would show a dead LIVE button).
-     * [pausedAtMs] 0 = not paused.
+     * Whether a libVLC Buffering event shows as Buffering: only before audio starts. Mid-playback
+     * refills (live or behind live) send no new Playing event, so they would leave it stuck and
+     * stop the listening timer (beads_adagio-6ir).
      */
-    fun timeShiftAfterResume(source: PlaybackSource?, shiftMs: Long, pausedAtMs: Long, nowMs: Long): Long = when {
-        pausedAtMs <= 0L || !isDynamic(source) -> shiftMs
-        else -> shiftMs + (nowMs - pausedAtMs)
-    }
+    fun showsBuffering(percent: Float, state: PlaybackState): Boolean = percent < 100f && !countsListening(state)
+
+    /** Permanent focus loss pauses loaded radio, keeping its buffer (time-shift spec E11); anything else stops. */
+    fun pausesOnFocusLoss(source: PlaybackSource?, state: PlaybackState): Boolean =
+        source is PlaybackSource.Radio && (countsListening(state) || state is PlaybackState.Paused)
 
     private const val MICROS_PER_SECOND = 1_000_000L
 }
@@ -347,14 +348,14 @@ enum class TerminalGuard {
 enum class ToggleAction { Pause, Resume, PlayChannel, ReopenOnDemand }
 
 /** Outcome of [PlaybackContract.resumeRoute]. */
-enum class ResumeRoute { CastPlay, FocusPlan, Reopen, PlayChannel, ResumeLocal }
+enum class ResumeRoute { CastPlay, FocusPlan, Reopen, PlayChannel, Radio, ResumeLocal }
 
 /** Outcome of [PlaybackContract.focusResumePlan]. */
 sealed interface FocusResumePlan {
     /** Stale capture: tear down its time-shift state, resume nothing. */
     data object Drop : FocusResumePlan
 
-    /** Live radio: existing time-shift catch-up / resume path. */
+    /** Live radio: resume from the time-shift buffer, or live without one. */
     data object ResumeRadio : FocusResumePlan
 
     /** On-demand, short interruption or local file: plain resume of the paused player. */

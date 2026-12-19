@@ -153,14 +153,6 @@ class CastManager(private val context: Context) {
         }
     }
 
-    fun play() {
-        try {
-            remoteMediaClient?.play()
-        } catch (e: Exception) {
-            DebugLogger.log("Cast: play() error — ${e.message}", DebugLogger.Category.PLAYER)
-        }
-    }
-
     fun pause() {
         try {
             remoteMediaClient?.pause()

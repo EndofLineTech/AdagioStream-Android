@@ -4,7 +4,10 @@ package com.adagiostream.android.service.player
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Bundle
@@ -12,12 +15,14 @@ import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaStyleNotificationHelper
 import androidx.media3.session.SessionCommand
@@ -67,7 +72,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -178,6 +185,9 @@ class AudioPlaybackService : MediaLibraryService() {
         private val TOGGLE_SHUFFLE_COMMAND = SessionCommand("TOGGLE_SHUFFLE", Bundle.EMPTY)
         private val CYCLE_REPEAT_COMMAND = SessionCommand("CYCLE_REPEAT", Bundle.EMPTY)
         private val CYCLE_SPEED_COMMAND = SessionCommand("CYCLE_SPEED", Bundle.EMPTY)
+        private const val CAR_CONNECTION_UPDATED = "androidx.car.app.connection.action.CAR_CONNECTION_UPDATED"
+        private const val CAR_CONNECTION_STATE = "CarConnectionState"
+        private val CAR_CONNECTION_URI = Uri.parse("content://androidx.car.app.connection")
     }
 
     @OptIn(UnstableApi::class)
@@ -357,20 +367,23 @@ class AudioPlaybackService : MediaLibraryService() {
 
         // Stop foreground when playback goes idle + update widget
         serviceScope.launch {
+            var hadTimeShift = false
             combine(
                 vlcPlayerWrapper.playbackState,
                 vlcPlayerWrapper.currentChannel,
-            ) { state, channel -> state to channel }.collect { (state, channel) ->
+                vlcPlayerWrapper.timeShiftStatus.map { it?.coarse }.distinctUntilChanged(),
+            ) { state, channel, timeShift -> Triple(state, channel, timeShift) }.collect { (state, channel, timeShift) ->
+                // Buffer gone while paused (idle limit): let Media3 decide about the foreground again.
+                if (hadTimeShift && timeShift == null && state is PlaybackState.Paused) triggerNotificationUpdate()
+                hadTimeShift = timeShift != null
                 if (state is PlaybackState.Idle) {
                     DebugLogger.log("Playback idle — removing foreground", AUTO)
                     ServiceCompat.stopForeground(this@AudioPlaybackService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 }
                 // Update home screen widget
-                val statusText = when (state) {
+                val statusText = radioStatusText(state, timeShift) ?: when (state) {
                     is PlaybackState.Playing -> "Playing"
-                    is PlaybackState.Paused -> "Paused"
                     is PlaybackState.Buffering -> "Buffering..."
-                    is PlaybackState.CatchingUp -> "Catching up..."
                     is PlaybackState.Error -> state.message
                     else -> ""
                 }
@@ -380,6 +393,43 @@ class AudioPlaybackService : MediaLibraryService() {
                     statusText,
                     state is PlaybackState.Playing || state is PlaybackState.CatchingUp,
                 )
+            }
+        }
+
+        ContextCompat.registerReceiver(this, carReceiver, IntentFilter(CAR_CONNECTION_UPDATED), ContextCompat.RECEIVER_EXPORTED)
+        checkCarConnection()
+    }
+
+    /**
+     * Media3 drops the foreground 10 min after a pause; a radio buffer may need 15 (beads_adagio-6ir).
+     * Android 16 does the same by itself, whatever we ask for: the buffer then stops growing (spec E9).
+     */
+    @OptIn(UnstableApi::class)
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) =
+        super.onUpdateNotification(session, startInForegroundRequired || vlcPlayerWrapper.needsForegroundWhilePaused)
+
+    // Android Auto connection, read through the public protocol behind androidx.car.app's CarConnection.
+    // Session disconnects can't be used: Media3 also times out idle controllers that are still there.
+    private val carReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = checkCarConnection()
+    }
+    private var isCarConnected = false
+
+    /** Leaving the car while radio is buffered or behind live stops it, so reconnecting plays live (spec E14). */
+    private fun checkCarConnection() {
+        serviceScope.launch {
+            val connected = withContext(Dispatchers.IO) {
+                runCatching {
+                    contentResolver.query(CAR_CONNECTION_URI, arrayOf(CAR_CONNECTION_STATE), null, null, null)?.use {
+                        it.moveToFirst() && it.getInt(0) != 0
+                    }
+                }.getOrNull() ?: false
+            }
+            val left = isCarConnected && !connected
+            isCarConnected = connected
+            if (left && (vlcPlayerWrapper.timeShiftStatus.value != null || vlcPlayerWrapper.needsForegroundWhilePaused)) {
+                DebugLogger.log("Android Auto disconnected while time-shifted, stopping", AUTO)
+                vlcPlayerWrapper.stop()
             }
         }
     }
@@ -403,11 +453,15 @@ class AudioPlaybackService : MediaLibraryService() {
         // Use our pre-created "playback" channel + ID so Media3's MediaStyle notification
         // replaces the placeholder posted in onStartCommand (instead of racing on a different channel).
         setMediaNotificationProvider(
-            DefaultMediaNotificationProvider.Builder(this)
-                .setChannelId(NOTIFICATION_CHANNEL_ID)
-                .setChannelName(R.string.playback_channel_name)
-                .setNotificationId(NOTIFICATION_ID)
-                .build()
+            PausedForegroundNotificationProvider(
+                DefaultMediaNotificationProvider.Builder(this)
+                    .setChannelId(NOTIFICATION_CHANNEL_ID)
+                    .setChannelName(R.string.playback_channel_name)
+                    .setNotificationId(NOTIFICATION_ID)
+                    .build(),
+                needsForeground = { vlcPlayerWrapper.needsForegroundWhilePaused },
+                refresh = ::triggerNotificationUpdate,
+            )
         )
 
         // Reactively update custom button icons: favorite/loved for radio, or
@@ -438,14 +492,15 @@ class AudioPlaybackService : MediaLibraryService() {
                         audiobookPlaybackCoordinator.speedFlow,
                     ) { shuffle, repeat, speed -> Triple(shuffle, repeat, speed) }
                 ) { sourceState, modeState -> sourceState to modeState }
+                .combine(vlcPlayerWrapper.timeShiftStatus.map { it != null }) { (source, mode), shifted -> Triple(source, mode, shifted) }
                 .distinctUntilChanged()
-                .collect { (sourceState, modeState) ->
+                .collect { (sourceState, modeState, isTimeShifted) ->
                     val (source, isFav, isLoved) = sourceState
                     val (shuffleEnabled, repeatMode, speed) = modeState
                     val buttons = when (source) {
                         is PlaybackSource.Audiobook -> buildAudiobookCustomButtons(speed)
                         is PlaybackSource.Library -> buildLibraryCustomButtons(shuffleEnabled, repeatMode)
-                        else -> buildCustomButtons(isFav, isLoved)
+                        else -> buildCustomButtons(isFav, isLoved, isTimeShifted)
                     }
                     mediaLibrarySession?.connectedControllers?.forEach { controller ->
                         mediaLibrarySession?.setCustomLayout(controller, buttons)
@@ -455,8 +510,14 @@ class AudioPlaybackService : MediaLibraryService() {
     }
 
     @OptIn(UnstableApi::class)
-    private fun buildCustomButtons(isFavorite: Boolean, isLoved: Boolean): List<CommandButton> {
-        return listOf(
+    private fun buildCustomButtons(isFavorite: Boolean, isLoved: Boolean, isTimeShifted: Boolean): List<CommandButton> {
+        return listOfNotNull(
+            // First: the notification only has room for two custom buttons.
+            CommandButton.Builder(CommandButton.ICON_FAST_FORWARD)
+                .setDisplayName(JUMP_TO_LIVE)
+                .setSessionCommand(SEEK_TO_LIVE_COMMAND)
+                .build()
+                .takeIf { isTimeShifted },
             CommandButton.Builder(if (isFavorite) CommandButton.ICON_STAR_FILLED else CommandButton.ICON_STAR_UNFILLED)
                 .setDisplayName("Favorite")
                 .setSessionCommand(TOGGLE_FAVORITE_COMMAND)
@@ -559,6 +620,7 @@ class AudioPlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         DebugLogger.log("onDestroy() - releasing session and cancelling scope", AUTO)
+        unregisterReceiver(carReceiver)
         serviceScope.cancel()
         mediaLibrarySession?.run {
             player.release()
@@ -675,7 +737,7 @@ class AudioPlaybackService : MediaLibraryService() {
                         if (channel != null) {
                             DebugLogger.log("onConnect() - auto-playing startup channel: ${channel.name}", AUTO)
                             vlcPlayerWrapper.setChannelList(channelListForContext(channel))
-                            vlcPlayerWrapper.play(channel)
+                            vlcPlayerWrapper.playFromLive(channel)
                         }
                     }
                 }
@@ -701,7 +763,7 @@ class AudioPlaybackService : MediaLibraryService() {
                 val isFav = channel != null && accountManager.channels.value.find { it.id == channel.id }?.isFavorite == true
                 val track = channel?.let { accountManager.trackMetadata.value[it.name] }
                 val isLoved = track != null && accountManager.lovedTracks.value.any { it.artist == track.artist && it.title == track.title }
-                buildCustomButtons(isFav, isLoved)
+                buildCustomButtons(isFav, isLoved, isTimeShifted = vlcPlayerWrapper.timeShiftStatus.value != null)
             }
             DebugLogger.log("onConnect() - accepting connection with custom commands: TOGGLE_FAVORITE, SEEK_TO_LIVE, TOGGLE_LOVED_TRACK, TOGGLE_SHUFFLE, CYCLE_REPEAT", AUTO)
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
@@ -1740,5 +1802,27 @@ class AudioPlaybackService : MediaLibraryService() {
             .setUri(subsonicApi?.streamUrl(track.id)?.toString())
             .setMediaMetadata(metadataBuilder.build())
             .build()
+    }
+}
+
+/**
+ * When artwork arrives late, Media3 posts the notification again without asking
+ * [AudioPlaybackService.onUpdateNotification], which ends the foreground more than 10 min into a pause.
+ * While [needsForeground], this does a normal update instead; the artwork is cached by then, so the
+ * new notification has it and there is no loop (beads_adagio-6ir).
+ */
+@OptIn(UnstableApi::class)
+internal class PausedForegroundNotificationProvider(
+    private val provider: MediaNotification.Provider,
+    private val needsForeground: () -> Boolean,
+    private val refresh: () -> Unit,
+) : MediaNotification.Provider by provider {
+    override fun createNotification(
+        mediaSession: MediaSession,
+        mediaButtonPreferences: ImmutableList<CommandButton>,
+        actionFactory: MediaNotification.ActionFactory,
+        onNotificationChangedCallback: MediaNotification.Provider.Callback,
+    ): MediaNotification = provider.createNotification(mediaSession, mediaButtonPreferences, actionFactory) {
+        if (needsForeground()) refresh() else onNotificationChangedCallback.onNotificationChanged(it)
     }
 }
