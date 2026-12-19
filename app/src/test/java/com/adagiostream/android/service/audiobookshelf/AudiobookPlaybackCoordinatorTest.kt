@@ -1265,4 +1265,42 @@ class AudiobookPlaybackCoordinatorTest {
         coVerify(exactly = 0) { api.syncSession("sess2", currentTime = 50.0, timeListened = any(), duration = any()) }
         coVerify { api.syncSession("sess1", currentTime = 50.0, timeListened = any(), duration = 400.0) }
     }
+
+    @Test
+    fun `the first book's last place is sent when the next one starts, not only when it is chosen`() = runTest {
+        for (closedByServer in listOf(false, true)) {
+            setUp()
+            val gate = CompletableDeferred<Unit>()
+            coEvery { api.openPlaybackSession("book2", any(), any(), any()) } coAnswers { gate.await(); session("sess2") }
+            val c = coordinator()
+            c.playAudiobook(account, "book1")
+            player.positionMs = 30_000
+            c.onTick()
+            launch(UnconfinedTestDispatcher(testScheduler)) { c.playAudiobook(account, "book2") }
+            coVerify { api.syncSession("sess1", currentTime = 30.0, timeListened = any(), duration = 400.0) }
+            coVerify { api.closeSession("sess1") }
+
+            player.positionMs = 42_000 // still heard while book2 opens
+            c.onTick()
+            if (closedByServer) coEvery { api.syncSession("sess1", any(), any(), any()) } throws AudiobookshelfApiException.SessionNotFound
+            gate.complete(Unit)
+            if (closedByServer) {
+                coVerify { api.batchUpdateProgress(match { it.single().libraryItemId == "book1" && it.single().currentTime == 42.0 }) }
+                assertTrue(queue.isEmpty)
+            } else {
+                coVerify { api.syncSession("sess1", currentTime = 42.0, timeListened = any(), duration = 400.0) }
+            }
+            assertEquals("book2", player.lastPlay!!.source.libraryItemId)
+        }
+    }
+
+    @Test
+    fun `an old book that did not move is sent and closed once`() = runTest {
+        coEvery { api.openPlaybackSession("book2", any(), any(), any()) } returns session("sess2")
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        c.playAudiobook(account, "book2")
+        coVerify(exactly = 1) { api.syncSession("sess1", any(), any(), any()) }
+        coVerify(exactly = 1) { api.closeSession("sess1") }
+    }
 }

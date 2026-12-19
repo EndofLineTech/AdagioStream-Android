@@ -165,6 +165,9 @@ class AudiobookPlaybackCoordinator(
         fun isWanted(): Boolean = id == requests.get() && choices == listenerChoices()
     }
 
+    /** The session [syncPrevious] has closed: still [sessionId] unless a later sync reopened it. */
+    private var closedSessionId: String? = null
+
     /** Global position at the last successful/attempted sync — timeListened accounting. */
     private var lastSyncedGlobal = 0.0
 
@@ -383,6 +386,7 @@ class AudiobookPlaybackCoordinator(
         resumeOverride: Double?,
         pendingPosition: Double?,
     ) {
+        finishPrevious(libraryItemId, episodeId)
         this.api = api
         this.timeline = timeline
         this.libraryItemId = libraryItemId
@@ -435,6 +439,7 @@ class AudiobookPlaybackCoordinator(
         ctx: PodcastPlaybackContext?,
         episodeId: String?,
     ) {
+        finishPrevious(offline.libraryItemId, episodeId)
         this.api = api
         this.timeline = offline.timeline
         this.libraryItemId = offline.libraryItemId
@@ -935,8 +940,23 @@ class AudiobookPlaybackCoordinator(
             finalState()?.also {
                 lastSyncedGlobal = it.global
                 lastSyncAtMs = clock()
+                closedSessionId = it.sessionId
             }
         }
         final?.let { runFinalSync(it) }
+    }
+
+    /** The next item is about to start: sends what was heard of the previous one since [syncPrevious]. */
+    private fun finishPrevious(nextItemId: String, nextEpisodeId: String?) {
+        val final = finalState() ?: return
+        val reopened = final.sessionId != closedSessionId
+        if (final.libraryItemId == nextItemId && final.episodeId == nextEpisodeId) { // its place is set anew
+            if (reopened) final.sessionId?.let { scope.launch { final.api.closeSession(it) } }
+        } else if (reopened || final.global != lastSyncedGlobal) {
+            scope.launch {
+                runFinalSync(final)
+                runCatching { queue.flush(final.api) } // a closed session takes no more syncs
+            }
+        }
     }
 }
