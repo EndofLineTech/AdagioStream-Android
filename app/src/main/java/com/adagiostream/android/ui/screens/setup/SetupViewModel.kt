@@ -113,7 +113,9 @@ class SetupViewModel @Inject constructor(
         _currentStep.value = SetupStep.ACCOUNT_DETAILS
     }
 
+    /** The welcome step's button, "Add New Account" once there is one: the next save adds. */
     fun goToConnectionType() {
+        addedAccountId = null
         _currentStep.value = SetupStep.CONNECTION_TYPE
     }
 
@@ -148,6 +150,9 @@ class SetupViewModel @Inject constructor(
 
     private var saveJob: kotlinx.coroutines.Job? = null
 
+    /** The account this setup already added; saving again after Back updates it. */
+    private var addedAccountId: String? = null
+
     /** Cancels the pre-save check; nothing is saved and the typed values stay. */
     fun cancelSave() {
         if (_canCancelSave.value) saveJob?.cancel()
@@ -178,11 +183,10 @@ class SetupViewModel @Inject constructor(
                     )
                 }
 
-                val account = Account(
-                    id = UUID.randomUUID().toString(),
-                    name = _name.value.trim(),
-                    type = type,
-                )
+                val name = _name.value.trim()
+                val existing = accountManager.accounts.value.find { it.id == addedAccountId }
+                val account = existing?.copy(name = name, type = type)
+                    ?: Account(id = UUID.randomUUID().toString(), name = name, type = type)
 
                 // Load the channels and reject an empty list before saving (iOS parity).
                 _canCancelSave.value = true
@@ -192,10 +196,18 @@ class SetupViewModel @Inject constructor(
                 _canCancelSave.value = false
 
                 withContext(NonCancellable) {
-                    val result = accountManager.addAccount(account, enableAllGroups = true)
-                    _addedGroupCount.value = result.newGroupCount
+                    val groupCount = if (existing == null) {
+                        addedAccountId = account.id
+                        accountManager.addAccount(account, enableAllGroups = true).newGroupCount
+                    } else {
+                        accountManager.updateAccount(account)
+                        // Another playlist starts with every group on, like the first save.
+                        if (account.type != existing.type) accountManager.setAllGroupsEnabled(true)
+                        accountManager.channels.value.filter { it.accountId == account.id }.distinctBy { it.group }.size
+                    }
+                    _addedGroupCount.value = groupCount
 
-                    if (result.newGroupCount > 0) {
+                    if (groupCount > 0) {
                         // Give the combine a moment to process the new data
                         withTimeoutOrNull(3000) {
                             groupItems.first { it.isNotEmpty() }
