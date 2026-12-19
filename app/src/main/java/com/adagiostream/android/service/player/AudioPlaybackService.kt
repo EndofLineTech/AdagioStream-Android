@@ -97,7 +97,6 @@ class AudioPlaybackService : MediaLibraryService() {
 
     private var mediaLibrarySession: MediaLibrarySession? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private var lastBrowsedParentId: String? = null
     private var customButtonJob: kotlinx.coroutines.Job? = null
 
     // ---- Navidrome / music browse state (baw.7.1) -------------------------
@@ -309,6 +308,7 @@ class AudioPlaybackService : MediaLibraryService() {
 
         // Watch for Subsonic account changes → resolve API, pre-fetch playlists (baw.7.1)
         serviceScope.launch {
+            var lastSubsonic: AccountType.Subsonic? = null
             accountManager.accounts.collect { accounts ->
                 val subsonic = accounts
                     .filter { it.isEnabled }
@@ -317,6 +317,8 @@ class AudioPlaybackService : MediaLibraryService() {
                     navidromeApiFactory.create(s.host, s.username, s.password)
                 }
                 val apiChanged = newApi?.let { true } ?: (subsonicApi != null)
+                val isNewSubsonic = subsonic != lastSubsonic
+                lastSubsonic = subsonic
                 subsonicApi = newApi
                 // Audiobookshelf account changes (beads_adagio-59p.1.7): the
                 // provider caches per account id+host, so a token rotation
@@ -357,8 +359,12 @@ class AudioPlaybackService : MediaLibraryService() {
                     prefetchMusicList(MusicAutoMediaMapper.MUSIC_ALBUMS_ID, cachedMusicAlbums, "album") {
                         newApi.getAlbumList2(type = AlbumListType.NEWEST, size = 50)
                     }
-                    prefetchMusicList(MusicAutoMediaMapper.MUSIC_SONGS_ID, cachedRandomSongs, "song") {
-                        newApi.getRandomSongs(size = 100)
+                    // Random: fetching again reorders an open list, so not on every account save (a token
+                    // refresh is one).
+                    if (isNewSubsonic || cachedRandomSongs.isEmpty()) {
+                        prefetchMusicList(MusicAutoMediaMapper.MUSIC_SONGS_ID, cachedRandomSongs, "song") {
+                            newApi.getRandomSongs(size = 100)
+                        }
                     }
                 }
             }
@@ -658,15 +664,15 @@ class AudioPlaybackService : MediaLibraryService() {
      */
     private fun hasPodcastLibrary(): Boolean = (cachedPodcastLibraries?.isNotEmpty() == true)
 
-    private fun channelListForContext(channel: Channel): List<Channel> {
+    private fun channelListForContext(channel: Channel, fromFavorites: Boolean = false): List<Channel> {
         val result = channelListFor(
             channel,
-            lastBrowsedParentId,
+            fromFavorites,
             accountManager.groups.value,
             accountManager.channels.value,
             customPlaylistManager.playlists.value,
         )
-        DebugLogger.log("channelListForContext() - lastBrowsedParentId=$lastBrowsedParentId, channel=${channel.name}, resultSize=${result.size}", AUTO)
+        DebugLogger.log("channelListForContext() - fromFavorites=$fromFavorites, channel=${channel.name}, resultSize=${result.size}", AUTO)
         return result
     }
 
@@ -902,7 +908,8 @@ class AudioPlaybackService : MediaLibraryService() {
                     }
                 val allSearchable = allChannels + customChannels
                 val resolved = mediaItems.map { item ->
-                    val byId = allSearchable.find { it.id == item.mediaId }
+                    val channelId = item.mediaId.removePrefix(FAVORITE_ITEM_PREFIX)
+                    val byId = allSearchable.find { it.id == channelId }
                     val byName = if (byId == null) {
                         item.mediaMetadata.title?.let { title ->
                             allSearchable.find { it.name == title.toString() }
@@ -916,7 +923,8 @@ class AudioPlaybackService : MediaLibraryService() {
                     }
                     if (channel != null) {
                         DebugLogger.log("  Resolved channel: ${channel.name} (group=${channel.group})", AUTO)
-                        vlcPlayerWrapper.setChannelList(channelListForContext(channel))
+                        val fromFavorites = item.mediaId.startsWith(FAVORITE_ITEM_PREFIX)
+                        vlcPlayerWrapper.setChannelList(channelListForContext(channel, fromFavorites))
                         vlcPlayerWrapper.play(channel)
                         val subtitle = channelSubtitle(channel)
                         item.buildUpon()
@@ -1043,10 +1051,6 @@ class AudioPlaybackService : MediaLibraryService() {
                 val favorites = channels.filter { it.isFavorite }
                 DebugLogger.log("onGetChildren() - ${groups.size} groups, ${channels.size} channels, ${favorites.size} favorites", AUTO)
 
-                if (parentId != ROOT_ID) {
-                    lastBrowsedParentId = parentId
-                }
-
                 val lovedTracks = accountManager.lovedTracks.value
 
                 val items: List<MediaItem> = when (parentId) {
@@ -1115,7 +1119,7 @@ class AudioPlaybackService : MediaLibraryService() {
                     }
                     FAVORITES_ID -> {
                         favorites.forEach { DebugLogger.log("  Favorite: id=${it.id}, name=${it.name}", AUTO) }
-                        favorites.map { buildPlayableItem(it) }
+                        favorites.map { buildPlayableItem(it, mediaId = "$FAVORITE_ITEM_PREFIX${it.id}") }
                     }
                     LOVED_SONGS_ID -> lovedTracks.map { track ->
                         MediaItem.Builder()
@@ -1282,7 +1286,7 @@ class AudioPlaybackService : MediaLibraryService() {
 
             parentId == MusicAutoMediaMapper.MUSIC_SONGS_ID -> {
                 DebugLogger.log("handleMusicChildren() SONGS: ${cachedRandomSongs.size} cached", AUTO)
-                MusicAutoMediaMapper.tracksItems(cachedRandomSongs.toList(), ::coverArtUri)
+                MusicAutoMediaMapper.tracksItems(cachedRandomSongs.toList(), parentId, ::coverArtUri)
             }
 
             parentId == MusicAutoMediaMapper.MUSIC_PLAYLISTS_ID -> {
@@ -1301,7 +1305,7 @@ class AudioPlaybackService : MediaLibraryService() {
                 val albumId = MusicAutoMediaMapper.albumIdFrom(parentId)
                 val tracks = musicLibraryRepository.cachedTracksForAlbum(albumId)
                 DebugLogger.log("handleMusicChildren() ALBUM=$albumId: ${tracks.size} tracks cached", AUTO)
-                MusicAutoMediaMapper.tracksItems(tracks, ::coverArtUri)
+                MusicAutoMediaMapper.tracksItems(tracks, parentId, ::coverArtUri)
             }
 
             parentId.startsWith(MusicAutoMediaMapper.MUSIC_PLAYLIST_PREFIX) -> {
@@ -1309,7 +1313,7 @@ class AudioPlaybackService : MediaLibraryService() {
                 val cached = cachedMusicPlaylistTracks[playlistId]
                 DebugLogger.log("handleMusicChildren() PLAYLIST=$playlistId: ${cached?.size ?: "uncached"}", AUTO)
                 if (cached != null) {
-                    MusicAutoMediaMapper.tracksItems(cached, ::coverArtUri)
+                    MusicAutoMediaMapper.tracksItems(cached, parentId, ::coverArtUri)
                 } else {
                     // Cache miss: fire background fetch and return empty now
                     val api = subsonicApi
@@ -1340,38 +1344,32 @@ class AudioPlaybackService : MediaLibraryService() {
     /**
      * Resolves and plays a tapped `music_track_*` [item] (baw.7.1 — "tapping a
      * track sets the queue from its context and plays", iOS parity). The queue
-     * is built from [lastBrowsedParentId] — the browse node the user was inside
-     * when they tapped (album / playlist / the Songs root) — mirroring
-     * [channelListForContext] for the IPTV path. Falls back to a single-track
-     * queue when the context can't be resolved (e.g. cold navigation before the
-     * relevant cache is populated).
+     * is the list the item's id says it was shown in (album / playlist / the
+     * Songs root). Falls back to a single-track queue when that list is gone.
      */
     private suspend fun handleMusicTrackTap(item: MediaItem): MediaItem {
         val trackId = MusicAutoMediaMapper.trackIdFrom(item.mediaId)
-        DebugLogger.log("handleMusicTrackTap() trackId=$trackId, lastBrowsedParentId=$lastBrowsedParentId", AUTO)
+        val listId = MusicAutoMediaMapper.trackListIdFrom(item.mediaId)
+        DebugLogger.log("handleMusicTrackTap() trackId=$trackId, listId=$listId", AUTO)
 
         val (contextTracks, albumTitle) = when {
-            lastBrowsedParentId?.startsWith(MusicAutoMediaMapper.MUSIC_ALBUM_PREFIX) == true -> {
-                val albumId = MusicAutoMediaMapper.albumIdFrom(lastBrowsedParentId!!)
+            listId?.startsWith(MusicAutoMediaMapper.MUSIC_ALBUM_PREFIX) == true -> {
+                val albumId = MusicAutoMediaMapper.albumIdFrom(listId)
                 musicLibraryRepository.cachedTracksForAlbum(albumId) to
                     musicLibraryRepository.cachedAlbum(albumId)?.title
             }
-            lastBrowsedParentId?.startsWith(MusicAutoMediaMapper.MUSIC_PLAYLIST_PREFIX) == true -> {
-                val playlistId = MusicAutoMediaMapper.playlistIdFrom(lastBrowsedParentId!!)
+            listId?.startsWith(MusicAutoMediaMapper.MUSIC_PLAYLIST_PREFIX) == true -> {
+                val playlistId = MusicAutoMediaMapper.playlistIdFrom(listId)
                 (cachedMusicPlaylistTracks[playlistId] ?: emptyList()) to
                     cachedMusicPlaylists.find { it.id == playlistId }?.name
             }
-            lastBrowsedParentId == MusicAutoMediaMapper.MUSIC_SONGS_ID ->
+            listId == MusicAutoMediaMapper.MUSIC_SONGS_ID ->
                 cachedRandomSongs.toList() to "Songs"
             else -> emptyList<Track>() to null
         }
 
-        // Only trust contextTracks when the tapped track is actually a member of
-        // it — Auto pre-fetches browse nodes in parallel, so lastBrowsedParentId
-        // (and the context resolved from it above) can be stale/racy by the time
-        // the tap resolves (baw.13 MAJOR-1). Falling back to index 0 of the wrong
-        // context would silently play the wrong track; fall through to a
-        // single-track queue instead, same as when the context is empty.
+        // The list may have changed since it was shown. Index 0 would silently play
+        // the wrong track, so fall through to a single-track queue (baw.13 MAJOR-1).
         val contextIndex = MusicAutoMediaMapper.trackIndexInContext(contextTracks, trackId)
         val (queueTracks, startIndex, resolvedAlbumTitle) = if (contextIndex != null) {
             Triple(contextTracks, contextIndex, albumTitle)
@@ -1733,7 +1731,7 @@ class AudioPlaybackService : MediaLibraryService() {
         return channel.group
     }
 
-    private fun buildPlayableItem(channel: Channel): MediaItem {
+    private fun buildPlayableItem(channel: Channel, mediaId: String = channel.id): MediaItem {
         val subtitle = channelSubtitle(channel)
         val metadataBuilder = MediaMetadata.Builder()
             .setTitle(channel.name)
@@ -1749,7 +1747,7 @@ class AudioPlaybackService : MediaLibraryService() {
         }
 
         return MediaItem.Builder()
-            .setMediaId(channel.id)
+            .setMediaId(mediaId)
             .setUri(channel.streamURL)
             .setMediaMetadata(metadataBuilder.build())
             .build()

@@ -53,8 +53,19 @@ object MusicAutoMediaMapper {
         id.startsWith(MUSIC_TRACK_PREFIX) ||
         id.startsWith(MUSIC_PLAYLIST_PREFIX)
 
-    /** Extracts the raw track ID from a `music_track_<trackId>` media ID. */
-    fun trackIdFrom(mediaId: String): String = mediaId.removePrefix(MUSIC_TRACK_PREFIX)
+    /** `music_track_<list>/<trackId>`: a track can be in many lists, so its row says which one it is in. */
+    private fun trackMediaId(trackId: String, listId: String?): String =
+        MUSIC_TRACK_PREFIX + (listId?.let { "${Uri.encode(it)}/" } ?: "") + trackId
+
+    /** The browse ID of the list a track's row is in, or null when its media ID names none. */
+    fun trackListIdFrom(mediaId: String): String? =
+        mediaId.removePrefix(MUSIC_TRACK_PREFIX).substringBefore('/', "").let(Uri::decode).takeIf(::isMusicId)
+
+    /** Extracts the raw track ID from a track's media ID, with or without its list. */
+    fun trackIdFrom(mediaId: String): String {
+        val id = mediaId.removePrefix(MUSIC_TRACK_PREFIX)
+        return if (trackListIdFrom(mediaId) != null) id.substringAfter('/') else id
+    }
 
     /** Extracts the raw artist ID from a `music_artist_<artistId>` media ID. */
     fun artistIdFrom(mediaId: String): String = mediaId.removePrefix(MUSIC_ARTIST_PREFIX)
@@ -67,15 +78,9 @@ object MusicAutoMediaMapper {
 
     /**
      * Index of [trackId] within [contextTracks], or null when it isn't a member
-     * (baw.13 MAJOR-1). `null` signals that [contextTracks] must NOT be trusted:
-     * Android Auto pre-fetches sibling browse nodes in parallel, so the browse
-     * context remembered between "user opened this list" and "user taps a track"
-     * can be overwritten by an unrelated node before the tap resolves. Blindly
-     * defaulting to index 0 in that case would silently start playback from the
-     * wrong album/playlist; the caller must fall through to a single-track queue
-     * instead (mirrors the membership guard in
-     * [com.adagiostream.android.service.player.AudioPlaybackService.channelListForContext]
-     * for the IPTV path).
+     * (baw.13 MAJOR-1): the list can change between being shown and being
+     * tapped. Defaulting to index 0 would silently play the wrong track, so the
+     * caller must use a single-track queue instead.
      */
     fun trackIndexInContext(contextTracks: List<Track>, trackId: String): Int? =
         contextTracks.indexOfFirst { it.id == trackId }.takeIf { it >= 0 }
@@ -145,13 +150,14 @@ object MusicAutoMediaMapper {
     /**
      * Maps [Track]s to playable (never browsable) items with correctly-namespaced IDs.
      *
+     * @param listId The browse ID of the list they are shown in, which becomes the queue on a tap.
      * @param coverArtUrl Resolves a Subsonic cover-art ID to an authenticated
      *   artwork [Uri] (account-derived) — defaults to no artwork.
      */
-    fun tracksItems(tracks: List<Track>, coverArtUrl: (String) -> Uri? = { null }): List<MediaItem> =
+    fun tracksItems(tracks: List<Track>, listId: String? = null, coverArtUrl: (String) -> Uri? = { null }): List<MediaItem> =
         tracks.map { track ->
             buildPlayable(
-                id = "$MUSIC_TRACK_PREFIX${track.id}",
+                id = trackMediaId(track.id, listId),
                 title = track.title,
                 artist = track.artist,
                 artworkUri = track.coverArt?.let(coverArtUrl),

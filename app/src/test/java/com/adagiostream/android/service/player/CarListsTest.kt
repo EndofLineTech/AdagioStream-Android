@@ -19,44 +19,38 @@ class CarListsTest {
 
     private fun queue(
         channel: Channel,
-        browsedId: String?,
+        fromFavorites: Boolean = false,
         groups: List<ChannelGroup> = byAccount,
         channels: List<Channel> = all,
         playlists: List<CustomPlaylist> = emptyList(),
-    ) = channelListFor(channel, browsedId, groups, channels, playlists)
+    ) = channelListFor(channel, fromFavorites, groups, channels, playlists)
 
     // parity-t68.39: by account or source, a list mixes real groups, so channel.group is the wrong filter.
     @Test
     fun `next and previous use the list the channel is shown in, in its order`() {
-        for (browsedId in listOf(null, "Account A", "Account B", "music_root")) {
-            assertEquals(browsedId, listOf(news, jazz), queue(jazz, browsedId))
-            assertEquals(browsedId, listOf(rock), queue(rock, browsedId))
-        }
+        assertEquals(listOf(news, jazz), queue(jazz))
+        assertEquals(listOf(rock), queue(rock))
     }
 
     @Test
     fun `a channel in a hidden group keeps its own group`() {
-        assertEquals(listOf(jazz, rock), queue(jazz, null, groups = listOf(ChannelGroup("Talk", listOf(news)))))
+        assertEquals(listOf(jazz, rock), queue(jazz, groups = listOf(ChannelGroup("Talk", listOf(news)))))
     }
 
     @Test
-    fun `favorites count when browsed, and not for a channel that isn't one`() {
+    fun `favorites are the list only when tapped there and still one`() {
         val starred = rock.copy(isFavorite = true)
         val channels = listOf(jazz, news, starred)
-        assertEquals(listOf(starred), queue(starred, FAVORITES_ID, channels = channels))
-        assertEquals(listOf(news, jazz), queue(jazz, FAVORITES_ID, channels = channels))
+        assertEquals(listOf(starred), queue(starred, fromFavorites = true, channels = channels))
+        assertEquals(listOf(rock), queue(starred, channels = channels))
+        assertEquals(listOf(news, jazz), queue(jazz, fromFavorites = true, channels = channels))
     }
 
     @Test
-    fun `a custom playlist or group counts when the channel is in it`() {
+    fun `a custom playlist entry uses the group it is in`() {
         fun group(id: String) = CustomPlaylistGroup(id, id, listOf(CustomPlaylistEntry(id = "e$id", name = id, streamURL = "http://$id")))
         val playlist = CustomPlaylist("p", "Mine", listOf(group("1"), group("2")), 0, 0)
-        val entry = playlist.groups[1].entries[0].asChannel("2")
-        fun ids(channel: Channel, browsedId: String) = queue(channel, browsedId, playlists = listOf(playlist)).map { it.id }
-        assertEquals(listOf("e1", "e2"), ids(entry, "custom_playlist_p"))
-        assertEquals(listOf("e2"), ids(entry, "custom_group_2"))
-        assertEquals(listOf("e1", "e2"), ids(entry, "Account A"))
-        assertEquals(listOf("2", "1"), ids(jazz, "custom_playlist_p"))
+        assertEquals(listOf("e2"), queue(playlist.groups[1].entries[0].asChannel("2"), playlists = listOf(playlist)).map { it.id })
     }
 
     // beads_adagio-aoq

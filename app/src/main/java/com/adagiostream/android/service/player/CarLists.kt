@@ -11,31 +11,26 @@ internal const val CUSTOM_PLAYLIST_PREFIX = "custom_playlist_"
 internal const val CUSTOM_GROUP_PREFIX = "custom_group_"
 
 /**
- * The list next and previous step through once [channel] is chosen in the car, where [browsedId] is the
- * list last asked for. That one only counts if the channel is in it: the car also loads lists nobody opened.
- * Otherwise it is the list the channel is shown in, whatever the grouping (parity-t68.39).
+ * Starts the id of a channel's row in Favorites. Any other row has the channel's own id, and each channel is
+ * in only one other list, so the id alone says which list was tapped. Remembering the last list loaded
+ * can't: the car loads lists nobody opened, and loads open ones again on a refresh.
+ */
+internal const val FAVORITE_ITEM_PREFIX = "favorites/"
+
+/**
+ * The list next and previous step through once [channel] is chosen: favorites when tapped there, else the
+ * one it is shown in, whatever the grouping (parity-t68.39).
  */
 internal fun channelListFor(
     channel: Channel,
-    browsedId: String?,
+    fromFavorites: Boolean,
     groups: List<ChannelGroup>,
     channels: List<Channel>,
     playlists: List<CustomPlaylist>,
 ): List<Channel> {
     fun List<Channel>.hasChannel() = any { it.id == channel.id }
-    val favorites = channels.filter { it.isFavorite }
-    val browsed = when {
-        browsedId == null -> null
-        browsedId == FAVORITES_ID -> favorites
-        browsedId.startsWith(CUSTOM_PLAYLIST_PREFIX) ->
-            playlists.find { it.id == browsedId.removePrefix(CUSTOM_PLAYLIST_PREFIX) }?.groups?.flatMap { it.asChannels() }
-        browsedId.startsWith(CUSTOM_GROUP_PREFIX) ->
-            playlists.flatMap { it.groups }.find { it.id == browsedId.removePrefix(CUSTOM_GROUP_PREFIX) }?.asChannels()
-        else -> groups.find { it.name == browsedId }?.channels
-    }
-    return browsed?.takeIf { it.hasChannel() }
-        ?: favorites.takeIf { browsedId != null && it.hasChannel() }
-        ?: playlists.map { list -> list.groups.flatMap { it.asChannels() } }.find { it.hasChannel() }
+    return channels.filter { it.isFavorite }.takeIf { fromFavorites && it.hasChannel() }
+        ?: playlists.flatMap { it.groups }.map { it.asChannels() }.find { it.hasChannel() }
         ?: groups.map { it.channels }.find { it.hasChannel() }
         ?: channels.filter { it.group == channel.group } // in a hidden group
 }
