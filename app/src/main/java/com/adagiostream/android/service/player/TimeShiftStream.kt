@@ -20,6 +20,32 @@ internal fun frameStart(buf: ByteArray, len: Int): Int {
     return -1
 }
 
+/** MPEG-TS. Its timestamps restart with the connection, so it can't be spliced. */
+internal const val DEMUX_TS = "ts"
+
+/**
+ * libVLC's demuxer for the frame at [i]. Over HTTP it goes by the content type; in a pipe it has to guess,
+ * which takes longer and sometimes fails.
+ */
+internal fun demuxFor(buf: ByteArray, i: Int) = when {
+    buf[i] == TS_SYNC -> DEMUX_TS
+    buf[i + 1].toInt() and 0x06 == 0 -> "m4a" // layer 0: ADTS
+    else -> "mp3"
+}
+
+/**
+ * No further data would make this a format we can cut, so libVLC can have the URL without waiting.
+ * [contentType] and [head] are the server's, i.e. untrusted hints: refusing only means playing as before.
+ */
+internal fun isRefusedFormat(contentType: String?, head: ByteArray): Boolean {
+    val type = contentType?.lowercase().orEmpty()
+    val text = String(head, 0, minOf(head.size, 8), Charsets.ISO_8859_1)
+    return REFUSED_TYPES.any { it in type } || REFUSED_MAGIC.any(text::startsWith) || text.startsWith("ftyp", 4)
+}
+
+private val REFUSED_TYPES = listOf("scpls", "dash+xml", "ogg", "opus", "flac", "mp4", "m4a", "webm", "matroska", "wav", "text/html", "json")
+private val REFUSED_MAGIC = listOf("[pla", "OggS", "fLaC", "RIFF", "FLV", "<", "\u001AE")
+
 private const val TS_PACKET = 188
 private const val TS_SYNC: Byte = 0x47
 private const val FRAME_HEADER = 6
@@ -63,54 +89,69 @@ private val MPEG_BITRATES = listOf(
     listOf(8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160),
 )
 
-internal data class HlsSegment(val uri: String, val durationMs: Long)
+/** [discontinuity]: the broadcast's timestamps restart here. */
+internal data class HlsSegment(val uri: String, val durationMs: Long, val discontinuity: Boolean = false)
 
 internal sealed interface HlsPlaylist {
-    /** [uri]: the playlist to follow. */
+    /** A master playlist with one variant. [uri]: the playlist to follow. */
     data class Master(val uri: String) : HlsPlaylist
     data class Media(val firstSequence: Long, val targetMs: Long, val segments: List<HlsSegment>, val ended: Boolean) : HlsPlaylist
 
-    /** Encrypted, fMP4 or byte-range segments (not playable on their own), or not HLS at all. */
+    /**
+     * Left to libVLC: several variants (it keeps switching between them), encrypted, fMP4 or byte-range
+     * segments (not playable on their own), or not HLS at all.
+     */
     data object Unsupported : HlsPlaylist
 }
 
-/** The subset of HLS needed to store a live stream's segments back to back. URIs are unresolved. */
+/**
+ * The subset of HLS needed to store a live stream's segments back to back. URIs are unresolved, and
+ * numbers are bounded: the server is untrusted.
+ */
 internal fun parseHls(text: String): HlsPlaylist {
     val lines = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
     fun tag(name: String) = lines.firstOrNull { it.startsWith("$name:") }?.substringAfter(':')
 
-    if (tag("#EXT-X-STREAM-INF") != null) {
-        // Audio-only app: a separate audio rendition has the sound the video variants lack.
+    val variants = lines.count { it.startsWith("#EXT-X-STREAM-INF:") }
+    if (variants > 1) return HlsPlaylist.Unsupported
+    if (variants == 1) {
+        // A separate audio rendition has the sound the variant lacks.
         val audio = lines.filter { it.startsWith("#EXT-X-MEDIA:") && "TYPE=AUDIO" in it && "URI=\"" in it }
         val rendition = (audio.firstOrNull { "DEFAULT=YES" in it } ?: audio.firstOrNull())?.substringAfter("URI=\"")?.substringBefore('"')
         val variant = lines.dropWhile { !it.startsWith("#EXT-X-STREAM-INF:") }.firstOrNull { !it.startsWith("#") }
         return (rendition ?: variant)?.let { HlsPlaylist.Master(it) } ?: HlsPlaylist.Unsupported
     }
-    val targetSeconds = tag("#EXT-X-TARGETDURATION")?.toDoubleOrNull() ?: return HlsPlaylist.Unsupported
+    val targetSeconds = tag("#EXT-X-TARGETDURATION")?.toDoubleOrNull()?.takeIf { it > 0 && it <= MAX_SEGMENT_S } ?: return HlsPlaylist.Unsupported
     val encrypted = lines.any { it.startsWith("#EXT-X-KEY:") && "METHOD=NONE" !in it }
     if (encrypted || tag("#EXT-X-MAP") != null || tag("#EXT-X-BYTERANGE") != null) return HlsPlaylist.Unsupported
 
     var durationMs = 0L
+    var discontinuity = false
     val segments = mutableListOf<HlsSegment>()
     for (line in lines) {
         if (line.startsWith("#EXTINF:")) {
-            durationMs = ((line.substringAfter(':').substringBefore(',').toDoubleOrNull() ?: 0.0) * 1000).toLong()
+            val seconds = line.substringAfter(':').substringBefore(',').toDoubleOrNull() ?: 0.0
+            durationMs = (seconds * 1000).toLong().coerceIn(0, MAX_SEGMENT_S * 1000L) // NaN -> 0
+        } else if (line == "#EXT-X-DISCONTINUITY") {
+            discontinuity = true
         } else if (!line.startsWith("#")) {
-            segments += HlsSegment(line, durationMs)
+            segments += HlsSegment(line, durationMs, discontinuity)
+            discontinuity = false
         }
     }
     return HlsPlaylist.Media(
-        firstSequence = tag("#EXT-X-MEDIA-SEQUENCE")?.toLongOrNull() ?: 0L,
+        firstSequence = tag("#EXT-X-MEDIA-SEQUENCE")?.toLongOrNull()?.coerceIn(0, 1L shl 53) ?: 0L,
         targetMs = (targetSeconds * 1000).toLong(),
         segments = segments,
         ended = "#EXT-X-ENDLIST" in lines,
     )
 }
 
+private const val MAX_SEGMENT_S = 120
+
 /**
  * The media sequence to fetch next, given the one after the last fetched ([next], -1 = none yet).
- * A capture starts three segments from the end, where HLS players sit, so it picks up about where
- * the listener was. After falling out of the playlist, or a server restart, it rejoins there.
+ * A capture starts three segments from the end, where HLS players sit. After falling out of the playlist, or a server restart, it rejoins there.
  */
 internal fun hlsNextSequence(media: HlsPlaylist.Media, next: Long): Long {
     val end = media.firstSequence + media.segments.size

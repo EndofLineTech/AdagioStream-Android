@@ -12,65 +12,71 @@ import org.junit.Test
 class TimeShiftPolicyTest {
     private val t0 = 1_000_000L
 
-    private fun snap(edgeMs: Long, bytes: Long = 500_000, playable: Boolean = true, ended: Boolean = false) =
-        TimeShiftBuffer.Snapshot(bytes, playable, ended, edgeMs)
+    private fun snap(edgeMs: Long, ended: Boolean = false) = TimeShiftBuffer.Snapshot(ended, edgeMs)
 
-    private fun resume(pausedFor: Long, delayBefore: Long = 0, held: Boolean = false, snap: TimeShiftBuffer.Snapshot? = snap(t0 + pausedFor)) =
+    private fun resume(pausedFor: Long, delayBefore: Long = 0, held: Boolean = false, snap: TimeShiftBuffer.Snapshot = snap(t0 + pausedFor)) =
         TimeShiftPolicy.resumePlan(held, pausedFor, heardAtMs = t0 - delayBefore, snap)
 
     // ---- resume point (AC1, AC2, AC5) ----
 
     @Test
-    fun `a pause inside the window resumes at the pause point`() {
-        assertEquals(ResumePlan.FromBuffer(t0), resume(30_000))
-        assertEquals(ResumePlan.FromBuffer(t0), resume(120_000))
+    fun `the paused player simply continues, however short the pause`() {
+        for (pausedFor in listOf(1L, 300L, 30_000L, 120_000L)) assertEquals(ResumePlan.InPlace, resume(pausedFor, held = true))
+        assertEquals("also on a frozen buffer", ResumePlan.InPlace, resume(600_000, held = true, snap = snap(t0 + 60_000, ended = true)))
+    }
+
+    @Test
+    fun `a player lost in the pause is reopened at the pause point`() {
+        assertEquals(ResumePlan.Reopen(t0), resume(30_000))
+        assertEquals(ResumePlan.Reopen(t0), resume(120_000))
         assertEquals(30_000L, TimeShiftPolicy.delayMs(t0, t0 + 30_000))
     }
 
     @Test
     fun `a pause longer than the window resumes 120 s behind the edge`() {
-        assertEquals(ResumePlan.FromBuffer(t0 + 60_000), resume(180_000))
+        assertEquals(ResumePlan.Reopen(t0 + 60_000), resume(180_000))
         assertEquals(120_000L, TimeShiftPolicy.delayMs(t0 + 60_000, t0 + 180_000))
     }
 
     @Test
-    fun `pausing again while behind continues in place until the delay would pass the cap`() {
+    fun `a pause adds to the delay until that would pass the cap`() {
         assertEquals(ResumePlan.InPlace, resume(30_000, delayBefore = 60_000, held = true))
         assertEquals(90_000L, TimeShiftPolicy.delayMs(t0 - 60_000, t0 + 30_000))
-        assertEquals(ResumePlan.FromBuffer(t0), resume(120_000, delayBefore = 90_000, held = true))
+        assertEquals(ResumePlan.Reopen(t0), resume(120_000, delayBefore = 90_000, held = true))
     }
 
     @Test
     fun `a frozen buffer keeps its last 120 s however long ago it froze, and the delay still caps`() {
         val frozen = snap(edgeMs = t0 + 60_000, ended = true)
-        assertEquals(ResumePlan.FromBuffer(t0), resume(600_000, snap = frozen))
+        assertEquals(ResumePlan.Reopen(t0), resume(600_000, snap = frozen))
         assertEquals(120_000L, TimeShiftPolicy.delayMs(t0, t0 + 600_000))
-        assertEquals(ResumePlan.FromBuffer(t0 + 80_000), resume(600_000, snap = snap(t0 + 200_000, ended = true)))
+        assertEquals(ResumePlan.Reopen(t0 + 80_000), resume(600_000, snap = snap(t0 + 200_000, ended = true)))
     }
 
     @Test
     fun `a window cut short by the storage limit acts like a full one`() {
         val short = snap(edgeMs = t0 + 100_000).copy(windowMs = 40_000)
         assertEquals(HoldAction.Show(TimeShiftStatus(Mode.Paused, 40_000)), hold(100_000, snap = short))
-        assertEquals(ResumePlan.FromBuffer(t0 + 60_000), resume(100_000, snap = short))
-        assertEquals("the held player's place is gone", ResumePlan.FromBuffer(t0 + 60_000), resume(100_000, held = true, snap = short))
+        assertEquals(ResumePlan.Reopen(t0 + 60_000), resume(100_000, snap = short))
+        assertEquals("the held player's place is gone", ResumePlan.Reopen(t0 + 60_000), resume(100_000, held = true, snap = short))
         assertEquals(ResumePlan.InPlace, resume(40_000, held = true, snap = snap(t0 + 40_000).copy(windowMs = 40_000)))
     }
 
     // ---- no usable buffer (E4, E17, E18, AC11) ----
 
     @Test
-    fun `a pause shorter than the grace second resumes the held player`() {
-        assertEquals(ResumePlan.InPlace, resume(500, held = true, snap = null))
+    fun `a lost player with less than 2 s saved goes live`() {
+        assertEquals(ResumePlan.GoLive, resume(1_999))
+        assertEquals(ResumePlan.Reopen(t0), resume(2_000))
+        assertEquals("storage was full", ResumePlan.GoLive, resume(30_000, snap = snap(0, ended = true)))
     }
 
     @Test
-    fun `under 2 s, under 4 KB or an unplayable capture goes live`() {
-        assertEquals(ResumePlan.GoLive, resume(1_900))
-        assertEquals(ResumePlan.GoLive, resume(30_000, snap = snap(t0 + 30_000, bytes = 4_095)))
-        assertEquals(ResumePlan.GoLive, resume(30_000, snap = snap(t0 + 30_000, playable = false)))
-        assertEquals(ResumePlan.GoLive, resume(30_000, snap = null))
-        assertEquals(ResumePlan.FromBuffer(t0), resume(2_000, snap = snap(t0 + 2_000, bytes = 4_096)))
+    fun `a stall ends the stream only behind live, once the player must have run dry`() {
+        assertEquals(Long.MAX_VALUE, TimeShiftPolicy.starvedAfterMs(0, 10_000))
+        assertEquals(Long.MAX_VALUE, TimeShiftPolicy.starvedAfterMs(1_999, 10_000))
+        assertEquals(10_000L, TimeShiftPolicy.starvedAfterMs(3_000, 5_000))
+        assertEquals(40_000L, TimeShiftPolicy.starvedAfterMs(30_000, 10_000))
     }
 
     @Test
@@ -86,7 +92,7 @@ class TimeShiftPolicyTest {
 
     private fun hold(
         pausedFor: Long, delayBefore: Long = 0, interrupted: Boolean = false,
-        snap: TimeShiftBuffer.Snapshot? = snap(t0 + pausedFor),
+        snap: TimeShiftBuffer.Snapshot = snap(t0 + pausedFor),
     ) = TimeShiftPolicy.holdAction(pausedFor, t0 - delayBefore, interrupted, snap)
 
     @Test
@@ -98,17 +104,15 @@ class TimeShiftPolicyTest {
     }
 
     @Test
-    fun `nothing is shown before there is a usable buffer`() {
-        assertEquals(HoldAction.Show(null), hold(500, snap = null))
+    fun `nothing is shown before 2 s are saved`() {
         assertEquals(HoldAction.Show(null), hold(1_500))
-        assertEquals(HoldAction.Show(null), hold(9_000, snap = snap(t0 + 9_000, playable = false)))
     }
 
     @Test
     fun `a dead capture freezes the saved time, or is discarded when unusable`() {
         assertEquals(HoldAction.Show(TimeShiftStatus(Mode.Paused, 40_000)), hold(90_000, snap = snap(t0 + 40_000, ended = true)))
         assertEquals(HoldAction.Discard, hold(9_000, snap = snap(t0 + 1_000, ended = true)))
-        assertEquals(HoldAction.Discard, hold(9_000, snap = snap(t0 + 9_000, playable = false, ended = true)))
+        assertEquals(HoldAction.Discard, hold(9_000, snap = snap(0, ended = true)))
     }
 
     // ---- copy (§7, §9, AC22, AC24) ----
@@ -119,6 +123,15 @@ class TimeShiftPolicyTest {
         assertEquals("Paused \u00B7 2:00 saved", TimeShiftStatus(Mode.Paused, 120_000).text)
         assertEquals("Interrupted \u00B7 0:20 saved", TimeShiftStatus(Mode.Interrupted, 20_999).text)
         assertEquals("1:20 behind live", TimeShiftStatus(Mode.Behind, 80_000).text)
+    }
+
+    @Test
+    fun `the setting's copy is the approved one`() {
+        assertEquals("Save audio when paused", SaveAudioCopy.TITLE)
+        assertEquals(
+            "Keeps up to 2 minutes of live radio when you pause, so you can pick up where you left off. Turn this off if a station won't play.",
+            SaveAudioCopy.DESCRIPTION,
+        )
     }
 
     @Test

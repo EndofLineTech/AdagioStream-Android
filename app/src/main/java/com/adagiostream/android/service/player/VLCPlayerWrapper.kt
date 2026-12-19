@@ -107,7 +107,7 @@ class VLCPlayerWrapper(
     // Playlist levels expanded this play (te9); reset by every play entry point.
     private var playlistExpansions = 0
     // Entry the last te9 expansion opened, reset with [playlistExpansions] (beads_adagio-4f3):
-    // time-shift and Cast use it instead of the playlist URL, via [liveStreamUrl]. Bound to the
+    // Cast uses it instead of the playlist URL, via [liveStreamUrl]. Bound to the
     // channel URL it was resolved for, so it never leaks onto another station (e.g. during the
     // play() debounce, where _currentChannel already moved on): first = channel URL, second = entry.
     private var resolvedStreamUrl: Pair<String, String>? = null
@@ -130,37 +130,55 @@ class VLCPlayerWrapper(
     val listeningTimeMs: kotlinx.coroutines.flow.StateFlow<Long> = listeningTimer.accumulatedMs
     val listeningSegmentStartMs: kotlinx.coroutines.flow.StateFlow<Long> = listeningTimer.segmentStartMs
 
-    // Time shift for live radio (beads_adagio-6ir), rules in [TimeShiftPolicy]. A pause or interruption
-    // pauses libVLC for a grace second, then stops it and captures the stream; resume plays the capture
-    // through a pipe while it keeps growing. Pausing again while behind just pauses libVLC: the pipe
-    // holds its place. Main only, except the @Volatile fields the pipe feeder reads.
+    // Live radio (beads_adagio-6ir), rules in [TimeShiftPolicy]. A station plays on one of two paths:
+    //   buffered  [capture] owns the only connection and libVLC reads it through a pipe. A pause pauses
+    //             libVLC, which then holds the very next sample, while the capture goes on.
+    //   direct    libVLC opens the URL itself; a pause stops it and the next play is live.
+    // Main only.
     private class TimeShift {
-        /** Null during the grace second. */
-        var buffer: TimeShiftBuffer? = null
-        /** How long ago the audio being heard aired. Grows past the window while a frozen buffer is held. */
-        @Volatile var lagMs = 0L
+        /** How long the listener has paused this station: how far behind live. Not capped, see [TimeShiftPolicy.delayMs]. */
+        var lagMs = 0L
         /** 0 = playing. */
-        @Volatile var pausedAtMs = 0L
-        /** When the audio at the pause point aired. */
+        var pausedAtMs = 0L
+        /** The live moment the listener stopped at: [pausedAtMs] minus the delay then. */
         var heardAtMs = 0L
         var interrupted = false
-        /** Paused in place (not stopped), so it can simply continue. */
+        /** The paused player is still there, so it can simply continue. */
         var playerHeld = false
         var holdJob: Job? = null
         val isPaused get() = pausedAtMs != 0L
     }
 
+    /** Advanced setting: off = the direct path for all radio. Applies the next time a station starts. */
+    var saveAudioWhenPaused = true
+    /** This station's connection on the buffered path; null on the direct one. */
+    private var capture: TimeShiftBuffer? = null
+    /** From the first pause until the listener is live again. Needs a [capture]. */
     private var timeShift: TimeShift? = null
+    /** URLs our capture can't play: straight to libVLC for the rest of the session. */
+    private val directUrls = mutableSetOf<String>()
     private val timeShiftDir = File(context.cacheDir, "timeshift").apply { deleteRecursively() } // left by a killed process (E10)
     private val timeShiftClient by lazy { OkHttpClient() }
-    /** Read end of the pipe libVLC is playing; closed only once libVLC has stopped (see [stopPlayer]). */
-    private var bufferPipe: ParcelFileDescriptor? = null
+    /** What libVLC sends by default (seen in a request log), so providers can't tell the two paths apart. */
+    private val userAgent by lazy {
+        val version = LibVLC.version()?.substringBefore(' ') ?: "3.0"
+        "VLC/$version LibVLC/$version"
+    }
+    /** The pipe libVLC is playing. [readEnd] is closed only once libVLC has stopped (see [stopPlayer]). */
+    private class Pipe(val readEnd: ParcelFileDescriptor, val isFirst: Boolean) {
+        /** Its player has started, so the current media is this pipe's. */
+        var opened = false
+        /** Where a new player must go on once this one has played out: the stream's timestamps break there. */
+        @Volatile var continueAt: Long? = null
+    }
+    private var pipe: Pipe? = null
+    private var silentStartJob: Job? = null
     /** Station being reconnected after its stream dropped while behind: announce when it plays (E4/E5). */
     private var rejoiningChannelId: String? = null
     /** Keeps the capture running with the screen off; while playing, the audio output does that. */
     private val captureWakeLock = (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
         .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AdagioStream:timeshift").apply { setReferenceCounted(false) }
-    private val isPlayingBuffer get() = timeShift?.buffer != null
+    private val isBehind get() = (timeShift?.lagMs ?: 0L) >= TimeShiftPolicy.MIN_MS
 
     private val _timeShiftStatus = kotlinx.coroutines.flow.MutableStateFlow<TimeShiftStatus?>(null)
     /** Non-null = behind live, or paused with a usable buffer: show it and the LIVE control. */
@@ -186,8 +204,8 @@ class VLCPlayerWrapper(
         // Reset retry budget after this much continuous playback so a long
         // listening session that hits one network swap gets a full retry budget.
         const val STABLE_PLAYBACK_RESET_MS = 30_000L
-        // Some servers deliver in bursts, so a short delay behind live tolerates gaps up to this.
-        const val MIN_STARVED_MS = 5_000L
+        // A recognised stream that makes no sound in the buffer time plus this goes to libVLC instead.
+        const val SILENT_START_MS = 5_000L
         val START_EVENTS = setOf(MediaPlayer.Event.Opening, MediaPlayer.Event.Buffering, MediaPlayer.Event.Playing)
     }
 
@@ -318,7 +336,10 @@ class VLCPlayerWrapper(
         // queued from before the stop must not overwrite Paused.
         if (focus.holdsStoppedPlayer && event.type in START_EVENTS) return
         // Even when dropped below: pausing right after a resume must not leave the new medium's end ignored.
-        if (event.type == MediaPlayer.Event.Opening) isSwitchingChannels = false
+        if (event.type == MediaPlayer.Event.Opening) {
+            isSwitchingChannels = false
+            pipe?.opened = true
+        }
         if (timeShift?.isPaused == true) when (event.type) {
             in START_EVENTS -> return
             // The held player lost its input; resume re-opens from the buffer, or live.
@@ -330,7 +351,7 @@ class VLCPlayerWrapper(
         when (event.type) {
             MediaPlayer.Event.Opening -> {
                 DebugLogger.log("Opening stream for ${_currentChannel.value?.name}", DebugLogger.Category.VLC)
-                if (!isPlayingBuffer) _playbackState.value = PlaybackState.Buffering
+                if (!isBehind) _playbackState.value = PlaybackState.Buffering
             }
             MediaPlayer.Event.Buffering -> {
                 val pct = event.buffering
@@ -345,9 +366,9 @@ class VLCPlayerWrapper(
                 DebugLogger.log("Playing ${_currentChannel.value?.name}", DebugLogger.Category.VLC)
                 hasReceivedPlayingEvent = true
                 retryJob?.cancel()
-                _playbackState.value = if (isPlayingBuffer) PlaybackState.CatchingUp else PlaybackState.Playing
+                _playbackState.value = if (isBehind) PlaybackState.CatchingUp else PlaybackState.Playing
                 // libVLC reads the buffer faster than real time, which isn't the station's bitrate.
-                if (!isPlayingBuffer) startBitratePolling()
+                if (!isBehind) startBitratePolling()
                 listeningTimer.start()
                 rejoiningChannelId?.let {
                     rejoiningChannelId = null
@@ -402,7 +423,11 @@ class VLCPlayerWrapper(
                 TerminalAction.FailPlaybackError -> fail(PLAYBACK_ERROR_MESSAGE)
                 null -> Unit
                 else -> if (!isSwitchingChannels && _currentChannel.value != null) {
-                    if (isPlayingBuffer) rejoinLive() else retryOrFail(PLAYBACK_ERROR_MESSAGE)
+                    when {
+                        isBehind -> rejoinLive()
+                        isSilentStart() -> playDirect("error before any sound")
+                        else -> retryOrFail(PLAYBACK_ERROR_MESSAGE)
+                    }
                 }
             }
         }
@@ -421,7 +446,7 @@ class VLCPlayerWrapper(
             isError = _playbackState.value is PlaybackState.Error,
             switching = isSwitchingChannels,
             captured = focus.capture != null,
-            bufferedFile = isPlayingBuffer,
+            bufferedFile = capture != null,
             hasMedia = media != null,
         )) {
             TerminalGuard.Ignore -> return null.also { media?.release() }
@@ -478,9 +503,10 @@ class VLCPlayerWrapper(
         playlistExpansions++
         resolvedStreamUrl = (_playbackSource.value as? PlaybackSource.Radio)?.let { it.channel.streamURL to uri }
         DebugLogger.log("Playlist expanded — playing its first entry ${UrlSanitizer.redact(uri)}", DebugLogger.Category.VLC)
-        val sub = Media(libVLC, Uri.parse(uri))
-        if (_playbackSource.value is PlaybackSource.Radio) applyLiveOptions(sub) else applyOnDemandOptions(sub)
         isSwitchingChannels = true // the ended parent's stop is ours, not a failure
+        if (_playbackSource.value is PlaybackSource.Radio) return openLive(stopPlayer(), uri)
+        val sub = Media(libVLC, Uri.parse(uri))
+        applyOnDemandOptions(sub)
         openMedia(stopPlayer(), sub)
     }
 
@@ -492,6 +518,7 @@ class VLCPlayerWrapper(
         media.setHWDecoderEnabled(true, false)
         media.addOption(":network-caching=$cachingMs")
         media.addOption(":live-caching=$cachingMs")
+        media.addOption(":file-caching=$cachingMs") // what governs the pipe
         media.addOption(":no-video")
     }
 
@@ -543,13 +570,17 @@ class VLCPlayerWrapper(
             EndReachedPolicy.RetryAsError -> {
                 // Ignore stale events from channel switches or user-initiated stop
                 if (!isSwitchingChannels && _currentChannel.value != null) {
-                    // The buffer follows the stream, so it only ends when the stream is gone (E5).
-                    if (isPlayingBuffer) {
-                        rejoinLive()
-                    } else {
+                    val buffer = capture
+                    val continueAt = pipe?.continueAt
+                    when {
+                        // Not the end, only a break in the stream's timestamps.
+                        buffer != null && continueAt != null -> openPipe(buffer, fromOffset = continueAt)
+                        // The pipe follows the stream, so it only ends when the stream is gone (E5).
+                        isBehind -> rejoinLive()
+                        isSilentStart() -> playDirect("ended before any sound")
                         // Live streams shouldn't legitimately end — treat as a transient
                         // failure (typical cause: network swap, e.g. wifi → mobile).
-                        retryOrFail("Stream ended")
+                        else -> retryOrFail("Stream ended")
                     }
                 }
             }
@@ -594,10 +625,9 @@ class VLCPlayerWrapper(
         val clamped = seconds.coerceIn(5, 15)
         if (clamped == bufferDurationSeconds) return
         bufferDurationSeconds = clamped
+        if (timeShift != null) return // applies at the next start: restarting would lose the saved audio
 
         // Rebuild LibVLC + MediaPlayer with new caching values
-        timeShift?.playerHeld = false
-        val wasBehind = _playbackState.value is PlaybackState.CatchingUp
         val wasPlaying = _currentChannel.value != null && _playbackState.value is PlaybackState.Playing
         val currentCh = _currentChannel.value
 
@@ -614,8 +644,6 @@ class VLCPlayerWrapper(
         // Resume playback if we were playing
         if (wasPlaying && currentCh != null) {
             play(currentCh)
-        } else if (wasBehind) {
-            timeShift?.let { openBuffer(it, SystemClock.elapsedRealtime() - it.lagMs) }
         }
     }
 
@@ -703,15 +731,105 @@ class VLCPlayerWrapper(
         }
     }
 
-    /** Cancels a pending focus resume and discards the radio time-shift buffer. */
+    /** Cancels a pending focus resume and closes radio's capture with its buffer. */
     private fun dropFocusCapture() {
         focus.cancel()
-        endTimeShift()
+        endCapture()
     }
 
-    // ---- radio time shift (beads_adagio-6ir) -------------------------------
+    // ---- radio (beads_adagio-6ir) ------------------------------------------
 
-    /** Pauses playing radio and starts (or, when already behind, keeps) its buffer. */
+    /** Opens a live station, or a playlist's entry for it, after [gen]'s stop: through our capture if it can be buffered. */
+    private fun openLive(gen: Int, url: String) {
+        endCapture()
+        if (!saveAudioWhenPaused || url in directUrls) return openDirect(gen, url)
+        lateinit var buffer: TimeShiftBuffer
+        buffer = TimeShiftBuffer(
+            File(timeShiftDir, UUID.randomUUID().toString()), timeShiftClient, url, SystemClock::elapsedRealtime,
+            bufferMs = bufferDurationSeconds * 1000L, userAgent = userAgent,
+            onEvent = { event -> mainHandler.post { if (capture === buffer) handleCapture(buffer, event, gen, url) } },
+        )
+        capture = buffer
+        // Connect only once libVLC has let go: many providers allow one connection per account.
+        playerThread.run("capture") { buffer.start() }
+    }
+
+    private fun openDirect(gen: Int, url: String) {
+        val media = Media(libVLC, Uri.parse(url))
+        applyLiveOptions(media)
+        openMedia(gen, media)
+    }
+
+    private fun handleCapture(buffer: TimeShiftBuffer, event: TimeShiftBuffer.Event, gen: Int, url: String) {
+        when (event) {
+            TimeShiftBuffer.Event.Playable -> {
+                openPipe(buffer)
+                silentStartJob = scope.launch {
+                    delay(bufferDurationSeconds * 1000L + SILENT_START_MS)
+                    if (capture === buffer && timeShift == null && isSilentStart()) playDirect("fed but silent")
+                }
+            }
+            is TimeShiftBuffer.Event.Direct -> {
+                DebugLogger.log("TimeShift: playing directly: ${event.reason}", DebugLogger.Category.TIMESHIFT)
+                directUrls += url
+                when {
+                    // Nothing has been opened yet, so it is still this start.
+                    pipe == null -> { endCapture(); openDirect(gen, url) }
+                    timeShift == null -> playDirect(event.reason)
+                }
+            }
+            is TimeShiftBuffer.Event.Failed -> {
+                endCapture()
+                // As when libVLC finds out itself ([terminalAction]).
+                if (event.icecastFull) retryOrFail("Stream ended", ZERO_BYTES_MESSAGE) else retryOrFail(PLAYBACK_ERROR_MESSAGE)
+            }
+        }
+    }
+
+    /** The buffered path doesn't work for this station: restart it on the direct one. */
+    private fun playDirect(reason: String) {
+        val channel = _currentChannel.value ?: return
+        DebugLogger.log("TimeShift: restarting directly: $reason", DebugLogger.Category.TIMESHIFT)
+        capture?.let { directUrls += it.url }
+        doPlay(channel)
+    }
+
+    /** Starts a player on the capture, through a pipe that keeps following it. See [TimeShiftBuffer.copyTo]. */
+    private fun openPipe(buffer: TimeShiftBuffer, fromMs: Long? = null, fromOffset: Long = 0) {
+        val (readEnd, writeEnd) = try {
+            ParcelFileDescriptor.createPipe()
+        } catch (e: IOException) {
+            DebugLogger.log("TimeShift: no pipe: ${e.message}", DebugLogger.Category.TIMESHIFT)
+            return playDirect("no pipe")
+        }
+        val gen = haltPlayer()
+        val newPipe = Pipe(readEnd, isFirst = fromMs == null && fromOffset == 0L)
+        pipe = newPipe
+        thread(name = "timeshift-feed") {
+            try {
+                ParcelFileDescriptor.AutoCloseOutputStream(writeEnd).use { sink ->
+                    newPipe.continueAt = buffer.copyTo(sink, fromMs, fromOffset) { starvedAfterMs }
+                }
+            } catch (_: IOException) {
+                // libVLC stopped and the read end was closed.
+            }
+        }
+        val media = Media(libVLC, readEnd.fileDescriptor)
+        applyLiveOptions(media)
+        media.addOption(":demux=${buffer.demux}")
+        openMedia(gen, media)
+    }
+
+    /** For the feeder: how long without data until it gives up on the stream. Never while live or paused. */
+    @Volatile private var starvedAfterMs = Long.MAX_VALUE
+
+    /** The pipe's player has made a sound. */
+    private fun heardAudio() = !gens.isStale && pipe?.opened == true && (mediaStats()?.playedAbuffers?.toUInt() ?: 0u) > 0u
+
+    /** We recognised the stream, but libVLC hasn't played any of it. */
+    private fun isSilentStart() = pipe?.isFirst == true && !heardAudio()
+
+    /** Pauses radio that is starting or playing; on the buffered path the capture goes on. */
     private fun pauseRadio(interrupted: Boolean = false) {
         focus.cancel()
         val state = _playbackState.value
@@ -720,22 +838,24 @@ class VLCPlayerWrapper(
             timeShift?.let { it.interrupted = interrupted; updateHold(it) }
             return
         }
-        if (!PlaybackContract.countsListening(state)) return
+        if (!PlaybackContract.countsListening(state) && state !is PlaybackState.Buffering) return
+        val buffer = capture
+        val heard = heardAudio()
+        if (buffer == null || (timeShift == null && !heard)) return pauseRadioWithoutBuffer()
         val shift = timeShift ?: TimeShift().also { timeShift = it }
         val now = SystemClock.elapsedRealtime()
         shift.heardAtMs = now - shift.lagMs
         shift.pausedAtMs = now
         shift.interrupted = interrupted
-        shift.playerHeld = playerIsPlaying()
-        if (shift.playerHeld) command { it.pause() } else haltPlayer()
+        // Not isPlaying: it lags behind a quick resume. A player that is still opening can't be paused reliably.
+        shift.playerHeld = heard
+        if (heard) command { it.pause() } else haltPlayer()
+        buffer.behind = true
+        starvedAfterMs = Long.MAX_VALUE
         stopBitratePolling()
         _playbackState.value = PlaybackState.Paused
         captureWakeLock.acquire(TimeShiftPolicy.IDLE_LIMIT_MS + 60_000L)
         shift.holdJob = scope.launch {
-            if (shift.buffer == null) {
-                delay(TimeShiftPolicy.GRACE_MS)
-                startCapture(shift)
-            }
             while (timeShift === shift) {
                 updateHold(shift)
                 delay(1_000L)
@@ -744,40 +864,31 @@ class VLCPlayerWrapper(
     }
 
     /**
-     * Plain Paused: player stopped, nothing captured, the next play is live. For the idle limit, a
-     * stream that can't be buffered, and the sleep timer.
+     * Plain Paused: player stopped, nothing captured, the next play is live. For the direct path, a
+     * station not heard yet, the idle limit, and the sleep timer.
      */
     private fun pauseRadioWithoutBuffer() {
         pendingPlayJob?.cancel()
         retryJob?.cancel()
-        endTimeShift()
+        endCapture()
         haltPlayer()
         stopBitratePolling()
         _playbackState.value = PlaybackState.Paused
     }
 
     /** Stops libVLC ourselves: whatever it still emits is not a failure. */
-    private fun haltPlayer(afterStop: () -> Unit = {}): Int {
+    private fun haltPlayer(): Int {
         isSwitchingChannels = true
-        return stopPlayer(afterStop = afterStop)
-    }
-
-    private fun startCapture(shift: TimeShift) {
-        val url = _currentChannel.value?.let(::liveStreamUrl)
-            ?: return pauseRadioWithoutBuffer()
-        // Any URL: OkHttp decides. One it can't open (rtsp, udp...) ends the capture, and the hold with it.
-        val buffer = TimeShiftBuffer(File(timeShiftDir, UUID.randomUUID().toString()), timeShiftClient, url, SystemClock::elapsedRealtime)
-        shift.buffer = buffer
-        shift.playerHeld = false
-        // Connect only once libVLC has let go: many providers allow one connection per account.
-        haltPlayer(afterStop = buffer::start)
+        return stopPlayer()
     }
 
     private fun updateHold(shift: TimeShift) {
-        val pausedForMs = SystemClock.elapsedRealtime() - shift.pausedAtMs
-        when (val action = TimeShiftPolicy.holdAction(pausedForMs, shift.heardAtMs, shift.interrupted, shift.buffer?.snapshot())) {
+        val buffer = capture ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (now - shift.heardAtMs >= TimeShiftPolicy.MIN_MS) buffer.keep() // a quick pause never touches storage
+        when (val action = TimeShiftPolicy.holdAction(now - shift.pausedAtMs, shift.heardAtMs, shift.interrupted, buffer.snapshot())) {
             TimeShiftPolicy.HoldAction.Discard -> {
-                DebugLogger.log("TimeShift: discarding buffer after ${pausedForMs}ms paused", DebugLogger.Category.TIMESHIFT)
+                DebugLogger.log("TimeShift: discarding buffer after ${now - shift.pausedAtMs}ms paused", DebugLogger.Category.TIMESHIFT)
                 pauseRadioWithoutBuffer()
             }
             is TimeShiftPolicy.HoldAction.Show -> _timeShiftStatus.value = action.status
@@ -786,28 +897,39 @@ class VLCPlayerWrapper(
 
     private fun resumeRadio() {
         val channel = _currentChannel.value ?: return
-        val shift = timeShift ?: return playLiveNow(channel)
+        val shift = timeShift
+        val buffer = capture
+        if (shift == null || buffer == null) return playLiveNow(channel)
         startRadioService() // Android 16 stops it 10 min into a pause; the buffer outlives it
         val now = SystemClock.elapsedRealtime()
-        val plan = TimeShiftPolicy.resumePlan(shift.playerHeld, now - shift.pausedAtMs, shift.heardAtMs, shift.buffer?.snapshot())
+        val plan = TimeShiftPolicy.resumePlan(shift.playerHeld, now - shift.pausedAtMs, shift.heardAtMs, buffer.snapshot())
         DebugLogger.log("TimeShift: resume after ${now - shift.pausedAtMs}ms: $plan", DebugLogger.Category.TIMESHIFT)
         when (plan) {
-            TimeShiftPolicy.ResumePlan.GoLive -> playLiveNow(channel)
+            TimeShiftPolicy.ResumePlan.GoLive -> return playLiveNow(channel)
             TimeShiftPolicy.ResumePlan.InPlace -> {
-                endHold(shift)
-                command { it.play() } // its Playing event restarts the listening timer
-                if (shift.buffer == null) {
-                    timeShift = null
-                    _playbackState.value = PlaybackState.Playing
-                } else {
-                    playBehind(shift, shift.heardAtMs)
-                }
+                command { it.play() }
+                listeningTimer.start() // heard at once; libVLC sends no Playing event if it merges a quick pause and play
             }
-            is TimeShiftPolicy.ResumePlan.FromBuffer -> {
-                endHold(shift)
-                openBuffer(shift, plan.heardAtMs)
+            is TimeShiftPolicy.ResumePlan.Reopen -> {
+                shift.heardAtMs = plan.heardAtMs
+                openPipe(buffer, fromMs = plan.heardAtMs - buffer.cushionMs)
+                if (capture !== buffer) return // no pipe: restarted live
             }
         }
+        endHold(shift)
+        shift.lagMs = now - shift.heardAtMs
+        buffer.behind = isBehind
+        starvedAfterMs = TimeShiftPolicy.starvedAfterMs(shift.lagMs, buffer.cushionMs)
+        if (!isBehind) { // too short to speak of (E18), but it adds up
+            _timeShiftStatus.value = null
+            _playbackState.value = PlaybackState.Playing
+            startBitratePolling()
+            return
+        }
+        val delayMs = TimeShiftPolicy.delayMs(shift.heardAtMs, now)
+        _playbackState.value = PlaybackState.CatchingUp
+        _timeShiftStatus.value = TimeShiftStatus(TimeShiftStatus.Mode.Behind, delayMs)
+        _timeShiftEvents.tryEmit(TimeShiftEvent.Resumed(delayMs))
     }
 
     /** Android refuses this from the background, e.g. when a long call ends after it stopped the service. */
@@ -817,46 +939,6 @@ class VLCPlayerWrapper(
         } catch (e: IllegalStateException) {
             DebugLogger.log("Playing without the foreground service: ${e.message}", DebugLogger.Category.PLAYER)
         }
-    }
-
-    /** Plays the buffer from what aired at [heardAtMs], through a pipe the capture keeps feeding. */
-    private fun openBuffer(shift: TimeShift, heardAtMs: Long) {
-        val buffer = shift.buffer ?: return
-        val (readEnd, writeEnd) = try {
-            ParcelFileDescriptor.createPipe()
-        } catch (e: IOException) {
-            DebugLogger.log("TimeShift: no pipe, going live: ${e.message}", DebugLogger.Category.TIMESHIFT)
-            _currentChannel.value?.let(::playLiveNow)
-            return
-        }
-        val gen = haltPlayer()
-        bufferPipe = readEnd
-        playBehind(shift, heardAtMs)
-        thread(name = "timeshift-feed") {
-            try {
-                ParcelFileDescriptor.AutoCloseOutputStream(writeEnd).use { sink ->
-                    // The player runs dry once the stream has been silent for as long as it is behind.
-                    buffer.copyTo(sink, heardAtMs) {
-                        if (shift.isPaused) Long.MAX_VALUE else maxOf(MIN_STARVED_MS, shift.lagMs + buffer.prerollMs)
-                    }
-                }
-            } catch (_: IOException) {
-                // libVLC stopped and the read end was closed.
-            }
-        }
-        val media = Media(libVLC, readEnd.fileDescriptor)
-        applyOnDemandOptions(media)
-        media.addOption(":file-caching=1000")
-        openMedia(gen, media)
-    }
-
-    private fun playBehind(shift: TimeShift, heardAtMs: Long) {
-        val now = SystemClock.elapsedRealtime()
-        shift.lagMs = now - heardAtMs
-        val delayMs = TimeShiftPolicy.delayMs(heardAtMs, now)
-        _playbackState.value = PlaybackState.CatchingUp
-        _timeShiftStatus.value = TimeShiftStatus(TimeShiftStatus.Mode.Behind, delayMs)
-        _timeShiftEvents.tryEmit(TimeShiftEvent.Resumed(delayMs))
     }
 
     /** The buffer has been played to its end because the stream dropped: reconnect live, then say so. */
@@ -882,13 +964,18 @@ class VLCPlayerWrapper(
         if (captureWakeLock.isHeld) captureWakeLock.release()
     }
 
-    /** Discards the buffer and its files, whatever state it is in. */
-    private fun endTimeShift() {
-        val shift = timeShift ?: return
+    /** Leaves the buffered path, whatever state it is in: connection, buffer and files. */
+    private fun endCapture() {
+        timeShift?.let(::endHold)
         timeShift = null
-        endHold(shift)
-        shift.buffer?.close()
+        starvedAfterMs = Long.MAX_VALUE
+        silentStartJob?.cancel()
         _timeShiftStatus.value = null
+        val buffer = capture ?: return
+        capture = null
+        buffer.close()
+        // Whatever is opened next must not overlap with it.
+        playerThread.run("close capture") { buffer.awaitDisconnected() }
     }
 
     fun play(channel: Channel) {
@@ -962,9 +1049,7 @@ class VLCPlayerWrapper(
             return
         }
 
-        val media = Media(libVLC, Uri.parse(channel.streamURL))
-        applyLiveOptions(media)
-        openMedia(gen, media)
+        openLive(gen, channel.streamURL)
     }
 
     /**
@@ -1272,7 +1357,7 @@ class VLCPlayerWrapper(
         pendingPlayJob?.cancel()
         retryJob?.cancel()
         stablePlaybackJob?.cancel()
-        endTimeShift()
+        endCapture()
         rejoiningChannelId = null
         retryCount = 0
         hasReceivedPlayingEvent = false
@@ -1340,7 +1425,9 @@ class VLCPlayerWrapper(
 
     /** te9 test hook: the current media's stats (a non-blocking read, as bitrate polling does). */
     @VisibleForTesting
-    internal fun testMediaStats(): IMedia.Stats? = mediaPlayer.media?.let { try { it.stats } finally { it.release() } }
+    internal fun testMediaStats(): IMedia.Stats? = mediaStats()
+
+    private fun mediaStats(): IMedia.Stats? = mediaPlayer.media?.let { try { it.stats } finally { it.release() } }
 
     /** dr2 test hook: SPU tracks on the current input (non-zero iff a subtitle file was opened). */
     // Runs on the test thread, racy by design, polled by tests: never copy this into production.
@@ -1352,9 +1439,9 @@ class VLCPlayerWrapper(
 
     /** ir7.17: see [VlcPlayerThread.stop]. Returns the generation for [openMedia]. */
     private fun stopPlayer(rethrow: Boolean = true, afterStop: () -> Unit = {}): Int {
-        val pipe = bufferPipe.also { bufferPipe = null }
+        val old = pipe.also { pipe = null }
         return playerThread.stop(mediaPlayer, rethrow) {
-            pipe?.close() // unblocks the feeder; not earlier, or libVLC could open a reused descriptor
+            old?.readEnd?.close() // unblocks the feeder; not earlier, or libVLC could open a reused descriptor
             afterStop()
         }
     }
@@ -1386,7 +1473,7 @@ class VLCPlayerWrapper(
 
     fun release() {
         stopBitratePolling()
-        endTimeShift()
+        endCapture()
         listeningTimer.reset()
         try { connectivityManager.unregisterNetworkCallback(networkCallback) } catch (_: Exception) {}
         scope.cancel()

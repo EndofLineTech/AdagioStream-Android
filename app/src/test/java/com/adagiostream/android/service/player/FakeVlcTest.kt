@@ -21,8 +21,10 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowPowerManager
 import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.interfaces.IMedia
 import java.io.File
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * beads_adagio-6ir: a real [VLCPlayerWrapper] and [TimeShiftBuffer] around a fake MediaPlayer, whose
@@ -35,12 +37,21 @@ abstract class FakeVlcTest {
     internal val live = LiveServer()
     protected val station = channel("a", live.url)
     protected var vlcPlaying = false
+    /** Audio buffers the current player has put out: 0 = not heard yet. */
+    protected var played = 0
+    private val media = mockk<IMedia>(relaxed = true) {
+        every { stats } answers { IMedia.Stats(0, 0f, 0, 0f, 0, 0, 0, 0, 0, 0, played, 0, 0, 0, 0f) }
+    }
     private var listener: MediaPlayer.EventListener? = null
+    /** Calls to the player: opening and un-pausing both play. */
+    protected val plays = AtomicInteger()
+    protected val stops = AtomicInteger()
     private val player = mockk<MediaPlayer>(relaxed = true) {
         every { setEventListener(any()) } answers { listener = firstArg() }
         every { isPlaying } answers { vlcPlaying }
-        every { media } returns null
-        every { stop() } answers { vlcPlaying = false }
+        every { media } returns this@FakeVlcTest.media
+        every { play() } answers { plays.incrementAndGet(); Unit }
+        every { stop() } answers { stops.incrementAndGet(); vlcPlaying = false }
         every { pause() } answers { vlcPlaying = false }
     }
     protected val events = mutableListOf<TimeShiftEvent>()
@@ -88,6 +99,7 @@ abstract class FakeVlcTest {
     protected fun vlc(vararg types: Int) {
         for (type in types) {
             if (type == MediaPlayer.Event.Playing) vlcPlaying = true
+            if (type == MediaPlayer.Event.Opening) played = 0
             if (type == MediaPlayer.Event.EndReached || type == MediaPlayer.Event.EncounteredError) vlcPlaying = false
             val event = MediaPlayer.Event::class.java.getDeclaredConstructor(Int::class.java).apply { isAccessible = true }.newInstance(type)
             listener!!.onEvent(event)
@@ -97,36 +109,50 @@ abstract class FakeVlcTest {
 
     /** Runs [action] and waits until it has made the player open a medium. */
     protected fun opens(action: () -> Unit) {
-        var plays = 0
-        every { player.play() } answers { plays++; Unit }
+        val before = plays.get()
         action()
-        await("media opened") { plays > 0 }
+        await("media opened") { plays.get() > before }
         // The stop's boundary was posted before the open ran, so events count from here.
         shadowOf(Looper.getMainLooper()).idle()
     }
 
-    protected fun playLive(channel: Channel = station) {
-        opens { wrapper.play(channel) }
+    /** Starts [channel] up to the player opening it. On the buffered path that takes audio from the station. */
+    protected fun startLive(channel: Channel = station) {
+        val connections = live.sockets.size
+        opens {
+            wrapper.play(channel)
+            if (channel.streamURL.startsWith(live.url.removeSuffix("/live"))) {
+                advance(2_000) // the debounce, if any
+                await("station connected") { live.sockets.size == connections + 1 }
+                live.send(mp3Frames(10))
+            }
+        }
         vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+    }
+
+    protected fun playLive(channel: Channel = station) {
+        startLive(channel)
+        played = 1
         assertEquals(PlaybackState.Playing, state)
+    }
+
+    /** [seconds] of broadcast. */
+    protected fun air(seconds: Int) = repeat(seconds) {
+        live.send(mp3Frames(10))
+        advance(1_000)
+        Thread.sleep(10)
     }
 
     /** Pauses live radio and captures [seconds] of it. */
     protected fun pauseAndCapture(seconds: Int) {
-        val connections = live.sockets.size
         wrapper.pause()
-        advance(1_000) // the grace second
-        await("capture connects") { live.sockets.size == connections + 1 }
-        repeat(seconds) {
-            live.send(mp3Frames(10))
-            advance(1_000)
-            Thread.sleep(10)
-        }
-        await("saved") { (status?.ms ?: 0) >= seconds * 1_000L || run { advance(1_000); false } } // the capture thread may lag
+        air(seconds)
+        await("saved") { (status?.ms ?: 0) >= minOf(seconds * 1_000L, TimeShiftPolicy.WINDOW_MS) || run { advance(1_000); false } } // the capture thread may lag
     }
 
+    /** Resumes the paused player, which libVLC does without opening anything. */
     protected fun resumeBehind() {
-        opens { wrapper.resume() }
+        wrapper.resume()
         assertEquals(PlaybackState.CatchingUp, state)
     }
 }

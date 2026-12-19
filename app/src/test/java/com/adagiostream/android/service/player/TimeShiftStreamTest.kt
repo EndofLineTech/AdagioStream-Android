@@ -2,6 +2,8 @@ package com.adagiostream.android.service.player
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** beads_adagio-6ir: where a cut stream can restart, and the HLS playlists the capture follows. */
@@ -40,6 +42,14 @@ class TimeShiftStreamTest {
     }
 
     @Test
+    fun `names the demuxer libVLC would pick by content type`() {
+        assertEquals("mp3", demuxFor(mp3Frames(1), 0))
+        assertEquals("m4a", demuxFor(adtsFrames(1), 0))
+        assertEquals("ts", demuxFor(tsPackets(1), 0))
+        assertEquals("MPEG-2 layer II, with CRC", "mp3", demuxFor(byteArrayOf(0xFF.toByte(), 0xF4.toByte(), 0x80.toByte(), 0), 0))
+    }
+
+    @Test
     fun `ogg, flac, mp4 and text cannot be cut`() {
         for (head in listOf("OggS", "fLaC", "\u0000\u0000\u0000\u0018ftypmp42", "<html>")) {
             assertEquals(-1, start(head.toByteArray(Charsets.ISO_8859_1) + ByteArray(4_000) { (it % 100).toByte() }))
@@ -69,12 +79,46 @@ class TimeShiftStreamTest {
     }
 
     @Test
-    fun `hls master playlist picks the default audio rendition, else the first variant`() {
-        val variants = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=64000,CODECS=\"mp4a.40.2,avc1\"\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhigh.m3u8\n"
-        assertEquals(HlsPlaylist.Master("low.m3u8"), parseHls(variants))
+    fun `hls master playlist - one variant is followed, or its separate audio`() {
+        val variant = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=64000,CODECS=\"mp4a.40.2,avc1\"\nlow.m3u8\n"
+        assertEquals(HlsPlaylist.Master("low.m3u8"), parseHls(variant))
         val audio = "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"es\",URI=\"es.m3u8\"\n" +
             "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"en\",DEFAULT=YES,URI=\"en.m3u8\"\n"
-        assertEquals(HlsPlaylist.Master("en.m3u8"), parseHls(variants + audio))
+        assertEquals(HlsPlaylist.Master("en.m3u8"), parseHls(variant + audio))
+    }
+
+    @Test
+    fun `hls with several variants is left to libVLC, which switches between them`() {
+        val variants = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=64000\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=128000\nhigh.m3u8\n"
+        assertEquals(HlsPlaylist.Unsupported, parseHls(variants))
+    }
+
+    @Test
+    fun `hls marks where timestamps restart`() {
+        val media = parseHls("#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\na.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:5,\nb.ts\n#EXTINF:5,\nc.ts\n") as HlsPlaylist.Media
+        assertEquals(listOf(false, true, false), media.segments.map { it.discontinuity })
+    }
+
+    @Test
+    fun `hls numbers from the server are bounded`() {
+        for (target in listOf("1e300", "-5", "0", "NaN", "121")) {
+            assertEquals(target, HlsPlaylist.Unsupported, parseHls("#EXTM3U\n#EXT-X-TARGETDURATION:$target\n#EXTINF:5,\na.ts\n"))
+        }
+        val media = parseHls("#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXT-X-MEDIA-SEQUENCE:-7\n#EXTINF:1e300,\na.ts\n#EXTINF:NaN,\nb.ts\n") as HlsPlaylist.Media
+        assertEquals(0L, media.firstSequence)
+        assertEquals(listOf(120_000L, 0L), media.segments.map { it.durationMs })
+    }
+
+    @Test
+    fun `formats that can't be cut are recognised by type or first bytes, audio never`() {
+        val none = ByteArray(0)
+        for (type in listOf("audio/ogg", "application/ogg", "audio/x-scpls", "audio/flac", "video/mp4", "TEXT/HTML; charset=utf-8")) assertTrue(type, isRefusedFormat(type, none))
+        for (magic in listOf("OggS", "fLaC", "RIFF", "\u0000\u0000\u0000\u0018ftyp", "<!DOCTYPE", "[playlist]")) {
+            assertTrue(magic, isRefusedFormat(null, magic.toByteArray(Charsets.ISO_8859_1)))
+        }
+        for (type in listOf("audio/mpeg", "audio/aac", "audio/aacp", "video/mp2t", "application/octet-stream", "audio/x-mpegurl", null)) {
+            assertFalse("$type", isRefusedFormat(type, mp3Frames(1)))
+        }
     }
 
     @Test
