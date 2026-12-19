@@ -41,6 +41,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -464,9 +465,15 @@ class AccountManager @Inject constructor(
     /**
      * Reloads every account's channels and guide. Not cancellable by the caller: a load half done when a
      * screen closes would leave Live without a deleted, toggled or added account's change (a load that
-     * this one superseded never publishes), so it runs to the end and publishes once.
+     * this one superseded never publishes), so it runs to the end and publishes once. When a newer load
+     * replaces this one, returns after that one: callers such as [addAccount] read the result.
      */
-    suspend fun loadAllChannels() = withContext(NonCancellable) { loadChannelsAndGuide() }
+    suspend fun loadAllChannels() {
+        withContext(NonCancellable) {
+            loadChannelsAndGuide()
+            _isLoading.first { !it }
+        }
+    }
 
     private suspend fun loadChannelsAndGuide() {
         val generation = channelLoadGeneration.incrementAndGet()
