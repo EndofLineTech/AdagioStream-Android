@@ -2,6 +2,7 @@ package com.adagiostream.android.ui.screens.setup
 
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.model.Account
+import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.service.account.AccountManager
 import com.adagiostream.android.service.account.AccountValidationException
@@ -199,5 +200,17 @@ class SetupViewModelTest {
         advanceUntilIdle()
 
         assertEquals(2, saved.value.size)
+    }
+
+    @Test
+    fun `changing only the guide address keeps the group choices`() = runTest {
+        val vm = savedOnce()
+        vm.goBack()
+        vm.setEpgUrl("https://example.com/guide.xml")
+        vm.saveAccount()
+        advanceUntilIdle()
+
+        assertEquals("https://example.com/guide.xml", (saved.value.single().type as AccountType.M3U).epgUrl)
+        coVerify(exactly = 0) { accountManager.setAllGroupsEnabled(any()) }
     }
 }

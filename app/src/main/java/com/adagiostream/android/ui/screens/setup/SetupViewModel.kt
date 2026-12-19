@@ -201,8 +201,8 @@ class SetupViewModel @Inject constructor(
                         accountManager.addAccount(account, enableAllGroups = true).newGroupCount
                     } else {
                         accountManager.updateAccount(account)
-                        // Another playlist starts with every group on, like the first save.
-                        if (account.type != existing.type) accountManager.setAllGroupsEnabled(true)
+                        // Another playlist starts with every group on, like the first save; another guide does not.
+                        if (type.withoutGuide() != existing.type.withoutGuide()) accountManager.setAllGroupsEnabled(true)
                         accountManager.channels.value.filter { it.accountId == account.id }.distinctBy { it.group }.size
                     }
                     _addedGroupCount.value = groupCount
@@ -258,3 +258,5 @@ class SetupViewModel @Inject constructor(
         }
     }
 }
+
+private fun AccountType.withoutGuide() = if (this is AccountType.M3U) copy(epgUrl = null) else this
