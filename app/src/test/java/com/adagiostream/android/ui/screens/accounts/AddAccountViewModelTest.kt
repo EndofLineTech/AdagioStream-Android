@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.service.account.AccountManager
+import com.adagiostream.android.service.persistence.AccountsUnreadableException
 import com.adagiostream.android.service.audiobookshelf.AbsServerStatus
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApi
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiException
@@ -1069,5 +1070,19 @@ class AddAccountViewModelTest {
         advanceUntilIdle()
 
         coVerify(exactly = 1) { accountManager.addAccount(any(), any()) }
+    }
+
+    /** beads_adagio-8c9 */
+    @Test
+    fun `a save that could not be stored keeps the form open with the message`() = runTest {
+        coEvery { accountManager.addAccount(any(), any()) } throws AccountsUnreadableException()
+        val vm = m3uViewModel()
+
+        vm.save()
+        advanceUntilIdle()
+
+        assertFalse(vm.saveComplete.value)
+        assertFalse(vm.isSaving.value)
+        assertEquals(AccountsUnreadableException().message, vm.errorMessage.value)
     }
 }

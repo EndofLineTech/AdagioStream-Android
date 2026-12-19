@@ -18,7 +18,7 @@ import javax.inject.Singleton
  * branch, 59p.1.5) sees the same auth state: the refresh token ROTATES on
  * every refresh, so two independent API instances would race each other's
  * refresh and one would always lose. Rotated tokens are persisted back to the
- * encrypted accounts store via [AccountManager.updateAccountCredentials]
+ * encrypted accounts store via [AccountManager.updateAccountTokens]
  * (no channel reload).
  *
  * The cache is keyed on account identity (id + host), NOT on the token pair —
@@ -45,7 +45,7 @@ class AudiobookshelfApiProvider @Inject constructor(
         // eviction the cached instance keeps serving its stale (possibly
         // cleared) auth state forever — or rotates old-but-live tokens over
         // the freshly-stored pair. Rotation persistence
-        // (updateAccountCredentials) does NOT fire this listener, so token
+        // (updateAccountTokens) does NOT fire this listener, so token
         // refreshes keep the same live instance.
         accountManager.addAccountEditListener { invalidate(it) }
     }
@@ -90,7 +90,7 @@ class AudiobookshelfApiProvider @Inject constructor(
             // No stored password — ABS accounts persist only the token pair.
             password = null,
             tokens = tokens,
-            onTokensChanged = { rotated -> persistTokens(accountId, rotated) },
+            onTokensChanged = { rotated -> persistTokens(accountId, abs, rotated) },
         ).also {
             cached = it
             cachedAccountId = accountId
@@ -99,7 +99,7 @@ class AudiobookshelfApiProvider @Inject constructor(
     }
 
     /** Writes the rotated token pair back to the encrypted store. */
-    private fun persistTokens(accountId: String, tokens: AudiobookshelfAuth.Tokens?) {
+    private fun persistTokens(accountId: String, signIn: AccountType.Audiobookshelf, tokens: AudiobookshelfAuth.Tokens?) {
         // B2 (59p.1.6): NEVER persist a cleared pair. A definitive refresh
         // failure on one caller (e.g. a background download worker losing a
         // rotation race to the foreground) must not null out tokens another
@@ -107,17 +107,6 @@ class AudiobookshelfApiProvider @Inject constructor(
         // re-401s on next use and the user re-logs in via account edit —
         // which evicts this instance and picks up the fresh pair.
         if (tokens == null) return
-        scope.launch {
-            val account = accountManager.accounts.value.firstOrNull { it.id == accountId } ?: return@launch
-            val abs = account.type as? AccountType.Audiobookshelf ?: return@launch
-            accountManager.updateAccountCredentials(
-                account.copy(
-                    type = abs.copy(
-                        accessToken = tokens?.accessToken,
-                        refreshToken = tokens?.refreshToken,
-                    ),
-                ),
-            )
-        }
+        scope.launch { accountManager.updateAccountTokens(accountId, signIn, tokens) }
     }
 }
