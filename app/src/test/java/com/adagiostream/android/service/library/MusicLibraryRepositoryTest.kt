@@ -17,6 +17,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import com.adagiostream.android.service.navidrome.StarTarget
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
@@ -151,6 +152,30 @@ class MusicLibraryRepositoryTest {
         val healed = repo.cachedAlbum("alX")
         assertEquals("Abbey Road", healed?.title)
         assertEquals("other columns survive the heal", 1969, healed?.year)
+    }
+
+    @Test
+    fun `setStarred updates the cached row and publishes the new state`() = runTest {
+        repo.cacheAlbum(Album(id = "alX", artistId = "arX", title = "Abbey Road", updatedAt = 0), "Beatles", listOf(TestFixtures.makeTrack(id = "t1", albumId = "alX", artistId = "arX")))
+
+        repo.setStarred(StarTarget.ALBUM, "alX", true)
+        repo.setStarred(StarTarget.SONG, "t1", true)
+        repo.setStarred(StarTarget.ARTIST, "arX", true)
+
+        assertEquals(true, repo.cachedAlbum("alX")?.starred)
+        assertEquals(true, repo.cachedTrack("t1")?.starred)
+        assertEquals(true, repo.cachedArtists().single().starred)
+        assertEquals(mapOf("alX" to true, "t1" to true, "arX" to true), repo.starOverrides.value)
+
+        repo.setStarred(StarTarget.ALBUM, "alX", false)
+        assertEquals(false, repo.cachedAlbum("alX")?.starred)
+    }
+
+    @Test
+    fun `setStarred on an uncached item adds no cache row`() = runTest {
+        repo.setStarred(StarTarget.ALBUM, "nope", true)
+        assertEquals(null, repo.cachedAlbum("nope"))
+        assertEquals(true, repo.starOverrides.value["nope"])
     }
 
     @Test

@@ -11,7 +11,11 @@ import com.adagiostream.android.service.navidrome.Album
 import com.adagiostream.android.service.navidrome.Artist
 import com.adagiostream.android.service.navidrome.NavidromeApiException
 import com.adagiostream.android.service.navidrome.Track
+import com.adagiostream.android.service.navidrome.StarTarget
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -42,6 +46,28 @@ class MusicLibraryRepository @Inject constructor(
     companion object {
         /** Fallback title for a synthesised album row when the track has no album name. */
         const val UNKNOWN_ALBUM = "Unknown Album"
+    }
+
+    // -------------------------------------------------------------------------
+    // Star state shared across screens (beads_adagio-x32)
+    // -------------------------------------------------------------------------
+
+    private val _starOverrides = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+
+    /**
+     * Item id -> starred, for every star the server has confirmed this session. Each screen has its
+     * own ViewModel and list copy, so they apply this to what they hold instead of going stale.
+     */
+    val starOverrides: StateFlow<Map<String, Boolean>> = _starOverrides
+
+    /** Records a server-confirmed star change: persists it to any cached row and tells the open screens. */
+    suspend fun setStarred(target: StarTarget, id: String, starred: Boolean) {
+        when (target) {
+            StarTarget.SONG -> libraryDao.setTrackStarred(id, starred)
+            StarTarget.ALBUM -> libraryDao.setAlbumStarred(id, starred)
+            StarTarget.ARTIST -> libraryDao.setArtistStarred(id, starred)
+        }
+        _starOverrides.update { it + (id to starred) }
     }
 
     // -------------------------------------------------------------------------

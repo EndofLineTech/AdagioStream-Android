@@ -30,6 +30,16 @@ interface LibraryDao {
     @Upsert
     suspend fun upsertTrack(track: TrackEntity)
 
+    // UPDATE, not upsert: a star toggle must not add rows to the offline cache.
+    @Query("UPDATE artists SET starred = :starred WHERE id = :id")
+    suspend fun setArtistStarred(id: String, starred: Boolean)
+
+    @Query("UPDATE albums SET starred = :starred WHERE id = :id")
+    suspend fun setAlbumStarred(id: String, starred: Boolean)
+
+    @Query("UPDATE tracks SET starred = :starred WHERE id = :id")
+    suspend fun setTrackStarred(id: String, starred: Boolean)
+
     // ---- reads -----------------------------------------------------------
 
     @Query("SELECT * FROM artists ORDER BY name COLLATE NOCASE ASC")

@@ -12,6 +12,7 @@ import com.adagiostream.android.service.navidrome.Artist
 import com.adagiostream.android.service.navidrome.NavidromeApi
 import com.adagiostream.android.service.navidrome.NavidromeApiException
 import com.adagiostream.android.service.navidrome.NavidromeApiFactory
+import com.adagiostream.android.service.navidrome.StarTarget
 import com.adagiostream.android.service.navidrome.SubsonicGenre
 import com.adagiostream.android.service.navidrome.Track
 import com.adagiostream.android.service.persistence.PersistenceService
@@ -21,6 +22,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -614,13 +616,13 @@ class NavidromeLibraryViewModel @Inject constructor(
      * [favoriteIds]): stars are a Navidrome-only concept, stored server-side.
      */
     fun toggleStar(track: Track) {
-        toggleStar(track.id, track.starred ?: false) { updateTrackInLists(track.copy(starred = it)) }
+        toggleStar(track.id, StarTarget.SONG, track.starred ?: false) { updateTrackInLists(track.copy(starred = it)) }
     }
 
     /** Toggles the open album's star — album detail header (beads_adagio-4ik; iOS AlbumDetailView). */
     fun toggleAlbumStar() {
         val album = _selectedAlbum.value ?: return
-        toggleStar(album.id, album.starred) { starred ->
+        toggleStar(album.id, StarTarget.ALBUM, album.starred) { starred ->
             _selectedAlbum.value = _selectedAlbum.value?.let { if (it.id == album.id) it.copy(starred = starred) else it }
         }
     }
@@ -628,7 +630,7 @@ class NavidromeLibraryViewModel @Inject constructor(
     /** Toggles the open artist's star — artist detail top bar (beads_adagio-4ik; iOS ArtistDetailView). */
     fun toggleArtistStar() {
         val artist = _selectedArtist.value ?: return
-        toggleStar(artist.id, artist.starred) { starred ->
+        toggleStar(artist.id, StarTarget.ARTIST, artist.starred) { starred ->
             _selectedArtist.value = _selectedArtist.value?.let { if (it.id == artist.id) it.copy(starred = starred) else it }
         }
     }
@@ -649,7 +651,7 @@ class NavidromeLibraryViewModel @Inject constructor(
      * Optimistic star/unstar of [id]: [apply] the new state now, re-[apply] the old one on failure
      * and surface the error. Offline Mode reports an error instead of silently doing nothing.
      */
-    private fun toggleStar(id: String, current: Boolean, apply: (Boolean) -> Unit) {
+    private fun toggleStar(id: String, target: StarTarget, current: Boolean, apply: (Boolean) -> Unit) {
         if (_offlineMode.value) {
             _starError.value = STAR_OFFLINE_MESSAGE
             return
@@ -659,7 +661,8 @@ class NavidromeLibraryViewModel @Inject constructor(
         apply(!current)
         viewModelScope.launch {
             try {
-                if (!current) api.star(id) else api.unstar(id)
+                if (!current) api.star(id, target) else api.unstar(id, target)
+                libraryRepository.setStarred(target, id, !current)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -667,6 +670,19 @@ class NavidromeLibraryViewModel @Inject constructor(
                 _starError.value = (e as? NavidromeApiException)?.userMessage ?: STAR_FAILED_MESSAGE
             } finally {
                 starsInFlight.remove(id)
+            }
+        }
+    }
+
+    // Each screen has its own ViewModel, so a star toggled on another screen reaches this one's
+    // lists through the repository (beads_adagio-x32). Declared after the lists it patches.
+    init {
+        viewModelScope.launch {
+            libraryRepository.starOverrides.collect { o ->
+                _artistAlbums.update { l -> l.map { a -> o[a.id]?.let { a.copy(starred = it) } ?: a } }
+                _selectedAlbum.update { a -> a?.let { x -> o[x.id]?.let { x.copy(starred = it) } ?: x } }
+                _albumTracks.update { l -> l.map { t -> o[t.id]?.let { t.copy(starred = it) } ?: t } }
+                _genreTracks.update { l -> l.map { t -> o[t.id]?.let { t.copy(starred = it) } ?: t } }
             }
         }
     }

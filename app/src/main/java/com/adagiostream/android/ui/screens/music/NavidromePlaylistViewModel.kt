@@ -4,10 +4,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.service.account.AccountRepository
+import com.adagiostream.android.service.library.MusicLibraryRepository
 import com.adagiostream.android.service.navidrome.NavidromeApi
 import com.adagiostream.android.service.navidrome.NavidromeApiException
 import com.adagiostream.android.service.navidrome.NavidromeApiFactory
 import com.adagiostream.android.service.navidrome.NavidromePlaylist
+import com.adagiostream.android.service.navidrome.StarTarget
 import com.adagiostream.android.service.navidrome.Track
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.player.MusicPlaybackCoordinator
@@ -16,6 +18,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -42,6 +45,7 @@ class NavidromePlaylistViewModel @Inject constructor(
     private val navidromeApiFactory: NavidromeApiFactory,
     private val musicPlaybackCoordinator: MusicPlaybackCoordinator,
     private val persistenceService: PersistenceService,
+    private val libraryRepository: MusicLibraryRepository,
 ) : ViewModel() {
 
     /**
@@ -134,6 +138,15 @@ class NavidromePlaylistViewModel @Inject constructor(
     private val _playlistTracks = MutableStateFlow<List<Track>>(emptyList())
     val playlistTracks: StateFlow<List<Track>> = _playlistTracks.asStateFlow()
 
+    // A track starred on another screen reaches this list through the repository (beads_adagio-x32).
+    init {
+        viewModelScope.launch {
+            libraryRepository.starOverrides.collect { o ->
+                _playlistTracks.update { l -> l.map { t -> o[t.id]?.let { t.copy(starred = it) } ?: t } }
+            }
+        }
+    }
+
     private val _playlistDetailState = MutableStateFlow<LoadState>(LoadState.Idle)
     val playlistDetailState: StateFlow<LoadState> = _playlistDetailState.asStateFlow()
 
@@ -218,6 +231,7 @@ class NavidromePlaylistViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 if (wasStarred) currentApi.unstar(track.id) else currentApi.star(track.id)
+                libraryRepository.setStarred(StarTarget.SONG, track.id, !wasStarred)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

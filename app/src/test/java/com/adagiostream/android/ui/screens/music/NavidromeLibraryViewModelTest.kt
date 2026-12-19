@@ -11,6 +11,7 @@ import com.adagiostream.android.service.library.MusicLibraryRepository
 import com.adagiostream.android.service.library.db.DownloadEntity
 import com.adagiostream.android.service.navidrome.NavidromeApi
 import com.adagiostream.android.service.navidrome.NavidromeApiFactory
+import com.adagiostream.android.service.navidrome.StarTarget
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.player.LibraryTrackPlayer
 import com.adagiostream.android.service.player.MusicPlaybackCoordinator
@@ -21,6 +22,7 @@ import com.adagiostream.android.testutil.awaitSettled
 import com.adagiostream.android.testutil.mockSlow
 import com.adagiostream.android.testutil.testHttpClient
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -85,7 +87,9 @@ class NavidromeLibraryViewModelTest {
 
     // Download index feed — drives the offline downloaded-tracks listing (baw.12).
     private val completedDownloadsFlow = MutableStateFlow<List<DownloadEntity>>(emptyList())
-    private val fakeLibraryRepository = mockk<MusicLibraryRepository> {
+    private val starOverridesFlow = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    private val fakeLibraryRepository = mockk<MusicLibraryRepository>(relaxed = true) {
+        every { starOverrides } returns starOverridesFlow
         every { observeCompletedDownloads() } returns completedDownloadsFlow
         coEvery { downloadedTracks() } returns emptyList()
     }
@@ -1250,7 +1254,23 @@ class NavidromeLibraryViewModelTest {
         assertEquals(false, viewModel.selectedAlbum.value!!.starred) // optimistic
         val request = server.takeRequest()
         assertEquals("/rest/unstar.view", request.url.encodedPath)
-        assertEquals("al1", request.url.queryParameter("id"))
+        assertEquals("al1", request.url.queryParameter("albumId"))
+        assertEquals(null, request.url.queryParameter("id"))
+        coVerify(timeout = 5000) { fakeLibraryRepository.setStarred(StarTarget.ALBUM, "al1", false) }
+    }
+
+    @Test
+    fun `a star recorded elsewhere updates the open artist's album list and selected album`() = runTest {
+        setSubsonicAccount()
+        server.enqueue(mockOk(ARTIST_DETAIL_FIXTURE))
+        viewModel.loadAlbums("ar1")
+        viewModel.albumsState.first { it == NavidromeLibraryViewModel.LoadState.Loaded }
+        val albumId = viewModel.artistAlbums.value.first().id
+        assertEquals(false, viewModel.artistAlbums.value.first().starred)
+
+        starOverridesFlow.value = mapOf(albumId to true)
+
+        assertEquals(true, viewModel.artistAlbums.value.first { it.id == albumId }.starred)
     }
 
     @Test
@@ -1278,7 +1298,9 @@ class NavidromeLibraryViewModelTest {
         }
         val request = server.takeRequest()
         assertEquals("/rest/star.view", request.url.encodedPath)
-        assertEquals("ar1", request.url.queryParameter("id"))
+        assertEquals("ar1", request.url.queryParameter("artistId"))
+        assertEquals(null, request.url.queryParameter("id"))
+        coVerify(exactly = 0) { fakeLibraryRepository.setStarred(any(), any(), any()) } // failed -> nothing recorded
     }
 
     private val starFailed =

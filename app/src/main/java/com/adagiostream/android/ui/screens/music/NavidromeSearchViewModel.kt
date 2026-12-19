@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.service.account.AccountRepository
+import com.adagiostream.android.service.library.MusicLibraryRepository
 import com.adagiostream.android.service.navidrome.NavidromeApi
 import com.adagiostream.android.service.navidrome.NavidromeApiException
 import com.adagiostream.android.service.navidrome.NavidromeApiFactory
@@ -17,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -40,6 +42,7 @@ class NavidromeSearchViewModel @Inject constructor(
     private val navidromeApiFactory: NavidromeApiFactory,
     private val musicPlaybackCoordinator: MusicPlaybackCoordinator,
     private val persistenceService: PersistenceService,
+    private val libraryRepository: MusicLibraryRepository,
 ) : ViewModel() {
 
     /**
@@ -109,6 +112,20 @@ class NavidromeSearchViewModel @Inject constructor(
 
     private val _searchResults = MutableStateFlow<NavidromeSearchResult?>(null)
     val searchResults: StateFlow<NavidromeSearchResult?> = _searchResults.asStateFlow()
+
+    // A star toggled on an album/artist/playlist screen reaches these results through the repository (beads_adagio-x32).
+    init {
+        viewModelScope.launch {
+            libraryRepository.starOverrides.collect { o ->
+                _searchResults.update { r ->
+                    r?.copy(
+                        albums = r.albums.map { a -> o[a.id]?.let { a.copy(starred = it) } ?: a },
+                        tracks = r.tracks.map { t -> o[t.id]?.let { t.copy(starred = it) } ?: t },
+                    )
+                }
+            }
+        }
+    }
 
     // -------------------------------------------------------------------------
     // Query input — 300ms manual debounce via Job cancellation
