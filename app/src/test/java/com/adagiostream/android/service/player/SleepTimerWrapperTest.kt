@@ -11,7 +11,7 @@ import com.adagiostream.android.service.player.SleepTimer.EndOfTrack
 import com.adagiostream.android.service.player.SleepTimer.Off
 import com.adagiostream.android.testutil.TestFixtures
 import io.mockk.every
-import io.mockk.mockk
+import io.mockk.spyk
 import io.mockk.verify
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
@@ -31,13 +31,9 @@ class SleepTimerWrapperTest : FakeVlcTest() {
     private val casting = MutableStateFlow(false)
     private val remote = MutableStateFlow<PlaybackState>(PlaybackState.Idle)
     private val castVolumes = mutableListOf<Double>()
-    private var castStarted: (() -> Unit)? = null
-    private var castEnded: (() -> Unit)? = null
-    private val cast = mockk<CastManager>(relaxed = true) {
+    private val cast = spyk(CastManager(context)) {
         every { isCasting } returns casting
         every { remotePlaybackState } returns remote
-        every { onCastSessionStarted = any() } answers { castStarted = firstArg() }
-        every { onCastSessionEnded = any() } answers { castEnded = firstArg() }
         every { pause() } answers { remote.value = PlaybackState.Paused }
         every { setStreamVolume(any()) } answers { castVolumes += firstArg<Double>() }
     }
@@ -402,13 +398,13 @@ class SleepTimerWrapperTest : FakeVlcTest() {
         wrapper.setSleepTimer(Countdown(5))
         advance(301_000)
         casting.value = false
-        castEnded!!()
+        cast.onCastSessionEnded!!()
         advance(5_000)
         assertEquals(PlaybackState.Paused, state)
         assertEquals("not on the phone", 0, live.sockets.size)
 
         casting.value = true
-        castStarted!!()
+        cast.onCastSessionStarted!!()
         verify(exactly = 1) { cast.loadMedia(any(), any(), any()) } // only castRadio's
         wrapper.resume()
         verify(exactly = 2) { cast.loadMedia(any(), any(), any()) }
