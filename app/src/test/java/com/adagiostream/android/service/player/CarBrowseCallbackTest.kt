@@ -1,5 +1,6 @@
 package com.adagiostream.android.service.player
 
+import androidx.media3.session.LibraryResult
 import com.adagiostream.android.model.EPGEntry
 import com.adagiostream.android.model.epgKey
 import com.adagiostream.android.testutil.TestFixtures.makeChannel
@@ -15,6 +16,13 @@ import org.robolectric.RobolectricTestRunner
 class CarBrowseCallbackTest {
     private val service = AudioPlaybackService()
     private val callback = service.LibraryCallback()
+
+    /** beads_adagio-aoq: Media3 drops a refused subscription, and every refresh of that list with it. */
+    @Test
+    fun `opening a list subscribes the car to its changes`() {
+        val result = callback.onSubscribe(mockk(relaxed = true), mockk(relaxed = true), "Any group", null).get()
+        assertEquals(LibraryResult.RESULT_SUCCESS, result.resultCode)
+    }
 
     /** beads_adagio-uwh */
     @Test

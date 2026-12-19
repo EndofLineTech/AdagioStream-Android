@@ -72,6 +72,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -201,26 +202,27 @@ class AudioPlaybackService : MediaLibraryService() {
         buildSession()
         DebugLogger.log("MediaLibrarySession built, session=$mediaLibrarySession", AUTO)
 
-        // Reactive browse tree updates (debounced to batch rapid changes during init)
+        // Refresh the lists in the car whose content changed (debounced to batch rapid changes during init).
+        // Media3 only passes it on to a controller that has that list open.
         serviceScope.launch {
+            var shown = emptyMap<String, List<Any>>()
             combine(
                 accountManager.groups,
                 accountManager.channels,
                 customPlaylistManager.playlists,
-            ) { groups, channels, playlists ->
-                val favorites = channels.filter { it.isFavorite }
-                Triple(groups.size + playlists.size, channels.size, favorites.size)
-            }
+                ::Triple,
+            )
                 .debounce(500L)
-                .distinctUntilChanged()
-                .collect { (totalGroups, channelCount, favCount) ->
-                    val rootChildCount = currentRootChildCount()
-                    val controllers = mediaLibrarySession?.connectedControllers ?: emptyList()
-                    DebugLogger.log("Browse tree data changed: $totalGroups groups, $channelCount channels, $favCount favorites, notifying ${controllers.size} controller(s)", AUTO)
-                    controllers.forEach { controller ->
-                        DebugLogger.log("  Notifying controller: pkg=${controller.packageName}, rootChildCount=$rootChildCount, favCount=$favCount", AUTO)
-                        mediaLibrarySession?.notifyChildrenChanged(controller, ROOT_ID, rootChildCount, null)
-                        mediaLibrarySession?.notifyChildrenChanged(controller, FAVORITES_ID, favCount, null)
+                .map { (groups, channels, playlists) ->
+                    val lists = carLists(groups, channels, playlists)
+                    changedLists(shown, lists).also { shown = lists }
+                }
+                .flowOn(Dispatchers.Default)
+                .collect { changed ->
+                    if (changed.isEmpty()) return@collect
+                    DebugLogger.log("Browse tree data changed: ${changed.size} list(s)", AUTO)
+                    changed.forEach { (id, size) ->
+                        notifyChildrenChangedAll(id, if (id == ROOT_ID) currentRootChildCount() else size)
                     }
                 }
         }
@@ -1186,6 +1188,17 @@ class AudioPlaybackService : MediaLibraryService() {
             }
             return future
         }
+
+        /**
+         * Media3's default looks the list up with onGetItem, which this service doesn't have, so it refused
+         * every subscription and no notifyChildrenChanged reached the car (beads_adagio-aoq).
+         */
+        override fun onSubscribe(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            parentId: String,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<Void>> = Futures.immediateFuture(LibraryResult.ofVoid())
 
         override fun onSearch(
             session: MediaLibrarySession,

@@ -58,4 +58,54 @@ class CarListsTest {
         assertEquals(listOf("e1", "e2"), ids(entry, "Account A"))
         assertEquals(listOf("2", "1"), ids(jazz, "custom_playlist_p"))
     }
+
+    // beads_adagio-aoq
+    private fun lists(
+        groups: List<ChannelGroup>,
+        channels: List<Channel> = all,
+        playlists: List<CustomPlaylist> = emptyList(),
+    ) = carLists(groups, channels, playlists)
+
+    @Test
+    fun `hiding channels refreshes the open list they were in`() {
+        val hidden = listOf(ChannelGroup("Account A", listOf(news)), ChannelGroup("Account B", listOf(rock)))
+        assertEquals(mapOf("Account A" to 1), changedLists(lists(byAccount), lists(hidden)) - ROOT_ID)
+    }
+
+    @Test
+    fun `swapping what is hidden refreshes even when every count stays the same`() {
+        val a = listOf(ChannelGroup("Account A", listOf(jazz)))
+        val b = listOf(ChannelGroup("Account A", listOf(news)))
+        assertEquals(mapOf("Account A" to 1), changedLists(lists(a), lists(b)))
+    }
+
+    @Test
+    fun `a list that went away is refreshed as empty, with the root`() {
+        val changed = changedLists(lists(byAccount), lists(byAccount.take(1)))
+        assertEquals(setOf(ROOT_ID, "Account B"), changed.keys)
+        assertEquals(0, changed["Account B"])
+    }
+
+    @Test
+    fun `a new favorite refreshes favorites and not the group it is in`() {
+        val starred = news.copy(isFavorite = true)
+        val groups = listOf(ChannelGroup("Account A", listOf(starred, jazz)), byAccount[1])
+        assertEquals(mapOf(FAVORITES_ID to 1), changedLists(lists(byAccount), lists(groups, listOf(jazz, starred, rock))) - ROOT_ID)
+    }
+
+    @Test
+    fun `an edited custom playlist refreshes its lists`() {
+        val entry = CustomPlaylistEntry(id = "e", name = "One", streamURL = "http://one")
+        val playlist = CustomPlaylist("p", "Mine", listOf(CustomPlaylistGroup("g", "G", listOf(entry))), 0, 0)
+        val renamed = playlist.copy(groups = listOf(playlist.groups[0].copy(entries = listOf(entry.copy(name = "Two")))))
+        assertEquals(
+            setOf("custom_playlist_p", "custom_group_g"),
+            changedLists(lists(byAccount, playlists = listOf(playlist)), lists(byAccount, playlists = listOf(renamed))).keys,
+        )
+    }
+
+    @Test
+    fun `the same content again refreshes nothing`() {
+        assertEquals(emptyMap<String, Int>(), changedLists(lists(byAccount), lists(byAccount.map { it.copy() }, all.map { it.copy() })))
+    }
 }

@@ -41,3 +41,37 @@ internal fun channelListFor(
 }
 
 private fun CustomPlaylistGroup.asChannels() = entries.map { it.asChannel(name) }
+
+/**
+ * What each radio list in the car shows, by the id it is browsed under (beads_adagio-aoq). The second line
+ * of a channel (song, score, programme) is left out: it has its own, slower refresh.
+ */
+internal fun carLists(
+    groups: List<ChannelGroup>,
+    channels: List<Channel>,
+    playlists: List<CustomPlaylist>,
+): Map<String, List<Any>> = buildMap {
+    // The car doesn't mark favorites, so a new one must not refresh the group it is in.
+    fun shown(list: List<Channel>) = list.map { it.copy(isFavorite = false) }
+    groups.forEach { put(it.name, shown(it.channels)) }
+    playlists.forEach { playlist ->
+        playlist.groups.forEach { put("$CUSTOM_GROUP_PREFIX${it.id}", it.asChannels()) }
+        // As onGetChildren: one group opens straight onto its entries.
+        put(
+            "$CUSTOM_PLAYLIST_PREFIX${playlist.id}",
+            playlist.groups.singleOrNull()?.asChannels() ?: playlist.groups.filter { it.entries.isNotEmpty() },
+        )
+    }
+    val favorites = channels.filter { it.isFavorite }
+    put(FAVORITES_ID, shown(favorites))
+    put(
+        ROOT_ID,
+        listOf(favorites.size) +
+            playlists.map { playlist -> Triple(playlist.id, playlist.name, playlist.groups.sumOf { it.entries.size }) } +
+            groups.map { it.name to it.channels.size },
+    )
+}
+
+/** The lists that differ between [old] and [new], with their new size: 0 for one that went away. */
+internal fun changedLists(old: Map<String, List<Any>>, new: Map<String, List<Any>>): Map<String, Int> =
+    (old.keys + new.keys).filter { old[it] != new[it] }.associateWith { new[it]?.size ?: 0 }
