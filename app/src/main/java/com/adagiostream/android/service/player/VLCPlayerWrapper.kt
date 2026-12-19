@@ -1669,10 +1669,12 @@ class VLCPlayerWrapper(
 
     private val castOwnsTransport get() = PlaybackContract.castOwnsTransport(castManager.isCasting.value, _currentChannel.value != null)
 
-    fun resume() {
+    fun resume() = listenerPlays { resumeLoaded() }
+
+    private inline fun listenerPlays(play: () -> Unit) {
         val wasPaused = listenerPause != 0
         listenerPause = 0 // and no choice: a book being opened still starts
-        resumeLoaded()
+        play()
         if (wasPaused) onListenerPlay?.invoke() // last: an item that had ended asks for the next one first
     }
 
@@ -1744,7 +1746,7 @@ class VLCPlayerWrapper(
         when (PlaybackContract.toggleAction(_playbackState.value, source)) {
             ToggleAction.Pause -> pause()
             ToggleAction.Resume -> resume()
-            ToggleAction.PlayChannel -> _currentChannel.value?.let { notChosen { play(it) } }
+            ToggleAction.PlayChannel -> _currentChannel.value?.let { listenerPlays { notChosen { play(it) } } }
             // Library/audiobook Error (Retry button) or Idle: resume() re-opens (S-B).
             ToggleAction.ReopenOnDemand -> resume()
         }

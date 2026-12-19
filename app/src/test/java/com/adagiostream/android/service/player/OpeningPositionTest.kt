@@ -821,4 +821,58 @@ class OpeningPositionTest : FakeVlcTest() {
             assertEquals("$playerLengthMs", if (isEnd) 1 else 0, ended)
         }
     }
+
+    @Test
+    fun `the button shows what a tap does in every state a book can stop in`() {
+        var lookups = 0
+        wrapper.onAudiobookFileEnded = { lookups++ }
+        fun tapPauses(what: String) {
+            assertTrue("$what: $state", PlaybackContract.buttonPauses(state))
+            wrapper.togglePlayPause()
+            assertEquals(what, PlaybackState.Paused, state)
+        }
+        fun tapOpens(what: String) {
+            assertTrue("$what: $state", !PlaybackContract.buttonPauses(state))
+            opens { wrapper.togglePlayPause() }
+            assertEquals(what, PlaybackState.Buffering, state)
+        }
+        val audio = shadowOf(context.getSystemService(AudioManager::class.java))
+        audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        wrapper.playAudiobookFile("http://127.0.0.1/e", episode, 0, 1f)
+        audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        tapOpens("refused start")
+        heardTo(900_000)
+        vlc(MediaPlayer.Event.EndReached)
+        tapOpens("cut off")
+        tapPauses("opening again")
+        tapOpens("paused while opening again")
+
+        heardTo(1_850_000)
+        vlc(MediaPlayer.Event.EndReached)
+        tapPauses("looking for the next item")
+        for (what in listOf("held at the end", "given up")) {
+            val before = lookups
+            assertTrue("$what: $state", !PlaybackContract.buttonPauses(state))
+            wrapper.togglePlayPause()
+            assertEquals("$what: looks again", before + 1, lookups)
+            assertEquals(PlaybackState.Buffering, state)
+            wrapper.giveUpNext("No")
+        }
+    }
+
+    @Test
+    fun `a tap on a station that was refused ends a pause too`() {
+        var plays = 0
+        wrapper.onListenerPlay = { plays++ }
+        val audio = shadowOf(context.getSystemService(AudioManager::class.java))
+        audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        wrapper.play(station)
+        wrapper.pause() // from a headset
+        assertTrue("$state", !PlaybackContract.buttonPauses(state))
+        audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        wrapper.togglePlayPause()
+        assertEquals(PlaybackState.Buffering, state)
+        assertEquals(0, wrapper.listenerPause)
+        assertEquals("a held book may start", 1, plays)
+    }
 }

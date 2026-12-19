@@ -24,6 +24,7 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Singleton
 import kotlin.math.abs
 
@@ -975,7 +976,7 @@ class AudiobookPlaybackCoordinator(
         val readOrder: Long,
     )
 
-    private var reads = 0L
+    private val reads = AtomicLong()
 
     private fun FinalState.update() = AbsProgressUpdate.of(
         libraryItemId = libraryItemId,
@@ -1003,7 +1004,7 @@ class AudiobookPlaybackCoordinator(
             timeListened = (lastObservedGlobal - lastSyncedGlobal).coerceAtLeast(0.0),
             duration = totalDuration,
             readAt = clock(),
-            readOrder = ++reads,
+            readOrder = reads.incrementAndGet(),
         )
     }
 

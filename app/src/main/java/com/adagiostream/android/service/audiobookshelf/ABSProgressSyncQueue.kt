@@ -14,9 +14,10 @@ import java.io.File
  * background, or before opening a new playback session).
  *
  * Semantics:
- *  - ONE entry per `(libraryItemId, episodeId)` pair — last-writer-wins by
- *    [AbsProgressUpdate.lastUpdate], so a late-arriving stale update can never
- *    rewind a newer queued position.
+ *  - ONE entry per `(libraryItemId, episodeId)` pair — the place read last wins,
+ *    by [AbsProgressUpdate.readOrder] and only then by `lastUpdate`, so neither a
+ *    late stale update nor a clock set back can rewind a newer position, queued
+ *    or already on the server ([synced]).
  *  - [flush] clears ONLY the exact snapshot it sent: entries enqueued while
  *    the batch request is in flight survive for the next flush.
  *  - [pendingPosition] seeds resume so reconnecting never rewinds behind a
