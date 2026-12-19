@@ -91,6 +91,15 @@ fun isOpeningOnDemand(source: PlaybackSource?, state: PlaybackState, isPlaying: 
     isOnDemand(source) && !isPlaying && !hasReceivedPlayingEvent && state is PlaybackState.Buffering
 
 /**
+ * Whether an on-demand item really is where its player says. libVLC sends Playing, and reports the old place
+ * (0 for a new item), before it has sought to [targetMs]. [buffersHeard] counts audio put out since the open
+ * or seek. The first of it can still be from before the seek, so it counts only near the target, until there
+ * is so much that the seek must have failed: then the player is right, wherever it is.
+ */
+fun hasLanded(buffersHeard: Int, playerTimeMs: Long, targetMs: Long) =
+    buffersHeard >= 50 || buffersHeard > 0 && playerTimeMs - targetMs in -1_000L..10_000L
+
+/**
  * Before its first Playing event an on-demand item is at (or headed to) its
  * pending start — the stopped/opening player's own time is 0 and must not be
  * persisted or synced as the position (B-1).

@@ -63,7 +63,7 @@ class SleepTimerWrapperTest : FakeVlcTest() {
             else wrapper.playLibraryTrack("http://127.0.0.1/t", source as PlaybackSource.Library, startMs)
         }
         vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
-        played = 1
+        played = 100 // long enough for any [time] a test sets to be believed
         assertEquals(PlaybackState.Playing, state)
     }
 

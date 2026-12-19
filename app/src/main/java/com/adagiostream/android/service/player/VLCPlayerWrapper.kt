@@ -249,6 +249,8 @@ class VLCPlayerWrapper(
         const val MAX_RETRIES = 3
         // libVLC updates its statistics every 250 ms; this long without new audio is a stall.
         const val STALL_MS = 1_500L
+        /** More than a late tick at triple speed can pass a chapter end by. */
+        const val FAR_PAST_MS = 10_000L
         const val DEBOUNCE_WINDOW_MS = 10_000L
         const val DEBOUNCE_DELAY_MS = 1_500L
         // Reset retry budget after this much continuous playback so a long
@@ -273,6 +275,10 @@ class VLCPlayerWrapper(
     // (or a loss that hit while the stream was still opening).
     private var onDemandStreamUrl: String? = null
     private var onDemandStartPositionMs: Long = 0L
+    /** [IMedia.Stats.playedAbuffers] when [onDemandStartPositionMs] was set; every new item starts at 0. */
+    private var buffersAtStartPosition = 0
+    /** The episode or file ended, and the coordinator is finding out what comes next. */
+    private var awaitingNext = false
 
     /** Last requested audiobook rate (open or setRate); re-used when Retry re-opens. */
     private var onDemandRate: Float = 1.0f
@@ -584,7 +590,7 @@ class VLCPlayerWrapper(
     private fun fail(message: String) {
         stopBitratePolling()
         // Mid-track error: Retry re-opens at onDemandStartPositionMs, so keep our place.
-        onDemandStartPositionMs = failurePositionMs(hasReceivedPlayingEvent, playerTimeMs(), onDemandStartPositionMs)
+        onDemandStartPositionMs = failurePositionMs(hasLanded(), playerTimeMs(), onDemandStartPositionMs)
         // S-A: un-played again, so currentPositionMs() reports the failure point
         // (not the dead player's -1 -> 0) to library save / audiobook sync.
         hasReceivedPlayingEvent = false
@@ -644,7 +650,10 @@ class VLCPlayerWrapper(
         // Finding the next episode can take a moment; the sleep timer must not fire into it.
         _playbackState.value = PlaybackState.Buffering
         when (_playbackSource.value) {
-            is PlaybackSource.Audiobook -> onAudiobookFileEnded?.invoke()
+            is PlaybackSource.Audiobook -> {
+                awaitingNext = true
+                onAudiobookFileEnded?.invoke()
+            }
             else -> onLibraryTrackEnded?.invoke()
         }
     }
@@ -657,6 +666,10 @@ class VLCPlayerWrapper(
         if (castOwnsTransport) return true.also { keepAwakeForCastTimer() }
         val buffers = mediaStats()?.playedAbuffers ?: 0
         val now = SystemClock.elapsedRealtime()
+        if (buffers == 0) { // a new item, not heard yet
+            audibleBuffers = 0
+            return false
+        }
         if (buffers != audibleBuffers) {
             audibleBuffers = buffers
             audibleAtMs = now
@@ -691,7 +704,7 @@ class VLCPlayerWrapper(
         // The next play starts with the next chapter, not a moment into it.
         val chapterEndMs = (source as? PlaybackSource.Audiobook)?.let { book ->
             (fired as? SleepTimer.EndOfChapter)?.let { ((it.chapterEnd - book.fileStartSeconds) * 1000).toLong() }
-        }
+        }?.takeIf { currentPositionMs() - it < FAR_PAST_MS } // never give up progress for a wrong chapter end
         val positionMs = chapterEndMs ?: currentPositionMs()
         pause(buffer = false)
         chapterEndMs?.let(::seekToPositionMs)
@@ -702,9 +715,10 @@ class VLCPlayerWrapper(
         focus.holdForSleep()
     }
 
-    /** The item ended under the sleep timer: stay on it, paused at its end. */
+    /** The item ended under the sleep timer, or was paused before the next one: stay on it, paused at its end. */
     private fun holdAtEnd() {
-        DebugLogger.log("Sleep timer: paused at the end of the item", DebugLogger.Category.PLAYER)
+        DebugLogger.log("Paused at the end of the item", DebugLogger.Category.PLAYER)
+        awaitingNext = false
         val endMs = when (val source = _playbackSource.value) {
             is PlaybackSource.Audiobook -> ((source.fileEndSeconds - source.fileStartSeconds) * 1000).toLong()
             is PlaybackSource.Library -> maxOf(playerLengthMs(), (source.currentTrack.duration ?: 0) * 1000L)
@@ -1264,6 +1278,8 @@ class VLCPlayerWrapper(
         focus.releaseSleepHold()
         onDemandStreamUrl = streamUrl
         onDemandStartPositionMs = startPositionMs
+        buffersAtStartPosition = 0
+        awaitingNext = false
         playlistExpansions = 0
         resolvedStreamUrl = null
 
@@ -1338,6 +1354,8 @@ class VLCPlayerWrapper(
         focus.releaseSleepHold()
         onDemandStreamUrl = streamUrl
         onDemandStartPositionMs = startPositionMs
+        buffersAtStartPosition = 0
+        awaitingNext = false
         playlistExpansions = 0
         resolvedStreamUrl = null
         onDemandRate = rate
@@ -1387,9 +1405,13 @@ class VLCPlayerWrapper(
         focus.updateRate(rate)
     }
 
+    /** Whether the player's own time counts, see [hasLanded]. */
+    private fun hasLanded() = hasReceivedPlayingEvent &&
+        hasLanded((mediaStats()?.playedAbuffers ?: 0) - buffersAtStartPosition, playerTimeMs(), onDemandStartPositionMs)
+
     /** Current playback position in milliseconds (library scrubber; baw.3.6). */
     override fun currentPositionMs(): Long = reportedPositionMs(
-        _playbackSource.value, hasReceivedPlayingEvent, playerTimeMs(),
+        _playbackSource.value, hasLanded(), playerTimeMs(),
         pendingStartMs = focus.capture?.positionMs ?: onDemandStartPositionMs,
     )
 
@@ -1405,9 +1427,10 @@ class VLCPlayerWrapper(
         command { it.time = target }
         heldAtEnd = false
         focus.updatePosition(target)
-        // Not yet playing (opening, or stopped by an opening capture): the seek
-        // is the new pending start — reported position and any re-open honour it.
-        if (!hasReceivedPlayingEvent) onDemandStartPositionMs = target
+        // Until it is heard from there, the seek is the new pending start —
+        // reported position and any re-open honour it.
+        onDemandStartPositionMs = target
+        buffersAtStartPosition = if (hasReceivedPlayingEvent) mediaStats()?.playedAbuffers ?: 0 else 0
     }
 
     private fun retryConnection(reason: String) {
@@ -1440,6 +1463,7 @@ class VLCPlayerWrapper(
             else if (_playbackState.value !is PlaybackState.Idle && _playbackState.value !is PlaybackState.Error) pauseRadioWithoutBuffer()
             return
         }
+        if (awaitingNext && _playbackState.value is PlaybackState.Buffering) return holdAtEnd()
         if (playerIsPlaying()) {
             listeningTimer.fold()
             command { it.pause() }

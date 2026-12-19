@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Singleton
 import kotlin.math.abs
 
@@ -143,6 +144,32 @@ class AudiobookPlaybackCoordinator(
     @Volatile
     private var active = false
 
+    private val requests = AtomicInteger()
+
+    /** The play whose session is being opened. Until then the previous item stays active. */
+    @Volatile
+    private var opening: Request? = null
+
+    /**
+     * A play still looking for its episode or session. Any later play or [stop] takes its place, and so do
+     * a pause, the player's stop and music or radio: those are read off the player itself, since its flows
+     * arrive here late.
+     */
+    private inner class Request {
+        private val id = requests.incrementAndGet()
+        private val state = playerState?.value
+        private val source = playbackSource?.value
+
+        /** Call on [mainDispatcher], right before acting on it. */
+        fun isWanted(): Boolean {
+            val stateNow = playerState?.value
+            val sourceNow = playbackSource?.value
+            return id == requests.get() &&
+                (stateNow == state || stateNow !is PlaybackState.Paused && stateNow !is PlaybackState.Idle) &&
+                (sourceNow === source || sourceNow == null || sourceNow is PlaybackSource.Audiobook)
+        }
+    }
+
     /** Global position at the last successful/attempted sync — timeListened accounting. */
     private var lastSyncedGlobal = 0.0
 
@@ -260,9 +287,27 @@ class AudiobookPlaybackCoordinator(
         episodeId: String?,
         context: PodcastPlaybackContext?,
         resumeOverride: Double?,
+        request: Request = Request(),
     ) {
         val abs = account.type as? AccountType.Audiobookshelf ?: return
-        finalizeNow() // switching books/episodes: sync + close the previous session first
+        opening = request
+        try {
+            open(abs, account, libraryItemId, episodeId, context, resumeOverride, request)
+        } finally {
+            if (opening === request) opening = null
+        }
+    }
+
+    private suspend fun open(
+        abs: AccountType.Audiobookshelf,
+        account: Account,
+        libraryItemId: String,
+        episodeId: String?,
+        context: PodcastPlaybackContext?,
+        resumeOverride: Double?,
+        request: Request,
+    ) {
+        syncPrevious() // switching books/episodes: sync + close the previous session first
 
         val tokens = abs.accessToken?.let { at ->
             abs.refreshToken?.let { rt -> AudiobookshelfAuth.Tokens(at, rt) }
@@ -310,7 +355,9 @@ class AudiobookPlaybackCoordinator(
                 DebugLogger.log("ABS startPlayback: no session and no complete download", DebugLogger.Category.PLAYER)
                 return
             }
-            withContext(mainDispatcher) { startOffline(api, offline, resumeOverride, pendingPosition, ctx, episodeId) }
+            withContext(mainDispatcher) {
+                if (request.isWanted()) startOffline(api, offline, resumeOverride, pendingPosition, ctx, episodeId)
+            }
             return
         }
         // A podcast episode is a single-file, no-chapter session by contract.
@@ -322,7 +369,25 @@ class AudiobookPlaybackCoordinator(
             DebugLogger.log("ABS startPlayback: session has no audio tracks", DebugLogger.Category.PLAYER)
             return
         }
+        val started = withContext(mainDispatcher) {
+            request.isWanted().also {
+                if (it) startOnline(api, account, session, timeline, libraryItemId, episodeId, ctx, resumeOverride, pendingPosition)
+            }
+        }
+        if (!started) api.closeSession(session.id) // best-effort by contract
+    }
 
+    private fun startOnline(
+        api: AudiobookshelfApi,
+        account: Account,
+        session: AbsPlaybackSession,
+        timeline: AudiobookTimeline,
+        libraryItemId: String,
+        episodeId: String?,
+        ctx: PodcastPlaybackContext?,
+        resumeOverride: Double?,
+        pendingPosition: Double?,
+    ) {
         this.api = api
         this.timeline = timeline
         this.libraryItemId = libraryItemId
@@ -355,11 +420,9 @@ class AudiobookPlaybackCoordinator(
         lastSyncAtMs = clock()
         lastChapterTitle = timeline.chapterAt(resume)?.title
         active = true
-        withContext(mainDispatcher) {
-            loadFileAt(resume)
-            player.retargetSleepTimer(chapterEndAhead(resume)) // the same book, opened somewhere else
-            startTicker()
-        }
+        loadFileAt(resume)
+        player.retargetSleepTimer(chapterEndAhead(resume)) // the same book, opened somewhere else
+        startTicker()
     }
 
     /**
@@ -507,6 +570,8 @@ class AudiobookPlaybackCoordinator(
         // idempotent on position (last-write-wins) and the second carries
         // zero additional timeListened.
         scope.launch { syncNow(endGlobal) }
+        // What comes next is being opened already.
+        if (opening != null && timeline?.fileAfter(file) == null) return
         val ctx = podcastContext
         val epId = episodeId
         if (epId != null) {
@@ -533,6 +598,7 @@ class AudiobookPlaybackCoordinator(
             stop()
             return
         }
+        val request = Request()
         scope.launch {
             val settings = persistenceService?.loadSettings()
             // Auto-delete (bead .2.3): episode finished NATURALLY (this is the
@@ -551,23 +617,22 @@ class AudiobookPlaybackCoordinator(
                 // A failed lookup reads as unplayed — same as the list badges.
                 runCatching { api.getEpisodeProgress(ctx.libraryItemId, candidateId) }.getOrNull()
             }
-            // The selector suspended on network — the user may have hit Stop
-            // (episodeId=null) or tapped a different episode (episodeId=other)
-            // in that window. Both mutate episodeId, so this one guard covers
-            // "don't resurrect playback" AND "don't override the user's tap".
-            if (episodeId != epId) return@launch
+            // The selector suspended on network — the user may have paused,
+            // stopped or chosen something else in that window.
+            if (!withContext(mainDispatcher) { request.isWanted() }) return@launch
             if (next != null) {
                 DebugLogger.log("ABS podcast: episode $epId ended — auto-playing ${next.id}", DebugLogger.Category.PLAYER)
-                playPodcastEpisode(account, ctx.libraryItemId, next.id, ctx)
+                startPlayback(account, ctx.libraryItemId, next.id, ctx, resumeOverride = null, request)
             } else {
                 DebugLogger.log("ABS podcast: reached end of show ${ctx.libraryItemId}", DebugLogger.Category.PLAYER)
-                withContext(mainDispatcher) { if (episodeId == epId) stop() }
+                withContext(mainDispatcher) { if (request.isWanted()) stop() }
             }
         }
     }
 
     /** Stops audiobook playback: final sync + best-effort session close. */
     fun stop() {
+        requests.incrementAndGet()
         if (!active) return
         finalizeSession()
         player.stop()
@@ -634,6 +699,7 @@ class AudiobookPlaybackCoordinator(
         val api = api ?: return
         val itemId = libraryItemId ?: return
         val epId = episodeId
+        val playing = timeline
         lastSyncedGlobal = global
         lastSyncAtMs = clock()
         lastKnownPositions[progressKey(itemId, epId)] = global
@@ -650,22 +716,30 @@ class AudiobookPlaybackCoordinator(
         try {
             api.syncSession(sid, currentTime = global, timeListened = timeListened, duration = totalDuration)
         } catch (e: AudiobookshelfApiException.SessionNotFound) {
-            reopenSession(api, itemId, epId, global, timeListened)
+            reopenSession(api, itemId, epId, playing, global, timeListened)
         } catch (e: Exception) {
             enqueueProgress(itemId, epId, global)
         }
     }
 
-    private suspend fun reopenSession(api: AudiobookshelfApi, itemId: String, epId: String?, global: Double, timeListened: Double) {
+    /** [playing]: the timeline [global] was read on. Every play has its own, so it says whether that play still goes on. */
+    private suspend fun reopenSession(api: AudiobookshelfApi, itemId: String, epId: String?, playing: AudiobookTimeline?, global: Double, timeListened: Double) {
         try {
             val session = api.openPlaybackSession(itemId, episodeId = epId, deviceId = deviceId())
-            sessionId = session.id.takeIf { it.isNotEmpty() }
-            sessionId?.let {
+            val reopened = session.id.takeIf { it.isNotEmpty() }
+            val isCurrent = withContext(mainDispatcher) {
+                (active && timeline === playing).also { if (it) sessionId = reopened }
+            }
+            if (!isCurrent) { // its last place was sent or queued when it ended
+                reopened?.let { api.closeSession(it) }
+                return
+            }
+            reopened?.let {
                 api.syncSession(it, currentTime = global, timeListened = timeListened, duration = totalDuration)
             }
             DebugLogger.log("ABS sync: session reopened at ${global}s", DebugLogger.Category.PLAYER)
         } catch (_: Exception) {
-            enqueueProgress(itemId, epId, global)
+            if (active && timeline === playing) enqueueProgress(itemId, epId, global)
         }
     }
 
@@ -802,26 +876,26 @@ class AudiobookPlaybackCoordinator(
         val duration: Double,
     )
 
+    private fun finalState(): FinalState? {
+        if (!active) return null
+        return FinalState(
+            api = api ?: return null,
+            sessionId = sessionId,
+            libraryItemId = libraryItemId ?: return null,
+            episodeId = episodeId,
+            global = lastObservedGlobal,
+            timeListened = (lastObservedGlobal - lastSyncedGlobal).coerceAtLeast(0.0),
+            duration = totalDuration,
+        )
+    }
+
     private fun captureFinalState(): FinalState? {
         if (!active) return null
+        val final = finalState()
         active = false
         tickerJob?.cancel()
-        val api = this.api
         val itemId = libraryItemId
         val epId = episodeId
-        val final = if (api != null && itemId != null) {
-            FinalState(
-                api = api,
-                sessionId = sessionId,
-                libraryItemId = itemId,
-                episodeId = epId,
-                global = lastObservedGlobal,
-                timeListened = (lastObservedGlobal - lastSyncedGlobal).coerceAtLeast(0.0),
-                duration = totalDuration,
-            )
-        } else {
-            null
-        }
         itemId?.let { lastKnownPositions[progressKey(it, epId)] = lastObservedGlobal }
         sessionId = null
         timeline = null
@@ -869,8 +943,17 @@ class AudiobookPlaybackCoordinator(
         captureFinalState()?.let { scope.launch { runFinalSync(it) } }
     }
 
-    /** Inline finalize — awaited when switching books inside [playAudiobook]. */
-    private suspend fun finalizeNow() {
-        captureFinalState()?.let { runFinalSync(it) }
+    /**
+     * Inline final sync — awaited when switching books inside [playAudiobook]. The item stays active until
+     * the next one starts: if that never happens, its next sync finds the session closed and reopens it.
+     */
+    private suspend fun syncPrevious() {
+        val final = withContext(mainDispatcher) {
+            finalState()?.also {
+                lastSyncedGlobal = it.global
+                lastSyncAtMs = clock()
+            }
+        }
+        final?.let { runFinalSync(it) }
     }
 }

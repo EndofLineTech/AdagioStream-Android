@@ -1084,4 +1084,102 @@ class AudiobookPlaybackCoordinatorTest {
         c.playPodcastEpisode(account, "show1", "ep1", podcastContext())
         assertEquals("ep1", player.lastPlay!!.source.episodeId)
     }
+
+    // ---- a play that is no longer wanted when its session has opened ---------
+
+    /** What can happen to the player while a request is under way. */
+    private fun supersede(how: String, c: AudiobookPlaybackCoordinator) {
+        when (how) {
+            "pause" -> playerState.value = PlaybackState.Paused
+            "stop" -> c.stop()
+            "player stop" -> { sourceFlow.value = null; playerState.value = PlaybackState.Idle }
+            "radio" -> sourceFlow.value = PlaybackSource.Radio(TestFixtures.makeChannel())
+        }
+    }
+
+    @Test
+    fun `pause, stop and radio cancel the next episode, during its lookup and while its session opens`() = runTest {
+        for (how in listOf("pause", "stop", "player stop", "radio")) for (during in listOf("lookup", "open")) {
+            setUp()
+            stubEpisodeSessions()
+            val gate = CompletableDeferred<Unit>()
+            if (during == "lookup") coEvery { api.getEpisodeProgress("show1", "ep2") } coAnswers { gate.await(); null }
+            else coEvery { api.openPlaybackSession("show1", "ep2", any(), any()) } coAnswers { gate.await(); episodeSession("esess2") }
+            val c = coordinator()
+            c.playPodcastEpisode(account, "show1", "ep1", podcastContext())
+            player.positionMs = 1_800_000
+            playerState.value = PlaybackState.Buffering
+            c.onFileEnded()
+
+            supersede(how, c)
+            gate.complete(Unit)
+
+            assertEquals("$how during $during", 1, player.played.size)
+            if (how != "pause") continue
+            // Play goes on: the wrapper reports the end again.
+            playerState.value = PlaybackState.Buffering
+            c.onFileEnded()
+            assertEquals("play after $how during $during", "Episode Two", player.lastPlay!!.source.bookTitle)
+        }
+    }
+
+    @Test
+    fun `pause, stop and radio cancel a chosen book while its session opens, and the old one keeps its progress`() = runTest {
+        for (how in listOf("pause", "stop", "player stop", "radio")) {
+            setUp()
+            val gate = CompletableDeferred<Unit>()
+            coEvery { api.openPlaybackSession("book2", any(), any(), any()) } coAnswers { gate.await(); session("sess2") }
+            val c = coordinator()
+            c.playAudiobook(account, "book1")
+            launch(UnconfinedTestDispatcher(testScheduler)) { c.playAudiobook(account, "book2") }
+            supersede(how, c)
+            gate.complete(Unit)
+            assertEquals(how, 1, player.played.size)
+            coVerify { api.closeSession("sess2") }
+            if (how != "pause") continue
+            playerState.value = PlaybackState.Playing
+            player.positionMs = 30_000
+            nowMs += 20_000
+            c.onTick()
+            coVerify { api.syncSession("sess1", currentTime = 30.0, timeListened = any(), duration = 400.0) }
+        }
+    }
+
+    @Test
+    fun `the last of two chosen books plays, and the old book ending in between stops neither`() = runTest {
+        val gates = mapOf("book2" to CompletableDeferred<Unit>(), "book3" to CompletableDeferred())
+        for ((id, gate) in gates) coEvery { api.openPlaybackSession(id, any(), any(), any()) } coAnswers { gate.await(); session("s-$id") }
+        val c = coordinator()
+        c.playAudiobook(account, "book1", resumeOverride = 390.0)
+        for (id in gates.keys) launch(UnconfinedTestDispatcher(testScheduler)) { c.playAudiobook(account, id) }
+        c.onFileEnded()
+        gates.getValue("book3").complete(Unit)
+        gates.getValue("book2").complete(Unit)
+        assertEquals(listOf("book1", "book3"), player.played.map { it.source.libraryItemId })
+    }
+
+    @Test
+    fun `a session reopened for a book that is gone is not used for the next one`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.syncSession("sess1", any(), any(), any()) } throws AudiobookshelfApiException.SessionNotFound
+        var opens = 0
+        coEvery { api.openPlaybackSession("book1", any(), any(), any()) } coAnswers {
+            if (opens++ == 0) session() else { gate.await(); session("reopened") }
+        }
+        coEvery { api.openPlaybackSession("book2", any(), any(), any()) } returns session("sess2")
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        player.positionMs = 20_000
+        nowMs = 20_000
+        c.onTick() // parked: reopening book1
+        c.playAudiobook(account, "book2")
+        gate.complete(Unit)
+
+        player.positionMs = 50_000
+        nowMs = 60_000
+        c.onTick()
+        coVerify { api.syncSession("sess2", currentTime = 50.0, timeListened = any(), duration = 400.0) }
+        coVerify(exactly = 0) { api.syncSession("reopened", any(), any(), any()) }
+        coVerify { api.closeSession("reopened") }
+    }
 }
