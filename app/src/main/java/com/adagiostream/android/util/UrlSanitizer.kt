@@ -159,6 +159,10 @@ object UrlSanitizer {
     /** Scheme allowlist for stream URLs shared in from other apps. Logo/artwork code keeps [isHttpUrl]. */
     fun isSharableStreamUrl(url: String): Boolean = schemeOf(url) in sharableStreamSchemes
 
+    /** Free text shared in from another app: one URL and nothing else (no title or note after it). */
+    fun isSharedStreamUrlText(text: String): Boolean =
+        text.trim().let { t -> t.none { it.isWhitespace() } && isSharableStreamUrl(t) }
+
     /**
      * `scheme://` at the very start plus a non-empty authority, no control characters anywhere. Not
      * java.net.URI: it rejects a space, `|`, `^` or a bare `%` that OkHttp and the player accept (2jx).

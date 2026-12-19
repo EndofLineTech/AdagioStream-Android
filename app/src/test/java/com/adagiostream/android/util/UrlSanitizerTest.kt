@@ -566,6 +566,22 @@ class UrlSanitizerTest {
     }
 
     @Test
+    fun `isSharedStreamUrlText rejects a URL followed by more text (2jx)`() {
+        for (t in listOf(
+            "http://h/stream My Station", "http://h/stream\nMy Station", "http://h/stream\u00a0My Station",
+            "My Station http://h/stream", "http://h/a\tb",
+        )) assertFalse(t.replace("\n", "\\n"), UrlSanitizer.isSharedStreamUrlText(t))
+    }
+
+    @Test
+    fun `isSharedStreamUrlText accepts a clean URL, trimmed or odd (2jx)`() {
+        for (t in listOf("http://h/stream", "  http://h/stream\n", "\u00a0http://h/stream\u00a0", "http://h/live|UA=VLC", "http://h/100%", "rtmp://h/a")) {
+            assertTrue(t, UrlSanitizer.isSharedStreamUrlText(t))
+        }
+        assertFalse(UrlSanitizer.isSharedStreamUrlText("ftp://h/x"))
+    }
+
+    @Test
     fun `OkHttp accepts the same odd URLs, so M3UParser parse() can fetch them (2jx)`() {
         for (u in listOf("http://h/a b|c^d%", "http://h/p?q=a b|^%zz")) {
             assertNotNull(u, okhttp3.HttpUrl.Companion.run { u.toHttpUrlOrNull() })
