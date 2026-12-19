@@ -237,6 +237,7 @@ class AccountManager @Inject constructor(
         enabledGroups = null
         _enabledGroupNames.value = null
         favoriteGroupOrder = mutableListOf()
+        _favoriteGroupNames.value = emptyList()
         sortPrefixes = listOf("Radio: ", "TV: ")
         sortMode = SortMode.ALPHABETICAL
         groupSortMode = SortMode.ALPHABETICAL

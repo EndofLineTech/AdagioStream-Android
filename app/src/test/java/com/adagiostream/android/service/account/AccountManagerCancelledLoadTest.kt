@@ -155,4 +155,12 @@ class AccountManagerCancelledLoadTest {
         assertEquals(emptyList<String>(), manager.names())
         assertEquals(false, manager.isLoading.value)
     }
+
+    @Test
+    fun `a reset clears the favourite groups`() = runBlocking {
+        val manager = manager()
+        manager.toggleGroupFavorite("G-a")
+        manager.resetAll()
+        assertEquals(emptyList<String>(), manager.favoriteGroupNames.value)
+    }
 }
