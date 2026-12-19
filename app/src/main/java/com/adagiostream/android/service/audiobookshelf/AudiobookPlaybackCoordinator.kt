@@ -397,7 +397,7 @@ class AudiobookPlaybackCoordinator(
             if (newTokens != null) {
                 tokens?.takeIf { it != newTokens }?.let { refreshed[it] = newTokens }
                 tokens = newTokens
-                onTokensRotated(account, newTokens)
+                onTokensRotated(account.copy(type = stored ?: abs), newTokens) // the sign-in they belong to
             }
         }
 

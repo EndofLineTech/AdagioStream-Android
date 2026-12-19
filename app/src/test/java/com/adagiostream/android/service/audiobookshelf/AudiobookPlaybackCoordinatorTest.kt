@@ -158,6 +158,7 @@ class AudiobookPlaybackCoordinatorTest {
     private val opens = mutableListOf<Pair<AudiobookshelfAuth.Tokens?, (AudiobookshelfAuth.Tokens?) -> Unit>>()
     private val stored = mutableListOf<AudiobookshelfAuth.Tokens?>()
     private var stored0: Account? = null
+    private var storedFor: String? = null
 
     private val testScope = TestScope(UnconfinedTestDispatcher())
 
@@ -190,7 +191,10 @@ class AudiobookPlaybackCoordinatorTest {
             opens += tokens to onChanged
             api
         },
-        onTokensRotated = { _, tokens -> stored += tokens },
+        onTokensRotated = { account, tokens ->
+            stored += tokens
+            storedFor = (account.type as AccountType.Audiobookshelf).refreshToken
+        },
         currentAccount = { stored0 ?: it },
         persistenceService = persistenceService,
         playerState = playerState,
@@ -1583,6 +1587,8 @@ class AudiobookPlaybackCoordinatorTest {
         stored0 = account.copy(type = type.copy(accessToken = "at9", refreshToken = "rt9"))
         pass(9_000)
         assertEquals(AudiobookshelfAuth.Tokens("at9", "rt9"), opens.last().first)
+        opens.last().second(AudiobookshelfAuth.Tokens("at10", "rt10"))
+        assertEquals("the sign-in it was refreshed from", "rt9", storedFor)
 
         // Another server under the same account is not this book's.
         stored0 = account.copy(type = type.copy(host = "https://other.example", accessToken = "x", refreshToken = "y"))
