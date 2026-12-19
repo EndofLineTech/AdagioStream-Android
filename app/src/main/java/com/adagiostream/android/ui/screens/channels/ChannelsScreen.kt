@@ -71,10 +71,10 @@ internal fun shouldShowPinnedFavorites(searchQuery: String, favoritesCount: Int)
     searchQuery.isBlank() && favoritesCount > 0
 
 /** Why the list is empty. A load error wins, then "all hidden" (iOS order); a search with no match is plain empty. */
-internal fun emptyChannelsMessage(error: String?, searchQuery: String, providerGroupCount: Int): String = when {
-    error != null -> "Pull down to retry"
+internal fun emptyChannelsMessage(loadFailed: Boolean, searchQuery: String, providerGroupCount: Int): String = when {
+    loadFailed -> "Pull down to retry"
     searchQuery.isBlank() && providerGroupCount > 0 ->
-        "All groups hidden. Enable groups in Settings > Groups to see channels here."
+        "All groups hidden. Enable groups in Settings > Manage Groups to see channels here."
     else -> "No channels available"
 }
 
@@ -97,6 +97,7 @@ fun ChannelsScreen(
     val favorites by favoritesViewModel.favorites.collectAsStateWithLifecycle()
     val expandedGroups by viewModel.expandedGroups.collectAsStateWithLifecycle()
     val providerGroupCount by viewModel.providerGroupCount.collectAsStateWithLifecycle()
+    val loadFailed by viewModel.loadFailed.collectAsStateWithLifecycle()
     var showEPGChannel by remember { mutableStateOf<Channel?>(null) }
     var addToPlaylistChannel by remember { mutableStateOf<Channel?>(null) }
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -180,7 +181,7 @@ fun ChannelsScreen(
                 ) {
                     item {
                         Text(
-                            text = emptyChannelsMessage(error, searchQuery, providerGroupCount),
+                            text = emptyChannelsMessage(error != null || loadFailed, searchQuery, providerGroupCount),
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

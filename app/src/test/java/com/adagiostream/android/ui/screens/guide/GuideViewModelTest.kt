@@ -114,6 +114,8 @@ class GuideViewModelTest {
             every { error } returns MutableStateFlow(null)
             every { groupsWithCustom } returns MutableStateFlow(emptyList())
             every { epgEntries } returns MutableStateFlow(emptyMap())
+            every { loadFailed } returns MutableStateFlow(false)
+            every { groupChannelCounts } returns MutableStateFlow(emptyMap())
         }
         val player = mockk<VLCPlayerWrapper>(relaxed = true)
         val viewModel = GuideViewModel(accountManager, player)

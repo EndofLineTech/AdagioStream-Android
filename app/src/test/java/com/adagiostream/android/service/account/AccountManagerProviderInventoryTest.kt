@@ -296,5 +296,38 @@ class AccountManagerProviderInventoryTest {
         assertEquals(listOf("G2"), manager.groups.value.map { it.name })
     }
 
+    @Test
+    fun `load failure is reported when an enabled account failed even though another loaded`() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
+                "/ok.m3u" -> response(m3u("G"))
+                else -> MockResponse.Builder().code(500).build()
+            }
+        }
+        val manager = manager(listOf(account("ok", "/ok.m3u"), account("bad", "/bad.m3u")))
+        manager.awaitInitialLoad()
+        advanceUntilIdle()
+        manager.toggleGroupEnabled("G")
+
+        assertNull(manager.error.value)
+        assertTrue(manager.loadFailed.value)
+        assertTrue(manager.groups.value.isEmpty())
+    }
+
+    @Test
+    fun `a failing disabled account is not a load failure`() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
+                "/ok.m3u" -> response(m3u("G"))
+                else -> MockResponse.Builder().code(500).build()
+            }
+        }
+        val manager = manager(listOf(account("ok", "/ok.m3u"), account("bad", "/bad.m3u", enabled = false)))
+        manager.awaitInitialLoad()
+        advanceUntilIdle()
+
+        assertFalse(manager.loadFailed.value)
+    }
+
     private fun response(body: String) = MockResponse.Builder().code(200).body(body).build()
 }

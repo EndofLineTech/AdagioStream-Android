@@ -113,6 +113,10 @@ class AccountManager @Inject constructor(
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
+    /** An enabled account failed to load. Unlike [error], set even when other accounts loaded (iOS loadFailed). */
+    private val _loadFailed = MutableStateFlow(false)
+    val loadFailed: StateFlow<Boolean> = _loadFailed.asStateFlow()
+
     private val _epgEntries = MutableStateFlow<Map<String, List<EPGEntry>>>(emptyMap())
     val epgEntries: StateFlow<Map<String, List<EPGEntry>>> = _epgEntries.asStateFlow()
 
@@ -231,6 +235,7 @@ class AccountManager @Inject constructor(
         _groups.value = emptyList()
         _groupsWithCustom.value = emptyList()
         _groupChannelCounts.value = emptyMap()
+        _loadFailed.value = false
         _allGroupNames.value = emptySet()
         _lovedTracks.value = emptyList()
         _trackMetadata.value = emptyMap()
@@ -491,6 +496,7 @@ class AccountManager @Inject constructor(
             val visibleChannels = mutableListOf<Channel>()
             val inventoryChannels = mutableListOf<Channel>()
             val loadErrors = mutableListOf<String>()
+            var enabledFailed = false
             val channelAccounts = _accounts.value.filter {
                 it.type is AccountType.M3U || it.type is AccountType.XtreamCodes
             }
@@ -517,6 +523,7 @@ class AccountManager @Inject constructor(
                     throw e
                 } catch (e: Exception) {
                     loadErrors.add("Failed to load ${account.name}: ${channelLoadErrorMessage(e)}")
+                    if (account.isEnabled) enabledFailed = true
                 }
             }
             if (generation != channelLoadGeneration.get()) return
@@ -535,6 +542,7 @@ class AccountManager @Inject constructor(
             rebuildGroups()
             channelAccountCount = channelAccounts.size
             channelLoadErrors = loadErrors.toList()
+            _loadFailed.value = enabledFailed
             providerInventoryLoaded = true
             refreshRawInventoryAndSxm(generation)
             loadEPG(generation)
@@ -683,7 +691,9 @@ class AccountManager @Inject constructor(
 
         try {
             val entries = xtreamApi.getShortEPG(streamId, config).filter { it.end > clock() }
-            if (entries.isNotEmpty()) {
+            // A late reply must not bring back listings of an account removed, disabled or edited meanwhile.
+            val current = _accounts.value.find { it.id == account.id }
+            if (entries.isNotEmpty() && current?.isEnabled == true && current.type == account.type) {
                 shortEpg[channel.epgKey()] = ShortGuide(channel, entries, account.type)
                 publishEpg()
             }
@@ -724,6 +734,7 @@ class AccountManager @Inject constructor(
 
     private suspend fun loadEPG(generation: Long) {
         // Deleted, disabled or edited accounts lose their guide; everything else keeps its last good one.
+        val freshGuides = mutableSetOf<String>() // accounts whose guide downloaded in this load
         epgByAccount.entries.retainAll { (id, cached) ->
             _accounts.value.any { it.id == id && it.isEnabled && it.type == cached.first }
         }
@@ -747,6 +758,7 @@ class AccountManager @Inject constructor(
                 val current = _accounts.value.find { it.id == account.id }
                 if (current?.isEnabled == true && current.type == account.type && entries.values.any { it.isNotEmpty() }) {
                     epgByAccount[account.id] = account.type to entries
+                    freshGuides.add(account.id)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -769,11 +781,12 @@ class AccountManager @Inject constructor(
         }
         sharedEpgOwner = owners
         fullEpg = allEntries
-        // As iOS setEPG: a short guide goes when the new full guide covers its channel, or its account was
+        // As iOS setEPG: a short guide goes when a newly downloaded full guide covers its channel, or its account was
         // edited, disabled or deleted; a channel the guide does not cover keeps its listings.
         shortEpg.entries.removeAll { (key, short) ->
             val account = _accounts.value.find { it.id == short.channel.accountId }
-            account?.isEnabled != true || account.type != short.type || allEntries[key].orEmpty().isNotEmpty()
+            account?.isEnabled != true || account.type != short.type ||
+                (account.id in freshGuides && allEntries[key].orEmpty().isNotEmpty())
         }
         publishEpg()
     }

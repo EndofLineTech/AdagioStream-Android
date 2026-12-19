@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import com.adagiostream.android.ui.screens.channels.emptyChannelsMessage
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -59,6 +60,9 @@ fun GuideScreen(
 ) {
     val groups by viewModel.groups.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
+    val error by viewModel.error.collectAsStateWithLifecycle()
+    val loadFailed by viewModel.loadFailed.collectAsStateWithLifecycle()
+    val providerGroupCount by viewModel.providerGroupCount.collectAsStateWithLifecycle()
 
     Scaffold(
         topBar = {
@@ -84,7 +88,7 @@ fun GuideScreen(
                 }
                 !hasAnyChannel -> {
                     Text(
-                        text = "No channels available",
+                        text = emptyChannelsMessage(error != null || loadFailed, "", providerGroupCount),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.align(Alignment.Center),

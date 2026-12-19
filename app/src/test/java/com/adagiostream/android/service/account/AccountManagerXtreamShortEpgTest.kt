@@ -17,6 +17,7 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -418,6 +419,54 @@ class AccountManagerXtreamShortEpgTest {
         manager.loadXtreamEPGForChannel(liveChannel(manager, "one"))
         assertEquals("Show", manager.epgEntries.value.epgFor(ch)?.single()?.title)
         manager.toggleAccountEnabled("one")
+        assertEquals(null, manager.epgEntries.value.epgFor(ch))
+    }
+
+    // Review: a failed guide download must not let the old cached guide evict short guides.
+    @Test
+    fun `refresh keeps the short guide when the guide download fails`() = runTest {
+        server1.dispatcher = recordingDispatcher(shortEpg1, guideTitle = "Guide One", shortEndsInSec = LONG)
+        val manager = manager(listOf(xtream("one", server1, "user1")))
+        manager.awaitInitialLoad()
+        manager.loadXtreamEPGForChannel(liveChannel(manager, "one"))
+        val good = recordingDispatcher(shortEpg1, guideTitle = "Guide One", shortEndsInSec = LONG)
+        server1.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                if (request.url.encodedPath == "/xmltv.php") MockResponse.Builder().code(500).build() else good.dispatch(request)
+        }
+
+        manager.loadAllChannels()
+
+        assertEquals("Show", manager.epgEntries.value.epgFor(liveChannel(manager, "one"))?.single()?.title)
+    }
+
+    // Review: a reply that arrives after the account was disabled must not be stored.
+    @Test
+    fun `a late short EPG reply for a since disabled account is dropped`() = runTest {
+        val good = recordingDispatcher(shortEpg1, shortEndsInSec = LONG, guideId = "null")
+        val release = java.util.concurrent.CountDownLatch(1)
+        val asked = java.util.concurrent.CountDownLatch(1)
+        server1.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.url.queryParameter("action") == "get_short_epg") {
+                    asked.countDown()
+                    release.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                }
+                return good.dispatch(request)
+            }
+        }
+        val manager = manager(listOf(xtream("one", server1, "user1")))
+        manager.awaitInitialLoad()
+        val ch = liveChannel(manager, "one")
+
+        val pending = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            manager.loadXtreamEPGForChannel(ch)
+        }
+        assertTrue(asked.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        manager.toggleAccountEnabled("one")
+        release.countDown()
+        pending.join()
+
         assertEquals(null, manager.epgEntries.value.epgFor(ch))
     }
 }
