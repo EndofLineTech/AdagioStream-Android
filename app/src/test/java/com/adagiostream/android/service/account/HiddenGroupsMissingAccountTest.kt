@@ -163,4 +163,36 @@ class HiddenGroupsMissingAccountTest {
         manager.loadAllChannels()
         assertEquals(listOf("A1", "A2"), manager.shown())
     }
+
+    /** beads_adagio-8c9: the defaults that stood in for unreadable settings must not be saved over them. */
+    @Test
+    fun `a group change on top of settings that could not be read shows the stored choice instead`() = runBlocking {
+        groupsOf += mapOf("a" to listOf("A1", "A2", "A3"))
+        accounts = listOf(account("a"))
+        storedSettings = AppSettings(enabledGroups = setOf("A1", "A2"), favoriteGroupOrder = listOf("A2"))
+        coEvery { persistence.loadSettingsResult() } returns SettingsLoadResult.Failure(java.io.IOException())
+        val manager = launchApp()
+        coEvery { persistence.loadSettingsResult() } answers { SettingsLoadResult.Loaded(storedSettings) }
+
+        manager.toggleGroupFavorite("A3")
+        assertEquals(setOf("A1", "A2"), storedSettings.enabledGroups)
+        assertEquals(listOf("A2"), storedSettings.favoriteGroupOrder)
+        assertEquals(listOf("A1", "A2"), manager.shown())
+        assertEquals("Could not save channel group settings.", manager.error.value)
+
+        manager.toggleGroupFavorite("A1")
+        assertEquals(listOf("A2", "A1"), storedSettings.favoriteGroupOrder)
+        assertEquals(setOf("A1", "A2"), storedSettings.enabledGroups)
+    }
+
+    @Test
+    fun `deleting the account that was off leaves no entries for it`() = runBlocking {
+        groupsOf += mapOf("a" to listOf("A1", "A2"), "b" to listOf("B1"))
+        accounts = listOf(account("a"), account("b", enabled = false))
+        val manager = launchApp()
+        manager.toggleGroupEnabled("A1")
+        manager.deleteAccount("b")
+        assertEquals(setOf("A2"), storedSettings.enabledGroups)
+        assertEquals(listOf("A2"), manager.shown())
+    }
 }

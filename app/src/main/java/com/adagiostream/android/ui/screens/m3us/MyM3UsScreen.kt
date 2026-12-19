@@ -60,7 +60,7 @@ fun MyM3UsScreen(
 ) {
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val m3uAccounts by viewModel.m3uAccounts.collectAsStateWithLifecycle()
-    val accountsError by viewModel.accountsError.collectAsStateWithLifecycle()
+    val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
     val isEmpty by viewModel.isEmpty.collectAsStateWithLifecycle()
     var showCreateDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<CustomPlaylist?>(null) }
@@ -97,7 +97,7 @@ fun MyM3UsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    accountsError?.let { AccountsErrorText(it, Modifier.padding(16.dp)) }
+                    errorMessage?.let { AccountsErrorText(it, Modifier.padding(16.dp)) }
                 }
             }
         } else {
@@ -106,8 +106,8 @@ fun MyM3UsScreen(
                     .fillMaxSize()
                     .padding(padding),
             ) {
-                accountsError?.let {
-                    item(key = "accounts_error") {
+                errorMessage?.let {
+                    item(key = "error_message") {
                         AccountsErrorText(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                     }
                 }

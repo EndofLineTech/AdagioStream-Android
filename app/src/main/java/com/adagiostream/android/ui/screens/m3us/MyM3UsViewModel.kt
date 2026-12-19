@@ -23,7 +23,10 @@ class MyM3UsViewModel @Inject constructor(
 ) : ViewModel() {
 
     val playlists: StateFlow<List<CustomPlaylist>> = playlistManager.playlists
-    val accountsError: StateFlow<String?> = accountManager.accountsError
+
+    /** An account or playlist change that could not be saved, or accounts that can't be read. */
+    val errorMessage: StateFlow<String?> = combine(accountManager.accountsError, playlistManager.saveError) { a, p -> a ?: p }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     /** M3U provider accounts shown on this tab (matches iOS's consolidated Custom M3Us view). */
     val m3uAccounts: StateFlow<List<Account>> = accountManager.accounts

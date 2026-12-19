@@ -441,8 +441,7 @@ class SettingsViewModel @Inject constructor(
     fun deleteAllData() {
         viewModelScope.launch {
             vlcPlayerWrapper.stop()
-            accountManager.resetAll()
-            persistenceService.deleteAllData()
+            accountManager.deleteAllData()
             // E6: also clear the Navidrome cache DB + downloaded files (delete-all path).
             downloadManager.deleteAll()
             musicLibraryRepository.clearLibraryCache()

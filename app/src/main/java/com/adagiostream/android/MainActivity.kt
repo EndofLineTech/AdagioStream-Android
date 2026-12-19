@@ -10,12 +10,15 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import com.adagiostream.android.service.account.AccountManager
 import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfOidc
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfOidcCallbackBus
 import com.adagiostream.android.service.player.AudioPlaybackService
 import com.adagiostream.android.ui.MainScreen
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -26,6 +29,9 @@ class MainActivity : AppCompatActivity() {
 
     @Inject
     lateinit var audiobookPlaybackCoordinator: AudiobookPlaybackCoordinator
+
+    @Inject
+    lateinit var accountManager: AccountManager
 
     // Media notification (lock screen / QS controls) is invisible until the
     // user grants POST_NOTIFICATIONS on Android 13+ (beads_adagio-2kd).
@@ -72,6 +78,11 @@ class MainActivity : AppCompatActivity() {
         if (url.startsWith(AudiobookshelfOidc.REDIRECT_URI)) {
             oidcCallbacks.publish(url)
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        lifecycleScope.launch { accountManager.retryUnreadableAccounts() }
     }
 
     override fun onStop() {

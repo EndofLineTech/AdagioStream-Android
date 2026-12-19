@@ -45,6 +45,7 @@ class MyM3UsViewModelTest {
     }
     private val playlistManager = mockk<CustomPlaylistManager> {
         every { playlists } returns playlistsFlow
+        every { saveError } returns MutableStateFlow(null)
     }
 
     private lateinit var viewModel: MyM3UsViewModel

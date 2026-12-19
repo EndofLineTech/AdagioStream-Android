@@ -1,8 +1,10 @@
 package com.adagiostream.android.service.account
 
+import com.adagiostream.android.model.LovedTrack
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AppSettings
+import com.adagiostream.android.service.audiobookshelf.AudiobookshelfAuth
 import com.adagiostream.android.service.metadata.ESPNScoreService
 import com.adagiostream.android.service.persistence.AccountStorageException
 import com.adagiostream.android.service.persistence.AccountsUnreadableException
@@ -73,6 +75,13 @@ class AccountManagerAccountSafetyTest {
         custom, downloads,
     )
 
+    private val signIn = AccountType.Audiobookshelf("https://abs.example", "u", "acc-1", "ref-1")
+    private val abs = Account("abs", "ABS", signIn)
+    private val newTokens = AudiobookshelfAuth.Tokens("acc-2", "ref-2")
+    private fun Account.with(tokens: AudiobookshelfAuth.Tokens) = copy(
+        type = (type as AccountType.Audiobookshelf).copy(accessToken = tokens.accessToken, refreshToken = tokens.refreshToken),
+    )
+
     private suspend fun storageError(block: suspend () -> Unit): AccountStorageException? =
         try { block(); null } catch (e: AccountStorageException) { e }
 
@@ -81,13 +90,13 @@ class AccountManagerAccountSafetyTest {
         val changes = mapOf<String, Pair<suspend (AccountManager) -> Unit, List<Account>>>(
             "add" to Pair({ it.addAccount(account("c")) }, listOf(a, b, account("c"))),
             "edit" to Pair({ it.updateAccount(a.copy(name = "A2")) }, listOf(a.copy(name = "A2"), b)),
-            "tokens" to Pair({ it.updateAccountCredentials(a.copy(name = "A2")) }, listOf(a.copy(name = "A2"), b)),
+            "tokens" to Pair({ it.updateAccountTokens("abs", signIn, newTokens) }, listOf(a, b, abs.with(newTokens))),
             "toggle" to Pair({ it.toggleAccountEnabled("a") }, listOf(a.copy(isEnabled = false), b)),
             "delete" to Pair({ it.deleteAccount("a") }, listOf(b)),
         )
         for ((name, case) in changes) {
             val gate = CompletableDeferred<Unit>()
-            stored = listOf(a, b)
+            stored = if (name == "tokens") listOf(a, b, abs) else listOf(a, b)
             coEvery { persistence.loadAccounts() } coAnswers { stored.also { gate.await() } }
             val manager = manager()
             // Main is unconfined: the change has gone as far as it can when launch returns.
@@ -115,7 +124,7 @@ class AccountManagerAccountSafetyTest {
         assertEquals(message, storageError { manager.updateAccount(a) }?.message)
         manager.toggleAccountEnabled("a")
         manager.deleteAccount("a")
-        manager.updateAccountCredentials(a) // a token refresh in the background must not crash
+        manager.updateAccountTokens("abs", signIn, newTokens) // a token refresh in the background must not crash
         coVerify(exactly = 0) { persistence.saveAccounts(any()) }
         coVerify(exactly = 0) { downloads.deleteAllForAccount(any()) }
 
@@ -146,7 +155,7 @@ class AccountManagerAccountSafetyTest {
         readable = false
         val manager = manager()
         manager.awaitInitialLoad()
-        manager.resetAll()
+        manager.deleteAllData()
         assertNull(manager.accountsError.value)
         stored = emptyList()
         manager.addAccount(a)
@@ -174,5 +183,161 @@ class AccountManagerAccountSafetyTest {
         manager.toggleAccountEnabled("a")
         assertNull(manager.accountsError.value)
         assertEquals(stored, manager.accounts.value)
+    }
+
+    private val x = com.adagiostream.android.model.Channel(id = "x", name = "X", streamURL = "https://s.example/x", group = "G")
+    private val song = com.adagiostream.android.model.TrackMetadata(artist = "New", title = "Song")
+    private fun saved(artist: String) = LovedTrack(artist = artist, title = "T", channelName = "C", lovedAt = 1)
+
+    @Test
+    fun `favorites and saved songs changed during the first read are kept, with the stored ones`() = runTest {
+        var favorites = listOf("old")
+        var songs = listOf(saved("Old"), saved("Older"))
+        coEvery { persistence.loadFavoriteIds() } answers { favorites }
+        coEvery { persistence.saveFavoriteIds(any()) } answers { favorites = firstArg() }
+        coEvery { persistence.loadLovedTracks() } answers { songs }
+        coEvery { persistence.saveLovedTracks(any()) } answers { songs = firstArg() }
+        val manager = manager()
+        val changes = listOf<suspend () -> Unit>(
+            { manager.toggleFavorite(x) }, { manager.toggleLovedTrack(song, "C") }, { manager.removeLovedTrack(0) },
+        ).map { launch(mainDispatcherRule.dispatcher) { it() } }
+        firstRead.complete(Unit)
+        changes.forEach { it.join() }
+
+        assertEquals(2, favorites.size)
+        assertEquals("old", favorites.first())
+        assertEquals(favorites.toSet(), manager.favoriteKeys.value)
+        assertEquals(listOf("Older", "New"), songs.map { it.artist })
+        assertEquals(songs, manager.lovedTracks.value)
+    }
+
+    @Test
+    fun `favorites and saved songs that can't be stored stay as they were`() = runTest {
+        val songs = listOf(saved("Old"), saved("Older"))
+        coEvery { persistence.loadFavoriteIds() } returns listOf("old")
+        coEvery { persistence.loadLovedTracks() } returns songs
+        val full = java.io.IOException("https://u:p@secret.example")
+        coEvery { persistence.saveFavoriteIds(any()) } throws full
+        coEvery { persistence.clearAllFavorites() } throws full
+        coEvery { persistence.saveLovedTracks(any()) } throws full
+        firstRead.complete(Unit)
+        val manager = manager()
+        manager.awaitInitialLoad()
+
+        manager.toggleFavorite(x)
+        manager.clearAllFavorites()
+        assertEquals(setOf("old"), manager.favoriteKeys.value)
+        assertEquals("Could not save your favorites.", manager.error.value)
+        manager.toggleLovedTrack(song, "C")
+        manager.removeLovedTrack(0)
+        manager.reorderLovedTracks(0, 1)
+        assertEquals(songs, manager.lovedTracks.value)
+        assertEquals("Could not save your saved songs.", manager.error.value)
+    }
+
+    @Test
+    fun `a reset during the first read does not bring the old accounts back`() = runTest {
+        coEvery { persistence.loadLovedTracks() } returns listOf(saved("Old"))
+        val manager = manager()
+        val reset = launch(mainDispatcherRule.dispatcher) { manager.deleteAllData() }
+        firstRead.complete(Unit)
+        reset.join()
+        manager.awaitInitialLoad()
+        assertEquals(emptyList<Account>(), manager.accounts.value)
+        assertEquals(emptyList<LovedTrack>(), manager.lovedTracks.value)
+    }
+
+    @Test
+    fun `delete all data while a token refresh is being stored brings nothing back`() = runTest {
+        firstRead.complete(Unit)
+        stored = listOf(a, abs)
+        val gate = CompletableDeferred<Unit>()
+        coEvery { persistence.saveAccounts(any()) } coAnswers { gate.await(); stored = firstArg() }
+        coEvery { persistence.deleteAllData() } answers { stored = emptyList() }
+        val manager = manager()
+        manager.awaitInitialLoad()
+        val refresh = launch(mainDispatcherRule.dispatcher) { manager.updateAccountTokens("abs", signIn, newTokens) }
+        val delete = launch(mainDispatcherRule.dispatcher) { manager.deleteAllData() }
+        gate.complete(Unit)
+        refresh.join()
+        delete.join()
+        assertEquals(emptyList<Account>(), manager.accounts.value)
+        assertEquals(emptyList<Account>(), stored)
+
+        manager.addAccount(b)
+        assertEquals(listOf(b), stored)
+    }
+
+    /** The refresh waits while [edit] is being stored; returns the accounts after both. */
+    private suspend fun kotlinx.coroutines.CoroutineScope.refreshDuring(edit: suspend (AccountManager) -> Unit): List<Account> {
+        firstRead.complete(Unit)
+        stored = listOf(abs)
+        var gate: CompletableDeferred<Unit>? = CompletableDeferred()
+        coEvery { persistence.saveAccounts(any()) } coAnswers { gate?.await(); stored = firstArg() }
+        val manager = manager()
+        manager.awaitInitialLoad()
+        val editing = launch(mainDispatcherRule.dispatcher) { edit(manager) }
+        val refresh = launch(mainDispatcherRule.dispatcher) { manager.updateAccountTokens("abs", signIn, newTokens) }
+        gate?.complete(Unit)
+        gate = null
+        editing.join()
+        refresh.join()
+        assertEquals(stored, manager.accounts.value)
+        return stored
+    }
+
+    @Test
+    fun `a token refresh keeps an account turned off meanwhile`() = runTest {
+        assertEquals(listOf(abs.with(newTokens).copy(isEnabled = false)), refreshDuring { it.toggleAccountEnabled("abs") })
+    }
+
+    @Test
+    fun `a token refresh keeps another server set meanwhile`() = runTest {
+        val edited = abs.copy(type = signIn.copy(host = "https://new.example"))
+        assertEquals(listOf(edited), refreshDuring { it.updateAccount(edited) })
+    }
+
+    @Test
+    fun `a token refresh of the old sign-in keeps a new one set meanwhile`() = runTest {
+        val edited = abs.with(AudiobookshelfAuth.Tokens("other-acc", "other-ref"))
+        assertEquals(listOf(edited), refreshDuring { it.updateAccount(edited) })
+    }
+
+    @Test
+    fun `a token refresh does not bring back an account deleted meanwhile`() = runTest {
+        assertEquals(emptyList<Account>(), refreshDuring { it.deleteAccount("abs") })
+    }
+
+    @Test
+    fun `every refresh of the same sign-in is stored, also after one that failed`() = runTest {
+        firstRead.complete(Unit)
+        stored = listOf(abs)
+        val manager = manager()
+        manager.awaitInitialLoad()
+        writable = false
+        manager.updateAccountTokens("abs", signIn, newTokens)
+        assertEquals(listOf(abs), stored)
+        writable = true
+        for (n in 3..4) {
+            val tokens = AudiobookshelfAuth.Tokens("acc-$n", "ref-$n")
+            manager.updateAccountTokens("abs", signIn, tokens) // signIn: what that session started with
+            assertEquals(listOf(abs.with(tokens)), stored)
+        }
+    }
+
+    @Test
+    fun `back in the foreground unreadable accounts are read again`() = runTest {
+        firstRead.complete(Unit)
+        readable = false
+        val manager = manager()
+        manager.awaitInitialLoad()
+        readable = true
+        manager.retryUnreadableAccounts()
+        assertEquals(listOf(a, b), manager.accounts.value)
+        assertNull(manager.accountsError.value)
+
+        manager.retryUnreadableAccounts() // nothing to do: no reload on every return to the app
+        coVerify(exactly = 1) { persistence.loadSettingsResult() }
+        assertEquals(listOf(a, b), manager.accounts.value)
     }
 }

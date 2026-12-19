@@ -5,6 +5,8 @@ import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.model.CustomPlaylistEntry
 import com.adagiostream.android.model.CustomPlaylistGroup
 import com.adagiostream.android.service.persistence.PersistenceService
+import com.adagiostream.android.util.DebugLogger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -28,6 +30,13 @@ class CustomPlaylistManager @Inject constructor(
     private val _loadError = MutableStateFlow<String?>(null)
     val loadError: StateFlow<String?> = _loadError.asStateFlow()
 
+    private val _saveError = MutableStateFlow<String?>(null)
+    /** The last change that could not be stored, and so was undone. */
+    val saveError: StateFlow<String?> = _saveError.asStateFlow()
+
+    /** As last loaded or saved. */
+    private var stored = emptyList<CustomPlaylist>()
+
     init {
         loadPlaylists()
     }
@@ -38,7 +47,10 @@ class CustomPlaylistManager @Inject constructor(
         scope.launch {
             try {
                 persistenceService.loadCustomPlaylistsResult()
-                    .onSuccess { _playlists.value = it }
+                    .onSuccess {
+                        _playlists.value = it
+                        stored = it
+                    }
                     .onFailure { _loadError.value = "Custom channel groups could not be loaded." }
             } finally {
                 _isLoaded.value = true
@@ -53,7 +65,19 @@ class CustomPlaylistManager @Inject constructor(
 
     private fun persist() {
         scope.launch {
-            persistenceService.saveCustomPlaylists(_playlists.value)
+            val updated = _playlists.value
+            try {
+                persistenceService.saveCustomPlaylists(updated)
+                stored = updated
+                _saveError.value = null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Without the cause, which can quote an address.
+                DebugLogger.log("Could not save playlists", DebugLogger.Category.GENERAL)
+                _playlists.value = stored
+                _saveError.value = "Could not save your playlists."
+            }
         }
     }
 
@@ -93,6 +117,8 @@ class CustomPlaylistManager @Inject constructor(
 
     fun resetAll() {
         _playlists.value = emptyList()
+        stored = emptyList()
+        _saveError.value = null
         _loadError.value = null
     }
 
