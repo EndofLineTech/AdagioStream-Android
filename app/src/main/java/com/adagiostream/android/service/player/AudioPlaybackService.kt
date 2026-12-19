@@ -58,6 +58,7 @@ import com.adagiostream.android.service.audiobookshelf.sortedEpisodes
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
 import com.adagiostream.android.util.DebugLogger
 import com.adagiostream.android.util.DebugLogger.Category.AUTO
+import com.adagiostream.android.widget.widgetTitle
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -370,7 +371,10 @@ class AudioPlaybackService : MediaLibraryService() {
                 vlcPlayerWrapper.playbackState,
                 vlcPlayerWrapper.currentChannel,
                 vlcPlayerWrapper.timeShiftStatus.map { it?.coarse }.distinctUntilChanged(),
-            ) { state, channel, timeShift -> Triple(state, channel, timeShift) }.collect { (state, channel, timeShift) ->
+                vlcPlayerWrapper.playbackSource,
+            ) { state, channel, timeShift, source ->
+                Triple(state, widgetTitle(channel, source, state), timeShift)
+            }.collect { (state, title, timeShift) ->
                 // Buffer gone while paused (idle limit): let Media3 decide about the foreground again.
                 if (hadTimeShift && timeShift == null && state is PlaybackState.Paused) triggerNotificationUpdate()
                 hadTimeShift = timeShift != null
@@ -387,7 +391,7 @@ class AudioPlaybackService : MediaLibraryService() {
                 }
                 com.adagiostream.android.widget.NowPlayingWidgetProvider.updateWidget(
                     this@AudioPlaybackService,
-                    channel?.name,
+                    title,
                     statusText,
                     state is PlaybackState.Playing || state is PlaybackState.CatchingUp,
                 )
