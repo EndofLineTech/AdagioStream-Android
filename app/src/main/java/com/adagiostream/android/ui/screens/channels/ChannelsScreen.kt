@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.adagiostream.android.model.Channel
+import com.adagiostream.android.model.epgFor
 import com.adagiostream.android.ui.components.ChannelListItem
 import com.adagiostream.android.ui.components.GroupHeader
 import com.adagiostream.android.ui.screens.epg.EPGBottomSheet
@@ -183,8 +184,8 @@ fun ChannelsScreen(
                         }
                         if (favoritesExpanded) {
                             items(favorites, key = { "pinned_favorite_${it.id}" }) { channel ->
-                                val epgProgram = channel.epgChannelID?.let { epgId ->
-                                    epgEntries[epgId]?.firstOrNull { it.isCurrentlyAiring }?.title
+                                val epgProgram = channel.epgChannelID?.let { _ ->
+                                    epgEntries.epgFor(channel)?.firstOrNull { it.isCurrentlyAiring }?.title
                                 }
                                 ChannelListItem(
                                     channel = channel,
@@ -221,8 +222,8 @@ fun ChannelsScreen(
                                 items = group.channels,
                                 key = { "channel_${it.id}" },
                             ) { channel ->
-                                val epgProgram = channel.epgChannelID?.let { epgId ->
-                                    epgEntries[epgId]?.firstOrNull { it.isCurrentlyAiring }?.title
+                                val epgProgram = channel.epgChannelID?.let { _ ->
+                                    epgEntries.epgFor(channel)?.firstOrNull { it.isCurrentlyAiring }?.title
                                 }
                                 ChannelListItem(
                                     channel = channel,
@@ -247,9 +248,8 @@ fun ChannelsScreen(
                 viewModel.loadEPGForChannel(epgChannel)
             }
         }
-        val channelEpgId = epgChannel.epgChannelID ?: epgChannel.id
         EPGBottomSheet(
-            entries = epgEntries[channelEpgId] ?: emptyList(),
+            entries = epgEntries.epgFor(epgChannel) ?: emptyList(),
             channelName = epgChannel.name,
             onDismiss = { showEPGChannel = null },
         )

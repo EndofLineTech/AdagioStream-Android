@@ -11,6 +11,7 @@ import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.PlaybackParameters
 import com.adagiostream.android.model.PlaybackState
+import com.adagiostream.android.model.epgFor
 import com.adagiostream.android.service.account.AccountManager
 import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
 import com.adagiostream.android.service.metadata.ESPNScoreService
@@ -139,8 +140,8 @@ class VLCSessionPlayer(
                         displayArtist = channel.group
                         artworkUri = channel.logoURL?.let { android.net.Uri.parse(it) }
                     } else {
-                        val epgEntry = channel.epgChannelID?.let { epgId ->
-                            accountManager?.epgEntries?.value?.get(epgId)?.firstOrNull { it.isCurrentlyAiring }
+                        val epgEntry = channel.epgChannelID?.let { _ ->
+                            accountManager?.epgEntries?.value?.epgFor(channel)?.firstOrNull { it.isCurrentlyAiring }
                         }
                         when {
                             trackMeta != null && !liveGameWins -> {

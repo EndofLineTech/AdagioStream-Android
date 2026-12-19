@@ -27,6 +27,7 @@ import com.adagiostream.android.R
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AutoSourceOrder
 import com.adagiostream.android.model.Channel
+import com.adagiostream.android.model.epgFor
 import com.adagiostream.android.model.ESPNGameInfo
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.service.library.MusicLibraryRepository
@@ -1685,8 +1686,8 @@ class AudioPlaybackService : MediaLibraryService() {
             return game.displayText
         }
         // EPG current program
-        channel.epgChannelID?.let { epgId ->
-            accountManager.epgEntries.value[epgId]?.firstOrNull { it.isCurrentlyAiring }?.let { entry ->
+        if (channel.epgChannelID != null) {
+            accountManager.epgEntries.value.epgFor(channel)?.firstOrNull { it.isCurrentlyAiring }?.let { entry ->
                 return entry.title
             }
         }
