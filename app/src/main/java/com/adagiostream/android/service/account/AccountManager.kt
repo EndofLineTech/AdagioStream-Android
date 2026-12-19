@@ -102,6 +102,8 @@ class AccountManager @Inject constructor(
 
     // Account that supplied each shared (bare-id) EPG entry, so only it can refresh that entry.
     private var sharedEpgOwner = mapOf<String, String>()
+    // Last good guide per account with the details it was downloaded for (iOS epgByProvider).
+    private val epgByAccount = mutableMapOf<String, Pair<AccountType, Map<String, List<EPGEntry>>>>()
 
     private val _trackMetadata = MutableStateFlow<Map<String, TrackMetadata>>(emptyMap())
     val trackMetadata: StateFlow<Map<String, TrackMetadata>> = _trackMetadata.asStateFlow()
@@ -642,57 +644,50 @@ class AccountManager @Inject constructor(
     }
 
     private suspend fun loadEPG(generation: Long) {
+        // Deleted, disabled or edited accounts lose their guide; everything else keeps its last good one.
+        epgByAccount.entries.retainAll { (id, cached) ->
+            _accounts.value.any { it.id == id && it.isEnabled && it.type == cached.first }
+        }
+        for (account in _accounts.value.filter { it.isEnabled }) {
+            if (generation != channelLoadGeneration.get()) return
+            val url = when (val type = account.type) {
+                is AccountType.M3U -> type.epgUrl
+                // Full XMLTV EPG from the standard XC endpoint
+                is AccountType.XtreamCodes ->
+                    "${type.host.trimEnd('/')}/xmltv.php?username=${type.username}&password=${type.password}"
+                // Subsonic/Navidrome and Audiobookshelf accounts have no EPG.
+                is AccountType.Subsonic, is AccountType.Audiobookshelf -> null
+            }
+            if (url.isNullOrBlank()) continue
+            try {
+                val entries = epgParser.parse(url)
+                if (generation != channelLoadGeneration.get()) return
+                DebugLogger.log("Loaded ${entries.size} EPG channels from ${account.name}", DebugLogger.Category.GENERAL)
+                // Ignore a download for an account that was disabled, deleted or edited meanwhile;
+                // an empty guide keeps the last good one.
+                val current = _accounts.value.find { it.id == account.id }
+                if (current?.isEnabled == true && current.type == account.type && entries.values.any { it.isNotEmpty() }) {
+                    epgByAccount[account.id] = account.type to entries
+                }
+            } catch (_: Exception) {
+                // EPG loading is best-effort; the last good guide (if any) stays, on-demand fallback still available
+            }
+        }
+
+        if (generation != channelLoadGeneration.get()) return
         val allEntries = mutableMapOf<String, List<EPGEntry>>()
         val owners = mutableMapOf<String, String>()
         // Own entries under "<accountId>:<id>"; shared entries under the bare id, first account in list wins.
-        fun add(accountId: String, entries: Map<String, List<EPGEntry>>) {
-            entries.forEach { (k, v) ->
-                allEntries["$accountId:$k"] = v
-                if (owners.putIfAbsent(k, accountId) == null) allEntries[k] = v
-            }
-        }
-
         for (account in _accounts.value) {
-            if (generation != channelLoadGeneration.get()) return
-            when (val type = account.type) {
-                is AccountType.M3U -> {
-                    val epgUrl = type.epgUrl
-                    if (!epgUrl.isNullOrBlank()) {
-                        try {
-                            val entries = epgParser.parse(epgUrl)
-                            if (generation != channelLoadGeneration.get()) return
-                            add(account.id, entries)
-                        } catch (_: Exception) {
-                            // EPG loading is best-effort
-                        }
-                    }
-                }
-                is AccountType.XtreamCodes -> {
-                    // Load full XMLTV EPG from the standard XC endpoint
-                    try {
-                        val baseUrl = type.host.trimEnd('/')
-                        val xmltvUrl = "$baseUrl/xmltv.php?username=${type.username}&password=${type.password}"
-                        val entries = epgParser.parse(xmltvUrl)
-                        if (generation != channelLoadGeneration.get()) return
-                        add(account.id, entries)
-                        DebugLogger.log(
-                            "Loaded ${entries.size} EPG channels from XC provider ${account.name}",
-                            DebugLogger.Category.GENERAL,
-                        )
-                    } catch (_: Exception) {
-                        // EPG loading is best-effort; on-demand fallback still available
-                    }
-                }
-                // Subsonic/Navidrome and Audiobookshelf accounts have no EPG.
-                is AccountType.Subsonic -> Unit
-                is AccountType.Audiobookshelf -> Unit
+            val cached = epgByAccount[account.id] ?: continue
+            for ((k, v) in cached.second) {
+                if (v.isEmpty()) continue
+                allEntries["${account.id}:$k"] = v
+                if (owners.putIfAbsent(k, account.id) == null) allEntries[k] = v
             }
         }
-
-        if (generation == channelLoadGeneration.get()) {
-            sharedEpgOwner = owners
-            _epgEntries.value = allEntries
-        }
+        sharedEpgOwner = owners
+        _epgEntries.value = allEntries
     }
 
     fun isTrackLoved(artist: String, title: String): Boolean {
