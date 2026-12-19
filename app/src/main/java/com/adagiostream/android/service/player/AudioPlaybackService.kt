@@ -174,11 +174,7 @@ class AudioPlaybackService : MediaLibraryService() {
     companion object {
         private const val NOTIFICATION_CHANNEL_ID = "playback"
         private const val NOTIFICATION_ID = 1001
-        private const val ROOT_ID = "root"
-        private const val FAVORITES_ID = "favorites"
         private const val LOVED_SONGS_ID = "loved_songs"
-        private const val CUSTOM_PLAYLIST_PREFIX = "custom_playlist_"
-        private const val CUSTOM_GROUP_PREFIX = "custom_group_"
         private val TOGGLE_FAVORITE_COMMAND = SessionCommand("TOGGLE_FAVORITE", Bundle.EMPTY)
         private val SEEK_TO_LIVE_COMMAND = SessionCommand("SEEK_TO_LIVE", Bundle.EMPTY)
         private val TOGGLE_LOVED_TRACK_COMMAND = SessionCommand("TOGGLE_LOVED_TRACK", Bundle.EMPTY)
@@ -657,48 +653,13 @@ class AudioPlaybackService : MediaLibraryService() {
     private fun hasPodcastLibrary(): Boolean = (cachedPodcastLibraries?.isNotEmpty() == true)
 
     private fun channelListForContext(channel: Channel): List<Channel> {
-        val channels = accountManager.channels.value
-        val result = when {
-            lastBrowsedParentId == FAVORITES_ID -> channels.filter { it.isFavorite }
-            lastBrowsedParentId == null -> channels.filter { it.group == channel.group }
-            lastBrowsedParentId!!.startsWith(CUSTOM_PLAYLIST_PREFIX) -> {
-                val playlistId = lastBrowsedParentId!!.removePrefix(CUSTOM_PLAYLIST_PREFIX)
-                customPlaylistManager.playlists.value
-                    .find { it.id == playlistId }
-                    ?.groups?.flatMap { g -> g.entries.map { it.asChannel(g.name) } }
-                    ?: listOf(channel)
-            }
-            lastBrowsedParentId!!.startsWith(CUSTOM_GROUP_PREFIX) -> {
-                val groupId = lastBrowsedParentId!!.removePrefix(CUSTOM_GROUP_PREFIX)
-                customPlaylistManager.playlists.value
-                    .flatMap { it.groups }
-                    .find { it.id == groupId }
-                    ?.let { group -> group.entries.map { it.asChannel(group.name) } }
-                    ?: listOf(channel)
-            }
-            else -> {
-                val browseGroup = accountManager.groups.value
-                    .find { it.name == lastBrowsedParentId }
-                // Only use the browse group if the channel is actually in it;
-                // AA pre-fetches multiple groups in parallel, overwriting
-                // lastBrowsedParentId even when the user tapped from favorites.
-                if (browseGroup != null && browseGroup.channels.any { it.id == channel.id }) {
-                    browseGroup.channels
-                } else if (channel.isFavorite) {
-                    channels.filter { it.isFavorite }
-                } else {
-                    // Check if channel is from a custom playlist
-                    val customPlaylist = customPlaylistManager.playlists.value.find { playlist ->
-                        playlist.groups.any { g -> g.entries.any { it.id == channel.id } }
-                    }
-                    if (customPlaylist != null) {
-                        customPlaylist.groups.flatMap { g -> g.entries.map { it.asChannel(g.name) } }
-                    } else {
-                        channels.filter { it.group == channel.group }
-                    }
-                }
-            }
-        }
+        val result = channelListFor(
+            channel,
+            lastBrowsedParentId,
+            accountManager.groups.value,
+            accountManager.channels.value,
+            customPlaylistManager.playlists.value,
+        )
         DebugLogger.log("channelListForContext() - lastBrowsedParentId=$lastBrowsedParentId, channel=${channel.name}, resultSize=${result.size}", AUTO)
         return result
     }
