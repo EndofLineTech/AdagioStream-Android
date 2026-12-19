@@ -353,7 +353,10 @@ class SettingsViewModel @Inject constructor(
                 val favorites = accountManager.channels.value.filter { it.isFavorite }.map { it.id }
                 val lovedTracks = persistenceService.loadLovedTracks()
                 val playlists = persistenceService.loadCustomPlaylists()
-                val settings = persistenceService.loadSettings()
+                // Without AccountManager's own entries, which start with a NUL and are not group names.
+                val settings = persistenceService.loadSettings().let { saved ->
+                    saved.copy(enabledGroups = saved.enabledGroups?.filterNot { it.startsWith('\u0000') }?.toSet())
+                }
 
                 val export = buildJsonObject {
                     put("exportDate", JsonPrimitive(DateTimeFormatter.ISO_INSTANT.format(Instant.now())))

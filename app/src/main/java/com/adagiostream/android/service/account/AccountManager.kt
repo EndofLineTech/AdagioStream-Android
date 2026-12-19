@@ -64,6 +64,13 @@ class AccountManager @Inject constructor(
     private val audiobookDownloads: AudiobookDownloadActions,
 ) : AccountRepository {
     companion object {
+        // "All groups shown" also covers the groups of an account that isn't loaded, whose names are not
+        // known. When it turns into a list of names, the list gets an entry for each such account, and the
+        // hidden names, until the account is back (as on iOS). The NUL keeps both apart from real group names;
+        // older versions read them as groups that don't exist.
+        private const val ALL_SHOWN_MARKER = "\u0000all-shown:" // + account id
+        private const val HIDDEN_MARKER = "\u0000hidden:" // + group name
+
         /**
          * Whether [title] is just the stream URL's last path component (e.g.
          * "20998.ts") — beads_adagio-59p.3.5. On Android track titles only
@@ -452,7 +459,10 @@ class AccountManager @Inject constructor(
 
         // A custom playlist group's name is not new (as on iOS): the account's channels join that group.
         val customNames = customChannels().mapTo(mutableSetOf()) { it.group }
-        val (customGroups, newGroups) = (_allGroupNames.value - existingGroups).partition { it in customNames }
+        val customGroups = (_allGroupNames.value - existingGroups).intersect(customNames)
+        // Only this account's: another one that just came back is not new.
+        val ownGroups = _channels.value.filter { it.accountId == account.id }.mapTo(mutableSetOf()) { it.group }
+        val newGroups = ownGroups - existingGroups - customNames - enabledGroups.orEmpty() - favoriteGroupOrder.toSet()
         // When enableAllGroups is true (first-time setup), ensure all groups are enabled
         if (enableAllGroups) {
             enabledGroups = null
@@ -461,7 +471,7 @@ class AccountManager @Inject constructor(
             rebuildGroups()
         } else if (existingGroups.isNotEmpty() && (newGroups.isNotEmpty() || enabledGroups != null)) {
             // Anything not in enabledGroups is hidden, so new groups only have to be left out.
-            enabledGroups = ((enabledGroups ?: existingGroups) + customGroups).toMutableSet()
+            enabledGroups = ((enabledGroups ?: everyGroupExcept(newGroups, existingGroups)) + customGroups).toMutableSet()
             _enabledGroupNames.value = enabledGroups?.toSet()
             saveGroupSettings()
             rebuildGroups()
@@ -608,12 +618,14 @@ class AccountManager @Inject constructor(
 
             _channels.value = withFavorites
             rawProviderChannels = inventoryChannels
+            val groupsReturned = showGroupsOfReturnedAccounts()
             rebuildGroups()
             channelAccountCount = channelAccounts.size
             channelLoadErrors = loadErrors.toList()
             _loadError.value = enabledError
             providerInventoryLoaded = true
             refreshRawInventoryAndSxm(generation)
+            if (groupsReturned) saveGroupSettings()
             loadEPG(generation)
             if (generation != channelLoadGeneration.get()) return
             espnScoreService.epgDataProvider = { _epgEntries.value }
@@ -701,15 +713,49 @@ class AccountManager @Inject constructor(
     suspend fun toggleGroupEnabled(groupName: String) {
         if (enabledGroups == null) {
             // First toggle: enable all groups except this one
-            enabledGroups = _allGroupNames.value.toMutableSet().also { it.remove(groupName) }
+            enabledGroups = everyGroupExcept(setOf(groupName)).toMutableSet()
         } else if (groupName in enabledGroups!!) {
             enabledGroups!!.remove(groupName)
+            if (enabledGroups!!.any { it.startsWith(ALL_SHOWN_MARKER) }) enabledGroups!!.add(HIDDEN_MARKER + groupName)
         } else {
             enabledGroups!!.add(groupName)
+            enabledGroups!!.remove(HIDDEN_MARKER + groupName)
         }
         _enabledGroupNames.value = enabledGroups?.toSet()
         saveGroupSettings()
         rebuildGroups()
+    }
+
+    /** "All groups shown" without [hidden], as a list for [enabledGroups]. */
+    private fun everyGroupExcept(hidden: Set<String>, alsoKnown: Set<String> = emptySet()): Set<String> {
+        val groups = _allGroupNames.value + favoriteGroupOrder + alsoKnown - hidden
+        val missing = missingChannelAccounts().map { ALL_SHOWN_MARKER + it }
+        return if (missing.isEmpty()) groups else groups + missing + hidden.map { HIDDEN_MARKER + it }
+    }
+
+    /** Ids of the accounts with channels that are off, failing or not loaded yet. */
+    private fun missingChannelAccounts(): Set<String> {
+        val loaded = _channels.value.mapTo(mutableSetOf()) { it.accountId }
+        return _accounts.value
+            .filter { (it.type is AccountType.M3U || it.type is AccountType.XtreamCodes) && it.id !in loaded }
+            .mapTo(mutableSetOf()) { it.id }
+    }
+
+    /**
+     * Accounts from [everyGroupExcept] that are loaded now: their groups become part of the list, except the
+     * names the user hid. False when there are none.
+     */
+    private fun showGroupsOfReturnedAccounts(): Boolean {
+        val enabled = enabledGroups ?: return false
+        val missing = missingChannelAccounts()
+        val returned = _accounts.value.map { it.id }
+            .filterTo(mutableSetOf()) { it !in missing && enabled.remove(ALL_SHOWN_MARKER + it) }
+        if (returned.isEmpty()) return false
+        _channels.value.filter { it.accountId in returned && HIDDEN_MARKER + it.group !in enabled }
+            .forEach { enabled.add(it.group) }
+        if (enabled.none { it.startsWith(ALL_SHOWN_MARKER) }) enabled.removeAll { it.startsWith(HIDDEN_MARKER) }
+        _enabledGroupNames.value = enabled.toSet()
+        return true
     }
 
     suspend fun toggleGroupFavorite(groupName: String) {
