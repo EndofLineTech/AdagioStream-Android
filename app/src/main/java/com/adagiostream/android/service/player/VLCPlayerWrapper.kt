@@ -102,8 +102,8 @@ class VLCPlayerWrapper(
     private val _streamStartedAt = kotlinx.coroutines.flow.MutableStateFlow<Long?>(null)
     val streamStartedAt: kotlinx.coroutines.flow.StateFlow<Long?> = _streamStartedAt
 
-    var channelList: List<Channel> = emptyList()
-        private set
+    private val _channelList = kotlinx.coroutines.flow.MutableStateFlow<List<Channel>>(emptyList())
+    val channelList: kotlinx.coroutines.flow.StateFlow<List<Channel>> = _channelList
 
     var bufferDurationSeconds: Int = initialBufferSeconds
         private set
@@ -759,12 +759,12 @@ class VLCPlayerWrapper(
 
         // Resume playback if we were playing
         if (wasPlaying && currentCh != null) {
-            play(currentCh)
+            playFromLive(currentCh)
         }
     }
 
     fun setChannelList(channels: List<Channel>) {
-        channelList = channels
+        _channelList.value = channels
     }
 
     private fun handleAudioFocusChange(focusChange: Int) {
@@ -1069,7 +1069,7 @@ class VLCPlayerWrapper(
         rejoiningChannelId = channel.id
     }
 
-    /** [play] without the channel-switch debounce: the same station, live, as a fresh start. */
+    /** [playFromLive] without the channel-switch debounce: the same station, live, as a fresh start. */
     private fun playLiveNow(channel: Channel) {
         pendingPlayJob?.cancel()
         retryJob?.cancel()
@@ -1098,8 +1098,29 @@ class VLCPlayerWrapper(
         playerThread.run("close capture") { buffer.awaitDisconnected() }
     }
 
+    /**
+     * A station was chosen, in any list or the car. One that is already on carries on (time-shift spec
+     * §3): paused, it resumes from its saved audio; playing, live or behind, it is left alone.
+     */
     fun play(channel: Channel) {
-        DebugLogger.log("play(): channel=${channel.name}, buffer=${bufferDurationSeconds}s, url=${UrlSanitizer.redact(channel.streamURL)}", DebugLogger.Category.PLAYER)
+        val state = _playbackState.value
+        val hasSavedAudio = state is PlaybackState.Paused && timeShift != null
+        if (_currentChannel.value?.isSameStation(channel) == true && !castManager.isCasting.value &&
+            (hasSavedAudio || PlaybackContract.countsListening(state))
+        ) {
+            DebugLogger.log("play(): ${channel.name} is already on ($state)", DebugLogger.Category.PLAYER)
+            // Next and previous go from where it was chosen, which may list it under another id.
+            _currentChannel.value = channel
+            _playbackSource.value = PlaybackSource.Radio(channel)
+            if (hasSavedAudio) resume()
+            return
+        }
+        playFromLive(channel)
+    }
+
+    /** Starts [channel] live, even if it is already on. */
+    fun playFromLive(channel: Channel) {
+        DebugLogger.log("playFromLive(): channel=${channel.name}, buffer=${bufferDurationSeconds}s, url=${UrlSanitizer.redact(channel.streamURL)}", DebugLogger.Category.PLAYER)
 
         // Cancel any pending debounced play
         pendingPlayJob?.cancel()
@@ -1443,7 +1464,7 @@ class VLCPlayerWrapper(
         if (!castManager.isCasting.value &&
             audioManager.requestAudioFocus(audioFocusRequest) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         ) return
-        play(channel)
+        playFromLive(channel)
         _timeShiftEvents.tryEmit(TimeShiftEvent.JumpedToLive)
     }
 
@@ -1485,6 +1506,7 @@ class VLCPlayerWrapper(
 
     fun playNext() {
         val current = _currentChannel.value ?: return
+        val channelList = _channelList.value
         val index = channelList.indexOfFirst { it.id == current.id }
         DebugLogger.log("playNext(): current=${current.name}, index=$index, listSize=${channelList.size}", DebugLogger.Category.PLAYER)
         if (index >= 0 && index < channelList.size - 1) {
@@ -1494,6 +1516,7 @@ class VLCPlayerWrapper(
 
     fun playPrevious() {
         val current = _currentChannel.value ?: return
+        val channelList = _channelList.value
         val index = channelList.indexOfFirst { it.id == current.id }
         DebugLogger.log("playPrevious(): current=${current.name}, index=$index, listSize=${channelList.size}", DebugLogger.Category.PLAYER)
         if (index > 0) {

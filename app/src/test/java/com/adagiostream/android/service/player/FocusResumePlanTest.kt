@@ -17,7 +17,7 @@ import org.junit.Test
 class FocusResumePlanTest {
 
     private val channel = TestFixtures.makeChannel(id = "ch-1", name = "Live FM")
-    private val otherChannel = TestFixtures.makeChannel(id = "ch-2", name = "Other FM")
+    private val otherChannel = TestFixtures.makeChannel(id = "ch-2", name = "Other FM", streamURL = "http://example.com/other")
     private val t1 = TestFixtures.makeTrack(id = "t-1")
     private val t2 = TestFixtures.makeTrack(id = "t-2")
     private val book = PlaybackSource.Audiobook("book-1", "Book", null, "Ch 1", 3600.0, null)
