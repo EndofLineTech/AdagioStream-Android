@@ -135,6 +135,13 @@ class SettingsViewModel @Inject constructor(
         save()
     }
 
+    /** Applies the next time a station starts. */
+    fun updateSaveAudioWhenPaused(enabled: Boolean) {
+        _settings.value = _settings.value.copy(saveAudioWhenPaused = enabled)
+        vlcPlayerWrapper.saveAudioWhenPaused = enabled
+        save()
+    }
+
     fun updateAppearanceMode(mode: AppearanceMode) {
         _settings.value = _settings.value.copy(appearanceMode = mode)
         save()

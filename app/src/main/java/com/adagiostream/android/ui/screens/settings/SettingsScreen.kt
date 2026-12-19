@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -50,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -67,6 +69,7 @@ import com.adagiostream.android.model.SortMode
 import com.adagiostream.android.model.TextSizeMode
 import com.adagiostream.android.service.audiobookshelf.PodcastEpisodeEndBehavior
 import com.adagiostream.android.service.audiobookshelf.PodcastEpisodeOrder
+import com.adagiostream.android.service.player.SaveAudioCopy
 import com.adagiostream.android.util.BitrateFormatter
 import com.adagiostream.android.util.DebugLogger
 import kotlin.math.roundToInt
@@ -761,6 +764,32 @@ fun SettingsScreen(
         // ── Advanced ─────────────────────────────────────────
 
         SectionHeader("Advanced")
+
+        // Live radio path (beads_adagio-6ir)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            ),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .toggleable(settings.saveAudioWhenPaused, role = Role.Switch) { viewModel.updateSaveAudioWhenPaused(it) }
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = SaveAudioCopy.TITLE,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                Switch(checked = settings.saveAudioWhenPaused, onCheckedChange = null)
+            }
+        }
+        FooterText(SaveAudioCopy.DESCRIPTION)
+
+        Spacer(modifier = Modifier.height(16.dp))
 
         DebugLogsSection(viewModel)
 

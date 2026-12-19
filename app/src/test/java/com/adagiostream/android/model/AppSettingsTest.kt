@@ -34,6 +34,7 @@ class AppSettingsTest {
     fun `AppSettings defaults are sensible`() {
         val defaults = AppSettings()
         assertEquals(10, defaults.bufferDurationSeconds)
+        assertEquals(true, defaults.saveAudioWhenPaused)
         assertEquals(AppearanceMode.SYSTEM, defaults.appearanceMode)
         assertEquals(TextSizeMode.M, defaults.textSizeMode)
         assertEquals(SortMode.ALPHABETICAL, defaults.sortMode)
