@@ -597,14 +597,16 @@ class TimeShiftBufferTest {
         assertEquals(3 * 3_760, out.size())
     }
 
-    /** A live playlist of three 2 s segments from [first]. Each segment carries its number. */
-    private fun rolling(first: AtomicLong) = serve { request ->
+    /** A live playlist of three 2 s segments from [first], or of none if that is [EMPTY]. Each [segment] carries its number. */
+    private fun rolling(first: AtomicLong, segment: (Int) -> ByteArray = ::segment) = serve { request ->
         val path = request.url.encodedPath
         if (!path.endsWith(".m3u8")) body(segment(path.substringAfterLast('/').removeSuffix(".ts").toInt()))
         else first.get().let { f ->
-            body(("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:$f\n" + (f..f + 2).joinToString("") { "#EXTINF:2,\n$it.ts\n" }).toByteArray())
+            body(("#EXTM3U\n#EXT-X-TARGETDURATION:2\n" + if (f == EMPTY) "#EXT-X-MEDIA-SEQUENCE:0\n" else
+                "#EXT-X-MEDIA-SEQUENCE:$f\n" + (f..f + 2).joinToString("") { "#EXTINF:2,\n$it.ts\n" }).toByteArray())
         }
     }
+    private val EMPTY = -1L
     private fun segment(n: Int) = tsPackets(20).also { it[5] = n.toByte() }
 
     @Test
@@ -623,6 +625,55 @@ class TimeShiftBufferTest {
         thread { buf.copyTo(out) { Long.MAX_VALUE } }
         eventually("read") { out.size() == 5 * 3_760 }
         assertArrayEquals((10..14).map(::segment).reduce(ByteArray::plus), out.toByteArray())
+    }
+
+    @Test
+    fun `hls - an empty playlist is no restart`() {
+        val first = AtomicLong(EMPTY)
+        val server = rolling(first)
+        val buf = buffer(server.url("/live.m3u8").toString()).apply { start() }
+        eventually("polls") { server.requestCount >= 2 }
+        first.set(10)
+        eventually("segments") { buf.end == 3 * 3_760L }
+        assertEquals("the first segments count, not the empty playlist", 6_000L, buf.cushionMs)
+        first.set(EMPTY)
+        Thread.sleep(1_500) // a poll or two
+        first.set(11)
+        eventually("next segment") { buf.end >= 4 * 3_760L }
+        assertArrayEquals("nothing twice", (10..13).map(::segment).reduce(ByteArray::plus), drainNow(buf))
+    }
+
+    /** [n]'s segment, starting at [seconds] on the stream's clock: a PCR in its third packet, as after the tables. */
+    private fun clocked(n: Int, seconds: Int) = segment(n).also {
+        val pcr = seconds * 90_000L
+        byteArrayOf(0x30, 7, 0x10, (pcr shr 25).toByte(), (pcr shr 17).toByte(), (pcr shr 9).toByte(), (pcr shr 1).toByte(), (pcr shl 7).toByte())
+            .copyInto(it, 2 * 188 + 3)
+    }
+
+    @Test
+    fun `hls - a server that restarted and catches up at once gets a new player, one that was behind doesn't`() {
+        for (restarted in listOf(true, false)) {
+            val first = AtomicLong(10)
+            fun segment(n: Int) = clocked(n, if (n >= 13 && restarted) (n - 8) * 2 else n * 2)
+            val buf = buffer(rolling(first, ::segment).url("/live.m3u8").toString()).apply { start() }
+            eventually("segments") { buf.end == 3 * 3_760L }
+            first.set(8)
+            Thread.sleep(1_500) // a poll or two
+            first.set(11)
+            eventually("caught up") { buf.end == 4 * 3_760L }
+            first.set(12)
+            eventually("goes on") { buf.end == 5 * 3_760L }
+            val out = ByteArrayOutputStream()
+            var next: Long? = null
+            val reader = thread(isDaemon = true) { next = buf.copyTo(out) { Long.MAX_VALUE } }
+            if (restarted) {
+                reader.join(5_000)
+                assertEquals("the timestamps restart here", 3 * 3_760L, next)
+                thread(isDaemon = true) { next = buf.copyTo(out, fromOffset = 3 * 3_760L) { Long.MAX_VALUE } }
+            }
+            eventually("read, with no other break") { out.size() == 5 * 3_760 }
+            buf.close()
+        }
     }
 
     @Test

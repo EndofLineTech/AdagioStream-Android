@@ -46,7 +46,7 @@ internal fun isRefusedFormat(contentType: String?, head: ByteArray): Boolean {
 private val REFUSED_TYPES = listOf("scpls", "dash+xml", "ogg", "opus", "flac", "mp4", "m4a", "webm", "matroska", "wav", "text/html", "json")
 private val REFUSED_MAGIC = listOf("[pla", "OggS", "fLaC", "RIFF", "FLV", "<", "\u001AE")
 
-private const val TS_PACKET = 188
+internal const val TS_PACKET = 188
 private const val TS_SYNC: Byte = 0x47
 private const val FRAME_HEADER = 6
 
@@ -154,9 +154,18 @@ private const val MAX_SEGMENT_S = 120
  * A capture starts three segments from the end, where HLS players sit, and rejoins there after a server restart.
  * A playlist that ends before [next] has nothing new: one of several servers can be a little behind. It
  * counts as a restart when it is more than its own length behind, or when nothing new has come for long ([stalled]).
+ * An empty one, as some servers send for a moment, says nothing.
  */
 internal fun hlsNextSequence(media: HlsPlaylist.Media, next: Long, stalled: Boolean = false): Long {
+    if (media.segments.isEmpty()) return next
     val end = media.firstSequence + media.segments.size
     val restarted = next - end > if (stalled) 0 else media.segments.size
     return if (next < 0 || restarted) maxOf(media.firstSequence, end - 3) else maxOf(media.firstSequence, next)
+}
+
+/** The stream's clock (PCR) in an MPEG-TS [packet]; null if it carries none. */
+internal fun tsClockMs(packet: ByteArray): Long? {
+    fun byte(i: Int) = packet[i].toLong() and 0xFF
+    val hasClock = byte(0) == 0x47L && byte(3) and 0x20 != 0L && byte(4) > 0 && byte(5) and 0x10 != 0L
+    return if (hasClock) (byte(6) shl 25 or (byte(7) shl 17) or (byte(8) shl 9) or (byte(9) shl 1) or (byte(10) shr 7)) / 90 else null
 }

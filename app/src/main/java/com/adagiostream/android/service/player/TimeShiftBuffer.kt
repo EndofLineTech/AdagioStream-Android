@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
 import kotlin.concurrent.thread
+import kotlin.math.abs
 
 /**
  * Our connection to a live station, and the audio it delivered (beads_adagio-6ir). The only connection
@@ -127,6 +128,8 @@ class TimeShiftBuffer(
     @Volatile private var hlsNext = -1L
     private var hlsPartial = 0L // bytes already stored of segment hlsNext
     private var breakNext = false
+    private var wentBack = false // the playlist ended before hlsNext
+    private var expectedClockMs: Long? = null // MPEG-TS: where the next segment should start
     private var isIcecast = false
     private var starvedAt = -1L // reader thread only, as is the next one
     private var starvations = 0
@@ -417,7 +420,8 @@ class TimeShiftBuffer(
             if (hlsNext < 0 && media.ended) throw NotBufferable("a finished playlist, not a live stream")
             fun stalled() = clock() - lastByteMs > 3 * media.targetMs
             val next = hlsNextSequence(media, hlsNext, stalled())
-            val fresh = media.segments.drop((next - media.firstSequence).toInt())
+            val fresh = media.segments.drop((next - media.firstSequence).toInt().coerceAtLeast(0))
+            if (media.segments.isNotEmpty() && media.firstSequence + media.segments.size < hlsNext) wentBack = true
             if (hlsNext < 0) cushionMs = maxOf(bufferMs, fresh.sumOf { it.durationMs })
             if (next != hlsNext) {
                 hlsPartial = 0
@@ -430,6 +434,14 @@ class TimeShiftBuffer(
                 get(resolve(segment.uri)).use { response ->
                     response.body.source().run {
                         if (demux == null) identify(this, response.header("Content-Type"), isSegment = true)
+                        if (hlsPartial == 0L && demux == DEMUX_TS) {
+                            val clockMs = clockOf(this)
+                            val expected = expectedClockMs
+                            // Back, and now caught up: a server that was only behind goes on with the same clock, a restarted one doesn't.
+                            if (wentBack && clockMs != null && expected != null && abs(clockMs - expected) > media.targetMs) breakNext = true
+                            wentBack = false
+                            expectedClockMs = clockMs?.plus(segment.durationMs)
+                        }
                         skip(hlsPartial) // a retry picks the segment up where it broke off
                         store(this) { hlsPartial += it }
                     }
@@ -442,6 +454,16 @@ class TimeShiftBuffer(
             sleep((media.targetMs / 2).coerceAtLeast(500)) // [reconnect] ends it early
             playlist = load(playlistUrl.toString())
         }
+    }
+
+    /** The first clock value of an MPEG-TS segment, without consuming any of it. */
+    private fun clockOf(segment: BufferedSource): Long? {
+        val ahead = segment.peek()
+        repeat(PROBE / TS_PACKET) {
+            if (!ahead.request(TS_PACKET.toLong())) return null
+            tsClockMs(ahead.readByteArray(TS_PACKET.toLong()))?.let { return it }
+        }
+        return null
     }
 
     private fun sleep(ms: Long) = synchronized(lock) { if (!closed && !moved) lock.wait(ms) }
