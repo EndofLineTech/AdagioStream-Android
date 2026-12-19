@@ -417,9 +417,10 @@ class NavidromeApi(
      * state updates.
      *
      * @param id  Subsonic item ID.
+     * @param target  Kind of item — selects the parameter Subsonic defines for it.
      */
-    suspend fun star(id: String) {
-        val url = buildUrl("star", mapOf("id" to id))
+    suspend fun star(id: String, target: StarTarget) {
+        val url = buildUrl("star", mapOf(target.param to id))
             ?: throw NavidromeApiException.InvalidUrl("$host/rest/star.view")
         val data = fetchRawData(url)
         val envelope = decodeEnvelope(data)
@@ -433,9 +434,10 @@ class NavidromeApi(
      * state updates.
      *
      * @param id  Subsonic item ID.
+     * @param target  Kind of item — selects the parameter Subsonic defines for it.
      */
-    suspend fun unstar(id: String) {
-        val url = buildUrl("unstar", mapOf("id" to id))
+    suspend fun unstar(id: String, target: StarTarget) {
+        val url = buildUrl("unstar", mapOf(target.param to id))
             ?: throw NavidromeApiException.InvalidUrl("$host/rest/unstar.view")
         val data = fetchRawData(url)
         val envelope = decodeEnvelope(data)

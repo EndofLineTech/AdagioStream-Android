@@ -767,3 +767,9 @@ object StarredPresenceSerializer : KSerializer<Boolean> {
         return raw.isNotEmpty()
     }
 }
+
+/**
+ * What a star/unstar request targets. Subsonic defines `id` for songs, `albumId` for albums and
+ * `artistId` for artists (Navidrome accepts all three).
+ */
+enum class StarTarget(val param: String) { SONG("id"), ALBUM("albumId"), ARTIST("artistId") }

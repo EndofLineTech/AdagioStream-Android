@@ -11,7 +11,14 @@ import com.adagiostream.android.service.navidrome.Album
 import com.adagiostream.android.service.navidrome.Artist
 import com.adagiostream.android.service.navidrome.NavidromeApiException
 import com.adagiostream.android.service.navidrome.Track
+import com.adagiostream.android.service.navidrome.StarTarget
 import kotlinx.coroutines.flow.Flow
+import com.adagiostream.android.model.AccountType
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -42,6 +49,39 @@ class MusicLibraryRepository @Inject constructor(
     companion object {
         /** Fallback title for a synthesised album row when the track has no album name. */
         const val UNKNOWN_ALBUM = "Unknown Album"
+    }
+
+    // -------------------------------------------------------------------------
+    // Star state shared across screens (beads_adagio-x32)
+    // -------------------------------------------------------------------------
+
+    private val _starChanges = MutableSharedFlow<StarChange>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /**
+     * Each server-confirmed star change, once. No replay and no state: a screen that is open (even on
+     * the back stack) gets the change; a screen created later loads fresh data, so nothing expires or
+     * grows, and the server's value always wins on reload.
+     */
+    val starChanges: SharedFlow<StarChange> = _starChanges.asSharedFlow()
+
+    /**
+     * Records a server-confirmed star change: best-effort write to any cached row, then tells the
+     * open screens. [scope] names the server account the change belongs to ([starScope]).
+     */
+    suspend fun setStarred(scope: String, target: StarTarget, id: String, starred: Boolean) {
+        try {
+            when (target) {
+                StarTarget.SONG -> libraryDao.setTrackStarred(id, starred)
+                StarTarget.ALBUM -> libraryDao.setAlbumStarred(id, starred)
+                StarTarget.ARTIST -> libraryDao.setArtistStarred(id, starred)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // The server already accepted the change; a cache failure must not look like a failed star.
+            // The next browse refreshes the row.
+        }
+        _starChanges.tryEmit(StarChange(scope, target, id, starred))
     }
 
     // -------------------------------------------------------------------------
@@ -221,3 +261,13 @@ class MusicLibraryRepository @Inject constructor(
         libraryDao.deleteAllArtists()
     }
 }
+
+/** A confirmed star change for one item of one kind on one server account ([scope]). */
+data class StarChange(val scope: String, val target: StarTarget, val id: String, val starred: Boolean)
+
+/** Names the account a star change belongs to, so one account's change never patches another's lists. */
+val AccountType.Subsonic.starScope: String get() = "$host|$username"
+
+fun Track.withStar(c: StarChange) = if (c.target == StarTarget.SONG && c.id == id) copy(starred = c.starred) else this
+fun Album.withStar(c: StarChange) = if (c.target == StarTarget.ALBUM && c.id == id) copy(starred = c.starred) else this
+fun Artist.withStar(c: StarChange) = if (c.target == StarTarget.ARTIST && c.id == id) copy(starred = c.starred) else this
