@@ -448,6 +448,7 @@ class AccountManager @Inject constructor(
                         it.copy(
                             id = "${account.id}:${it.id}",
                             accountName = account.name,
+                            accountId = account.id,
                             name = if (strip) it.name.replace(Regex("""^\d+\s*[|:\-.]+\s*"""), "") else it.name,
                         )
                     }
@@ -613,10 +614,9 @@ class AccountManager @Inject constructor(
 
     suspend fun loadXtreamEPGForChannel(channel: Channel) {
         val streamId = channel.xtreamStreamId ?: return
-        val account = _accounts.value.find {
-            it.type is AccountType.XtreamCodes
-        } ?: return
-        val config = account.type as AccountType.XtreamCodes
+        // Only the owning account — never fall back to another provider's host/credentials.
+        val account = _accounts.value.find { it.id == channel.accountId && it.isEnabled } ?: return
+        val config = account.type as? AccountType.XtreamCodes ?: return
 
         try {
             val entries = xtreamApi.getShortEPG(streamId, config)
