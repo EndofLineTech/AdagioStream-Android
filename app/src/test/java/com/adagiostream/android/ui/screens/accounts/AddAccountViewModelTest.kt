@@ -72,6 +72,26 @@ class AddAccountViewModelTest {
         return vm
     }
 
+    // --- Cleartext http warning (beads_adagio-2pa) ---
+
+    @Test
+    fun `isHostCleartextHttp ignores surrounding whitespace and scheme case`() {
+        val vm = createViewModel()
+        vm.setHost("  HTTP://music.local:4533 ")
+        assertTrue(vm.isHostCleartextHttp())
+        vm.setHost("https://music.example.com")
+        assertFalse(vm.isHostCleartextHttp())
+    }
+
+    @Test
+    fun `cleartext warning copy matches iOS and does not claim token auth is safe`() {
+        assertEquals(
+            "This connection is not encrypted. Your credentials and library info could be " +
+                "visible on the network. Use https if your server supports it.",
+            CLEARTEXT_HTTP_WARNING,
+        )
+    }
+
     // --- Validation ---
 
     @Test

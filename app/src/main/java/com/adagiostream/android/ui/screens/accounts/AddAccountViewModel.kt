@@ -23,6 +23,11 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 import javax.inject.Inject
 
+/** Shown under the server URL field on http://. Same copy as iOS (beads_adagio-2pa). */
+internal const val CLEARTEXT_HTTP_WARNING =
+    "This connection is not encrypted. Your credentials and library info could be " +
+        "visible on the network. Use https if your server supports it."
+
 @HiltViewModel
 class AddAccountViewModel @Inject constructor(
     private val accountManager: AccountManager,
