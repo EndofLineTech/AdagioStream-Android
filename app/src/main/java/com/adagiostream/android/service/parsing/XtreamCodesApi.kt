@@ -100,10 +100,9 @@ class XtreamCodesApi(private val client: OkHttpClient) {
                 val description = listing.description?.let { decodeIfBase64(it) }
                 val start = listing.startTimestamp ?: return@mapNotNull null
                 val end = listing.stopTimestamp ?: return@mapNotNull null
-                val channelId = listing.epgId ?: return@mapNotNull null
 
                 EPGEntry(
-                    channelID = channelId,
+                    channelID = listing.epgId?.ifBlank { null } ?: "stream:$streamId", // see Channel.epgKey
                     title = title,
                     description = description?.ifBlank { null },
                     start = start * 1000L, // API returns seconds, EPGEntry uses millis

@@ -5,6 +5,7 @@ import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.epgKey
+import com.adagiostream.android.model.sharedGuideId
 import com.adagiostream.android.model.ChannelGroup
 import com.adagiostream.android.model.EPGEntry
 import com.adagiostream.android.model.LovedTrack
@@ -115,6 +116,11 @@ class AccountManager @Inject constructor(
 
     // Account that supplied each shared (bare-id) EPG entry, so only it can refresh that entry.
     private var sharedEpgOwner = mapOf<String, String>()
+    // Full guides only; epgEntries is this with the short guides on top.
+    private var fullEpg = mapOf<String, List<EPGEntry>>()
+    // On-demand short guides since the last full load, by epgKey.
+    private val shortEpg = linkedMapOf<String, Pair<Channel, List<EPGEntry>>>()
+    private var shortEpgExpiry: Job? = null
     // Last good guide per account with the details it was downloaded for (iOS epgByProvider).
     private val epgByAccount = mutableMapOf<String, Pair<AccountType, Map<String, List<EPGEntry>>>>()
 
@@ -666,23 +672,42 @@ class AccountManager @Inject constructor(
         val config = account.type as? AccountType.XtreamCodes ?: return
 
         try {
-            val entries = xtreamApi.getShortEPG(streamId, config)
+            val entries = xtreamApi.getShortEPG(streamId, config).filter { it.end > clock() }
             if (entries.isNotEmpty()) {
-                val updated = _epgEntries.value.toMutableMap()
-                updated[channel.epgKey()] = entries
-                // Shared entry: fill a gap, or refresh what this account supplied; never take another's.
-                val bare = channel.epgChannelID ?: channel.id
-                val owner = sharedEpgOwner[bare]
-                if (owner == null || owner == channel.accountId) {
-                    updated[bare] = entries
-                    sharedEpgOwner = sharedEpgOwner + (bare to channel.accountId.orEmpty())
-                }
-                _epgEntries.value = updated
+                shortEpg[channel.epgKey()] = channel to entries
+                publishEpg()
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             // Silently fail — EPG is best-effort
+        }
+    }
+
+    /**
+     * Publishes [fullEpg] with each short guide replacing its channel's entries. Ended programmes are
+     * dropped, and this runs again when the next one ends, so a finished short guide hides nothing.
+     */
+    private fun publishEpg() {
+        val now = clock()
+        shortEpg.replaceAll { _, (channel, entries) -> channel to entries.filter { it.end > now } }
+        shortEpg.values.removeAll { (_, entries) -> entries.isEmpty() }
+        val merged = fullEpg.toMutableMap()
+        val owners = sharedEpgOwner.toMutableMap()
+        for ((key, short) in shortEpg) {
+            val (channel, entries) = short
+            merged[key] = entries
+            // Shared entry: fill a gap, or refresh what this account supplied; never take another's.
+            val shared = channel.sharedGuideId ?: continue
+            if (owners.getOrPut(shared) { channel.accountId.orEmpty() } == channel.accountId) merged[shared] = entries
+        }
+        _epgEntries.value = merged
+
+        shortEpgExpiry?.cancel()
+        val nextEnd = shortEpg.values.flatMap { it.second }.minOfOrNull { it.end } ?: return
+        shortEpgExpiry = scope.launch {
+            delay((nextEnd - now).coerceAtLeast(1_000))
+            publishEpg()
         }
     }
 
@@ -732,7 +757,9 @@ class AccountManager @Inject constructor(
             }
         }
         sharedEpgOwner = owners
-        _epgEntries.value = allEntries
+        fullEpg = allEntries
+        shortEpg.clear()
+        publishEpg()
     }
 
     fun isTrackLoved(artist: String, title: String): Boolean {
