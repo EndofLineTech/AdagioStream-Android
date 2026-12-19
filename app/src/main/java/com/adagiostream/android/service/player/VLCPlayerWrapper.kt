@@ -10,8 +10,6 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -216,8 +214,11 @@ class VLCPlayerWrapper(
     }
     /** The pipe libVLC is playing. [readEnd] is closed only once libVLC has stopped (see [stopPlayer]). */
     private class Pipe(val readEnd: ParcelFileDescriptor, val isFirst: Boolean) {
-        /** Its player has started, so the current media is this pipe's. */
-        var opened = false
+        /** When its player started, so from then on the current media is this pipe's. 0 = not yet. */
+        var openedAtMs = 0L
+        val opened get() = openedAtMs != 0L
+        /** Everything there is has been written: the player's end is the stream's, not its own failure. */
+        @Volatile var isFinished = false
         /** Where a new player must go on once this one has played out: the stream's timestamps break there. */
         @Volatile var continueAt: Long? = null
     }
@@ -258,6 +259,10 @@ class VLCPlayerWrapper(
         const val STABLE_PLAYBACK_RESET_MS = 30_000L
         // A recognised stream that makes no sound in the buffer time plus this goes to libVLC instead.
         const val SILENT_START_MS = 5_000L
+        // A player that gives up sooner after its start isn't reopened at its place again.
+        const val MIN_REOPEN_MS = 10_000L
+        // Networks can come and go while a phone changes over.
+        const val NETWORK_COOLDOWN_MS = 5_000L
         val START_EVENTS = setOf(MediaPlayer.Event.Opening, MediaPlayer.Event.Buffering, MediaPlayer.Event.Playing)
     }
 
@@ -265,6 +270,7 @@ class VLCPlayerWrapper(
     private val connectivityManager =
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private lateinit var networkCallback: ConnectivityManager.NetworkCallback
+    private var networkReconnectAtMs = -NETWORK_COOLDOWN_MS
 
     // Audio focus
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -310,11 +316,16 @@ class VLCPlayerWrapper(
 
     private fun handleNetworkAvailable() {
         val channel = _currentChannel.value ?: return
-        if (!PlaybackContract.shouldReconnectOnNetwork(_playbackState.value, isSwitchingChannels, castManager.isCasting.value)) return
-        DebugLogger.log("Network available — auto-reconnecting ${channel.name}", DebugLogger.Category.PLAYER)
-        retryCount = 0
-        retryJob?.cancel()
-        doPlay(channel)
+        val state = _playbackState.value
+        if (!PlaybackContract.shouldReconnectOnNetwork(state, castManager.isCasting.value)) return
+        if (pendingPlayJob?.isActive == true) return // about to connect anyway
+        val now = SystemClock.elapsedRealtime()
+        if (state !is PlaybackState.Error && now - networkReconnectAtMs < NETWORK_COOLDOWN_MS) return
+        networkReconnectAtMs = now
+        DebugLogger.log("Another network — reconnecting ${channel.name}", DebugLogger.Category.PLAYER)
+        // Through our own connection the player plays on from its buffer. Otherwise a fresh start.
+        if (retryJob?.isActive != true && capture?.reconnect() == true) return
+        playLiveNow(channel)
     }
 
     private fun setupCastCallbacks() {
@@ -404,7 +415,7 @@ class VLCPlayerWrapper(
         // Even when dropped below: pausing right after a resume must not leave the new medium's end ignored.
         if (event.type == MediaPlayer.Event.Opening) {
             isSwitchingChannels = false
-            pipe?.opened = true
+            pipe?.openedAtMs = SystemClock.elapsedRealtime()
         }
         if (timeShift?.isPaused == true) when (event.type) {
             in START_EVENTS -> return
@@ -490,6 +501,7 @@ class VLCPlayerWrapper(
                 null -> Unit
                 else -> if (!isSwitchingChannels && _currentChannel.value != null) {
                     when {
+                        reopenAtPosition() -> Unit
                         isBehind -> rejoinLive()
                         isSilentStart() -> playDirect("error before any sound")
                         else -> retryOrFail(PLAYBACK_ERROR_MESSAGE)
@@ -640,7 +652,8 @@ class VLCPlayerWrapper(
                     when {
                         // Not the end, only a break in the stream's timestamps.
                         buffer != null && continueAt != null -> openPipe(buffer, fromOffset = continueAt)
-                        // The pipe follows the stream, so it only ends when the stream is gone (E5).
+                        reopenAtPosition() -> Unit
+                        // The stream is gone, and what was kept of it is played (E5).
                         isBehind -> rejoinLive()
                         isSilentStart() -> playDirect("ended before any sound")
                         // Live streams shouldn't legitimately end — treat as a transient
@@ -902,10 +915,6 @@ class VLCPlayerWrapper(
         when (event) {
             TimeShiftBuffer.Event.Playable -> {
                 openPipe(buffer)
-                silentStartJob = scope.launch {
-                    delay(bufferDurationSeconds * 1000L + SILENT_START_MS)
-                    if (capture === buffer && timeShift == null && isSilentStart()) playDirect("fed but silent")
-                }
             }
             is TimeShiftBuffer.Event.Direct -> {
                 DebugLogger.log("TimeShift: playing directly: ${event.reason}", DebugLogger.Category.TIMESHIFT)
@@ -948,6 +957,7 @@ class VLCPlayerWrapper(
             try {
                 ParcelFileDescriptor.AutoCloseOutputStream(writeEnd).use { sink ->
                     newPipe.continueAt = buffer.copyTo(sink, fromMs, fromOffset) { starvedAfterMs }
+                    newPipe.isFinished = true // before the sink is closed, which ends the player
                 }
             } catch (_: IOException) {
                 // libVLC stopped and the read end was closed.
@@ -957,6 +967,24 @@ class VLCPlayerWrapper(
         applyLiveOptions(media)
         media.addOption(":demux=${buffer.demux}")
         openMedia(gen, media)
+        silentStartJob?.cancel()
+        silentStartJob = scope.launch {
+            delay(bufferDurationSeconds * 1000L + SILENT_START_MS)
+            if (pipe !== newPipe || heardAudio()) return@launch
+            if (newPipe.isFirst) playDirect("fed but silent") else rejoinLive()
+        }
+    }
+
+    /** libVLC stopped although its pipe goes on: a new player takes over where it was. False = not worth it, or not again. */
+    private fun reopenAtPosition(): Boolean {
+        val buffer = capture ?: return false
+        val ended = pipe ?: return false
+        val now = SystemClock.elapsedRealtime()
+        if (ended.isFinished || !heardAudio() || now - ended.openedAtMs < MIN_REOPEN_MS) return false
+        DebugLogger.log("TimeShift: the player stopped by itself, reopening", DebugLogger.Category.TIMESHIFT)
+        openPipe(buffer, fromMs = now - (timeShift?.lagMs ?: 0L) - buffer.cushionMs)
+        if (!isBehind) _playbackState.value = PlaybackState.Buffering
+        return true
     }
 
     /** For the feeder: how long without data until it gives up on the stream. Never while live or paused. */
@@ -1011,6 +1039,7 @@ class VLCPlayerWrapper(
     private fun pauseRadioWithoutBuffer() {
         pendingPlayJob?.cancel()
         retryJob?.cancel()
+        rejoiningChannelId = null
         haltPlayer()
         endCapture() // after the stop: this waits for our connection
         stopBitratePolling()
@@ -1082,12 +1111,13 @@ class VLCPlayerWrapper(
         }
     }
 
-    /** The buffer has been played to its end because the stream dropped: reconnect live, then say so. */
+    /** The buffer can't be played on, mostly because the stream dropped and it is played out: reconnect live, then say so. */
     private fun rejoinLive() {
         val channel = _currentChannel.value ?: return
-        DebugLogger.log("TimeShift: buffer played out, rejoining live", DebugLogger.Category.TIMESHIFT)
+        val wasBehind = isBehind
+        DebugLogger.log("TimeShift: rejoining live", DebugLogger.Category.TIMESHIFT)
         playLiveNow(channel)
-        rejoiningChannelId = channel.id
+        if (wasBehind) rejoiningChannelId = channel.id
     }
 
     /** [playFromLive] without the channel-switch debounce: the same station, live, as a fresh start. */
@@ -1121,13 +1151,13 @@ class VLCPlayerWrapper(
 
     /**
      * A station was chosen, in any list or the car. One that is already on carries on (time-shift spec
-     * §3): paused, it resumes from its saved audio; playing, live or behind, it is left alone.
+     * §3): paused, it resumes from its saved audio; connecting or playing, live or behind, it is left alone.
      */
     fun play(channel: Channel) {
         val state = _playbackState.value
         val hasSavedAudio = state is PlaybackState.Paused && timeShift != null
         if (_currentChannel.value?.isSameStation(channel) == true && !castManager.isCasting.value &&
-            (hasSavedAudio || PlaybackContract.countsListening(state))
+            (hasSavedAudio || state is PlaybackState.Buffering || PlaybackContract.countsListening(state))
         ) {
             DebugLogger.log("play(): ${channel.name} is already on ($state)", DebugLogger.Category.PLAYER)
             // Next and previous go from where it was chosen, which may list it under another id.
@@ -1174,7 +1204,7 @@ class VLCPlayerWrapper(
             _playbackState.value = PlaybackState.Buffering
             pendingPlayJob = scope.launch {
                 delay(DEBOUNCE_DELAY_MS)
-                doPlay(channel)
+                doPlay(_currentChannel.value ?: return@launch) // chosen again meanwhile, it may have another id
             }
         } else {
             doPlay(channel)
@@ -1658,22 +1688,24 @@ class VLCPlayerWrapper(
 
 /**
  * Registers the wifi<->mobile reconnect trigger (beads_adagio-ir7.4, port of
- * iOS aqz.5). Kept outside [VLCPlayerWrapper] (which needs native libVLC) so a
- * Robolectric test can capture the registered callback and prove `onAvailable`
- * reaches [onAvailable].
+ * iOS aqz.5). [onChanged]: the phone uses another network than before, or has one again.
  */
 internal fun registerReconnectOnNetwork(
     connectivityManager: ConnectivityManager,
-    onAvailable: () -> Unit,
+    onChanged: () -> Unit,
 ): ConnectivityManager.NetworkCallback {
     val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = onAvailable()
+        // Android starts by reporting the one in use.
+        private var current: Network? = connectivityManager.activeNetwork
+        override fun onAvailable(network: Network) {
+            if (network == current) return
+            current = network
+            onChanged()
+        }
+        override fun onLost(network: Network) { current = null }
     }
     try {
-        val request = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .build()
-        connectivityManager.registerNetworkCallback(request, callback)
+        connectivityManager.registerDefaultNetworkCallback(callback)
     } catch (e: Exception) {
         DebugLogger.log("Failed to register network callback — ${e.message}", DebugLogger.Category.PLAYER)
     }

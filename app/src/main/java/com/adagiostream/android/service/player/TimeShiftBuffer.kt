@@ -105,7 +105,7 @@ class TimeShiftBuffer(
     /** Paused or behind live: drops are retried after a pause, and the stream may run ahead of the player. */
     @Volatile var behind = false
 
-    /** How old what is heard is while live: the player's buffer, plus the first HLS segments. */
+    /** How old what is heard is while live: the player's buffer, or the first HLS segments if they are longer. */
     @Volatile var cushionMs = bufferMs
         private set
 
@@ -120,8 +120,11 @@ class TimeShiftBuffer(
     @Volatile var demux: String? = null
         private set
 
-    // Capture thread only.
-    private var hlsNext = -1L
+    /** Another network: the connection is dropped on purpose, so this is no failure. */
+    @Volatile private var moved = false
+
+    // Written by the capture thread only.
+    @Volatile private var hlsNext = -1L
     private var hlsPartial = 0L // bytes already stored of segment hlsNext
     private var breakNext = false
     private var isIcecast = false
@@ -136,6 +139,20 @@ class TimeShiftBuffer(
 
     /** From now on everything is kept, in files: the listener has paused. */
     fun keep() { kept = true }
+
+    /**
+     * The network changed: replaces the connection now, not when it is found dead after [STALL_S]. False when the
+     * capture is over, so there is nothing to reconnect.
+     */
+    fun reconnect(): Boolean {
+        if (ended || closed) return false
+        synchronized(lock) {
+            moved = true
+            lock.notifyAll()
+        }
+        call?.cancel()
+        return true
+    }
 
     override fun close() {
         closed = true
@@ -174,20 +191,24 @@ class TimeShiftBuffer(
                     if (closed) break
                     log("capture error: ${e.message}")
                     // libVLC may still cope with this server.
-                    if (demux == null && (e is SSLHandshakeException || e is SSLPeerUnverifiedException || e is ProtocolException)) throw NotBufferable("${e.message}")
+                    if (demux == null && !moved && (e is SSLHandshakeException || e is SSLPeerUnverifiedException || e is ProtocolException)) throw NotBufferable("${e.message}")
                     icecastFull = isIcecast && e is EmptyBody
                 }
                 receiving = false
-                if (demux == null) {
+                val onPurpose = moved
+                moved = false
+                if (onPurpose) {
+                    client.connectionPool.evictAll() // on the old network
+                } else if (demux == null) {
                     event = Event.Failed(icecastFull)
                     break
                 }
                 // One retry per drop. One that went on to receive real audio earns the next drop its own.
-                if (retriedAt >= 0 && end - retriedAt < MIN_RETRY_BYTES) break
-                retriedAt = end
+                if (!onPurpose && retriedAt >= 0 && end - retriedAt < MIN_RETRY_BYTES) break
+                retriedAt = if (onPurpose) -1 else end
                 if (demux == DEMUX_TS && hlsNext < 0) breakNext = true // its clock restarts with the connection
                 // At once while live, as libVLC does, but never in a tight loop.
-                if (behind || clock() - startedMs < retryDelayMs) sleep(retryDelayMs)
+                if (!onPurpose && (behind || clock() - startedMs < retryDelayMs)) sleep(retryDelayMs)
             }
         } catch (e: NotBufferable) {
             event = Event.Direct("${e.message}")
@@ -244,6 +265,7 @@ class TimeShiftBuffer(
         val newCall = (if (demux == null) firstClient else client).newCall(request.build())
         call = newCall
         if (closed) throw IOException("closed")
+        if (moved) throw IOException("the network changed")
         val response = newCall.execute()
         if (!response.isSuccessful) response.use {
             if (it.code in 300..399) throw NotBufferable("redirect to something that isn't http")
@@ -396,7 +418,7 @@ class TimeShiftBuffer(
             fun stalled() = clock() - lastByteMs > 3 * media.targetMs
             val next = hlsNextSequence(media, hlsNext, stalled())
             val fresh = media.segments.drop((next - media.firstSequence).toInt())
-            if (hlsNext < 0) cushionMs = bufferMs + fresh.sumOf { it.durationMs }
+            if (hlsNext < 0) cushionMs = maxOf(bufferMs, fresh.sumOf { it.durationMs })
             if (next != hlsNext) {
                 hlsPartial = 0
                 if (hlsNext >= 0 && demux == DEMUX_TS) breakNext = true // segments went missing
@@ -417,12 +439,12 @@ class TimeShiftBuffer(
             }
             if (media.ended) throw GiveUp("the broadcast is over")
             if (stalled()) throw IOException("playlist stalled")
-            sleep((media.targetMs / 2).coerceAtLeast(500))
+            sleep((media.targetMs / 2).coerceAtLeast(500)) // [reconnect] ends it early
             playlist = load(playlistUrl.toString())
         }
     }
 
-    private fun sleep(ms: Long) = synchronized(lock) { if (!closed) lock.wait(ms) }
+    private fun sleep(ms: Long) = synchronized(lock) { if (!closed && !moved) lock.wait(ms) }
 
     private fun closeFile() {
         try { out?.close() } catch (_: IOException) {}
@@ -497,7 +519,7 @@ class TimeShiftBuffer(
 
     /** Live HLS whose player ran dry twice does better with libVLC, which handles its own requests. */
     private fun countStarvation(position: Long) {
-        if (behind || cushionMs == bufferMs || starvedAt == position) return
+        if (behind || hlsNext < 0 || starvedAt == position) return
         starvedAt = position
         if (++starvations == 2) onEvent(Event.Direct("HLS starved twice"))
     }

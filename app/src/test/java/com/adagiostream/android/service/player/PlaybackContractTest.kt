@@ -357,11 +357,11 @@ class PlaybackContractTest {
     }
 
     @Test
-    fun `toggle - Playing and behind-live pause, Paused resumes, Buffering keeps the channel path`() {
+    fun `toggle - Playing, behind live and connecting pause, Paused resumes`() {
         for (source in listOf(library(), book, radio, null)) {
             assertEquals(ToggleAction.Pause, PlaybackContract.toggleAction(PlaybackState.Playing, source))
             assertEquals(ToggleAction.Resume, PlaybackContract.toggleAction(PlaybackState.Paused, source))
-            assertEquals(ToggleAction.PlayChannel, PlaybackContract.toggleAction(PlaybackState.Buffering, source))
+            assertEquals(ToggleAction.Pause, PlaybackContract.toggleAction(PlaybackState.Buffering, source))
             assertEquals(ToggleAction.Pause, PlaybackContract.toggleAction(PlaybackState.CatchingUp, source))
         }
     }

@@ -211,12 +211,11 @@ object PlaybackContract {
      * no channel, so Error/Idle must re-open the loaded item, not replay a channel.
      */
     fun toggleAction(state: PlaybackState, source: PlaybackSource?): ToggleAction = when (state) {
-        PlaybackState.Playing, PlaybackState.CatchingUp -> ToggleAction.Pause
+        PlaybackState.Playing, PlaybackState.CatchingUp, PlaybackState.Buffering -> ToggleAction.Pause
         PlaybackState.Paused -> ToggleAction.Resume
         is PlaybackState.Error, PlaybackState.Idle ->
             if (source is PlaybackSource.Library || source is PlaybackSource.Audiobook) ToggleAction.ReopenOnDemand
             else ToggleAction.PlayChannel
-        PlaybackState.Buffering -> ToggleAction.PlayChannel
     }
 
     /**
@@ -261,18 +260,17 @@ object PlaybackContract {
     }
 
     /**
-     * Network came back (beads_adagio-ir7.4): reconnect the current channel only
-     * from a terminal Error. Other states resolve on their own (Buffering/Playing)
-     * or are user-driven (Idle/Paused); a channel switch or cast owns playback.
+     * Another network, or the network is back (beads_adagio-ir7.4): reconnect a station that failed,
+     * connects or plays live. Behind live there is audio left to play, and a paused one waits for the listener.
      */
-    fun shouldReconnectOnNetwork(state: PlaybackState, switching: Boolean, casting: Boolean): Boolean =
-        !switching && !casting && state is PlaybackState.Error
+    fun shouldReconnectOnNetwork(state: PlaybackState, casting: Boolean): Boolean =
+        !casting && (state is PlaybackState.Error || state is PlaybackState.Buffering || state is PlaybackState.Playing)
 
     /**
      * Whether a libVLC Buffering event shows as Buffering: only before audio starts. Mid-playback
      * refills (live or behind live) send no new Playing event, so they would leave it stuck and
      * stop the listening timer (beads_adagio-6ir). So would the refill for a seek while paused,
-     * and the play button does nothing for a buffering on-demand item (beads_adagio-g9y).
+     * and the play button would then pause instead of play (beads_adagio-g9y).
      */
     fun showsBuffering(percent: Float, state: PlaybackState): Boolean =
         percent < 100f && !countsListening(state) && state !is PlaybackState.Paused

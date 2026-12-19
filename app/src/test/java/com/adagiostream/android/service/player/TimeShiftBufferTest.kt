@@ -95,6 +95,14 @@ class TimeShiftBufferTest {
     private fun drain(buf: TimeShiftBuffer, fromMs: Long = 0) =
         ByteArrayOutputStream().also { buf.copyTo(it, fromMs) { Long.MAX_VALUE } }.toByteArray()
 
+    /** Of a capture that goes on. */
+    private fun drainNow(buf: TimeShiftBuffer): ByteArray {
+        val out = ByteArrayOutputStream()
+        thread(isDaemon = true) { buf.copyTo(out) { Long.MAX_VALUE } }
+        eventually("read") { out.size().toLong() == buf.end }
+        return out.toByteArray()
+    }
+
     private fun serve(respond: (RecordedRequest) -> MockResponse.Builder) = MockWebServer().also { closeables += it }.apply {
         dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest) = respond(request).build() }
         start()
@@ -272,6 +280,56 @@ class TimeShiftBufferTest {
         eventually("end") { buf.snapshot().ended }
         assertArrayEquals(mp3Frames(170), drain(buf))
         assertEquals("a capture that has played ends quietly", listOf(TimeShiftBuffer.Event.Playable), events)
+    }
+
+    @Test
+    fun `another network drops the connection, opens one at once, and uses up no retry`() {
+        val live = live()
+        val buf = buffer(live.url, retryDelayMs = 4_000).apply { start() }
+        live.connected()
+        live.stream(buf, 1)
+        val startedNs = System.nanoTime()
+        repeat(3) { // no audio in between
+            val old = live.sockets.last()
+            assertTrue(buf.reconnect())
+            live.connected(it + 2)
+            assertEquals("never two", -1, old.getInputStream().read())
+        }
+        assertTrue("no waiting", System.nanoTime() - startedNs < 4_000_000_000)
+        live.stream(buf, 1)
+        assertArrayEquals(mp3Frames(20), drainNow(buf))
+        live.close()
+        eventually("end") { buf.snapshot().ended }
+        assertFalse("nothing left to reconnect", buf.reconnect())
+    }
+
+    @Test
+    fun `another network before the first answer starts over, as the same start`() {
+        val live = LiveServer("").also { closeables += it } // accepts, and says nothing
+        val buf = buffer(live.url).apply { start() }
+        live.connected()
+        buf.reconnect()
+        live.connected(2)
+        assertTrue(events.isEmpty())
+        live.send(("HTTP/1.0 200 OK\r\nContent-Type: audio/mpeg\r\n\r\n").toByteArray() + mp3Frames(10))
+        eventually("playable") { events.toList() == listOf(TimeShiftBuffer.Event.Playable) }
+    }
+
+    @Test
+    fun `hls - another network doesn't wait for the next poll`() {
+        val first = AtomicLong(10)
+        val server = rolling(first)
+        val buf = buffer(server.url("/live.m3u8").toString()).apply { start() }
+        eventually("segments") { buf.end == 3 * 3_760L }
+        repeat(3) {
+            val polls = server.requestCount
+            buf.reconnect()
+            val askedNs = System.nanoTime()
+            eventually("poll") { server.requestCount > polls }
+            assertTrue(System.nanoTime() - askedNs < 500_000_000) // polls are 1 s apart
+        }
+        first.set(11)
+        eventually("nothing twice, nothing missing") { buf.end == 4 * 3_760L }
     }
 
     @Test
@@ -499,7 +557,7 @@ class TimeShiftBufferTest {
         eventually("end") { buf.snapshot().ended }
         // Starts three segments back (12), then 15 and 16 as the playlist moves on.
         assertArrayEquals((12..16).map(segment).reduce(ByteArray::plus), drain(buf))
-        assertEquals("the player's buffer and the three segments", 4_000L, buf.cushionMs)
+        assertEquals("the three segments, as that is longer than the player's buffer", 3_000L, buf.cushionMs)
     }
 
     /** [respond] gets the number of each segment asked for; the playlist ends on its second load. */
@@ -597,7 +655,7 @@ class TimeShiftBufferTest {
             val buf = buffer(server.url("/live.m3u8").toString()).apply { start(); this.behind = behind }
             eventually("segments") { buf.end == 3 * 3_760L }
             val reader = thread { buf.copyTo(ByteArrayOutputStream()) { Long.MAX_VALUE } }
-            now.addAndGet(5_000) // past the 4 s cushion
+            now.addAndGet(5_000) // past the 3 s cushion
             Thread.sleep(500)
             assertEquals("once is a hiccup", 1, events.size)
             first.set(2)
