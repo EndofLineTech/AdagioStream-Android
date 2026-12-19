@@ -48,6 +48,15 @@ class TimeShiftPolicyTest {
         assertEquals(ResumePlan.FromBuffer(t0 + 80_000), resume(600_000, snap = snap(t0 + 200_000, ended = true)))
     }
 
+    @Test
+    fun `a window cut short by the storage limit acts like a full one`() {
+        val short = snap(edgeMs = t0 + 100_000).copy(windowMs = 40_000)
+        assertEquals(HoldAction.Show(TimeShiftStatus(Mode.Paused, 40_000)), hold(100_000, snap = short))
+        assertEquals(ResumePlan.FromBuffer(t0 + 60_000), resume(100_000, snap = short))
+        assertEquals("the held player's place is gone", ResumePlan.FromBuffer(t0 + 60_000), resume(100_000, held = true, snap = short))
+        assertEquals(ResumePlan.InPlace, resume(40_000, held = true, snap = snap(t0 + 40_000).copy(windowMs = 40_000)))
+    }
+
     // ---- no usable buffer (E4, E17, E18, AC11) ----
 
     @Test
@@ -126,8 +135,23 @@ class TimeShiftPolicyTest {
 
     @Test
     fun `the coarse form steps every 5 s while saving but keeps the exact delay`() {
-        assertEquals(45_000L, TimeShiftStatus(Mode.Paused, 49_000).coarse.ms)
-        assertEquals(49_000L, TimeShiftStatus(Mode.Behind, 49_000).coarse.ms)
+        assertEquals(45_000L, TimeShiftStatus(Mode.Paused, 49_000).coarse?.ms)
+        assertEquals(49_000L, TimeShiftStatus(Mode.Behind, 49_000).coarse?.ms)
+    }
+
+    @Test
+    fun `zero is never shown or spoken`() {
+        for (mode in listOf(Mode.Paused, Mode.Interrupted)) {
+            val status = TimeShiftStatus(mode, 4_999)
+            assertNull(status.coarse)
+            assertEquals("Paused", status.spokenCoarse)
+            assertEquals("Paused", radioStatusText(PlaybackState.Paused, status.coarse))
+        }
+        assertEquals("Paused, 5 seconds saved", TimeShiftStatus(Mode.Paused, 5_000).spokenCoarse)
+        // The exact form starts at the 2 s minimum, and so does the delay after a resume.
+        assertEquals(HoldAction.Show(null), hold(1_999))
+        assertEquals(HoldAction.Show(TimeShiftStatus(Mode.Paused, 2_000)), hold(2_000))
+        assertEquals(ResumePlan.GoLive, resume(1_999))
     }
 
     @Test

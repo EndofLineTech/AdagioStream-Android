@@ -25,8 +25,11 @@ object TimeShiftPolicy {
     /** How far behind live a listener is who hears at [nowMs] what aired at [heardAtMs]. */
     fun delayMs(heardAtMs: Long, nowMs: Long): Long = (nowMs - heardAtMs).coerceIn(0, WINDOW_MS)
 
+    /** The pause point, or the oldest audio still in the window if that has rolled past it. */
+    private fun resumeAtMs(heardAtMs: Long, buffer: TimeShiftBuffer.Snapshot) = maxOf(heardAtMs, buffer.edgeMs - buffer.windowMs)
+
     private fun isUsable(heardAtMs: Long, buffer: TimeShiftBuffer.Snapshot) =
-        buffer.playable && buffer.bytes >= MIN_BYTES && buffer.edgeMs - heardAtMs >= MIN_MS
+        buffer.playable && buffer.bytes >= MIN_BYTES && buffer.edgeMs - resumeAtMs(heardAtMs, buffer) >= MIN_MS
 
     sealed interface HoldAction {
         /** Idle limit, or a dead capture with nothing usable: plain Paused, the next play is live. */
@@ -41,7 +44,7 @@ object TimeShiftPolicy {
         isUsable(heardAtMs, buffer) -> HoldAction.Show(
             TimeShiftStatus(
                 if (interrupted) TimeShiftStatus.Mode.Interrupted else TimeShiftStatus.Mode.Paused,
-                delayMs(heardAtMs, buffer.edgeMs),
+                delayMs(resumeAtMs(heardAtMs, buffer), buffer.edgeMs),
             ),
         )
         buffer.ended -> HoldAction.Discard
@@ -59,15 +62,15 @@ object TimeShiftPolicy {
     }
 
     /**
-     * Resume at the pause point, or at the oldest audio inside the window if that has rolled past it.
+     * Resume at the pause point, or at the oldest audio kept (see [resumeAtMs]).
      * [playerHeld]: the player is paused, not stopped, so it still holds the pause point.
      */
     fun resumePlan(playerHeld: Boolean, pausedForMs: Long, heardAtMs: Long, buffer: TimeShiftBuffer.Snapshot?): ResumePlan = when {
         pausedForMs >= IDLE_LIMIT_MS -> ResumePlan.GoLive
         buffer == null -> if (playerHeld) ResumePlan.InPlace else ResumePlan.GoLive
-        playerHeld && buffer.edgeMs - heardAtMs <= WINDOW_MS -> ResumePlan.InPlace
+        playerHeld && resumeAtMs(heardAtMs, buffer) == heardAtMs -> ResumePlan.InPlace
         !isUsable(heardAtMs, buffer) -> ResumePlan.GoLive
-        else -> ResumePlan.FromBuffer(maxOf(heardAtMs, buffer.edgeMs - WINDOW_MS))
+        else -> ResumePlan.FromBuffer(resumeAtMs(heardAtMs, buffer))
     }
 }
 
@@ -84,8 +87,15 @@ data class TimeShiftStatus(val mode: Mode, val ms: Long) {
     val spoken: String
         get() = spokenDuration(ms).let { if (mode == Mode.Behind) "$it behind live" else "$mode, $it saved" }
 
-    /** Saved time in 5 s steps, for screen readers and surfaces outside the app. The delay is constant, so exact. */
-    val coarse: TimeShiftStatus get() = if (mode == Mode.Behind) this else copy(ms = ms / 5_000 * 5_000)
+    /**
+     * Saved time in 5 s steps, for screen readers and surfaces outside the app; null (plain Paused) before
+     * the first step, never zero. The delay is constant, so exact.
+     */
+    val coarse: TimeShiftStatus?
+        get() = if (mode == Mode.Behind) this else copy(ms = ms / 5_000 * 5_000).takeIf { it.ms > 0 }
+
+    /** What a screen reader says: [spoken], in [coarse] steps. */
+    val spokenCoarse: String get() = coarse?.spoken ?: "Paused"
 }
 
 /** Accessibility label of the LIVE control, and the name of its car / notification action. */

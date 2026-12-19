@@ -4,6 +4,7 @@ import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
+import mockwebserver3.SocketEffect
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -17,12 +18,34 @@ import org.junit.rules.TemporaryFolder
 import okio.Buffer
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.Collections
+import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
+
+/** A live server: each accepted connection is handed to [onConnect]. */
+internal class LiveServer : AutoCloseable {
+    val server = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
+    val sockets: MutableList<Socket> = Collections.synchronizedList(mutableListOf())
+    val url = "http://127.0.0.1:${server.localPort}/live"
+    init {
+        thread(isDaemon = true) {
+            while (true) {
+                val s = runCatching { server.accept() }.getOrNull() ?: break
+                val reader = s.getInputStream().bufferedReader()
+                while (!reader.readLine().isNullOrEmpty()) Unit
+                s.getOutputStream().write("HTTP/1.0 200 OK\r\nContent-Type: audio/mpeg\r\n\r\n".toByteArray())
+                sockets += s
+            }
+        }
+    }
+    fun send(bytes: ByteArray) = sockets.last().getOutputStream().run { write(bytes); flush() }
+    override fun close() { server.close(); sockets.forEach { it.close() } }
+}
 
 /** beads_adagio-6ir: the rolling capture, over real sockets and files. Time is faked through the clock. */
 class TimeShiftBufferTest {
@@ -35,28 +58,8 @@ class TimeShiftBufferTest {
 
     @After fun tearDown() { closeables.forEach { runCatching { it.close() } } }
 
-    /** A live server: each accepted connection is handed to [onConnect]. */
-    private class LiveServer : AutoCloseable {
-        val server = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
-        val sockets: MutableList<Socket> = Collections.synchronizedList(mutableListOf())
-        val url = "http://127.0.0.1:${server.localPort}/live"
-        init {
-            thread(isDaemon = true) {
-                while (true) {
-                    val s = runCatching { server.accept() }.getOrNull() ?: break
-                    val reader = s.getInputStream().bufferedReader()
-                    while (!reader.readLine().isNullOrEmpty()) Unit
-                    s.getOutputStream().write("HTTP/1.0 200 OK\r\nContent-Type: audio/mpeg\r\n\r\n".toByteArray())
-                    sockets += s
-                }
-            }
-        }
-        fun send(bytes: ByteArray) = sockets.last().getOutputStream().run { write(bytes); flush() }
-        override fun close() { server.close(); sockets.forEach { it.close() } }
-    }
-
-    private fun buffer(url: String, minFreeBytes: Long = 0) =
-        TimeShiftBuffer(dir, OkHttpClient(), url, now::get, retryDelayMs = 50, minFreeBytes = minFreeBytes).also { closeables += it }
+    private fun buffer(url: String, maxBytes: Long = Long.MAX_VALUE, freeBytes: () -> Long = { Long.MAX_VALUE }) =
+        TimeShiftBuffer(dir, OkHttpClient(), url, now::get, retryDelayMs = 50, maxBytes, freeBytes).also { closeables += it }
 
     private fun eventually(what: String, condition: () -> Boolean) {
         val deadline = System.nanoTime() + 10_000_000_000
@@ -167,10 +170,82 @@ class TimeShiftBufferTest {
     @Test
     fun `full storage means no buffer and no request`() {
         val live = LiveServer().also { closeables += it }
-        val buf = buffer(live.url, minFreeBytes = Long.MAX_VALUE).apply { start() }
+        val buf = buffer(live.url, freeBytes = { 0 }).apply { start() }
         eventually("end") { buf.snapshot().ended }
         assertEquals(0L, buf.snapshot().bytes)
         assertEquals(0, live.sockets.size)
+    }
+
+    @Test
+    fun `the byte limit shortens the window, and a resume from its far end still plays on`() {
+        val live = LiveServer().also { closeables += it }
+        val second = mp3Frames(100) // large next to a read, as at video bitrates
+        val maxBytes = 60L * second.size
+        val buf = buffer(live.url, maxBytes).apply { start() }
+        eventually("connect") { live.sockets.size == 1 }
+        val start = now.get()
+        fun held() = TimeShiftPolicy.holdAction(now.get() - start, start, false, buf.snapshot())
+        var most = 0L
+        val shown = mutableSetOf<TimeShiftPolicy.HoldAction>()
+        repeat(150) {
+            live.stream(buf, 1, second)
+            most = maxOf(most, dir.listFiles()!!.sumOf { it.length() })
+            if (it >= 100) shown += held()
+        }
+        assertTrue("on disk: $most", most in maxBytes / 2..maxBytes)
+        val snap = buf.snapshot()
+        assertFalse(snap.ended)
+        assertTrue("window: ${snap.windowMs}", snap.windowMs in 40_000L..60_000L)
+        assertEquals("the status holds still", setOf(TimeShiftPolicy.HoldAction.Show(TimeShiftStatus(TimeShiftStatus.Mode.Paused, snap.windowMs))), shown)
+        val from = (TimeShiftPolicy.resumePlan(false, now.get() - start, start, snap) as TimeShiftPolicy.ResumePlan.FromBuffer).heardAtMs
+        assertEquals(now.get() - snap.windowMs, from)
+
+        // A player reading in real time from there isn't overtaken by the deletions, even if the bitrate rises 10%.
+        val out = ByteArrayOutputStream()
+        val pace = Semaphore(0)
+        val sink = object : OutputStream() {
+            override fun write(b: Int) = error("unused")
+            override fun write(b: ByteArray, off: Int, len: Int) { for (i in off until off + len) { pace.acquire(); out.write(b[i].toInt()) } }
+        }
+        val reader = thread { buf.copyTo(sink, from) { Long.MAX_VALUE } }
+        repeat(45) {
+            live.stream(buf, 1, mp3Frames(110))
+            pace.release(second.size)
+            eventually("read second $it") { out.size() == (it + 1) * second.size }
+        }
+        assertTrue("reader cut off", reader.isAlive)
+        pace.release(Int.MAX_VALUE / 2)
+    }
+
+    @Test
+    fun `storage filling up freezes the buffer with what it has`() {
+        val live = LiveServer().also { closeables += it }
+        val free = AtomicLong(Long.MAX_VALUE)
+        val buf = buffer(live.url, freeBytes = free::get).apply { start() }
+        eventually("connect") { live.sockets.size == 1 }
+        live.stream(buf, 10)
+        free.set(1_000)
+        live.send(mp3Frames(10)) // due a new file
+        eventually("freeze") { buf.snapshot().ended }
+        assertTrue(buf.snapshot().playable)
+        assertArrayEquals(mp3Frames(100), drain(buf, 0))
+        Thread.sleep(100)
+        assertEquals("no retry", 1, live.sockets.size)
+    }
+
+    @Test
+    fun `characters libVLC accepts unencoded are captured too`() {
+        val server = MockWebServer().apply { enqueue(MockResponse.Builder().body(Buffer().write(mp3Frames(10))).build()); start() }.also { closeables += it }
+        val buf = buffer(server.url("/").toString() + "live/me too/p|w^1%/7.mp3").apply { start() }
+        eventually("data") { buf.snapshot().bytes == 4170L }
+        assertEquals("/live/me%20too/p%7Cw%5E1%/7.mp3", server.takeRequest().url.encodedPath)
+    }
+
+    @Test
+    fun `a stream that isn't http ends at once`() {
+        val buf = buffer("rtsp://127.0.0.1/x").apply { start() }
+        eventually("end") { buf.snapshot().ended }
+        assertFalse(buf.snapshot().playable)
     }
 
     @Test
@@ -232,5 +307,30 @@ class TimeShiftBufferTest {
         // Starts three segments back (12), then 15 and 16 as the playlist moves on.
         assertArrayEquals((12..16).map(segment).reduce(ByteArray::plus), drain(buf, 0))
         assertEquals(3_000L, buf.prerollMs)
+    }
+
+    @Test
+    fun `hls - a segment cut off by a drop is completed, not stored twice`() {
+        val segment = { i: Int -> tsPackets(40).also { b -> for (p in 0 until 40) { b[p * 188 + 5] = i.toByte(); b[p * 188 + 6] = p.toByte() } } }
+        val drops = AtomicLong(1)
+        val server = MockWebServer().also { closeables += it }
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.url.encodedPath
+                if (path.endsWith(".m3u8")) return MockResponse.Builder().body(
+                    "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:1\n" +
+                        (1..3).joinToString("") { "#EXTINF:1,\n$it.ts\n" } + "#EXT-X-ENDLIST\n",
+                ).build()
+                val n = path.substringAfterLast('/').removeSuffix(".ts").toInt()
+                val bytes = segment(n)
+                if (n != 2 || drops.getAndDecrement() <= 0) return MockResponse.Builder().body(Buffer().write(bytes)).build()
+                return MockResponse.Builder().body(Buffer().write(bytes, 0, 3_000)).setHeader("Content-Length", bytes.size)
+                    .onResponseEnd(SocketEffect.ShutdownConnection).build()
+            }
+        }
+        server.start()
+        val buf = buffer(server.url("/live.m3u8").toString()).apply { start() }
+        eventually("end") { buf.snapshot().ended }
+        assertArrayEquals((1..3).map(segment).reduce(ByteArray::plus), drain(buf, 0))
     }
 }

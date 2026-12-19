@@ -22,8 +22,10 @@ import kotlin.concurrent.thread
  * pause and [close] it when the listener goes live; it is not reusable.
  *
  * The window is a row of ~10 s files under [dir]: new audio is appended, and a file is deleted once
- * everything in it is older than the window. [copyTo] reads from any point in it and then follows
- * the capture, so playback never reaches the end of a file and stays the same time behind live.
+ * everything in it is older than the window, or sooner to stay under [maxBytes] (only a high-bitrate
+ * video stream gets there: 120 s at 8 Mbps). Too little free space freezes the buffer. [copyTo] reads
+ * from any point in the window and then follows the capture, so playback never reaches the end of a
+ * file and stays the same time behind live.
  *
  * Threads: the capture runs on its own thread; [copyTo] blocks its caller's. [snapshot], [start] and
  * [close] never block, so Main may call them.
@@ -34,11 +36,18 @@ class TimeShiftBuffer(
     private val url: String,
     private val clock: () -> Long,
     private val retryDelayMs: Long = 2_000,
-    private val minFreeBytes: Long = 64L * 1024 * 1024,
+    private val maxBytes: Long = 128L * 1024 * 1024,
+    private val freeBytes: () -> Long = { dir.usableSpace },
 ) : AutoCloseable {
 
-    /** [edgeMs]: when the newest audio arrived, i.e. now while data is flowing. [ended]: nothing more will arrive. */
-    data class Snapshot(val bytes: Long, val playable: Boolean, val ended: Boolean, val edgeMs: Long)
+    /**
+     * [edgeMs]: when the newest audio arrived, i.e. now while data is flowing. [ended]: nothing more will
+     * arrive. [windowMs]: how far back from the edge audio is kept.
+     */
+    data class Snapshot(
+        val bytes: Long, val playable: Boolean, val ended: Boolean, val edgeMs: Long,
+        val windowMs: Long = TimeShiftPolicy.WINDOW_MS,
+    )
 
     private class Segment(val file: File, val start: Long, val startMs: Long)
     private class Mark(val offset: Long, val ms: Long)
@@ -53,6 +62,7 @@ class TimeShiftBuffer(
     @Volatile private var lastByteMs = 0L
     @Volatile private var receiving = false
     @Volatile private var playable = false
+    @Volatile private var windowMs = TimeShiftPolicy.WINDOW_MS
     @Volatile private var ended = false
     @Volatile private var closed = false
     @Volatile private var call: Call? = null
@@ -66,7 +76,7 @@ class TimeShiftBuffer(
     private var hlsNext = -1L
     private var hlsPartial = 0L // bytes already stored of segment hlsNext
 
-    fun snapshot() = Snapshot(end, playable, ended, if (receiving) clock() else lastByteMs)
+    fun snapshot() = Snapshot(end, playable, ended, if (receiving) clock() else lastByteMs, windowMs)
 
     fun start() {
         if (!closed) thread(name = "timeshift-capture") { run() }
@@ -91,7 +101,7 @@ class TimeShiftBuffer(
 
     private fun run() {
         try {
-            if (synchronized(lock) { !closed && (!dir.mkdirs() || dir.usableSpace < minFreeBytes) }) {
+            if (synchronized(lock) { !closed && (!dir.mkdirs() || freeBytes() < MIN_FREE_BYTES) }) {
                 log("not capturing, storage is full")
                 return
             }
@@ -166,13 +176,8 @@ class TimeShiftBuffer(
         synchronized(lock) {
             if (closed) return
             try {
-                if (segments.isEmpty() || now - segments.last().startMs >= SEGMENT_MS) {
-                    closeFile()
-                    val segment = Segment(File(dir, end.toString()), end, now)
-                    out = FileOutputStream(segment.file)
-                    segments += segment
-                    while (segments.size > 1 && segments[1].startMs < now - TimeShiftPolicy.WINDOW_MS - MARGIN_MS) segments.removeFirst().file.delete()
-                    while (marks.isNotEmpty() && marks.first().offset < segments.first().start) marks.removeFirst()
+                if (segments.isEmpty() || now - segments.last().startMs >= SEGMENT_MS || end + n - segments.last().start > maxBytes / SEGMENTS) {
+                    rotate(now)
                 }
                 out!!.write(bytes, 0, n)
             } catch (e: IOException) {
@@ -183,6 +188,23 @@ class TimeShiftBuffer(
             lastByteMs = now
             lock.notifyAll()
         }
+    }
+
+    /** Starts a new file and drops the oldest ones. Holds [lock]. */
+    private fun rotate(now: Long) {
+        closeFile()
+        if (freeBytes() < MIN_FREE_BYTES) throw GiveUp("storage is full, keeping what was captured")
+        val segment = Segment(File(dir, end.toString()), end, now)
+        out = FileOutputStream(segment.file)
+        segments += segment
+        while (segments.size > 1 && segments[1].startMs < now - TimeShiftPolicy.WINDOW_MS - MARGIN_MS) segments.removeFirst().file.delete()
+        // Room for the new file too, so the total stays under the limit.
+        while (segments.size > 1 && end - segments.first().start > maxBytes / SEGMENTS * (SEGMENTS - 1)) {
+            segments.removeFirst().file.delete()
+            // Resume two files in, so a reader at the far end isn't cut off by the next deletions.
+            windowMs = minOf(windowMs, now - segments[minOf(2, segments.lastIndex)].startMs)
+        }
+        while (marks.isNotEmpty() && marks.first().offset < segments.first().start) marks.removeFirst()
     }
 
     private fun findFrame(bytes: ByteArray) {
@@ -290,6 +312,9 @@ class TimeShiftBuffer(
         const val MARK_MS = 100L
         /** Kept past the window so a reader exactly 120 s back is never cut off. */
         const val MARGIN_MS = 5_000L
+        /** [maxBytes] is split into this many files at least. */
+        const val SEGMENTS = 16
+        const val MIN_FREE_BYTES = 64L * 1024 * 1024
         const val STABLE_MS = 30_000L
         const val WAIT_MS = 200L
         const val MAX_PLAYLIST = 1024L * 1024

@@ -320,7 +320,7 @@ internal fun LiveButton(onClick: () -> Unit, style: TextStyle) {
  * it would speak every step, and resuming is already announced once (MainScreen).
  */
 internal fun Modifier.timeShiftSemantics(status: TimeShiftStatus?): Modifier =
-    if (status == null) this else semantics { contentDescription = status.coarse.spoken }
+    if (status == null) this else semantics { contentDescription = status.spokenCoarse }
 
 /** LIVE (seek-to-live-edge) only makes sense for radio; on-demand has no live edge. */
 internal fun showLiveButton(source: PlaybackSource, isTimeShifted: Boolean): Boolean =
