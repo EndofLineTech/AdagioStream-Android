@@ -1,7 +1,9 @@
 package com.adagiostream.android.service.player
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.SurfaceTexture
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -288,8 +290,20 @@ class VLCPlayerWrapper(
         }
         .build()
 
+    /** Headphones unplugged or Bluetooth gone: pause, as the listener would, instead of going on from the speaker. */
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (castOwnsTransport) return
+            DebugLogger.log("Audio output gone, pausing", DebugLogger.Category.AUDIO)
+            pause()
+        }
+    }
+
     init {
         attachEventListener()
+        ContextCompat.registerReceiver(
+            context, noisyReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         setupCastCallbacks()
         networkCallback = registerReconnectOnNetwork(connectivityManager) { scope.launch { handleNetworkAvailable() } }
     }
@@ -812,11 +826,6 @@ class VLCPlayerWrapper(
                     val positionMs = currentPositionMs() // pending start while opening
                     val rate = onDemandRate
                     pause() // before capturing: pause() drops any pending capture
-                    if (opening) {
-                        isSwitchingChannels = true // ignore the stop's stale events
-                        stopPlayer()
-                        _playbackState.value = PlaybackState.Paused
-                    }
                     focus.capture(source, onDemandStreamUrl, positionMs, rate, playerStopped = opening)
                 }
             }
@@ -1155,7 +1164,6 @@ class VLCPlayerWrapper(
         pendingPlayJob?.cancel()
         dropFocusCapture()
         focus.releaseSleepHold()
-        sleepRunner.onSource(PlaybackSource.Radio(channel)) // doPlay() may be a debounce away
 
         // Reset retry state for new channel
         rejoiningChannelId = null
@@ -1172,7 +1180,7 @@ class VLCPlayerWrapper(
             // Guard against stale VLC events during the debounce window —
             // doPlay() will handle the actual stop when the delay expires.
             isSwitchingChannels = true
-            _currentChannel.value = channel
+            load(channel)
             _playbackState.value = PlaybackState.Buffering
             pendingPlayJob = scope.launch {
                 delay(DEBOUNCE_DELAY_MS)
@@ -1181,6 +1189,14 @@ class VLCPlayerWrapper(
         } else {
             doPlay(channel)
         }
+    }
+
+    /** Makes [channel] the loaded station: what pause, play and the other controls apply to from now on. */
+    private fun load(channel: Channel) {
+        val source = PlaybackSource.Radio(channel)
+        startListeningSession(PlaybackContract.resetsListeningTime(_playbackSource.value, source))
+        _currentChannel.value = channel
+        _playbackSource.value = source
     }
 
     private fun doPlay(channel: Channel) {
@@ -1193,10 +1209,7 @@ class VLCPlayerWrapper(
         playlistExpansions = 0
         resolvedStreamUrl = null
 
-        val source = PlaybackSource.Radio(channel)
-        startListeningSession(PlaybackContract.resetsListeningTime(_playbackSource.value, source))
-        _currentChannel.value = channel
-        _playbackSource.value = source
+        load(channel)
         _playbackState.value = PlaybackState.Buffering
         _bitrateKbps.value = 0f
         peakBitrateKbps = 0f
@@ -1443,6 +1456,9 @@ class VLCPlayerWrapper(
         if (playerIsPlaying()) {
             listeningTimer.fold()
             command { it.pause() }
+        } else if (isOpeningOnDemand(_playbackSource.value, _playbackState.value, isPlaying = false, hasReceivedPlayingEvent)) {
+            haltPlayer() // can't be paused reliably yet; play re-opens it at its pending start
+            _playbackState.value = PlaybackState.Paused
         }
     }
 
@@ -1635,6 +1651,7 @@ class VLCPlayerWrapper(
         stopBitratePolling()
         listeningTimer.reset()
         try { connectivityManager.unregisterNetworkCallback(networkCallback) } catch (_: Exception) {}
+        try { context.unregisterReceiver(noisyReceiver) } catch (_: Exception) {}
         scope.cancel()
         audioManager.abandonAudioFocusRequest(audioFocusRequest)
         val player = mediaPlayer

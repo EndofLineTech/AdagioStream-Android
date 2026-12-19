@@ -1,6 +1,7 @@
 package com.adagiostream.android.service.player
 
 import android.app.Application
+import android.content.Intent
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import com.adagiostream.android.model.PlaybackState
@@ -261,6 +262,128 @@ class SleepTimerWrapperTest : FakeVlcTest() {
         val before = timer
         advance(60_000)
         assertEquals(before, timer)
+    }
+
+    // ---- headphones unplugged, Bluetooth gone (parity-t68.57) ------------------
+
+    private fun unplug() {
+        context.sendBroadcast(Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        advance(0)
+    }
+
+    @Test
+    fun `unplugged, radio pauses with its audio kept, like a user pause`() {
+        playLive()
+        unplug()
+        assertEquals(PlaybackState.Paused, state)
+        air(5)
+        await("saved") { (status?.ms ?: 0) >= 4_000 || run { advance(1_000); false } }
+        resumeBehind()
+        assertEquals("the one connection", 1, live.sockets.size)
+    }
+
+    @Test
+    fun `unplugged while radio connects, it stays silent until play`() {
+        wrapper.play(station)
+        await("station connected") { live.sockets.size == 1 }
+        unplug()
+        assertEquals(PlaybackState.Paused, state)
+        advance(10_000)
+        assertEquals(0, plays.get())
+        wrapper.resume()
+        await("live again") { live.sockets.size == 2 }
+    }
+
+    @Test
+    fun `unplugged during the switch to another station, that one doesn't start`() {
+        playLive()
+        wrapper.play(channel("b", live.url + "/b"))
+        unplug()
+        assertEquals(PlaybackState.Paused, state)
+        advance(5_000)
+        assertEquals(1, live.sockets.size)
+        assertEquals(PlaybackSource.Radio(channel("b", live.url + "/b")), wrapper.playbackSource.value)
+        wrapper.resume()
+        await("the new station") { live.sockets.size == 2 }
+    }
+
+    @Test
+    fun `unplugged right after music stopped for a station, the station doesn't start`() {
+        wrapper.stop()
+        wrapper.play(station) // debounced with nothing loaded before it
+        unplug()
+        assertEquals(PlaybackState.Paused, state)
+        advance(5_000)
+        assertEquals(0, live.sockets.size)
+        wrapper.resume()
+        await("the station") { live.sockets.size == 1 }
+    }
+
+    @Test
+    fun `unplugged, on-demand content pauses where it is`() {
+        for (source in listOf(library, book, episode)) {
+            playItem(source)
+            time = 42_000
+            unplug()
+            await("player paused") { !vlcPlaying }
+            vlc(MediaPlayer.Event.Paused)
+            assertEquals(PlaybackState.Paused, state)
+            assertEquals(42_000, wrapper.currentPositionMs())
+        }
+    }
+
+    @Test
+    fun `unplugged while an item opens, it stays silent, and play opens it at its place`() {
+        opens { wrapper.playAudiobookFile("http://127.0.0.1/b", book, 42_000, 1f) }
+        vlc(MediaPlayer.Event.Opening)
+        val stopped = stops.get()
+        unplug()
+        assertEquals(PlaybackState.Paused, state)
+        await("player stopped") { stops.get() > stopped }
+        assertEquals(42_000, wrapper.currentPositionMs())
+        opens { wrapper.resume() }
+        assertEquals(PlaybackState.Buffering, state)
+        assertEquals(42_000, wrapper.currentPositionMs())
+    }
+
+    @Test
+    fun `unplugged during the fade, it pauses, at full volume for the next play, and nothing starts it again`() {
+        playLive()
+        countdownWith(5_000)
+        assertTrue("fading", volume < 100)
+        unplug()
+        assertEquals(PlaybackState.Paused, state)
+        advance(1_000)
+        assertVolume("after the fade", 100)
+        advance(20_000)
+        assertEquals(PlaybackState.Paused, state)
+        assertTrue("the timer waits", timer is Countdown)
+        assertTrue("the audio is kept", wrapper.needsForegroundWhilePaused)
+    }
+
+    @Test
+    fun `unplugged during a call, nothing resumes after it`() {
+        playItem(library)
+        focus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        vlc(MediaPlayer.Event.Paused)
+        unplug()
+        val before = plays.get()
+        focus(AudioManager.AUDIOFOCUS_GAIN)
+        Thread.sleep(200) // the player's thread
+        assertEquals(before, plays.get())
+    }
+
+    @Test
+    fun `unplugged while casting or stopped, nothing happens`() {
+        unplug()
+        assertEquals(PlaybackState.Idle, state)
+        casting.value = true
+        wrapper.play(station)
+        remote.value = PlaybackState.Playing
+        advance(0)
+        unplug()
+        assertEquals(PlaybackState.Playing, state)
+        verify(exactly = 0) { cast.pause() }
     }
 
     // ---- focus -----------------------------------------------------------------
