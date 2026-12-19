@@ -21,6 +21,10 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.stateDescription
 
 /**
  * A small baseball diamond showing base runners.
@@ -36,7 +40,11 @@ fun BaseballDiamond(
     activeColor: Color = MaterialTheme.colorScheme.primary,
     inactiveColor: Color = MaterialTheme.colorScheme.outlineVariant,
 ) {
-    Canvas(modifier = modifier.size(size)) {
+    Canvas(
+        modifier = modifier.size(size).semantics {
+            contentDescription = A11yLabels.baseRunners(onFirst, onSecond, onThird)
+        },
+    ) {
         val w = this.size.width
         val h = this.size.height
         val baseSize = w * 0.28f

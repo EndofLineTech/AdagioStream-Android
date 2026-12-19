@@ -48,6 +48,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.adagiostream.android.service.account.RawChannelGroupInventory
 import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
+import androidx.compose.ui.semantics.heading
 
 internal data class SxmGroupOption(
     val name: String,
@@ -245,7 +246,7 @@ internal fun SxmChannelGroupsContent(
                     }
                 }
                 if (state.available.isNotEmpty()) {
-                    item { Text("Available Groups", style = MaterialTheme.typography.titleMedium) }
+                    item { Text("Available Groups", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() }) }
                     items(state.available, key = { "available:${it.name}" }) { option ->
                         SxmGroupRow(option, enabled = state.editable) {
                             onToggle(option.name)
@@ -255,7 +256,7 @@ internal fun SxmChannelGroupsContent(
                 if (state.unavailable.isNotEmpty()) {
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Unavailable Selected Groups", style = MaterialTheme.typography.titleMedium)
+                            Text("Unavailable Selected Groups", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
                             Text(
                                 "These names are not in the current inventory. Deselect them to remove them.",
                                 style = MaterialTheme.typography.bodySmall,

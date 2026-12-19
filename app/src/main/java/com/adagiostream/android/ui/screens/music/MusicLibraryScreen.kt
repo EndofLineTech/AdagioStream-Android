@@ -45,6 +45,8 @@ import coil3.request.ImageRequest
 import androidx.compose.ui.platform.LocalContext
 import com.adagiostream.android.service.navidrome.Artist
 import com.adagiostream.android.service.navidrome.NavidromeCoverArtRequest
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
 
 /**
  * Root Music tab screen (baw.2.3, baw.2.5).
@@ -95,7 +97,7 @@ fun MusicLibraryScreen(
             Text(
                 text = "Music",
                 style = MaterialTheme.typography.headlineMedium,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).semantics { heading() },
             )
             // Search is network-only — hidden in offline mode (baw.12).
             if (api != null && !offlineMode) {

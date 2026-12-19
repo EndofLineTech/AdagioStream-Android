@@ -18,6 +18,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.stateDescription
 
 @Composable
 fun GroupHeader(
@@ -35,6 +39,11 @@ fun GroupHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .semantics {
+                heading()
+                contentDescription = A11yLabels.groupHeader(name, count)
+                stateDescription = A11yLabels.expandedState(isExpanded)
+            }
             .clickable(onClick = onToggle)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -53,7 +62,7 @@ fun GroupHeader(
         )
         Icon(
             imageVector = Icons.Default.ExpandMore,
-            contentDescription = if (isExpanded) "Collapse" else "Expand",
+            contentDescription = null, // state is on the row
             modifier = Modifier.rotate(rotation),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
