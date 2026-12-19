@@ -1,0 +1,272 @@
+package com.adagiostream.android.service.player
+
+import android.app.Application
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import com.adagiostream.android.model.Account
+import com.adagiostream.android.model.AccountType
+import com.adagiostream.android.model.PlaybackState
+import com.adagiostream.android.service.audiobookshelf.ABSProgressSyncQueue
+import com.adagiostream.android.service.audiobookshelf.AbsAudioTrack
+import com.adagiostream.android.service.audiobookshelf.AbsChapter
+import com.adagiostream.android.service.audiobookshelf.AbsPlaybackSession
+import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
+import com.adagiostream.android.service.audiobookshelf.AudiobookTimeline
+import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApi
+import com.adagiostream.android.service.audiobookshelf.OfflineAudiobook
+import com.adagiostream.android.service.audiobookshelf.OfflineAudiobookSource
+import com.adagiostream.android.service.audiobookshelf.PodcastEpisodeOrder
+import com.adagiostream.android.service.audiobookshelf.PodcastPlaybackContext
+import com.adagiostream.android.testutil.TestFixtures
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.videolan.libvlc.MediaPlayer
+import java.io.File
+
+/**
+ * beads_adagio-g9y: libVLC reports Playing, at time 0, before it has sought to `:start-time`. Until the
+ * new place is heard nothing may read, store or sync the player's own time. The real wrapper and
+ * coordinator around a fake player.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class)
+class OpeningPositionTest : FakeVlcTest() {
+    override fun createWrapper() = VLCPlayerWrapper(context, 1, CastManager(context))
+
+    private enum class Kind { OneFile, SeveralFiles, Offline, Podcast }
+
+    private val deep = 18_000.0 // 5 h
+    private val synced = mutableListOf<Double>()
+    private var nowMs = 0L
+    private val main = CoroutineScope(Dispatchers.Main)
+
+    private fun timeline(kind: Kind): AudiobookTimeline {
+        val scheme = if (kind == Kind.Offline) "file://" else ""
+        fun file(index: Int, start: Double, duration: Double) = AbsAudioTrack(index, start, duration, null, "$scheme/f$index.m4b")
+        return AudiobookTimeline(
+            if (kind == Kind.SeveralFiles) listOf(file(0, 0.0, 14_400.0), file(1, 14_400.0, 21_600.0)) else listOf(file(0, 0.0, 36_000.0)),
+            if (kind == Kind.Podcast) emptyList()
+            else listOf(AbsChapter(0, "1", 0.0, 600.0), AbsChapter(1, "2", 600.0, 17_000.0), AbsChapter(2, "3", 17_000.0, 19_000.0), AbsChapter(3, "4", 19_000.0, 36_000.0)),
+        )
+    }
+
+    /** Opens [kind] at 5 h and stops where libVLC is Playing, at 0, before its seek. */
+    private fun open(kind: Kind): AudiobookPlaybackCoordinator {
+        synced.clear()
+        val files = timeline(kind)
+        val api = mockk<AudiobookshelfApi>(relaxed = true) {
+            if (kind == Kind.Offline) coEvery { openPlaybackSession(any(), any(), any(), any()) } throws java.io.IOException()
+            else coEvery { openPlaybackSession(any(), any(), any(), any()) } returns AbsPlaybackSession(
+                id = "s", playMethod = 0, currentTime = deep, duration = 36_000.0, chapters = files.chapters, audioTracks = files.files, displayTitle = "B",
+            )
+            coEvery { syncSession(any(), any(), any(), any()) } answers { synced += secondArg<Double>() }
+            every { resolveContentUrl(any()) } answers { ("http://127.0.0.1" + firstArg<String>()).toHttpUrl() }
+            every { coverUrl(any(), any(), any()) } returns null
+        }
+        val offline = mockk<OfflineAudiobookSource>(relaxed = true) {
+            coEvery { completeBook(any()) } returns OfflineAudiobook("b", "B", null, null, deep, files)
+            coEvery { savePosition(any(), any(), any()) } answers { synced += thirdArg<Double>() }
+        }
+        val coordinator = AudiobookPlaybackCoordinator(
+            player = wrapper,
+            queue = ABSProgressSyncQueue(File(context.cacheDir, "q${System.nanoTime()}.json")),
+            apiFactory = { _, _, _, _, _ -> api },
+            playerState = wrapper.playbackState,
+            playbackSource = wrapper.playbackSource,
+            offlineBooks = offline,
+            scope = main,
+            mainDispatcher = Dispatchers.Main.immediate,
+            clock = { nowMs },
+        )
+        val account = Account(id = "a", name = "A", type = AccountType.Audiobookshelf(host = "http://127.0.0.1", username = "u", accessToken = "a", refreshToken = "r"))
+        opens {
+            main.launch {
+                if (kind == Kind.Podcast) coordinator.playPodcastEpisode(account, "b", "e", PodcastPlaybackContext("b", "Show", emptyList(), PodcastEpisodeOrder.NEWEST_FIRST))
+                else coordinator.playAudiobook(account, "b")
+            }
+        }
+        time = 0
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        assertEquals(PlaybackState.Playing, state)
+        return coordinator
+    }
+
+    private fun focus(change: Int) {
+        val request: AudioFocusRequest = shadowOf(context.getSystemService(AudioManager::class.java)).lastAudioFocusRequest.audioFocusRequest
+        val listener = AudioFocusRequest::class.java.getMethod("getOnAudioFocusChangeListener").invoke(request)
+        (listener as AudioManager.OnAudioFocusChangeListener).onAudioFocusChange(change)
+        advance(0)
+    }
+
+    /** Does [action] in the window, for every kind of item, and checks every place written anywhere. */
+    private fun inWindow(syncs: Boolean = true, action: (AudiobookPlaybackCoordinator) -> Unit) {
+        for (kind in Kind.entries) {
+            val coordinator = open(kind)
+            action(coordinator)
+            advance(3_000)
+            assertEquals("$kind", deep, coordinator.globalPositionSeconds(), 0.0)
+            if (syncs) assertTrue("$kind synced", synced.isNotEmpty())
+            coordinator.stop()
+            advance(100)
+            assertEquals("$kind synced", listOf(deep), synced.distinct())
+        }
+        main.cancel()
+    }
+
+    @Test
+    fun `end of chapter aims at the chapter being opened and does not fire`() = inWindow(syncs = false) { c ->
+        c.chapterEndAhead()?.let { end ->
+            assertEquals(19_000.0, end, 0.0)
+            wrapper.setSleepTimer(SleepTimer.EndOfChapter(end))
+            advance(3_000)
+            assertEquals(SleepTimer.EndOfChapter(19_000.0), wrapper.sleepTimer.value)
+            assertEquals(PlaybackState.Playing, state)
+        }
+    }
+
+    @Test
+    fun `a pause stores the place being opened`() = inWindow {
+        wrapper.pause()
+        vlc(MediaPlayer.Event.Paused)
+    }
+
+    @Test
+    fun `a call stores the place being opened`() = inWindow {
+        focus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        vlc(MediaPlayer.Event.Paused)
+    }
+
+    @Test
+    fun `the periodic sync sends the place being opened`() = inWindow { c ->
+        nowMs += 20_000
+        c.onTick()
+    }
+
+    @Test
+    fun `going to the background sends the place being opened`() = inWindow { it.onAppBackground() }
+
+    @Test
+    fun `a failure keeps the place being opened`() = inWindow(syncs = false) {
+        time = 500
+        vlc(MediaPlayer.Event.EncounteredError)
+        assertTrue("$state", state is PlaybackState.Error)
+    }
+
+    @Test
+    fun `a countdown that fires before a seek lands pauses at the seek's target`() {
+        for (kind in Kind.entries) {
+            val c = open(kind)
+            played = 500
+            time = 100_000
+            wrapper.setSleepTimer(SleepTimer.Countdown(5))
+            repeat(2_995) { played++; advance(100) }
+            synced.clear()
+            c.seekTo(deep + 60)
+            await("sought") { time > 100_000 }
+            time = 100_000 // libVLC still reports the old place
+            advance(1_400)
+            assertEquals("$kind fired", SleepTimer.Off, wrapper.sleepTimer.value)
+            vlc(MediaPlayer.Event.Paused)
+            advance(100)
+            c.stop()
+            advance(100)
+            assertEquals("$kind", listOf(deep + 60), synced.distinct())
+        }
+        main.cancel()
+    }
+
+    @Test
+    fun `once heard, the player's own time counts, wherever it plays from`() {
+        val c = open(Kind.OneFile)
+        time = 18_001_000
+        played = 5
+        assertEquals("landed", deep + 1, c.globalPositionSeconds(), 0.0)
+        time = 3_000 // the seek failed: it plays from the start
+        played = 200
+        assertEquals("playing from 0", 3.0, c.globalPositionSeconds(), 0.0)
+        c.seekTo(deep)
+        await("sought") { time != 3_000L }
+        time = 3_000
+        assertEquals("seeking", deep, c.globalPositionSeconds(), 0.0)
+        wrapper.seekToPositionMs(10_000)
+        await("sought again") { time == 10_000L }
+        played++
+        time = 10_500
+        assertEquals("sought", 10.5, c.globalPositionSeconds(), 0.0)
+        main.cancel()
+    }
+
+    @Test
+    fun `music keeps its place too, and a failure re-opens there`() {
+        opens { wrapper.playLibraryTrack("http://127.0.0.1/t", PlaybackSource.Library(TestFixtures.makeTracks(1), 0), 90_000) }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        assertEquals(90_000, wrapper.currentPositionMs())
+        wrapper.seekToPositionMs(120_000)
+        await("sought") { time == 120_000L }
+        time = 1_000
+        assertEquals(120_000, wrapper.currentPositionMs())
+        vlc(MediaPlayer.Event.EncounteredError)
+        assertEquals(120_000, wrapper.currentPositionMs())
+    }
+
+    @Test
+    fun `a chapter end that the real place is far past is no place to pause at`() {
+        val c = open(Kind.OneFile)
+        played = 500
+        time = 18_000_000
+        wrapper.setSleepTimer(SleepTimer.EndOfChapter(600.0))
+        advance(1_500)
+        vlc(MediaPlayer.Event.Paused)
+        assertEquals(SleepTimer.Off, wrapper.sleepTimer.value)
+        assertEquals(deep, c.globalPositionSeconds(), 0.0)
+        main.cancel()
+    }
+
+    @Test
+    fun `a new item counts as heard only from its first sound`() {
+        open(Kind.OneFile)
+        wrapper.setSleepTimer(SleepTimer.Countdown(5))
+        played = 100
+        advance(1_000)
+        val before = (wrapper.sleepTimer.value as SleepTimer.Countdown).remainingMs
+        played = 0 // the next item, not heard yet
+        advance(5_000)
+        assertEquals(before.toDouble(), (wrapper.sleepTimer.value as SleepTimer.Countdown).remainingMs.toDouble(), 0.0)
+        main.cancel()
+    }
+
+    @Test
+    fun `a pause while the next episode is looked up holds at the end, and play looks again`() {
+        var lookups = 0
+        wrapper.onAudiobookFileEnded = { lookups++ }
+        val episode = PlaybackSource.Audiobook("b", "E", null, null, 400.0, null, fileEndSeconds = 400.0, episodeId = "e")
+        opens { wrapper.playAudiobookFile("http://127.0.0.1/e", episode, 0, 1f) }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 100
+        time = 400_000
+        vlc(MediaPlayer.Event.EndReached)
+        assertEquals(1, lookups)
+        assertEquals(PlaybackState.Buffering, state)
+        wrapper.pause()
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals(400_000, wrapper.currentPositionMs())
+        wrapper.resume()
+        assertEquals(PlaybackState.Buffering, state)
+        assertEquals(2, lookups)
+        wrapper.pause()
+        assertEquals("again", PlaybackState.Paused, state)
+    }
+}

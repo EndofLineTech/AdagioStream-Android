@@ -66,7 +66,7 @@ class SleepTimerWrapperTest : FakeVlcTest() {
             else wrapper.playLibraryTrack("http://127.0.0.1/t", source as PlaybackSource.Library, startMs)
         }
         vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
-        played = 1
+        played = 100 // long enough for any [time] a test sets to be believed
         assertEquals(PlaybackState.Playing, state)
     }
 
@@ -325,6 +325,7 @@ class SleepTimerWrapperTest : FakeVlcTest() {
     fun `unplugged, on-demand content pauses where it is`() {
         for (source in listOf(library, book, episode)) {
             playItem(source)
+            played = 100
             time = 42_000
             unplug()
             await("player paused") { !vlcPlaying }
