@@ -44,13 +44,13 @@ fun StarButton(starred: Boolean, onToggle: () -> Unit, itemName: String) {
 internal const val STAR_OFFLINE_MESSAGE = "You're offline. Turn off Offline Mode to change stars."
 internal const val STAR_FAILED_MESSAGE = "Failed to update star."
 
-/** Star-toggle failure alert (iOS "Save Error"); null [message] shows nothing. */
+/** Star-toggle failure alert (iOS "Star Error"); null [message] shows nothing. */
 @Composable
 fun StarErrorDialog(message: String?, onDismiss: () -> Unit) {
     if (message == null) return
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Save Error") },
+        title = { Text("Star Error") },
         text = { Text(message) },
         confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } },
     )
