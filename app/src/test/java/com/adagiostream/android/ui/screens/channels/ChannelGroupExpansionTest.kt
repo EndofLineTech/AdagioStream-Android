@@ -58,4 +58,35 @@ class ChannelGroupExpansionTest {
         assertEquals(setOf("Rock", "Jazz"), expanded)
         assertEquals(start, toggleExpandKey(expanded, "Jazz"))
     }
+
+    private val failed = "Failed to load Bad: Network error: The request failed."
+    private val hidden = "All groups hidden. Enable groups in Settings > Manage Groups to see channels here."
+    private val none = "No channels available"
+
+    private fun live(search: String = "", error: String? = null, groups: Int = 0, above: String? = null) =
+        emptyListContent(search, error, groups, hasPullToRefresh = true, errorShownAbove = above)
+
+    private fun guide(search: String = "", error: String? = null, groups: Int = 0) =
+        emptyListContent(search, error, groups, hasPullToRefresh = false, errorShownAbove = null)
+
+    @Test
+    fun `live empty list covers every case`() {
+        assertEquals(EmptyListContent(none), live(search = "x", error = failed, groups = 3)) // search wins
+        assertEquals(EmptyListContent(failed, "Pull down to retry"), live(error = failed, groups = 3))
+        assertEquals(EmptyListContent(hidden), live(groups = 3))
+        assertEquals(EmptyListContent(none), live())
+    }
+
+    @Test
+    fun `live does not repeat the error line shown above the list`() {
+        assertEquals(EmptyListContent(null, "Pull down to retry"), live(error = failed, above = failed))
+    }
+
+    @Test
+    fun `guide empty list covers every case and offers Retry for a failure`() {
+        assertEquals(EmptyListContent(none), guide(search = "x", error = failed, groups = 3))
+        assertEquals(EmptyListContent(failed, null, showRetry = true), guide(error = failed, groups = 3))
+        assertEquals(EmptyListContent(hidden), guide(groups = 3))
+        assertEquals(EmptyListContent(none), guide())
+    }
 }

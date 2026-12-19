@@ -55,6 +55,7 @@ class AccountManagerProviderInventoryTest {
         every { playlists } returns MutableStateFlow(emptyList())
         every { isLoaded } returns MutableStateFlow(true)
         every { loadError } returns MutableStateFlow(null)
+        every { resetAll() } returns Unit
     }
     private val audiobookDownloads = mockk<AudiobookDownloadActions>(relaxed = true)
     private var storedSettings = AppSettings(sxmChannelGroups = null)
@@ -270,6 +271,105 @@ class AccountManagerProviderInventoryTest {
 
         io.mockk.coVerify(exactly = 1) { audiobookDownloads.deleteAllForAccount("abs") }
         assertEquals(listOf("keep"), manager.accounts.value.map { it.id })
+    }
+
+    @Test
+    fun `hiding a group while grouped by account hides that group not the account section`() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = response(
+                "#EXTM3U\n#EXTINF:-1 group-title=\"G1\",One\nhttps://s.example/1\n" +
+                    "#EXTINF:-1 group-title=\"G2\",Two\nhttps://s.example/2\n",
+            )
+        }
+        val manager = manager(listOf(account("acct", "/a.m3u")))
+        manager.awaitInitialLoad()
+        advanceUntilIdle()
+
+        manager.updateGroupingMode(com.adagiostream.android.model.ChannelGroupingMode.BY_PROVIDER)
+        assertEquals(setOf("G1", "G2"), manager.allGroupNames.value)
+        manager.toggleGroupEnabled("G1")
+
+        assertEquals(setOf("G2"), storedSettings.enabledGroups)
+        assertEquals(listOf("acct"), manager.groups.value.map { it.name })
+        assertEquals(listOf("Two"), manager.groups.value.single().channels.map { it.name })
+
+        manager.updateGroupingMode(com.adagiostream.android.model.ChannelGroupingMode.ALL_GROUPS)
+        assertEquals(listOf("G2"), manager.groups.value.map { it.name })
+    }
+
+    private fun failingBad(failBad: AtomicBoolean = AtomicBoolean(true)) = object : Dispatcher() {
+        override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
+            "/ok.m3u" -> response(m3u("G"))
+            "/bad.m3u" -> if (failBad.get()) MockResponse.Builder().code(500).build() else response(m3u("H"))
+            else -> MockResponse.Builder().code(500).build()
+        }
+    }
+
+    @Test
+    fun `loadError names the failed account when another loaded and its groups are hidden`() = runTest {
+        server.dispatcher = failingBad()
+        val manager = manager(listOf(account("ok", "/ok.m3u"), account("bad", "/bad.m3u")))
+        manager.awaitInitialLoad()
+        advanceUntilIdle()
+        manager.toggleGroupEnabled("G")
+
+        assertNull(manager.error.value)
+        val text = manager.loadError.value!!
+        assertTrue(text, text.startsWith("Failed to load bad: "))
+        assertFalse(text, text.contains("localhost") || text.contains("/bad.m3u") || text.contains(server.port.toString()))
+        assertTrue(manager.groups.value.isEmpty())
+    }
+
+    @Test
+    fun `loadError is the first enabled failure in list order when every account fails`() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = MockResponse.Builder().code(500).build()
+        }
+        val manager = manager(listOf(account("one", "/1.m3u"), account("two", "/2.m3u")))
+        manager.awaitInitialLoad()
+        advanceUntilIdle()
+
+        assertTrue(manager.loadError.value!!.startsWith("Failed to load one: "))
+        assertEquals(manager.error.value, manager.loadError.value)
+    }
+
+    @Test
+    fun `a failing disabled account is not a loadError`() = runTest {
+        server.dispatcher = failingBad()
+        val manager = manager(listOf(account("ok", "/ok.m3u"), account("bad", "/bad.m3u", enabled = false)))
+        manager.awaitInitialLoad()
+        advanceUntilIdle()
+
+        assertNull(manager.loadError.value)
+    }
+
+    @Test
+    fun `loadError clears when the failed account recovers`() = runTest {
+        val failBad = AtomicBoolean(true)
+        server.dispatcher = failingBad(failBad)
+        val manager = manager(listOf(account("ok", "/ok.m3u"), account("bad", "/bad.m3u")))
+        manager.awaitInitialLoad()
+        advanceUntilIdle()
+        assertTrue(manager.loadError.value != null)
+
+        failBad.set(false)
+        manager.loadAllChannels()
+        advanceUntilIdle()
+
+        assertNull(manager.loadError.value)
+    }
+
+    @Test
+    fun `resetAll clears loadError`() = runTest {
+        server.dispatcher = failingBad()
+        val manager = manager(listOf(account("ok", "/ok.m3u"), account("bad", "/bad.m3u")))
+        manager.awaitInitialLoad()
+        advanceUntilIdle()
+        assertTrue(manager.loadError.value != null)
+
+        manager.resetAll()
+
+        assertNull(manager.loadError.value)
     }
 
     private fun response(body: String) = MockResponse.Builder().code(200).body(body).build()
