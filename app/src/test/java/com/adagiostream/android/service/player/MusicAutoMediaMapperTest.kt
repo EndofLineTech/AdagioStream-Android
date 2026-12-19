@@ -271,6 +271,19 @@ class MusicAutoMediaMapperTest {
     // =========================================================================
 
     @Test
+    fun `a track's row names the list it is in, whatever the ids contain`() {
+        val track = TestFixtures.makeTrack(id = "tr/1 %2F")
+        for (listId in listOf("music_songs", "music_album_a/b", "music_playlist_x%2Fy z")) {
+            val id = MusicAutoMediaMapper.tracksItems(listOf(track), listId).single().mediaId
+            assertEquals(listId, MusicAutoMediaMapper.trackListIdFrom(id))
+            assertEquals(track.id, MusicAutoMediaMapper.trackIdFrom(id))
+        }
+        // Without a list, such as a row the car kept from an older version.
+        assertNull(MusicAutoMediaMapper.trackListIdFrom("music_track_a/b"))
+        assertEquals("a/b", MusicAutoMediaMapper.trackIdFrom("music_track_a/b"))
+    }
+
+    @Test
     fun `trackIdFrom strips the music_track_ prefix`() {
         assertEquals("abc123", MusicAutoMediaMapper.trackIdFrom("music_track_abc123"))
         assertEquals("t-with-dashes", MusicAutoMediaMapper.trackIdFrom("music_track_t-with-dashes"))
@@ -305,16 +318,12 @@ class MusicAutoMediaMapperTest {
     }
 
     /**
-     * Simulates the Android Auto race: the user browses Album A, but Auto's
-     * parallel pre-fetch of sibling nodes overwrites `lastBrowsedParentId` with
-     * Playlist B before the tap resolves, so the "context" tracks resolved for
-     * the tap are actually Playlist B's — which don't contain the tapped
-     * Album-A track. Must return null (NOT index 0) so the caller falls
-     * through to the single-track fallback instead of silently playing the
-     * wrong track from Playlist B.
+     * A list can change between being shown and being tapped. Must return null
+     * (NOT index 0) so the caller falls through to the single-track fallback
+     * instead of silently playing the wrong track.
      */
     @Test
-    fun `trackIndexInContext returns null when the tapped track is not a member (stale browse race)`() {
+    fun `trackIndexInContext returns null when the tapped track is not a member`() {
         val albumATrack = TestFixtures.makeTrack(id = "album-a-track-1")
         val playlistBTracks = TestFixtures.makeTracks(3) // unrelated track IDs
 

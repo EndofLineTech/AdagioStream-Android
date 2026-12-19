@@ -107,4 +107,61 @@ class XtreamCodesApiStreamingTest {
         assertEquals("Group 0", channels[0].group)
         assertEquals("Channel ${streamCount - 1}", channels.last().name)
     }
+
+    // parity-t68.51: some panels send these as numbers.
+    @Test
+    fun `numbers and text decode to the same channels`() = runBlocking {
+        fun channels(q: String, auth: String) = buildClient { req ->
+            val url = req.url.toString()
+            when {
+                url.contains("action=get_live_categories") -> """[{"category_id":${q}5$q,"category_name":${q}24$q}]"""
+                url.contains("action=get_live_streams") ->
+                    """[{"stream_id":${q}101$q,"name":${q}105$q,"stream_icon":${q}0$q,"epg_channel_id":${q}77$q,"category_id":${q}5$q,"container_extension":"ts"},
+                        {"stream_id":102,"name":"null","stream_icon":null,"epg_channel_id":null,"category_id":null}]"""
+                else -> """{"user_info":{"auth":$auth,"status":"Active"},"server_info":{"url":"host","port":${q}8080$q}}"""
+            }
+        }.let { runBlocking { XtreamCodesApi(it).getChannels(AccountType.XtreamCodes(host = "http://example.com", username = "u", password = "p")) } }
+
+        val text = channels("\"", "\"1\"")
+        assertEquals(text, channels("", "1"))
+        val (first, second) = text
+        assertEquals(listOf("101", "105", "24", "77", null), listOf(first.id, first.name, first.group, first.epgChannelID, first.logoURL))
+        assertEquals(listOf("102", "null", "Uncategorized", null, null), listOf(second.id, second.name, second.group, second.epgChannelID, second.logoURL))
+    }
+
+    private fun channels(streams: String, auth: String = """{"user_info":{"auth":1}}""") = runBlocking {
+        val client = buildClient { req ->
+            val url = req.url.toString()
+            when {
+                url.contains("action=get_live_categories") -> "[]"
+                url.contains("action=get_live_streams") -> streams
+                else -> auth
+            }
+        }
+        XtreamCodesApi(client).getChannels(AccountType.XtreamCodes(host = "http://example.com", username = "u", password = "p"))
+    }
+
+    @Test
+    fun `false, 0 and empty are no guide id, so those channels share no guide`() {
+        val values = listOf("false", "\"false\"", "0", "\"0\"", "\"\"", "\" \"", "null", "\"bbc1\"", "10")
+        val streams = values.mapIndexed { i, v -> """{"stream_id":$i,"name":"N","epg_channel_id":$v}""" }
+        assertEquals(List(7) { null } + listOf("bbc1", "10"), channels("$streams").map { it.epgChannelID })
+    }
+
+    @Test
+    fun `a missing channel name is Unknown and the list still loads`() {
+        val list = channels("""[{"stream_id":1,"name":null},{"stream_id":2},{"stream_id":3,"name":"Three"}]""")
+        assertEquals(listOf("Unknown", "Unknown", "Three"), list.map { it.name })
+        assertEquals(listOf("1", "2", "3"), list.map { it.id })
+    }
+
+    @Test
+    fun `an error that is false or empty does not refuse a login the server accepts`() {
+        val one = """[{"stream_id":1,"name":"One"}]"""
+        for (error in listOf("false", "0", "\"\"", "null", "\"false\"")) {
+            assertEquals(error, 1, channels(one, """{"error":$error,"user_info":{"auth":1}}""").size)
+            assertTrue(error, runCatching { channels(one, """{"error":$error,"user_info":{"auth":0}}""") }.exceptionOrNull() is XtreamAuthException)
+        }
+        assertTrue(runCatching { channels(one, """{"error":"no","user_info":{"auth":1}}""") }.exceptionOrNull() is XtreamAuthException)
+    }
 }

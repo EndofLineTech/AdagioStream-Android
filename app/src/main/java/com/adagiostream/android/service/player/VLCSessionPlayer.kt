@@ -141,9 +141,7 @@ class VLCSessionPlayer(
                         displayArtist = channel.group
                         artworkUri = channel.logoURL?.let { android.net.Uri.parse(it) }
                     } else {
-                        val epgEntry = channel.epgChannelID?.let { _ ->
-                            accountManager?.epgEntries?.value?.epgFor(channel)?.firstOrNull { it.isCurrentlyAiring }
-                        }
+                        val epgEntry = accountManager?.epgEntries?.value?.epgFor(channel)?.firstOrNull { it.isCurrentlyAiring }
                         when {
                             trackMeta != null && !liveGameWins -> {
                                 displayTitle = trackMeta.title
