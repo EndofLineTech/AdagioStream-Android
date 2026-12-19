@@ -368,4 +368,51 @@ class SettingsViewModelTest {
         assertTrue(json.contains("42.ts"))
         assertTrue(json.contains("\"Cam\""))
     }
+
+    /** beads_adagio-8c9: this screen's copy is from launch, or defaults when that read failed. */
+    @Test
+    fun `a change writes only that setting`() = runTest {
+        var stored = AppSettings(
+            enabledGroups = setOf("News"), favoriteGroupOrder = listOf("News"), expandedGroups = setOf("News"),
+            appearanceMode = AppearanceMode.DARK, shuffleEnabled = true,
+        )
+        coEvery { persistenceService.updateSettings(any()) } answers {
+            firstArg<(AppSettings) -> AppSettings>()(stored).also { stored = it }
+        }
+        val before = stored
+        val vm = createViewModel() // shows AppSettings()
+        advanceUntilIdle()
+
+        vm.updateBufferDuration(12)
+        vm.updateDebugLogging(true)
+        vm.updateDebugLogging(false) // and back, before anything is written
+        advanceUntilIdle()
+        assertEquals(before.copy(bufferDurationSeconds = 12), stored)
+        assertNull(vm.settingsSaveError.value)
+    }
+
+    @Test
+    fun `a change that failed is written with the next one`() = runTest {
+        val vm = createViewModel()
+        advanceUntilIdle()
+        coEvery { persistenceService.updateSettings(any()) } throws java.io.IOException("full")
+        vm.updateBufferDuration(12)
+        advanceUntilIdle()
+        coEvery { persistenceService.updateSettings(any()) } answers {
+            firstArg<(AppSettings) -> AppSettings>()(AppSettings()).also(updatedSettings::add)
+        }
+        vm.updateTextSizeMode(TextSizeMode.entries.last())
+        advanceUntilIdle()
+        assertEquals(AppSettings(bufferDurationSeconds = 12, textSizeMode = TextSizeMode.entries.last()), updatedSettings.last())
+    }
+
+    @Test
+    fun `delete all data goes through the account manager, which holds back account changes`() = runTest {
+        val vm = createViewModel()
+        vm.deleteAllData()
+        advanceUntilIdle()
+        coVerify(exactly = 1) { accountManager.deleteAllData() }
+        coVerify(exactly = 0) { persistenceService.deleteAllData() }
+        assertTrue(vm.dataDeleted.value)
+    }
 }

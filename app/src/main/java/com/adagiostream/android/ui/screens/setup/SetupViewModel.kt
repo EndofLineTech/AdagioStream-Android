@@ -6,6 +6,7 @@ import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.service.account.AccountManager
 import com.adagiostream.android.service.persistence.PersistenceService
+import com.adagiostream.android.util.DebugLogger
 import com.adagiostream.android.util.UrlSanitizer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -257,12 +258,13 @@ class SetupViewModel @Inject constructor(
     private suspend fun completeSetup() {
         try {
             persistenceService.updateSettings { it.copy(setupCompleted = true) }
-            _setupComplete.value = true
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
-            _errorMessage.value = "Could not save setup completion. The existing settings file was not changed."
+            // Go on all the same, or there would be no way out of setup. It shows again at the next launch.
+            DebugLogger.log("Setup completion could not be saved", DebugLogger.Category.GENERAL)
         }
+        _setupComplete.value = true
     }
 }
 

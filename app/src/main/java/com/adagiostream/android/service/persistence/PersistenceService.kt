@@ -92,8 +92,9 @@ class PersistenceService(
     /**
      * Replaces [file] in one step, or throws and leaves it as it was. Not android.util.AtomicFile: it
      * only logs a failed sync or rename. The temporary file and the copy of an unreadable file stay out of
-     * backups: playlists can hold logins.
+     * backups: playlists can hold logins. Synchronized with [loadSettingsResultSync], which can't wait for [mutex].
      */
+    @Synchronized
     private fun writeSafely(file: File, content: ByteArray) {
         val temporary = File(context.noBackupFilesDir, file.name + TEMPORARY)
         try {
@@ -101,21 +102,26 @@ class PersistenceService(
                 it.write(content)
                 it.fd.sync()
             }
-            if (file in unreadFiles && file.exists()) {
-                val copy = File(context.noBackupFilesDir, "${file.name}.${System.currentTimeMillis()}$UNREADABLE")
-                Files.move(file.toPath(), copy.toPath())
+            val copy = File(context.noBackupFilesDir, "${file.name}.${System.currentTimeMillis()}$UNREADABLE")
+            try {
+                if (file in unreadFiles && file.exists()) file.copyTo(copy)
+                Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            } catch (e: Exception) {
+                copy.delete() // the original is still in its place
+                throw e
             }
-            Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
             unreadFiles -= file
         } finally {
             temporary.delete()
         }
     }
 
-    /** Not cancellable: the caller's copy in memory has changed already, or is about to. */
-    private suspend fun write(file: File, content: String) = withContext(NonCancellable + ioDispatcher) {
-        writeSafely(file, content.toByteArray())
-    }
+    /** Not cancellable, and neither is [onWritten]: what is in memory must not differ from what was written. */
+    private suspend fun write(file: File, content: String, onWritten: () -> Unit = {}) =
+        withContext(NonCancellable + ioDispatcher) {
+            writeSafely(file, content.toByteArray())
+            onWritten()
+        }
 
     companion object {
         private const val KEYSTORE_ALIAS = "adagio_master_key"
@@ -250,7 +256,7 @@ class PersistenceService(
         accounts
     }
 
-    /** For a background worker, which changes no account and tries again later. */
+    /** For a background worker, which changes no account: one that can't be read is one it can't use now. */
     suspend fun loadAccountsOrEmpty(): List<Account> = try {
         loadAccounts()
     } catch (_: AccountsUnreadableException) {
@@ -299,16 +305,22 @@ class PersistenceService(
      */
     private val _settings by lazy {
         MutableStateFlow(
-            loadSettingsResultSync().settings ?: AppSettings(sxmChannelGroups = null),
+            loadSettingsSync(),
         )
     }
     val settings: StateFlow<AppSettings> get() = _settings
 
+    @Synchronized
     fun loadSettingsResultSync(): SettingsLoadResult {
         return try {
             if (settingsFile.exists()) {
                 val raw = tracked(settingsFile) { settingsFile.readText() }
-                val decoded = tracked(settingsFile) { json.decodeFromString<AppSettings>(raw) }
+                val decoded = try {
+                    tracked(settingsFile) { json.decodeFromString<AppSettings>(raw) }
+                } catch (_: IllegalArgumentException) {
+                    // Read, but broken for good: go on with defaults. The next save keeps a copy of the file.
+                    return SettingsLoadResult.ExistingInstallWithoutSettings(standIn())
+                }
                 if ("sxmChannelGroups" in json.parseToJsonElement(raw).jsonObject) {
                     SettingsLoadResult.Loaded(decoded)
                 } else {
@@ -340,8 +352,10 @@ class PersistenceService(
         }
     }
 
-    fun loadSettingsSync(): AppSettings =
-        loadSettingsResultSync().settings ?: AppSettings(sxmChannelGroups = null)
+    /** For settings that exist but can't be used. Setup was done, or at least begun: never start with it again. */
+    private fun standIn() = AppSettings(sxmChannelGroups = null, setupCompleted = settingsFile.exists())
+
+    fun loadSettingsSync(): AppSettings = loadSettingsResultSync().settings ?: standIn()
 
     suspend fun loadSettings(): AppSettings = mutex.withLock {
         loadSettingsSync()
@@ -352,19 +366,17 @@ class PersistenceService(
     }
 
     suspend fun saveSettings(settings: AppSettings) = mutex.withLock {
-        write(settingsFile, json.encodeToString(settings))
-        _settings.value = settings
+        write(settingsFile, json.encodeToString(settings)) { _settings.value = settings }
     }
 
     suspend fun updateSettings(transform: (AppSettings) -> AppSettings): AppSettings = mutex.withLock {
         val updated = transform(loadSettingsResultSync().settingsOrThrow())
-        write(settingsFile, json.encodeToString(updated))
-        _settings.value = updated
+        write(settingsFile, json.encodeToString(updated)) { _settings.value = updated }
         updated
     }
 
-    suspend fun clearAllFavorites() = mutex.withLock {
-        favoritesFile.delete()
+    suspend fun clearAllFavorites(): Unit = mutex.withLock {
+        Files.deleteIfExists(favoritesFile.toPath())
     }
 
     private val deviceIdFile: File
@@ -423,7 +435,7 @@ class PersistenceService(
 
     suspend fun saveLastPlayed(lastPlayed: LastPlayed) = withContext(Dispatchers.IO) {
         mutex.withLock {
-            lastPlayedFile.writeText(json.encodeToString(lastPlayed))
+            writeSafely(lastPlayedFile, json.encodeToString(lastPlayed).toByteArray())
             lastPlayedPositionFile.delete() // full save supersedes any stale sidecar
         }
     }
@@ -535,7 +547,6 @@ class PersistenceService(
         // A user-requested reset is a fresh start even when PackageManager still
         // reports that this package was upgraded in the past.
         val resetSettings = AppSettings(sxmChannelGroups = emptySet())
-        write(settingsFile, json.encodeToString(resetSettings))
-        _settings.value = resetSettings
+        write(settingsFile, json.encodeToString(resetSettings)) { _settings.value = resetSettings }
     }
 }

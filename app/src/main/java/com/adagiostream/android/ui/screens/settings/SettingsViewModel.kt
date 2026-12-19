@@ -38,7 +38,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import javax.inject.Inject
@@ -57,6 +59,10 @@ class SettingsViewModel @Inject constructor(
         it.copy(bufferDurationSeconds = it.bufferDurationSeconds.coerceIn(5, 15))
     })
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    /** [_settings] as last loaded or handed to [save]: what differs from it is what the user changed. */
+    private var unchanged = _settings.value
+    private val diffJson = Json { encodeDefaults = true }
 
     private val _settingsSaveError = MutableStateFlow<String?>(null)
     val settingsSaveError: StateFlow<String?> = _settingsSaveError.asStateFlow()
@@ -105,6 +111,7 @@ class SettingsViewModel @Inject constructor(
             _settings.value = loaded.copy(
                 bufferDurationSeconds = loaded.bufferDurationSeconds.coerceIn(5, 15),
             )
+            unchanged = _settings.value
             DebugLogger.isEnabled = loaded.debugLoggingEnabled
             if (loaded.espnPollingIntervalSeconds == 0) {
                 espnScoreService.setPollingEnabled(false)
@@ -117,6 +124,7 @@ class SettingsViewModel @Inject constructor(
     fun reloadSettings() {
         viewModelScope.launch {
             _settings.value = persistenceService.loadSettings()
+            unchanged = _settings.value
         }
     }
 
@@ -450,25 +458,25 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Writes only what the user changed since the last call, on the settings as stored by then: the rest of
+     * [_settings] can be older than what other parts of the app stored, or defaults when reading them failed.
+     */
     private fun save() {
+        val before = unchanged
+        val old = diffJson.encodeToJsonElement(before).jsonObject
+        val changes = diffJson.encodeToJsonElement(_settings.value).jsonObject.filter { (key, value) -> old[key] != value }
+        unchanged = _settings.value
         viewModelScope.launch {
-            // Read-modify-write (baw.16): shuffleEnabled/repeatMode are owned and
-            // persisted by MusicPlaybackCoordinator (baw.9.4). This VM's _settings
-            // is a snapshot from construction time, so whole-object saving it
-            // would clobber playback state persisted since. Preserve the
-            // coordinator-owned fields from disk; save everything else from here.
             try {
-                persistenceService.updateSettings { persisted ->
-                    _settings.value.copy(
-                        shuffleEnabled = persisted.shuffleEnabled,
-                        repeatMode = persisted.repeatMode,
-                        sxmChannelGroups = persisted.sxmChannelGroups,
-                    )
+                persistenceService.updateSettings { stored ->
+                    diffJson.decodeFromJsonElement(JsonObject(diffJson.encodeToJsonElement(stored).jsonObject + changes))
                 }
                 _settingsSaveError.value = null
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
+                unchanged = before // written with the next change or retry
                 _settingsSaveError.value = "Could not save settings. The existing settings file was not changed."
             }
         }

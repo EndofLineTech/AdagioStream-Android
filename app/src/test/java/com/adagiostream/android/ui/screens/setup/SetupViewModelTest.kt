@@ -222,4 +222,16 @@ class SetupViewModelTest {
         advanceUntilIdle()
         assertTrue(vm.setupComplete.value)
     }
+
+    /** beads_adagio-8c9: there must always be a way on. */
+    @Test
+    fun `setup ends even when that can't be stored`() = runTest {
+        val persistence = mockk<PersistenceService>(relaxed = true) {
+            coEvery { updateSettings(any()) } throws java.io.IOException("disk full")
+        }
+        val vm = SetupViewModel(persistence, accountManager)
+        vm.skip()
+        advanceUntilIdle()
+        assertTrue(vm.setupComplete.value)
+    }
 }

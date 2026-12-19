@@ -1,5 +1,9 @@
 package com.adagiostream.android.service.persistence
 
+import kotlin.concurrent.thread
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AppSettings
@@ -25,6 +29,7 @@ import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 
 /** beads_adagio-8c9: what is stored is never replaced by a list that was not read from it. */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 class SafeStorageTest {
     @get:Rule
@@ -154,8 +159,11 @@ class SafeStorageTest {
         service.saveFavoriteIds(listOf("b"))
         assertEquals(1, keptCopies().size)
 
+        val temporary = File(context.noBackupFilesDir, "accounts_v2.enc.tmp").apply { writeText("left by a crash") }
+
         service.deleteAllData()
 
+        assertFalse(temporary.exists())
         assertEquals(emptyList<File>(), keptCopies())
         assertEquals(emptyList<Account>(), service.loadAccounts())
         service.saveAccounts(listOf(m3u))
@@ -197,4 +205,91 @@ class SafeStorageTest {
 
     /** A folder where the temporary file goes makes every write fail, like a full disk. */
     private fun blockWritesOf(name: String) = assertTrue(File(context.noBackupFilesDir, "$name.tmp").mkdirs())
+
+    private val settingsFile = File(context.filesDir, "settings.json")
+
+    @Test
+    fun `broken settings are set aside and the app goes on with defaults, not with setup`() = runTest {
+        settingsFile.writeText("{not valid settings")
+        assertTrue(service.loadSettingsSync().setupCompleted)
+
+        service.updateSettings { it.copy(debugLoggingEnabled = true) }
+
+        assertEquals(listOf("{not valid settings"), keptCopies().map { it.readText() })
+        assertTrue(service.loadSettings().debugLoggingEnabled)
+        assertTrue(service.loadSettings().setupCompleted)
+    }
+
+    @Test
+    fun `settings that can't be read for a moment are never replaced`() = runTest {
+        service.saveSettings(AppSettings(setupCompleted = true, debugLoggingEnabled = true))
+        val good = File(context.filesDir, "good")
+        assertTrue(settingsFile.renameTo(good))
+        assertTrue(settingsFile.mkdir()) // exists, but reading it fails
+        assertTrue("not first-run setup", service.loadSettingsSync().setupCompleted)
+        assertTrue(runCatching { service.updateSettings { it } }.isFailure)
+        assertTrue(settingsFile.isDirectory)
+        assertEquals(emptyList<File>(), keptCopies())
+
+        assertTrue(settingsFile.delete() && good.renameTo(settingsFile))
+        assertTrue(service.updateSettings { it.copy(sxmChannelGroups = emptySet()) }.debugLoggingEnabled)
+    }
+
+    @Test
+    fun `last played is written safely too`() = runTest {
+        service.saveLastPlayed(LastPlayed.Channel("old"))
+        blockWritesOf("last_played.txt")
+        assertTrue(runCatching { service.saveLastPlayed(LastPlayed.Channel("new")) }.isFailure)
+        assertEquals(LastPlayed.Channel("old"), service.loadLastPlayed())
+    }
+
+    @Test
+    fun `an unreadable file stays in place when replacing it fails after the copy was made`() = runTest {
+        val file = File(context.filesDir, "favorites.json").apply { writeText("[\"broken") }
+        service.loadFavoriteIds()
+        assertTrue(context.filesDir.setWritable(false)) // the copy goes elsewhere; only the last step fails
+        try {
+            repeat(2) { assertTrue(runCatching { service.saveFavoriteIds(listOf("new")) }.isFailure) }
+        } finally {
+            context.filesDir.setWritable(true)
+        }
+        assertEquals("[\"broken", file.readText())
+        assertEquals(emptyList<File>(), keptCopies())
+
+        service.saveFavoriteIds(listOf("new"))
+        assertEquals(listOf("[\"broken"), keptCopies().map { it.readText() })
+        assertEquals(listOf("new"), service.loadFavoriteIds())
+    }
+
+    @Test
+    fun `settings written as their screen closes are also the ones in memory`() = runTest {
+        val io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+        val service = PersistenceService(context, json, isUpgradeInstall = { false }, ioDispatcher = io)
+        service.settings.value
+        val saving = launch(UnconfinedTestDispatcher(testScheduler)) {
+            service.updateSettings { it.copy(debugLoggingEnabled = true) }
+        }
+        saving.cancel() // the write is waiting for its thread
+        saving.join()
+        assertTrue(service.loadSettingsSync().debugLoggingEnabled)
+        assertTrue(service.settings.value.debugLoggingEnabled)
+    }
+
+    @Test
+    fun `the first read of missing settings does not overwrite a save made meanwhile`() = runTest {
+        settingsFile.delete() // the app class has created it
+        var save: Thread? = null
+        lateinit var service: PersistenceService
+        // Asked after the read found no file and before it creates one.
+        service = PersistenceService(context, json, isUpgradeInstall = {
+            if (save == null) {
+                save = thread { runBlocking { service.saveSettings(AppSettings(debugLoggingEnabled = true)) } }
+                save!!.join(1_000) // either saved, or held back until this read is done
+            }
+            false
+        })
+        service.loadSettingsSync()
+        save!!.join()
+        assertTrue(service.loadSettingsSync().debugLoggingEnabled)
+    }
 }
