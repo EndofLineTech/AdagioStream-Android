@@ -704,8 +704,10 @@ class AudiobookPlaybackCoordinator(
      */
     fun onAppBackground() {
         val api = this.api
-        if (active) scope.launch { syncNow() }
-        if (api != null) scope.launch { runCatching { queue.flush(api) } }
+        scope.launch {
+            if (active) syncNow() // first: it takes older places out of the queue
+            if (api != null) runCatching { queue.flush(api) }
+        }
     }
 
     // ---- Tick + sync ---------------------------------------------------------
@@ -771,7 +773,7 @@ class AudiobookPlaybackCoordinator(
         cachePositionToManifest(now.libraryItemId, now.episodeId, global)
         if (now.sessionId == null) return enqueueFinal(now)
         try {
-            now.api.syncSession(now.sessionId, currentTime = global, timeListened = now.timeListened, duration = now.duration)
+            now.sync(now.sessionId)
         } catch (e: AudiobookshelfApiException.SessionNotFound) {
             reopenSession(now, playing)
         } catch (e: Exception) {
@@ -790,9 +792,7 @@ class AudiobookPlaybackCoordinator(
                 reopened?.let { now.api.closeSession(it) }
                 return
             }
-            reopened?.let {
-                now.api.syncSession(it, currentTime = now.global, timeListened = now.timeListened, duration = now.duration)
-            }
+            reopened?.let { now.sync(it) }
             DebugLogger.log("ABS sync: session reopened at ${now.global}s", DebugLogger.Category.PLAYER)
         } catch (_: Exception) {
             enqueueIfCurrent(now, playing)
@@ -922,7 +922,14 @@ class AudiobookPlaybackCoordinator(
         val global: Double,
         val timeListened: Double,
         val duration: Double,
+        /** When [global] was read. */
+        val readAt: Long,
     )
+
+    private suspend fun FinalState.sync(session: String) {
+        api.syncSession(session, currentTime = global, timeListened = timeListened, duration = duration)
+        queue.synced(libraryItemId, episodeId, readAt)
+    }
 
     private fun finalState(): FinalState? {
         if (!active) return null
@@ -934,6 +941,7 @@ class AudiobookPlaybackCoordinator(
             global = lastObservedGlobal,
             timeListened = (lastObservedGlobal - lastSyncedGlobal).coerceAtLeast(0.0),
             duration = totalDuration,
+            readAt = clock(),
         )
     }
 
@@ -965,7 +973,7 @@ class AudiobookPlaybackCoordinator(
         try {
             val sid = f.sessionId
             if (sid != null) {
-                f.api.syncSession(sid, currentTime = f.global, timeListened = f.timeListened, duration = f.duration)
+                f.sync(sid)
             } else {
                 enqueueFinal(f)
             }
@@ -983,7 +991,7 @@ class AudiobookPlaybackCoordinator(
                 currentTime = f.global,
                 duration = f.duration,
                 isFinished = f.duration > 0 && f.global / f.duration >= 1.0 - FINISHED_EPSILON,
-                lastUpdate = clock(),
+                lastUpdate = f.readAt,
             ),
         )
     }

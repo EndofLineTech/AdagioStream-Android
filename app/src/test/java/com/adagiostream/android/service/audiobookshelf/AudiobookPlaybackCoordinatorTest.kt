@@ -1504,4 +1504,36 @@ class AudiobookPlaybackCoordinatorTest {
         assertEquals(played, player.played.size)
         assertEquals("book2", c.nowPlaying.value?.libraryItemId)
     }
+
+    @Test
+    fun `a place the server has taken is never followed by an older queued one`() = runTest {
+        var offline = true
+        val parked = CompletableDeferred<Unit>()
+        coEvery { api.syncSession("sess1", any(), any(), any()) } coAnswers {
+            if (secondArg<Double>() == 30.0) { parked.await(); throw IOException("late") }
+            if (offline) throw IOException("offline")
+        }
+        coEvery { api.batchUpdateProgress(any()) } throws IOException("offline")
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        fun listenTo(seconds: Long) {
+            player.positionMs = seconds * 1_000
+            nowMs = seconds * 1_000
+            c.onTick()
+        }
+        listenTo(25)
+        assertEquals(25.0, queue.snapshot().single().currentTime, 0.0)
+        nowMs = 30_000
+        player.positionMs = 30_000
+        launch(UnconfinedTestDispatcher(testScheduler)) { c.syncNow() } // hangs
+        offline = false
+        listenTo(50)
+        assertTrue("older than what the server has", queue.isEmpty)
+        nowMs = 60_000
+        parked.complete(Unit)
+        assertTrue("failed late: ${queue.snapshot()}", queue.isEmpty)
+        offline = true
+        listenTo(80)
+        assertEquals("newer", 80.0, queue.snapshot().single().currentTime, 0.0)
+    }
 }
