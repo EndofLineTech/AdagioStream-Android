@@ -79,6 +79,20 @@ class SessionCommandRoutingTest {
         verify(exactly = 1) { w.stop() }
     }
 
+    /** parity-t68.41: Media3 must still pass the press on at the ends of the list, where the player wraps. */
+    @Test
+    fun `radio - next on the last channel and previous on the first reach the player`() {
+        val (last, w1) = player(PlaybackSource.Radio(radioB), radioB)
+        last.seekToNext()
+        last.seekToNextMediaItem()
+        verify(exactly = 2) { w1.playNext() }
+
+        val (first, w2) = player(PlaybackSource.Radio(radioA), radioA)
+        first.seekToPrevious()
+        first.seekToPreviousMediaItem()
+        verify(exactly = 2) { w2.playPrevious() }
+    }
+
     @Test
     fun `library - queue next-prev, positional seek, shuffle-repeat, stop stops`() {
         val (p, w) = player(PlaybackSource.Library(TestFixtures.makeTracks(3), index = 1))

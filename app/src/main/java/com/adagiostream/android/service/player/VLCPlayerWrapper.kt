@@ -1402,23 +1402,25 @@ class VLCPlayerWrapper(
         focus.reset()
     }
 
+    /** Wraps from the last channel to the first, as on iOS (parity-t68.41). */
     fun playNext() {
         val current = _currentChannel.value ?: return
         val channelList = _channelList.value
         val index = channelList.indexOfFirst { it.id == current.id }
         DebugLogger.log("playNext(): current=${current.name}, index=$index, listSize=${channelList.size}", DebugLogger.Category.PLAYER)
-        if (index >= 0 && index < channelList.size - 1) {
-            play(channelList[index + 1])
+        if (index >= 0) {
+            play(channelList[(index + 1) % channelList.size])
         }
     }
 
+    /** Wraps from the first channel to the last. */
     fun playPrevious() {
         val current = _currentChannel.value ?: return
         val channelList = _channelList.value
         val index = channelList.indexOfFirst { it.id == current.id }
         DebugLogger.log("playPrevious(): current=${current.name}, index=$index, listSize=${channelList.size}", DebugLogger.Category.PLAYER)
-        if (index > 0) {
-            play(channelList[index - 1])
+        if (index >= 0) {
+            play(channelList[(index - 1 + channelList.size) % channelList.size])
         }
     }
 

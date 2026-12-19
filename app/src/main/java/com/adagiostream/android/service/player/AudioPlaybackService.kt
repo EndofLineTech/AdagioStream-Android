@@ -58,6 +58,7 @@ import com.adagiostream.android.service.audiobookshelf.sortedEpisodes
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
 import com.adagiostream.android.util.DebugLogger
 import com.adagiostream.android.util.DebugLogger.Category.AUTO
+import com.adagiostream.android.widget.widgetTitle
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -72,6 +73,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -95,7 +97,6 @@ class AudioPlaybackService : MediaLibraryService() {
 
     private var mediaLibrarySession: MediaLibrarySession? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private var lastBrowsedParentId: String? = null
     private var customButtonJob: kotlinx.coroutines.Job? = null
 
     // ---- Navidrome / music browse state (baw.7.1) -------------------------
@@ -133,6 +134,9 @@ class AudioPlaybackService : MediaLibraryService() {
      * root node (baw.7.1, iOS parity: random 100).
      */
     private val cachedRandomSongs = mutableListOf<Track>()
+
+    /** The account [cachedRandomSongs] belongs to. */
+    private var randomSongsAccount: AccountType.Subsonic? = null
 
     // ---- Audiobookshelf browse state (beads_adagio-59p.1.7) ----------------
 
@@ -174,11 +178,7 @@ class AudioPlaybackService : MediaLibraryService() {
     companion object {
         private const val NOTIFICATION_CHANNEL_ID = "playback"
         private const val NOTIFICATION_ID = 1001
-        private const val ROOT_ID = "root"
-        private const val FAVORITES_ID = "favorites"
         private const val LOVED_SONGS_ID = "loved_songs"
-        private const val CUSTOM_PLAYLIST_PREFIX = "custom_playlist_"
-        private const val CUSTOM_GROUP_PREFIX = "custom_group_"
         private val TOGGLE_FAVORITE_COMMAND = SessionCommand("TOGGLE_FAVORITE", Bundle.EMPTY)
         private val SEEK_TO_LIVE_COMMAND = SessionCommand("SEEK_TO_LIVE", Bundle.EMPTY)
         private val TOGGLE_LOVED_TRACK_COMMAND = SessionCommand("TOGGLE_LOVED_TRACK", Bundle.EMPTY)
@@ -205,26 +205,27 @@ class AudioPlaybackService : MediaLibraryService() {
         buildSession()
         DebugLogger.log("MediaLibrarySession built, session=$mediaLibrarySession", AUTO)
 
-        // Reactive browse tree updates (debounced to batch rapid changes during init)
+        // Refresh the lists in the car whose content changed (debounced to batch rapid changes during init).
+        // Media3 only passes it on to a controller that has that list open.
         serviceScope.launch {
+            var shown = emptyMap<String, List<Any>>()
             combine(
                 accountManager.groups,
                 accountManager.channels,
                 customPlaylistManager.playlists,
-            ) { groups, channels, playlists ->
-                val favorites = channels.filter { it.isFavorite }
-                Triple(groups.size + playlists.size, channels.size, favorites.size)
-            }
+                ::Triple,
+            )
                 .debounce(500L)
-                .distinctUntilChanged()
-                .collect { (totalGroups, channelCount, favCount) ->
-                    val rootChildCount = currentRootChildCount()
-                    val controllers = mediaLibrarySession?.connectedControllers ?: emptyList()
-                    DebugLogger.log("Browse tree data changed: $totalGroups groups, $channelCount channels, $favCount favorites, notifying ${controllers.size} controller(s)", AUTO)
-                    controllers.forEach { controller ->
-                        DebugLogger.log("  Notifying controller: pkg=${controller.packageName}, rootChildCount=$rootChildCount, favCount=$favCount", AUTO)
-                        mediaLibrarySession?.notifyChildrenChanged(controller, ROOT_ID, rootChildCount, null)
-                        mediaLibrarySession?.notifyChildrenChanged(controller, FAVORITES_ID, favCount, null)
+                .map { (groups, channels, playlists) ->
+                    val lists = carLists(groups, channels, playlists)
+                    changedLists(shown, lists).also { shown = lists }
+                }
+                .flowOn(Dispatchers.Default)
+                .collect { changed ->
+                    if (changed.isEmpty()) return@collect
+                    DebugLogger.log("Browse tree data changed: ${changed.size} list(s)", AUTO)
+                    changed.forEach { (id, size) ->
+                        notifyChildrenChangedAll(id, if (id == ROOT_ID) currentRootChildCount() else size)
                     }
                 }
         }
@@ -358,9 +359,7 @@ class AudioPlaybackService : MediaLibraryService() {
                     prefetchMusicList(MusicAutoMediaMapper.MUSIC_ALBUMS_ID, cachedMusicAlbums, "album") {
                         newApi.getAlbumList2(type = AlbumListType.NEWEST, size = 50)
                     }
-                    prefetchMusicList(MusicAutoMediaMapper.MUSIC_SONGS_ID, cachedRandomSongs, "song") {
-                        newApi.getRandomSongs(size = 100)
-                    }
+                    loadRandomSongs(subsonic, newApi)
                 }
             }
         }
@@ -372,7 +371,10 @@ class AudioPlaybackService : MediaLibraryService() {
                 vlcPlayerWrapper.playbackState,
                 vlcPlayerWrapper.currentChannel,
                 vlcPlayerWrapper.timeShiftStatus.map { it?.coarse }.distinctUntilChanged(),
-            ) { state, channel, timeShift -> Triple(state, channel, timeShift) }.collect { (state, channel, timeShift) ->
+                vlcPlayerWrapper.playbackSource,
+            ) { state, channel, timeShift, source ->
+                Triple(state, widgetTitle(channel, source, state), timeShift)
+            }.collect { (state, title, timeShift) ->
                 // Buffer gone while paused (idle limit): let Media3 decide about the foreground again.
                 if (hadTimeShift && timeShift == null && state is PlaybackState.Paused) triggerNotificationUpdate()
                 hadTimeShift = timeShift != null
@@ -389,7 +391,7 @@ class AudioPlaybackService : MediaLibraryService() {
                 }
                 com.adagiostream.android.widget.NowPlayingWidgetProvider.updateWidget(
                     this@AudioPlaybackService,
-                    channel?.name,
+                    title,
                     statusText,
                     state is PlaybackState.Playing || state is PlaybackState.CatchingUp,
                 )
@@ -656,50 +658,15 @@ class AudioPlaybackService : MediaLibraryService() {
      */
     private fun hasPodcastLibrary(): Boolean = (cachedPodcastLibraries?.isNotEmpty() == true)
 
-    private fun channelListForContext(channel: Channel): List<Channel> {
-        val channels = accountManager.channels.value
-        val result = when {
-            lastBrowsedParentId == FAVORITES_ID -> channels.filter { it.isFavorite }
-            lastBrowsedParentId == null -> channels.filter { it.group == channel.group }
-            lastBrowsedParentId!!.startsWith(CUSTOM_PLAYLIST_PREFIX) -> {
-                val playlistId = lastBrowsedParentId!!.removePrefix(CUSTOM_PLAYLIST_PREFIX)
-                customPlaylistManager.playlists.value
-                    .find { it.id == playlistId }
-                    ?.groups?.flatMap { g -> g.entries.map { it.asChannel(g.name) } }
-                    ?: listOf(channel)
-            }
-            lastBrowsedParentId!!.startsWith(CUSTOM_GROUP_PREFIX) -> {
-                val groupId = lastBrowsedParentId!!.removePrefix(CUSTOM_GROUP_PREFIX)
-                customPlaylistManager.playlists.value
-                    .flatMap { it.groups }
-                    .find { it.id == groupId }
-                    ?.let { group -> group.entries.map { it.asChannel(group.name) } }
-                    ?: listOf(channel)
-            }
-            else -> {
-                val browseGroup = accountManager.groups.value
-                    .find { it.name == lastBrowsedParentId }
-                // Only use the browse group if the channel is actually in it;
-                // AA pre-fetches multiple groups in parallel, overwriting
-                // lastBrowsedParentId even when the user tapped from favorites.
-                if (browseGroup != null && browseGroup.channels.any { it.id == channel.id }) {
-                    browseGroup.channels
-                } else if (channel.isFavorite) {
-                    channels.filter { it.isFavorite }
-                } else {
-                    // Check if channel is from a custom playlist
-                    val customPlaylist = customPlaylistManager.playlists.value.find { playlist ->
-                        playlist.groups.any { g -> g.entries.any { it.id == channel.id } }
-                    }
-                    if (customPlaylist != null) {
-                        customPlaylist.groups.flatMap { g -> g.entries.map { it.asChannel(g.name) } }
-                    } else {
-                        channels.filter { it.group == channel.group }
-                    }
-                }
-            }
-        }
-        DebugLogger.log("channelListForContext() - lastBrowsedParentId=$lastBrowsedParentId, channel=${channel.name}, resultSize=${result.size}", AUTO)
+    private fun channelListForContext(channel: Channel, fromFavorites: Boolean = false): List<Channel> {
+        val result = channelListFor(
+            channel,
+            fromFavorites,
+            accountManager.groups.value,
+            accountManager.channels.value,
+            customPlaylistManager.playlists.value,
+        )
+        DebugLogger.log("channelListForContext() - fromFavorites=$fromFavorites, channel=${channel.name}, resultSize=${result.size}", AUTO)
         return result
     }
 
@@ -718,7 +685,7 @@ class AudioPlaybackService : MediaLibraryService() {
     }
 
     @OptIn(UnstableApi::class)
-    private inner class LibraryCallback : MediaLibrarySession.Callback {
+    internal inner class LibraryCallback : MediaLibrarySession.Callback {
 
         override fun onConnect(
             session: MediaSession,
@@ -935,7 +902,8 @@ class AudioPlaybackService : MediaLibraryService() {
                     }
                 val allSearchable = allChannels + customChannels
                 val resolved = mediaItems.map { item ->
-                    val byId = allSearchable.find { it.id == item.mediaId }
+                    val channelId = item.mediaId.removePrefix(FAVORITE_ITEM_PREFIX)
+                    val byId = allSearchable.find { it.id == channelId }
                     val byName = if (byId == null) {
                         item.mediaMetadata.title?.let { title ->
                             allSearchable.find { it.name == title.toString() }
@@ -949,7 +917,8 @@ class AudioPlaybackService : MediaLibraryService() {
                     }
                     if (channel != null) {
                         DebugLogger.log("  Resolved channel: ${channel.name} (group=${channel.group})", AUTO)
-                        vlcPlayerWrapper.setChannelList(channelListForContext(channel))
+                        val fromFavorites = item.mediaId.startsWith(FAVORITE_ITEM_PREFIX)
+                        vlcPlayerWrapper.setChannelList(channelListForContext(channel, fromFavorites))
                         vlcPlayerWrapper.play(channel)
                         val subtitle = channelSubtitle(channel)
                         item.buildUpon()
@@ -1076,10 +1045,6 @@ class AudioPlaybackService : MediaLibraryService() {
                 val favorites = channels.filter { it.isFavorite }
                 DebugLogger.log("onGetChildren() - ${groups.size} groups, ${channels.size} channels, ${favorites.size} favorites", AUTO)
 
-                if (parentId != ROOT_ID) {
-                    lastBrowsedParentId = parentId
-                }
-
                 val lovedTracks = accountManager.lovedTracks.value
 
                 val items: List<MediaItem> = when (parentId) {
@@ -1148,7 +1113,7 @@ class AudioPlaybackService : MediaLibraryService() {
                     }
                     FAVORITES_ID -> {
                         favorites.forEach { DebugLogger.log("  Favorite: id=${it.id}, name=${it.name}", AUTO) }
-                        favorites.map { buildPlayableItem(it) }
+                        favorites.map { buildPlayableItem(it, mediaId = "$FAVORITE_ITEM_PREFIX${it.id}") }
                     }
                     LOVED_SONGS_ID -> lovedTracks.map { track ->
                         MediaItem.Builder()
@@ -1225,6 +1190,17 @@ class AudioPlaybackService : MediaLibraryService() {
             }
             return future
         }
+
+        /**
+         * Media3's default looks the list up with onGetItem, which this service doesn't have, so it refused
+         * every subscription and no notifyChildrenChanged reached the car (beads_adagio-aoq).
+         */
+        override fun onSubscribe(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            parentId: String,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<Void>> = Futures.immediateFuture(LibraryResult.ofVoid())
 
         override fun onSearch(
             session: MediaLibrarySession,
@@ -1304,7 +1280,7 @@ class AudioPlaybackService : MediaLibraryService() {
 
             parentId == MusicAutoMediaMapper.MUSIC_SONGS_ID -> {
                 DebugLogger.log("handleMusicChildren() SONGS: ${cachedRandomSongs.size} cached", AUTO)
-                MusicAutoMediaMapper.tracksItems(cachedRandomSongs.toList(), ::coverArtUri)
+                MusicAutoMediaMapper.tracksItems(cachedRandomSongs.toList(), parentId, ::coverArtUri)
             }
 
             parentId == MusicAutoMediaMapper.MUSIC_PLAYLISTS_ID -> {
@@ -1323,7 +1299,7 @@ class AudioPlaybackService : MediaLibraryService() {
                 val albumId = MusicAutoMediaMapper.albumIdFrom(parentId)
                 val tracks = musicLibraryRepository.cachedTracksForAlbum(albumId)
                 DebugLogger.log("handleMusicChildren() ALBUM=$albumId: ${tracks.size} tracks cached", AUTO)
-                MusicAutoMediaMapper.tracksItems(tracks, ::coverArtUri)
+                MusicAutoMediaMapper.tracksItems(tracks, parentId, ::coverArtUri)
             }
 
             parentId.startsWith(MusicAutoMediaMapper.MUSIC_PLAYLIST_PREFIX) -> {
@@ -1331,7 +1307,7 @@ class AudioPlaybackService : MediaLibraryService() {
                 val cached = cachedMusicPlaylistTracks[playlistId]
                 DebugLogger.log("handleMusicChildren() PLAYLIST=$playlistId: ${cached?.size ?: "uncached"}", AUTO)
                 if (cached != null) {
-                    MusicAutoMediaMapper.tracksItems(cached, ::coverArtUri)
+                    MusicAutoMediaMapper.tracksItems(cached, parentId, ::coverArtUri)
                 } else {
                     // Cache miss: fire background fetch and return empty now
                     val api = subsonicApi
@@ -1362,38 +1338,32 @@ class AudioPlaybackService : MediaLibraryService() {
     /**
      * Resolves and plays a tapped `music_track_*` [item] (baw.7.1 — "tapping a
      * track sets the queue from its context and plays", iOS parity). The queue
-     * is built from [lastBrowsedParentId] — the browse node the user was inside
-     * when they tapped (album / playlist / the Songs root) — mirroring
-     * [channelListForContext] for the IPTV path. Falls back to a single-track
-     * queue when the context can't be resolved (e.g. cold navigation before the
-     * relevant cache is populated).
+     * is the list the item's id says it was shown in (album / playlist / the
+     * Songs root). Falls back to a single-track queue when that list is gone.
      */
     private suspend fun handleMusicTrackTap(item: MediaItem): MediaItem {
         val trackId = MusicAutoMediaMapper.trackIdFrom(item.mediaId)
-        DebugLogger.log("handleMusicTrackTap() trackId=$trackId, lastBrowsedParentId=$lastBrowsedParentId", AUTO)
+        val listId = MusicAutoMediaMapper.trackListIdFrom(item.mediaId)
+        DebugLogger.log("handleMusicTrackTap() trackId=$trackId, listId=$listId", AUTO)
 
         val (contextTracks, albumTitle) = when {
-            lastBrowsedParentId?.startsWith(MusicAutoMediaMapper.MUSIC_ALBUM_PREFIX) == true -> {
-                val albumId = MusicAutoMediaMapper.albumIdFrom(lastBrowsedParentId!!)
+            listId?.startsWith(MusicAutoMediaMapper.MUSIC_ALBUM_PREFIX) == true -> {
+                val albumId = MusicAutoMediaMapper.albumIdFrom(listId)
                 musicLibraryRepository.cachedTracksForAlbum(albumId) to
                     musicLibraryRepository.cachedAlbum(albumId)?.title
             }
-            lastBrowsedParentId?.startsWith(MusicAutoMediaMapper.MUSIC_PLAYLIST_PREFIX) == true -> {
-                val playlistId = MusicAutoMediaMapper.playlistIdFrom(lastBrowsedParentId!!)
+            listId?.startsWith(MusicAutoMediaMapper.MUSIC_PLAYLIST_PREFIX) == true -> {
+                val playlistId = MusicAutoMediaMapper.playlistIdFrom(listId)
                 (cachedMusicPlaylistTracks[playlistId] ?: emptyList()) to
                     cachedMusicPlaylists.find { it.id == playlistId }?.name
             }
-            lastBrowsedParentId == MusicAutoMediaMapper.MUSIC_SONGS_ID ->
+            listId == MusicAutoMediaMapper.MUSIC_SONGS_ID ->
                 cachedRandomSongs.toList() to "Songs"
             else -> emptyList<Track>() to null
         }
 
-        // Only trust contextTracks when the tapped track is actually a member of
-        // it — Auto pre-fetches browse nodes in parallel, so lastBrowsedParentId
-        // (and the context resolved from it above) can be stale/racy by the time
-        // the tap resolves (baw.13 MAJOR-1). Falling back to index 0 of the wrong
-        // context would silently play the wrong track; fall through to a
-        // single-track queue instead, same as when the context is empty.
+        // The list may have changed since it was shown. Index 0 would silently play
+        // the wrong track, so fall through to a single-track queue (baw.13 MAJOR-1).
         val contextIndex = MusicAutoMediaMapper.trackIndexInContext(contextTracks, trackId)
         val (queueTracks, startIndex, resolvedAlbumTitle) = if (contextIndex != null) {
             Triple(contextTracks, contextIndex, albumTitle)
@@ -1422,6 +1392,23 @@ class AudioPlaybackService : MediaLibraryService() {
                     .build()
             )
             .build()
+    }
+
+    /**
+     * Fetches the random songs for a new account, or if there are none yet. They are random, so fetching
+     * again reorders an open list: not on every account save (a token refresh is one).
+     */
+    internal fun loadRandomSongs(account: AccountType.Subsonic, api: NavidromeApi) {
+        val isNew = account != randomSongsAccount
+        randomSongsAccount = account
+        if (isNew && cachedRandomSongs.isNotEmpty()) {
+            cachedRandomSongs.clear()
+            notifyChildrenChangedAll(MusicAutoMediaMapper.MUSIC_SONGS_ID, 0)
+        }
+        if (cachedRandomSongs.isNotEmpty()) return
+        serviceScope.prefetchMusicList(MusicAutoMediaMapper.MUSIC_SONGS_ID, cachedRandomSongs, "song") {
+            api.getRandomSongs(size = 100).also { check(account == randomSongsAccount) { "account changed" } }
+        }
     }
 
     /**
@@ -1748,16 +1735,14 @@ class AudioPlaybackService : MediaLibraryService() {
             return game.displayText
         }
         // EPG current program
-        if (channel.epgChannelID != null) {
-            accountManager.epgEntries.value.epgFor(channel)?.firstOrNull { it.isCurrentlyAiring }?.let { entry ->
-                return entry.title
-            }
+        accountManager.epgEntries.value.epgFor(channel)?.firstOrNull { it.isCurrentlyAiring }?.let { entry ->
+            return entry.title
         }
         // Default: group name
         return channel.group
     }
 
-    private fun buildPlayableItem(channel: Channel): MediaItem {
+    private fun buildPlayableItem(channel: Channel, mediaId: String = channel.id): MediaItem {
         val subtitle = channelSubtitle(channel)
         val metadataBuilder = MediaMetadata.Builder()
             .setTitle(channel.name)
@@ -1773,7 +1758,7 @@ class AudioPlaybackService : MediaLibraryService() {
         }
 
         return MediaItem.Builder()
-            .setMediaId(channel.id)
+            .setMediaId(mediaId)
             .setUri(channel.streamURL)
             .setMediaMetadata(metadataBuilder.build())
             .build()
