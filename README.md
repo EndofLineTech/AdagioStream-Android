@@ -47,13 +47,15 @@ Both `http://` and `https://` URLs are accepted. Most home Navidrome
 instances run on a local IP over plain http (e.g. `http://192.168.1.10:4533`
 on port 4533 by default); the app supports that.
 
-When you enter an `http://` URL, the app shows a warning: *"http is
-unencrypted. Your token auth is still safe, but the connection isn't private.
-Use https if your server supports it."* Authentication uses the Subsonic
-token + salt protocol (an MD5 hash of your password and a random salt), so
-your password is never transmitted in plaintext even over http. On a trusted
-home network, http is generally acceptable; if your server is exposed to the
-internet, use https.
+When you enter an `http://` URL, the app shows a warning: *"This connection
+is not encrypted. Your credentials and library info could be visible on the
+network. Use https if your server supports it."*
+
+Your password itself is not sent: Subsonic token auth sends an MD5 hash of the
+password and a random salt. But the username, token and salt are part of the
+URL of every request, so anyone who can see the traffic can reuse them to
+access your account, and can try to guess a weak password from them offline.
+Use https.
 
 ### Test Connection results
 
