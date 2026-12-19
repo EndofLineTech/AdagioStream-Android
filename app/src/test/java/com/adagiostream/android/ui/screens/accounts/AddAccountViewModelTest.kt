@@ -1,6 +1,7 @@
 package com.adagiostream.android.ui.screens.accounts
 
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.service.account.AccountManager
@@ -19,8 +20,10 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.slot
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -913,5 +916,158 @@ class AddAccountViewModelTest {
         assertEquals("", vm.password.value)
         // Must re-validate before saving an edit.
         assertEquals(ConnectionTestState.Idle, vm.connectionTestState.value)
+    }
+
+    // --- M3U/Xtream pre-save check (parity-t68.30) ---
+
+    private fun m3uViewModel(savedState: Map<String, Any?> = emptyMap()): AddAccountViewModel {
+        val vm = createViewModel(savedState)
+        vm.setName("Mine")
+        vm.setM3uUrl("https://example.com/list.m3u")
+        return vm
+    }
+
+    @Test
+    fun `add with a failed check saves nothing, keeps typed values and shows the message`() = runTest {
+        coEvery { accountManager.validateAccount(any()) } throws
+            com.adagiostream.android.service.account.AccountValidationException("Mine: playlist returned no channels")
+        val vm = m3uViewModel()
+
+        vm.save()
+        advanceUntilIdle()
+
+        coVerify(exactly = 0) { accountManager.addAccount(any(), any()) }
+        assertEquals("Mine: playlist returned no channels", vm.errorMessage.value)
+        assertEquals("https://example.com/list.m3u", vm.m3uUrl.value)
+        assertEquals("Mine", vm.name.value)
+        assertFalse(vm.isSaving.value)
+        assertFalse(vm.saveComplete.value)
+    }
+
+    @Test
+    fun `edit with a failed check leaves the saved account untouched`() = runTest {
+        val account = Account(id = "a1", name = "Mine", type = AccountType.M3U(url = "https://old.example.com/l.m3u"))
+        every { accountManager.accounts } returns MutableStateFlow(listOf(account))
+        coEvery { accountManager.validateAccount(any()) } throws
+            com.adagiostream.android.service.account.AccountValidationException("Mine: HTTP 404")
+        val vm = createViewModel(mapOf("accountId" to "a1"))
+        vm.setM3uUrl("https://new.example.com/l.m3u")
+
+        vm.save()
+        advanceUntilIdle()
+
+        coVerify(exactly = 0) { accountManager.updateAccount(any()) }
+        assertEquals("Mine: HTTP 404", vm.errorMessage.value)
+        assertEquals("https://new.example.com/l.m3u", vm.m3uUrl.value)
+    }
+
+    @Test
+    fun `edit keeps a disabled account disabled`() = runTest {
+        val account = Account(id = "a1", name = "Mine", type = AccountType.M3U(url = "https://x.example.com/l.m3u"), isEnabled = false)
+        every { accountManager.accounts } returns MutableStateFlow(listOf(account))
+        val saved = slot<Account>()
+        coEvery { accountManager.updateAccount(capture(saved)) } returns Unit
+        val vm = createViewModel(mapOf("accountId" to "a1"))
+
+        vm.save()
+        advanceUntilIdle()
+
+        assertFalse(saved.captured.isEnabled)
+    }
+
+    @Test
+    fun `cancelling during the check saves nothing and clears the spinner`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        coEvery { accountManager.validateAccount(any()) } coAnswers { gate.await() }
+        val vm = m3uViewModel()
+
+        vm.save()
+        advanceUntilIdle()
+        assertTrue(vm.isSaving.value)
+        vm.cancelSave()
+        advanceUntilIdle()
+
+        assertFalse(vm.isSaving.value)
+        assertNull(vm.errorMessage.value)
+        coVerify(exactly = 0) { accountManager.addAccount(any(), any()) }
+        assertEquals("https://example.com/list.m3u", vm.m3uUrl.value)
+    }
+
+    @Test
+    fun `a passing check saves the account`() = runTest {
+        val vm = m3uViewModel()
+
+        vm.save()
+        advanceUntilIdle()
+
+        coVerify(exactly = 1) { accountManager.validateAccount(any()) }
+        coVerify(exactly = 1) { accountManager.addAccount(any(), any()) }
+    }
+
+    @Test
+    fun `cancel that lands as the check passes saves nothing`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        lateinit var vm: AddAccountViewModel
+        coEvery { accountManager.validateAccount(any()) } coAnswers { gate.await(); vm.cancelSave() }
+        vm = m3uViewModel()
+
+        vm.save()
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        coVerify(exactly = 0) { accountManager.addAccount(any(), any()) }
+        assertNull(vm.errorMessage.value)
+        assertFalse(vm.isSaving.value)
+    }
+
+    @Test
+    fun `once the check passed the save finishes despite cancel and leaving the screen`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        coEvery { accountManager.addAccount(any(), any()) } coAnswers {
+            gate.await()
+            AccountManager.AddAccountResult(1, 0)
+        }
+        val vm = m3uViewModel()
+
+        vm.save()
+        advanceUntilIdle()
+        assertTrue(vm.isSaving.value)
+        assertFalse(vm.canCancelSave.value)
+        vm.cancelSave()
+        vm.viewModelScope.cancel()
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(vm.saveComplete.value)
+        assertFalse(vm.isSaving.value)
+    }
+
+    @Test
+    fun `cancel is offered while the check runs`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        coEvery { accountManager.validateAccount(any()) } coAnswers { gate.await() }
+        val vm = m3uViewModel()
+        assertFalse(vm.canCancelSave.value)
+
+        vm.save()
+        assertTrue(vm.canCancelSave.value)
+        vm.cancelSave()
+        advanceUntilIdle()
+
+        assertFalse(vm.canCancelSave.value)
+    }
+
+    @Test
+    fun `a second save while one is running is ignored`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        coEvery { accountManager.validateAccount(any()) } coAnswers { gate.await() }
+        val vm = m3uViewModel()
+
+        vm.save()
+        vm.save()
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        coVerify(exactly = 1) { accountManager.addAccount(any(), any()) }
     }
 }

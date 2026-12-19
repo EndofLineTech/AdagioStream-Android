@@ -112,7 +112,10 @@ fun GroupManagementScreen(
         val otherGroups = groupItems.filter { !it.isFavorite }
         val lazyListState = rememberLazyListState()
         val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
-            viewModel.onReorder(from.index, to.index)
+            // Map by key, not lazy-list index: the "Favorites" header takes index 0.
+            val fromIndex = favoriteIndexOfKey(favoriteGroups, from.key)
+            val toIndex = favoriteIndexOfKey(favoriteGroups, to.key)
+            if (fromIndex >= 0 && toIndex >= 0) viewModel.onReorder(fromIndex, toIndex)
         }
 
         LazyColumn(
@@ -135,17 +138,18 @@ fun GroupManagementScreen(
                             onToggleEnabled = { viewModel.toggleEnabled(group.name) },
                             onToggleFavorite = { viewModel.toggleFavorite(group.name) },
                             // Move Up / Move Down for TalkBack; indices are within the favorites list.
-                            nameModifier = Modifier.reorderActions(
+                            // Reordering is off while searching (the list is filtered).
+                            nameModifier = if (searchQuery.isBlank()) Modifier.reorderActions(
                                 index, favoriteGroups.lastIndex, viewModel::onReorder, mergeDescendants = true,
-                            ),
-                            dragHandle = {
+                            ) else Modifier,
+                            dragHandle = if (searchQuery.isNotBlank()) null else ({
                                 IconButton(
                                     modifier = Modifier.draggableHandle().clearAndSetSemantics { },
                                     onClick = {},
                                 ) {
                                     Icon(Icons.Default.DragHandle, contentDescription = "Reorder")
                                 }
-                            },
+                            }),
                         )
                     }
                 }
