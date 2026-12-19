@@ -16,8 +16,11 @@ import com.adagiostream.android.service.player.CastManager
 import com.adagiostream.android.service.player.MusicPlaybackCoordinator
 import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.service.player.RepeatMode
+import com.adagiostream.android.service.player.TimeShiftEvent
+import com.adagiostream.android.service.player.TimeShiftStatus
 import com.adagiostream.android.service.player.VLCPlayerWrapper
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -218,11 +221,9 @@ class NowPlayingViewModel @Inject constructor(
         }
     }
 
-    val isTimeShifted: StateFlow<Boolean> = vlcPlayer.timeShiftMs
-        .map { it > 0L }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
-
-    val timeShiftMs: StateFlow<Long> = vlcPlayer.timeShiftMs
+    /** Non-null = behind live, or paused with a buffer: drives the status line and LIVE (beads_adagio-6ir). */
+    val timeShift: StateFlow<TimeShiftStatus?> = vlcPlayer.timeShiftStatus
+    val timeShiftEvents: SharedFlow<TimeShiftEvent> = vlcPlayer.timeShiftEvents
     val listeningTimeMs: StateFlow<Long> = vlcPlayer.listeningTimeMs
     val listeningSegmentStartMs: StateFlow<Long> = vlcPlayer.listeningSegmentStartMs
 

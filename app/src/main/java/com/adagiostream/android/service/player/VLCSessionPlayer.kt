@@ -23,6 +23,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -72,10 +74,12 @@ class VLCSessionPlayer(
                 accountManager?.epgEntries ?: MutableStateFlow<Map<String, List<com.adagiostream.android.model.EPGEntry>>>(emptyMap()),
                 // Recompose when the prefer-live-scores toggle flips (beads_adagio-59p.3.3)
                 accountManager?.appSettings ?: MutableStateFlow(com.adagiostream.android.model.AppSettings()),
+                // In 5 s steps, so a pause doesn't re-post the notification every second.
+                vlcWrapper.timeShiftStatus.map { it?.coarse }.distinctUntilChanged(),
             ) { values ->
                 @Suppress("UNCHECKED_CAST")
-                (values[0] as PlaybackState) to (values[1] as com.adagiostream.android.model.Channel?)
-            }.collect { (state, channel) ->
+                Triple(values[0] as PlaybackState, values[1] as com.adagiostream.android.model.Channel?, values[6] as TimeShiftStatus?)
+            }.collect { (state, channel, timeShift) ->
                 val prevState = currentPlaybackState
                 currentPlaybackState = when (state) {
                     is PlaybackState.Idle -> STATE_IDLE
@@ -114,15 +118,8 @@ class VLCSessionPlayer(
                     }
 
                     // Resolve dynamic artist text: SXM track > ESPN game > EPG program > channel name.
-                    // During time-shift catch-up, show the track that was actually playing at the
-                    // buffered position (now - timeShiftMs) instead of the live now-playing track.
-                    val trackMeta = if (state is PlaybackState.CatchingUp) {
-                        val atMillis = System.currentTimeMillis() - vlcWrapper.timeShiftMs.value
-                        accountManager?.historicalTrackMetadata(channel, atMillis)
-                            ?: accountManager?.trackMetadata?.value?.get(channel.name)
-                    } else {
-                        accountManager?.trackMetadata?.value?.get(channel.name)
-                    }
+                    // Behind live it is still what's airing, not what's heard (time-shift spec E19).
+                    val trackMeta = accountManager?.trackMetadata?.value?.get(channel.name)
                     val espnGame = espnScoreService?.gamesByChannel?.value?.get(channel.id)
                     // beads_adagio-59p.3.3: an in-progress game outranks the SXM
                     // track when the user prefers live scores (default on).
@@ -173,7 +170,8 @@ class VLCSessionPlayer(
                             MediaMetadata.Builder()
                                 .setTitle(displayTitle)
                                 .setStation(channel.name)
-                                .setArtist(displayArtist)
+                                // The car / lock-screen subtitle: the time-shift status takes it over.
+                                .setArtist(radioStatusText(state, timeShift) ?: displayArtist)
                                 .setMediaType(MediaMetadata.MEDIA_TYPE_RADIO_STATION)
                                 .setIsPlayable(true)
                                 .apply { artworkUri?.let { setArtworkUri(it) } }

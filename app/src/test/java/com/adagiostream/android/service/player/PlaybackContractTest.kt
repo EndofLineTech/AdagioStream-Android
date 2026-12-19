@@ -349,12 +349,12 @@ class PlaybackContractTest {
     }
 
     @Test
-    fun `toggle - Playing pauses, Paused resumes, opening states keep the channel path`() {
+    fun `toggle - Playing and behind-live pause, Paused resumes, Buffering keeps the channel path`() {
         for (source in listOf(library(), book, radio, null)) {
             assertEquals(ToggleAction.Pause, PlaybackContract.toggleAction(PlaybackState.Playing, source))
             assertEquals(ToggleAction.Resume, PlaybackContract.toggleAction(PlaybackState.Paused, source))
             assertEquals(ToggleAction.PlayChannel, PlaybackContract.toggleAction(PlaybackState.Buffering, source))
-            assertEquals(ToggleAction.PlayChannel, PlaybackContract.toggleAction(PlaybackState.CatchingUp, source))
+            assertEquals(ToggleAction.Pause, PlaybackContract.toggleAction(PlaybackState.CatchingUp, source))
         }
     }
 
@@ -393,8 +393,8 @@ class PlaybackContractTest {
     }
 
     @Test
-    fun `resume - radio Paused resumes locally, on-demand Idle re-opens`() {
-        assertEquals(ResumeRoute.ResumeLocal, route(PlaybackState.Paused, radio))
+    fun `resume - radio Paused takes the time-shift route, on-demand Idle re-opens`() {
+        assertEquals(ResumeRoute.Radio, route(PlaybackState.Paused, radio))
         assertEquals(ResumeRoute.Reopen, route(PlaybackState.Idle, library()))
         assertEquals(ResumeRoute.Reopen, route(PlaybackState.Paused, library(), played = false))
         assertEquals(ResumeRoute.ResumeLocal, route(PlaybackState.Paused, library()))
@@ -411,32 +411,26 @@ class PlaybackContractTest {
         assertEquals(ResumeRoute.ResumeLocal, route(PlaybackState.Error("x"), null))
     }
 
-    // ---- timeShiftAfterResume (PR #38 review) ------------------------------
+    // ---- time shift (beads_adagio-6ir) ------------------------------------
 
     @Test
-    fun `time shift - radio resume adds the pause to the shift (live behaviour unchanged)`() {
-        assertEquals(7_000L, PlaybackContract.timeShiftAfterResume(radio, shiftMs = 2_000L, pausedAtMs = 10_000L, nowMs = 15_000L))
-        // null = conservative live default, like the rest of the contract.
-        assertEquals(5_000L, PlaybackContract.timeShiftAfterResume(null, shiftMs = 0L, pausedAtMs = 10_000L, nowMs = 15_000L))
+    fun `a buffering event only shows Buffering while no audio is playing`() {
+        for (state in listOf(PlaybackState.Playing, PlaybackState.CatchingUp)) {
+            assertFalse(PlaybackContract.showsBuffering(40f, state))
+        }
+        assertTrue(PlaybackContract.showsBuffering(40f, PlaybackState.Buffering))
+        assertFalse(PlaybackContract.showsBuffering(100f, PlaybackState.Buffering))
     }
 
     @Test
-    fun `time shift - on-demand resume never accumulates a shift`() {
-        assertEquals(0L, PlaybackContract.timeShiftAfterResume(library(), shiftMs = 0L, pausedAtMs = 10_000L, nowMs = 15_000L))
-        assertEquals(0L, PlaybackContract.timeShiftAfterResume(book, shiftMs = 0L, pausedAtMs = 10_000L, nowMs = 15_000L))
-        // Nonzero incoming shift passes through unchanged, so "always 0" can't satisfy this test.
-        assertEquals(3_000L, PlaybackContract.timeShiftAfterResume(library(), shiftMs = 3_000L, pausedAtMs = 10_000L, nowMs = 15_000L))
-        assertEquals(3_000L, PlaybackContract.timeShiftAfterResume(book, shiftMs = 3_000L, pausedAtMs = 10_000L, nowMs = 15_000L))
-    }
-
-    @Test
-    fun `time shift - not paused leaves the shift alone`() {
-        assertEquals(2_000L, PlaybackContract.timeShiftAfterResume(radio, shiftMs = 2_000L, pausedAtMs = 0L, nowMs = 15_000L))
-    }
-
-    @Test
-    fun `time shift - not paused on-demand leaves the shift alone`() {
-        assertEquals(2_000L, PlaybackContract.timeShiftAfterResume(library(), shiftMs = 2_000L, pausedAtMs = 0L, nowMs = 15_000L))
+    fun `permanent focus loss keeps radio that is playing, behind or paused, and stops the rest`() {
+        for (state in listOf(PlaybackState.Playing, PlaybackState.CatchingUp, PlaybackState.Paused)) {
+            assertTrue(PlaybackContract.pausesOnFocusLoss(radio, state))
+            assertFalse(PlaybackContract.pausesOnFocusLoss(library(), state))
+            assertFalse(PlaybackContract.pausesOnFocusLoss(book, state))
+        }
+        assertFalse(PlaybackContract.pausesOnFocusLoss(radio, PlaybackState.Buffering))
+        assertFalse(PlaybackContract.pausesOnFocusLoss(null, PlaybackState.Playing))
     }
 
     // ---- sleep-timer pause post (ir7.15.6) -------------------------------

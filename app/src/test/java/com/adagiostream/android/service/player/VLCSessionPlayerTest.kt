@@ -30,6 +30,7 @@ class VLCSessionPlayerTest {
     fun `playing state with no content reports IDLE instead of crashing`() {
         val wrapper = mockk<VLCPlayerWrapper>(relaxed = true) {
             every { playbackSource } returns MutableStateFlow(null)
+            every { timeShiftStatus } returns MutableStateFlow<TimeShiftStatus?>(null)
             every { playbackState } returns MutableStateFlow<PlaybackState>(PlaybackState.Playing)
             every { currentChannel } returns MutableStateFlow<Channel?>(null)
         }
@@ -56,6 +57,7 @@ class VLCSessionPlayerTest {
         val dupB = Channel(id = "sxm-1", name = "The Highway", streamURL = "http://b", group = "SXM")
         val wrapper = mockk<VLCPlayerWrapper>(relaxed = true) {
             every { playbackSource } returns MutableStateFlow(null)
+            every { timeShiftStatus } returns MutableStateFlow<TimeShiftStatus?>(null)
             every { playbackState } returns MutableStateFlow<PlaybackState>(PlaybackState.Playing)
             every { currentChannel } returns MutableStateFlow<Channel?>(dupA)
             every { channelList } returns listOf(dupA, dupB)
@@ -82,6 +84,7 @@ class VLCSessionPlayerTest {
         val source = MutableStateFlow<PlaybackSource?>(book)
         val wrapper = mockk<VLCPlayerWrapper>(relaxed = true) {
             every { playbackSource } returns source
+            every { timeShiftStatus } returns MutableStateFlow<TimeShiftStatus?>(null)
             every { playbackState } returns state
             every { currentChannel } returns MutableStateFlow<Channel?>(null)
         }
@@ -122,5 +125,35 @@ class VLCSessionPlayerTest {
         assertEquals("b", sessionPlayerError(prev, PlaybackState.Error("b"))?.message)
         assertNull(sessionPlayerError(prev, PlaybackState.Buffering))
         assertNull(sessionPlayerError(prev, PlaybackState.Playing))
+    }
+
+    /** beads_adagio-6ir §7: the car / lock-screen subtitle carries the delay; the title stays what's airing. */
+    @Test
+    fun `behind live, the session subtitle is the status line, in 5 s steps while paused`() {
+        val channel = Channel(id = "a", name = "Jazz FM", streamURL = "http://a", group = "Jazz")
+        val state = MutableStateFlow<PlaybackState>(PlaybackState.Playing)
+        val shift = MutableStateFlow<TimeShiftStatus?>(null)
+        val wrapper = mockk<VLCPlayerWrapper>(relaxed = true) {
+            every { playbackSource } returns MutableStateFlow(PlaybackSource.Radio(channel))
+            every { playbackState } returns state
+            every { timeShiftStatus } returns shift
+            every { currentChannel } returns MutableStateFlow<Channel?>(channel)
+            every { channelList } returns listOf(channel)
+        }
+        val player = VLCSessionPlayer(wrapper)
+        fun subtitle(): String {
+            shadowOf(Looper.getMainLooper()).idle()
+            return player.mediaMetadata.artist.toString()
+        }
+        assertEquals("Jazz", subtitle())
+        state.value = PlaybackState.Paused
+        assertEquals("Paused", subtitle())
+        shift.value = TimeShiftStatus(TimeShiftStatus.Mode.Paused, 48_000)
+        assertEquals("Paused \u00B7 0:45 saved", subtitle())
+        state.value = PlaybackState.CatchingUp
+        shift.value = TimeShiftStatus(TimeShiftStatus.Mode.Behind, 80_000)
+        assertEquals("1:20 behind live", subtitle())
+        assertEquals("Jazz FM", player.mediaMetadata.title.toString())
+        assertEquals(true, player.playWhenReady)
     }
 }
