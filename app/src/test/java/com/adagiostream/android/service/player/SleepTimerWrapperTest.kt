@@ -13,8 +13,10 @@ import com.adagiostream.android.testutil.TestFixtures
 import io.mockk.every
 import io.mockk.spyk
 import io.mockk.verify
+import io.mockk.verifyOrder
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -22,7 +24,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 import org.videolan.libvlc.MediaPlayer
+import java.time.Duration
 
 /** beads_adagio-g9y: the sleep timer on every source, through the production wrapper. */
 @RunWith(RobolectricTestRunner::class)
@@ -35,6 +39,7 @@ class SleepTimerWrapperTest : FakeVlcTest() {
         every { isCasting } returns casting
         every { remotePlaybackState } returns remote
         every { pause() } answers { remote.value = PlaybackState.Paused }
+        every { stop() } answers { remote.value = PlaybackState.Idle }
         every { setStreamVolume(any()) } answers { castVolumes += firstArg<Double>() }
     }
 
@@ -156,6 +161,43 @@ class SleepTimerWrapperTest : FakeVlcTest() {
     }
 
     @Test
+    fun `a pause command after the fire keeps the place`() {
+        playItem(library)
+        time = 42_000
+        fire()
+        vlc(MediaPlayer.Event.Paused)
+        wrapper.pause() // the earbuds come out
+        vlc(MediaPlayer.Event.EndReached) // the server hung up
+        Thread.sleep(1_100) // the buffer time, on the wall clock
+        opens { wrapper.resume() }
+        assertEquals("re-opened", PlaybackState.Buffering, state)
+        assertEquals(42_000L, wrapper.currentPositionMs())
+    }
+
+    @Test
+    fun `the startup station starts only when nothing is loaded`() {
+        val startup = channel("startup", live.url + "/s")
+        val loaded = mapOf<String, () -> Unit>(
+            "paused track" to { playItem(library); wrapper.pause(); vlc(MediaPlayer.Event.Paused) },
+            "book after a fire" to { playItem(book); fire(); vlc(MediaPlayer.Event.Paused) },
+            "paused radio" to { playLive(); pauseAndCapture(5) },
+            "playing radio" to { playLive() },
+        )
+        for ((name, load) in loaded) {
+            load()
+            val source = wrapper.playbackSource.value
+            val before = state
+            wrapper.playStartupStation(startup, listOf(startup))
+            advance(2_000)
+            assertEquals(name, source, wrapper.playbackSource.value)
+            assertEquals(name, before, state)
+            wrapper.stop()
+        }
+        wrapper.playStartupStation(startup, listOf(startup))
+        assertEquals(startup, wrapper.currentChannel.value)
+    }
+
+    @Test
     fun `the end of the item beating the pause does not start the next one`() {
         playItem(library)
         fire()
@@ -194,6 +236,20 @@ class SleepTimerWrapperTest : FakeVlcTest() {
         val before = left()
         advance(60_000) // libVLC says Playing, but no audio comes out
         assertEquals(before, left(), 2_000.0)
+    }
+
+    @Test
+    fun `an hour paused with the phone in deep sleep is not listening time`() {
+        playItem(library)
+        countdownWith(200_000)
+        wrapper.pause()
+        vlc(MediaPlayer.Event.Paused)
+        advance(5_000)
+        ShadowSystemClock.simulateDeepSleep(Duration.ofHours(1))
+        wrapper.resume()
+        vlc(MediaPlayer.Event.Playing)
+        hear(1_000) // the tick that was due all along
+        assertEquals(200_000.0, (timer as Countdown).remainingMs.toDouble(), 3_000.0)
     }
 
     @Test
@@ -249,7 +305,7 @@ class SleepTimerWrapperTest : FakeVlcTest() {
             "new duration" to { wrapper.setSleepTimer(Countdown(30)) },
             "pause" to { wrapper.pause() },
             "stop" to { wrapper.stop() },
-            "another station" to { wrapper.play(channel("b", live.url)) },
+            "another station" to { wrapper.play(channel("b", live.url + "/b")) },
             "a library track" to { wrapper.playLibraryTrack("http://127.0.0.1/t", library, 0) },
             "error" to { vlc(MediaPlayer.Event.EncounteredError) },
         )
@@ -259,9 +315,39 @@ class SleepTimerWrapperTest : FakeVlcTest() {
             countdownWith(4_000)
             assertVolume("$name: fading", 40, 4)
             end()
-            advance(1_000)
+            advance(2_000) // past the debounce, and the pause before a reconnect
             assertVolume(name, 100)
         }
+    }
+
+    @Test
+    fun `the old station stays quiet until it stops, and the new one starts at full volume`() {
+        playLive()
+        countdownWith(4_000)
+        wrapper.play(channel("b", live.url + "/b"))
+        advance(1_200)
+        assertTrue("old one at $volume", volume <= 44)
+        val before = plays.get()
+        advance(1_000)
+        await("connected") { live.sockets.size == 2 }
+        assertEquals("not opened yet", before, plays.get())
+        assertVolume("ready for the new one", 100)
+    }
+
+    @Test
+    fun `stopping while ducked leaves the next play at full volume`() {
+        playLive()
+        focus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+        assertVolume("ducked", 40)
+        wrapper.stop()
+        assertVolume("stopped", 100)
+
+        playLive()
+        focus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+        assertVolume("ducked", 40)
+        casting.value = true
+        cast.onCastSessionStarted!!()
+        assertVolume("handed to Cast", 100)
     }
 
     @Test
@@ -371,11 +457,29 @@ class SleepTimerWrapperTest : FakeVlcTest() {
         assertEquals(EndOfChapter(300.0), timer)
     }
 
+    @Test
+    fun `a chapter that ends with its file is held at the end, however close the tick comes`() {
+        for (chapterEnd in listOf(249.6, 250.0, 250.4)) {
+            ended = 0
+            playItem(book) // its file: 100 to 250 s
+            wrapper.setSleepTimer(EndOfChapter(chapterEnd))
+            time = 150_400
+            hear(300)
+            assertEquals(Off, timer)
+            assertEquals(PlaybackState.Paused, state)
+            assertEquals(150_000L, wrapper.currentPositionMs())
+            assertEquals(0, ended)
+            wrapper.resume()
+            assertEquals("$chapterEnd: on to the next file", 1, ended)
+        }
+    }
+
     // ---- Chromecast ------------------------------------------------------------------
 
     private fun castRadio() {
         casting.value = true
         wrapper.play(station)
+        advance(2_000) // the debounce, if any
         remote.value = PlaybackState.Playing
         advance(0)
         assertEquals(PlaybackState.Playing, state)
@@ -393,6 +497,47 @@ class SleepTimerWrapperTest : FakeVlcTest() {
         advance(1_000)
         assertEquals(1.0, castVolumes.last(), 0.0)
         assertVolume("local", 100)
+    }
+
+    @Test
+    fun `stopping or starting music during the fade gives the receiver its volume back`() {
+        castRadio()
+        wrapper.setSleepTimer(Countdown(5))
+        advance(296_000)
+        assertTrue(castVolumes.last() < 0.5)
+        wrapper.stop()
+        assertEquals(1.0, castVolumes.last(), 0.0)
+        verifyOrder { // a stopped receiver has no stream to set a volume on
+            cast.setStreamVolume(1.0)
+            cast.stop()
+        }
+
+        castRadio()
+        wrapper.setSleepTimer(Countdown(5))
+        advance(296_000)
+        assertTrue(castVolumes.last() < 0.5)
+        wrapper.playLibraryTrack("http://127.0.0.1/t", library, 0)
+        advance(1_000)
+        assertEquals(1.0, castVolumes.last(), 0.0)
+    }
+
+    @Test
+    fun `the phone stays awake from the moment the receiver plays, until the timer is over`() {
+        castRadio()
+        wrapper.setSleepTimer(Countdown(5))
+        assertTrue("set", wakeLockHeld)
+        remote.value = PlaybackState.Paused
+        advance(60_000)
+        assertFalse("paused", wakeLockHeld)
+        remote.value = PlaybackState.Playing
+        shadowOf(android.os.Looper.getMainLooper()).idle() // no tick yet
+        assertTrue("playing again", wakeLockHeld)
+        assertEquals(300_000.0, (timer as Countdown).remainingMs.toDouble(), 2_000.0)
+        advance(200_000)
+        assertTrue(wakeLockHeld)
+        advance(120_000)
+        assertEquals(Off, timer)
+        assertFalse("fired", wakeLockHeld)
     }
 
     @Test

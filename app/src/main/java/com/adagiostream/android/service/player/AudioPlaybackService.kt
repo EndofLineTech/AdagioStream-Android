@@ -727,7 +727,7 @@ class AudioPlaybackService : MediaLibraryService() {
             DebugLogger.log("onConnect() - controller: pkg=${controller.packageName}, uid=${controller.uid}, pid=${controller.controllerVersion}", AUTO)
 
             // Auto-play startup stream on Android Auto connect if nothing is playing
-            if (vlcPlayerWrapper.currentChannel.value == null) {
+            if (vlcPlayerWrapper.playbackSource.value == null) {
                 serviceScope.launch {
                     accountManager.awaitInitialLoad()
                     val settings = persistenceService.loadSettings()
@@ -736,8 +736,7 @@ class AudioPlaybackService : MediaLibraryService() {
                         val channel = accountManager.channels.value.find { it.id == startupId }
                         if (channel != null) {
                             DebugLogger.log("onConnect() - auto-playing startup channel: ${channel.name}", AUTO)
-                            vlcPlayerWrapper.setChannelList(channelListForContext(channel))
-                            vlcPlayerWrapper.playFromLive(channel)
+                            vlcPlayerWrapper.playStartupStation(channel, channelListForContext(channel))
                         }
                     }
                 }

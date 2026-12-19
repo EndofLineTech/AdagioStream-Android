@@ -37,7 +37,7 @@ sealed interface SleepTimer {
         const val FADE_MS = 10_000L
 
         /** File lengths and chapter marks disagree a little: a chapter ending this close after its file ends with it. */
-        private const val CHAPTER_TOLERANCE_SECONDS = 0.5
+        const val CHAPTER_TOLERANCE_SECONDS = 0.5
 
         /** One tick, [elapsedMs] after the previous one. A non-Off timer returning [Off] means "fire" (pause now). */
         fun advance(timer: SleepTimer, elapsedMs: Long, playing: Boolean, positionSeconds: Double): SleepTimer = when (timer) {
@@ -87,6 +87,8 @@ internal class SleepTimerRunner(
     private val scope: CoroutineScope,
     private val clock: () -> Long,
     private val isAudible: () -> Boolean,
+    /** The player has been told to stop: nothing it is told after that can be heard before the next item. */
+    private val isStopped: () -> Boolean,
     private val bookPosition: () -> Double,
     private val systemVolume: () -> Double,
     private val setVolume: (percent: Int) -> Unit,
@@ -159,10 +161,16 @@ internal class SleepTimerRunner(
     /** Every playback state goes through here, so no way of ending the fade leaves the volume down. */
     fun onState(state: PlaybackState) {
         isPlaying = PlaybackContract.countsListening(state)
-        if (isPlaying) fade()
-        else if (volume != 100) scope.launch {
-            delay(RESTORE_DELAY_MS) // libVLC pauses a moment after it is told to
-            if (!isPlaying) setPlayerVolume(100)
+        when {
+            isPlaying -> fade()
+            volume == 100 -> Unit
+            isStopped() -> setPlayerVolume(100)
+            // Another station was chosen, and the old one is heard until it is stopped, which comes back here.
+            state is PlaybackState.Buffering -> Unit
+            else -> scope.launch {
+                delay(RESTORE_DELAY_MS) // libVLC pauses a moment after it is told to
+                if (!isPlaying) setPlayerVolume(100)
+            }
         }
     }
 
@@ -172,6 +180,8 @@ internal class SleepTimerRunner(
         val changed = key != itemKey
         itemKey = key
         val timer = _timer.value
+        // Only the listener changes stations, so is awake. A track or episode may have followed by itself.
+        if (changed && source is PlaybackSource.Radio && volume != 100) fadeAborted = true
         if (key == null) _timer.value = SleepTimer.Off
         else if (changed && timer != SleepTimer.Off && timer !is SleepTimer.Countdown) turnOff()
     }

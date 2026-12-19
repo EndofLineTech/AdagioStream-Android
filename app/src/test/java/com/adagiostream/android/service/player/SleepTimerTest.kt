@@ -100,6 +100,7 @@ class SleepTimerTest {
 
     private val ts = TestScope(UnconfinedTestDispatcher())
     private var audible = true
+    private var stopped = false
     private var position = 0.0
     private var system = 7.0
     private val volumes = mutableListOf<Int>()
@@ -107,7 +108,7 @@ class SleepTimerTest {
     private val toasts = mutableListOf<String>()
     private val runner = SleepTimerRunner(
         scope = ts.backgroundScope, clock = { ts.testScheduler.currentTime },
-        isAudible = { audible }, bookPosition = { position }, systemVolume = { system },
+        isAudible = { audible }, isStopped = { stopped }, bookPosition = { position }, systemVolume = { system },
         setVolume = { volumes += it }, pause = { fired += it },
     )
     private val timer get() = runner.timer.value
@@ -177,7 +178,7 @@ class SleepTimerTest {
 
     @Test
     fun `pausing during the fade gives the volume back and keeps the time left`() {
-        for (silent in listOf(PlaybackState.Paused, PlaybackState.Buffering, PlaybackState.Error("x"))) {
+        for (silent in listOf(PlaybackState.Paused, PlaybackState.Error("x"))) {
             volumes.clear()
             countdownWith(5_000)
             assertTrue(volume < 60)
@@ -188,6 +189,25 @@ class SleepTimerTest {
             assertEquals("the fade goes on where it was", 50.0, volume.toDouble(), 4.0)
             runner.choose(Off)
         }
+    }
+
+    @Test
+    fun `another station chosen during the fade starts at full volume, once the old one is silent`() {
+        countdownWith(5_000)
+        runner.onSource(PlaybackSource.Radio(radio.channel.copy(id = "other")))
+        state(PlaybackState.Buffering) // the debounce: the old station plays on
+        pass(1_500)
+        assertTrue("the old one stays quiet", volume < 60)
+        stopped = true
+        state(PlaybackState.Buffering)
+        assertEquals("before the new one is opened", 100, volume)
+        stopped = false
+        state(PlaybackState.Playing)
+        pass(2_000)
+        assertEquals("the listener is awake: no more fade", 100, volume)
+        assertTrue(fired.isEmpty())
+        pass(5_000)
+        assertEquals(1, fired.size)
     }
 
     @Test

@@ -60,6 +60,7 @@ class VLCPlayerWrapper(
                 if (!PlaybackContract.countsListening(v)) listeningTimer.fold()
                 flow.value = v
                 sleepRunner.onState(v)
+                keepAwakeForCastTimer()
             }
     }
     val playbackState: kotlinx.coroutines.flow.StateFlow<PlaybackState> = _playbackState.flow
@@ -142,8 +143,10 @@ class VLCPlayerWrapper(
     // Sleep timer (beads_adagio-g9y), rules in [SleepTimer]. Here, so that it covers every source and
     // outlives the UI.
     private val sleepRunner: SleepTimerRunner = SleepTimerRunner(
-        scope, SystemClock::elapsedRealtime,
+        // The clock delay() runs on: both stop in deep sleep. Playing audio, here or cast, keeps the CPU awake.
+        scope, SystemClock::uptimeMillis,
         isAudible = ::isAudible,
+        isStopped = { gens.isStale },
         bookPosition = {
             ((_playbackSource.value as? PlaybackSource.Audiobook)?.fileStartSeconds ?: 0.0) + currentPositionMs() / 1000.0
         },
@@ -153,20 +156,23 @@ class VLCPlayerWrapper(
         setVolume = { percent ->
             sleepVolume = percent
             applyVolume()
-            if (castOwnsTransport) castManager.setStreamVolume(percent / 100.0)
+            // Back to 100 always: whatever ended the fade may have taken the channel away already.
+            if (castOwnsTransport || percent == 100) castManager.setStreamVolume(percent / 100.0)
         },
         pause = ::sleepPause,
     )
     val sleepTimer: kotlinx.coroutines.flow.StateFlow<SleepTimer> = sleepRunner.timer
     /** Toasts about the timer; firing has none, the listener is asleep. */
     val sleepTimerEvents: kotlinx.coroutines.flow.SharedFlow<String> = sleepRunner.events
-    fun setSleepTimer(option: SleepTimer) = sleepRunner.choose(option)
+    fun setSleepTimer(option: SleepTimer) {
+        sleepRunner.choose(option)
+        keepAwakeForCastTimer()
+    }
     private var sleepVolume = 100
     /** The timer paused an on-demand item at its very end: the next play is what would have followed. Reset by [stopPlayer]. */
     private var heldAtEnd = false
     private var audibleBuffers = 0
     private var audibleAtMs = 0L
-    /** While casting this device plays nothing, so nothing else keeps the CPU awake for the timer. */
     private val castSleepWakeLock by lazy {
         (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AdagioStream:sleeptimer").apply { setReferenceCounted(false) }
@@ -314,7 +320,7 @@ class VLCPlayerWrapper(
                     listeningTimer.fold()
                     audioManager.abandonAudioFocusRequest(audioFocusRequest)
                     dropFocusCapture()
-                    focus.reset()
+                    resetFocus()
                     // Send to Cast
                     castManager.loadMedia(channel, liveStreamUrl(channel))
                 }
@@ -648,10 +654,7 @@ class VLCPlayerWrapper(
     /** Whether the listener hears something: playing, and not stalled (libVLC stays Playing while it refills its buffer). */
     private fun isAudible(): Boolean {
         if (!PlaybackContract.countsListening(_playbackState.value)) return false
-        if (castOwnsTransport) {
-            castSleepWakeLock.acquire(10_000L)
-            return true
-        }
+        if (castOwnsTransport) return true.also { keepAwakeForCastTimer() }
         val buffers = mediaStats()?.playedAbuffers ?: 0
         val now = SystemClock.elapsedRealtime()
         if (buffers != audibleBuffers) {
@@ -659,6 +662,16 @@ class VLCPlayerWrapper(
             audibleAtMs = now
         }
         return now - audibleAtMs < STALL_MS
+    }
+
+    /**
+     * While casting this device plays nothing, so nothing else keeps the CPU awake for the timer. Called
+     * when the receiver starts to play and on every tick from then on; runs out by itself.
+     */
+    private fun keepAwakeForCastTimer() {
+        if (castOwnsTransport && PlaybackContract.countsListening(_playbackState.value) && sleepRunner.timer.value != SleepTimer.Off) {
+            castSleepWakeLock.acquire(10_000L)
+        }
     }
 
     /** The player's own volume: ducking and the sleep timer's fade. Never the system volume. */
@@ -671,6 +684,10 @@ class VLCPlayerWrapper(
     private fun sleepPause(fired: SleepTimer) {
         DebugLogger.log("Sleep timer fired: $fired", DebugLogger.Category.PLAYER)
         val source = _playbackSource.value
+        // With one file per chapter, the next chapter is the next file: this one's end is no place to play on from.
+        if (fired is SleepTimer.EndOfChapter && source is PlaybackSource.Audiobook &&
+            fired.chapterEnd >= source.fileEndSeconds - SleepTimer.CHAPTER_TOLERANCE_SECONDS
+        ) return holdAtEnd()
         // The next play starts with the next chapter, not a moment into it.
         val chapterEndMs = (source as? PlaybackSource.Audiobook)?.let { book ->
             (fired as? SleepTimer.EndOfChapter)?.let { ((it.chapterEnd - book.fileStartSeconds) * 1000).toLong() }
@@ -778,9 +795,7 @@ class VLCPlayerWrapper(
             }
             AudioManager.AUDIOFOCUS_LOSS -> {
                 DebugLogger.log("Audio focus lost permanently", DebugLogger.Category.AUDIO)
-                val wasDucking = focus.isDucking
-                focus.reset()
-                if (wasDucking) applyVolume()
+                resetFocus()
                 if (PlaybackContract.pausesOnFocusLoss(_playbackSource.value, _playbackState.value)) pauseRadio() else stop()
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
@@ -846,6 +861,13 @@ class VLCPlayerWrapper(
             is PlaybackSource.Audiobook -> playAudiobookFile(url, source, positionMs, rate)
             is PlaybackSource.Radio, null -> Unit // unreachable: radio plans ResumeRadio
         }
+    }
+
+    /** Focus is gone: nothing resumes, and no gain will follow to end a duck. */
+    private fun resetFocus() {
+        val wasDucking = focus.isDucking
+        focus.reset()
+        if (wasDucking) applyVolume()
     }
 
     /** Cancels a pending focus resume and closes radio's capture with its buffer. */
@@ -1115,6 +1137,13 @@ class VLCPlayerWrapper(
             if (hasSavedAudio) resume()
             return
         }
+        playFromLive(channel)
+    }
+
+    /** The startup station, when the app or the car comes up. Not over anything loaded, paused or not. */
+    fun playStartupStation(channel: Channel, channelList: List<Channel>) {
+        if (_playbackSource.value != null || _currentChannel.value != null) return
+        setChannelList(channelList)
         playFromLive(channel)
     }
 
@@ -1398,8 +1427,9 @@ class VLCPlayerWrapper(
      * spec §5); on-demand ignores it.
      */
     fun pause(buffer: Boolean = true) {
-        // A user pause during an interruption cancels the pending resume.
-        focus.cancel()
+        // A user pause during an interruption cancels the pending resume. After the sleep timer nothing
+        // resumes by itself anyway, and the capture is the place for the next play.
+        if (!focus.sleepHold) focus.cancel()
         if (castOwnsTransport) {
             listeningTimer.fold()
             castManager.pause()
@@ -1490,18 +1520,17 @@ class VLCPlayerWrapper(
         lastTeardownTime = System.currentTimeMillis()
         _currentChannel.value = null  // Clear before stop so async events are ignored
         _playbackSource.value = null
-        if (castManager.isCasting.value) {
-            castManager.stop()
-        }
         stopPlayer()
         endCapture() // after the stop: this waits for our connection
         stopBitratePolling()
         _playbackState.value = PlaybackState.Idle
+        // After Idle, which ends a fade: a stopped receiver has no stream to give its volume back to.
+        if (castManager.isCasting.value) castManager.stop()
         _bitrateKbps.value = 0f
         _streamStartedAt.value = null
         listeningTimer.reset()
         audioManager.abandonAudioFocusRequest(audioFocusRequest)
-        focus.reset()
+        resetFocus()
     }
 
     fun playNext() {
