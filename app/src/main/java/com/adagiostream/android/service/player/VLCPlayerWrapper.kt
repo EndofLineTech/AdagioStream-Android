@@ -13,6 +13,7 @@ import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.annotation.VisibleForTesting
 import androidx.core.content.ContextCompat
 import com.adagiostream.android.model.Channel
@@ -43,8 +44,18 @@ class VLCPlayerWrapper(
 ) : LibraryTrackPlayer, AudiobookFilePlayer {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    private val _playbackState = kotlinx.coroutines.flow.MutableStateFlow<PlaybackState>(PlaybackState.Idle)
-    val playbackState: kotlinx.coroutines.flow.StateFlow<PlaybackState> = _playbackState
+    // Every write goes through the setter, so any transition out of a playing state
+    // (error, retry pending, pause, stop) folds the listening segment in one place (beads_adagio-5p5).
+    private val _playbackState = object {
+        val flow = kotlinx.coroutines.flow.MutableStateFlow<PlaybackState>(PlaybackState.Idle)
+        var value: PlaybackState
+            get() = flow.value
+            set(v) {
+                if (!PlaybackContract.countsListening(v)) listeningTimer.fold()
+                flow.value = v
+            }
+    }
+    val playbackState: kotlinx.coroutines.flow.StateFlow<PlaybackState> = _playbackState.flow
 
     private val _currentChannel = kotlinx.coroutines.flow.MutableStateFlow<Channel?>(null)
     val currentChannel: kotlinx.coroutines.flow.StateFlow<Channel?> = _currentChannel
@@ -112,15 +123,11 @@ class VLCPlayerWrapper(
     val timeShiftMs: kotlinx.coroutines.flow.StateFlow<Long> = _timeShiftMs
     private var pausedAtSystemTime: Long = 0L
 
-    // Listening timer — tracks actual playback time (excludes pause/buffer)
-    private val _listeningTimeMs = kotlinx.coroutines.flow.MutableStateFlow(0L)
-    val listeningTimeMs: kotlinx.coroutines.flow.StateFlow<Long> = _listeningTimeMs
-    // Running segment start (0 = not running), exposed so a surface opened mid-session shows the full time (beads_adagio-5p5).
-    private val _listeningSegmentStartMs = kotlinx.coroutines.flow.MutableStateFlow(0L)
-    val listeningSegmentStartMs: kotlinx.coroutines.flow.StateFlow<Long> = _listeningSegmentStartMs
-    private var listeningSegmentStartTime: Long
-        get() = _listeningSegmentStartMs.value
-        set(value) { _listeningSegmentStartMs.value = value }
+    // Listening timer — tracks actual playback time (excludes pause/buffer/error). Monotonic
+    // clock so a wall-clock change can't make it jump; surfaces read the same clock (beads_adagio-5p5).
+    private val listeningTimer = ListeningTimer(SystemClock::elapsedRealtime)
+    val listeningTimeMs: kotlinx.coroutines.flow.StateFlow<Long> = listeningTimer.accumulatedMs
+    val listeningSegmentStartMs: kotlinx.coroutines.flow.StateFlow<Long> = listeningTimer.segmentStartMs
 
     // Time-shift buffer
     private val timeShiftBuffer = TimeShiftBuffer(context.cacheDir, OkHttpClient())
@@ -204,7 +211,7 @@ class VLCPlayerWrapper(
                     // instead of crashing, as before ir7.17 — Cast takes over regardless.
                     stopPlayer(rethrow = false)
                     stopBitratePolling()
-                    accumulateListeningSegment()
+                    listeningTimer.fold()
                     audioManager.abandonAudioFocusRequest(audioFocusRequest)
                     dropFocusCapture()
                     focus.reset()
@@ -235,12 +242,10 @@ class VLCPlayerWrapper(
                     _playbackState.value = remoteState
                     when (remoteState) {
                         is PlaybackState.Playing -> {
-                            if (listeningSegmentStartTime == 0L) {
-                                listeningSegmentStartTime = System.currentTimeMillis()
-                            }
+                            listeningTimer.start()
                         }
                         is PlaybackState.Paused, is PlaybackState.Idle, is PlaybackState.Error -> {
-                            accumulateListeningSegment()
+                            listeningTimer.fold()
                         }
                         else -> {}
                     }
@@ -296,7 +301,7 @@ class VLCPlayerWrapper(
                 retryJob?.cancel()
                 _playbackState.value = if (isPlayingBufferedFile) PlaybackState.CatchingUp else PlaybackState.Playing
                 startBitratePolling()
-                listeningSegmentStartTime = System.currentTimeMillis()
+                listeningTimer.start()
                 // Reset retry budget only after sustained playback — protects against
                 // a flaky stream that briefly connects between failures.
                 stablePlaybackJob?.cancel()
@@ -312,7 +317,7 @@ class VLCPlayerWrapper(
                 DebugLogger.log("Paused", DebugLogger.Category.VLC)
                 _playbackState.value = PlaybackState.Paused
                 stopBitratePolling()
-                accumulateListeningSegment()
+                listeningTimer.fold()
             }
             // libVLC 3.x (ir7.17): Stopped only follows our own stop(), so it always
             // arrives while stale and is dropped above; natural ends send EndReached /
@@ -320,7 +325,7 @@ class VLCPlayerWrapper(
             MediaPlayer.Event.Stopped -> {
                 DebugLogger.log("Stopped", DebugLogger.Category.VLC)
                 stopBitratePolling()
-                accumulateListeningSegment()
+                listeningTimer.fold()
                 when (terminalAction(TerminalEvent.Stopped)) {
                     TerminalAction.FailNeverPlayed -> fail(NEVER_PLAYED_MESSAGE)
                     TerminalAction.FailPlaybackError -> fail(PLAYBACK_ERROR_MESSAGE)
@@ -651,7 +656,7 @@ class VLCPlayerWrapper(
         val url = onDemandStreamUrl ?: return dropFocusCapture()
         DebugLogger.log("Re-opening on-demand item at ${positionMs}ms", DebugLogger.Category.AUDIO)
         when (source) {
-            is PlaybackSource.Library -> playLibraryTrack(url, source, positionMs)
+            is PlaybackSource.Library -> startLibraryTrack(url, source, positionMs, isReopen = true)
             is PlaybackSource.Audiobook -> playAudiobookFile(url, source, positionMs, rate)
             is PlaybackSource.Radio, null -> Unit // unreachable: radio plans ResumeRadio
         }
@@ -778,7 +783,11 @@ class VLCPlayerWrapper(
      * for the scrubber); behavior against a forced-transcode Subsonic stream
      * is unverified (tracked as baw.15).
      */
-    override fun playLibraryTrack(streamUrl: String, source: PlaybackSource.Library, startPositionMs: Long) {
+    override fun playLibraryTrack(streamUrl: String, source: PlaybackSource.Library, startPositionMs: Long) =
+        startLibraryTrack(streamUrl, source, startPositionMs, isReopen = false)
+
+    /** [isReopen]: resuming the same track (focus restart, error retry) keeps the session timer. */
+    private fun startLibraryTrack(streamUrl: String, source: PlaybackSource.Library, startPositionMs: Long, isReopen: Boolean) {
         DebugLogger.log(
             "playLibraryTrack(): track=${source.currentTrack.title}, index=${source.index}/${source.queue.size}, startPositionMs=$startPositionMs",
             DebugLogger.Category.PLAYER,
@@ -799,7 +808,7 @@ class VLCPlayerWrapper(
         playlistExpansions = 0
         resolvedStreamUrl = null
 
-        startListeningSession(PlaybackContract.resetsListeningTime(_playbackSource.value, source))
+        startListeningSession(PlaybackContract.resetsListeningTime(_playbackSource.value, source, isReopen))
         // Library, not radio: clear the channel so live-only logic (network
         // reconnect, EndReached-as-error, XM polling) stays dormant.
         _currentChannel.value = null
@@ -961,13 +970,13 @@ class VLCPlayerWrapper(
         // A user pause during an interruption cancels the pending resume.
         if (focus.capture != null) dropFocusCapture()
         if (PlaybackContract.castOwnsTransport(castManager.isCasting.value, _currentChannel.value != null)) {
-            accumulateListeningSegment()
+            listeningTimer.fold()
             castManager.pause()
             return
         }
         if (playerIsPlaying()) {
             pausedAtSystemTime = System.currentTimeMillis()
-            accumulateListeningSegment()
+            listeningTimer.fold()
             command { it.pause() }
         }
     }
@@ -1003,7 +1012,7 @@ class VLCPlayerWrapper(
             hasReceivedPlayingEvent = hasReceivedPlayingEvent,
         )
         if (route == ResumeRoute.CastPlay) {
-            listeningSegmentStartTime = System.currentTimeMillis()
+            listeningTimer.start()
             castManager.play()
             return
         }
@@ -1026,7 +1035,7 @@ class VLCPlayerWrapper(
     }
 
     private fun resumeLocal() {
-        listeningSegmentStartTime = System.currentTimeMillis()
+        listeningTimer.start()
         if (pausedAtSystemTime > 0L) {
             _timeShiftMs.value = PlaybackContract.timeShiftAfterResume(
                 _playbackSource.value, _timeShiftMs.value, pausedAtSystemTime, System.currentTimeMillis(),
@@ -1080,8 +1089,7 @@ class VLCPlayerWrapper(
         _streamStartedAt.value = null
         _timeShiftMs.value = 0L
         pausedAtSystemTime = 0L
-        _listeningTimeMs.value = 0L
-        listeningSegmentStartTime = 0L
+        listeningTimer.reset()
         audioManager.abandonAudioFocusRequest(audioFocusRequest)
         focus.reset()
     }
@@ -1167,24 +1175,15 @@ class VLCPlayerWrapper(
     /** Zeroes the session timer, or folds the running segment in and keeps counting (beads_adagio-5p5). */
     private fun startListeningSession(reset: Boolean) {
         if (reset) {
-            _listeningTimeMs.value = 0L
-            listeningSegmentStartTime = 0L
+            listeningTimer.reset()
         } else {
-            accumulateListeningSegment()
-        }
-    }
-
-    private fun accumulateListeningSegment() {
-        if (listeningSegmentStartTime > 0L) {
-            _listeningTimeMs.value += System.currentTimeMillis() - listeningSegmentStartTime
-            listeningSegmentStartTime = 0L
+            listeningTimer.fold()
         }
     }
 
     fun release() {
         stopBitratePolling()
-        _listeningTimeMs.value = 0L
-        listeningSegmentStartTime = 0L
+        listeningTimer.reset()
         try { connectivityManager.unregisterNetworkCallback(networkCallback) } catch (_: Exception) {}
         scope.cancel()
         audioManager.abandonAudioFocusRequest(audioFocusRequest)

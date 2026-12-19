@@ -38,11 +38,11 @@ fun rememberElapsedTime(startedAt: Long?): String? {
 fun rememberListeningTime(accumulatedMs: Long, segmentStartMs: Long): String? {
     if (accumulatedMs == 0L && segmentStartMs == 0L) return null
 
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var now by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
 
     LaunchedEffect(segmentStartMs) {
         while (segmentStartMs > 0L) {
-            now = System.currentTimeMillis()
+            now = android.os.SystemClock.elapsedRealtime()
             delay(1_000L)
         }
     }

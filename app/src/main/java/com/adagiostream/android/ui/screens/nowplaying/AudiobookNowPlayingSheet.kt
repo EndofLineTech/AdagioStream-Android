@@ -194,7 +194,7 @@ internal fun AudiobookNowPlayingSheet(
             rememberListeningTime(accumulatedMs = listeningTimeMs, segmentStartMs = listeningSegmentStartMs)?.let {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = it,
+                    text = if (playbackState is PlaybackState.Paused) "Paused \u00B7 $it" else it,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

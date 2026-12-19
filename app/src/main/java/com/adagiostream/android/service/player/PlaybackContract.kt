@@ -242,12 +242,16 @@ object PlaybackContract {
      * counting), every library track start resets, and an audiobook keeps counting across
      * its files. Deviation: iOS never resets between two different books (its timer leaks
      * across them); a new book starts at zero here.
+     * [isReopen]: re-opening the same item to resume (focus restart, error retry) is not a new start.
      */
-    fun resetsListeningTime(previous: PlaybackSource?, next: PlaybackSource): Boolean = when (next) {
+    fun resetsListeningTime(previous: PlaybackSource?, next: PlaybackSource, isReopen: Boolean = false): Boolean = if (isReopen) false else when (next) {
         is PlaybackSource.Radio -> (previous as? PlaybackSource.Radio)?.channel?.id != next.channel.id
         is PlaybackSource.Library -> true
         is PlaybackSource.Audiobook -> (previous as? PlaybackSource.Audiobook)?.libraryItemId != next.libraryItemId
     }
+
+    /** Whether the timer's segment runs in [state]; leaving these states folds it in (dead time never counts). */
+    fun countsListening(state: PlaybackState): Boolean = state is PlaybackState.Playing || state is PlaybackState.CatchingUp
 
     /** What resume() does — every play (in-app, session, AA, headset) routes here (ir7.3 #1/#2). */
     fun resumeRoute(

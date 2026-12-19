@@ -488,6 +488,14 @@ class PlaybackContractTest {
     }
 
     @Test
+    fun `reopening the same item to resume does not reset but a repeat-one loop does`() {
+        val same = library()
+        assertTrue(PlaybackContract.resetsListeningTime(same, same)) // repeat-one loop / replay: genuine start
+        assertFalse(PlaybackContract.resetsListeningTime(same, same, isReopen = true)) // focus Restart / ResumeRoute.Reopen
+        assertFalse(PlaybackContract.resetsListeningTime(book, book, isReopen = true))
+    }
+
+    @Test
     fun `audiobook listening time carries across files of the same book`() {
         assertFalse(PlaybackContract.resetsListeningTime(book, book.copy(chapterTitle = "Ch 2")))
         assertTrue(PlaybackContract.resetsListeningTime(book, book.copy(libraryItemId = "book-2")))
