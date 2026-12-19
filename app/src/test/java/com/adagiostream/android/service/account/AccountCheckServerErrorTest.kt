@@ -144,4 +144,37 @@ class AccountCheckServerErrorTest {
         assertEquals("Mine: Server error (HTTP 500)", manager().checkError(xtream))
         assertEquals(listOf("One"), manager(listOf(xtream)).channels.value.map { it.name })
     }
+
+    // parity-t68.51: as on iOS, only these three statuses refuse an account the server lets in.
+    @Test
+    fun `Expired, Banned and Disabled are refused in any case, on a check and a refresh`() = runTest {
+        streams = { json("""[{"stream_id":1,"name":"One"}]""") }
+        for (status in listOf("expired", "BANNED", "Disabled")) {
+            auth = """{"user_info":{"auth":1,"status":"$status"}}"""
+            assertEquals("Mine: This account ${if (status == "expired") "has" else "is"} ".trimEnd(),
+                manager().checkError(xtream)!!.substringBeforeLast(' '))
+            assertEquals(emptyList<String>(), manager(listOf(xtream)).channels.value.map { it.name })
+        }
+    }
+
+    @Test
+    fun `any other status loads when auth is 1`() = runTest {
+        streams = { json("""[{"stream_id":1,"name":"One"}]""") }
+        for (user in listOf(""""auth":1,"status":"Trial"""", """"auth":"1","status":"active"""", """"auth":1""", """"auth":1,"status":null""", """"status":"Active"""")) {
+            auth = """{"user_info":{$user}}"""
+            assertNull(user, manager().checkError(xtream))
+            assertEquals(user, listOf("x:1"), manager(listOf(xtream)).channels.value.map { it.id })
+        }
+    }
+
+    @Test
+    fun `any other status is refused on a refresh too when auth is not 1`() = runTest {
+        streams = { json("""[{"stream_id":1,"name":"One"}]""") }
+        for (user in listOf(""""auth":0,"status":"Trial"""", """"status":"Trial"""", """"auth":0""")) {
+            auth = """{"user_info":{$user}}"""
+            val manager = manager(listOf(xtream))
+            assertEquals(user, "Failed to load Mine: Authentication failed. Check your username and password.", manager.loadError.value)
+            assertEquals(user, 0, manager.channels.value.size)
+        }
+    }
 }

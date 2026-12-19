@@ -107,4 +107,25 @@ class XtreamCodesApiStreamingTest {
         assertEquals("Group 0", channels[0].group)
         assertEquals("Channel ${streamCount - 1}", channels.last().name)
     }
+
+    // parity-t68.51: some panels send these as numbers.
+    @Test
+    fun `numbers and text decode to the same channels`() = runBlocking {
+        fun channels(q: String, auth: String) = buildClient { req ->
+            val url = req.url.toString()
+            when {
+                url.contains("action=get_live_categories") -> """[{"category_id":${q}5$q,"category_name":${q}24$q}]"""
+                url.contains("action=get_live_streams") ->
+                    """[{"stream_id":${q}101$q,"name":${q}105$q,"stream_icon":${q}0$q,"epg_channel_id":${q}77$q,"category_id":${q}5$q,"container_extension":"ts"},
+                        {"stream_id":102,"name":"null","stream_icon":null,"epg_channel_id":null,"category_id":null}]"""
+                else -> """{"user_info":{"auth":$auth,"status":"Active"},"server_info":{"url":"host","port":${q}8080$q}}"""
+            }
+        }.let { runBlocking { XtreamCodesApi(it).getChannels(AccountType.XtreamCodes(host = "http://example.com", username = "u", password = "p")) } }
+
+        val text = channels("\"", "\"1\"")
+        assertEquals(text, channels("", "1"))
+        val (first, second) = text
+        assertEquals(listOf("101", "105", "24", "77", null), listOf(first.id, first.name, first.group, first.epgChannelID, first.logoURL))
+        assertEquals(listOf("102", "null", "Uncategorized", null, null), listOf(second.id, second.name, second.group, second.epgChannelID, second.logoURL))
+    }
 }

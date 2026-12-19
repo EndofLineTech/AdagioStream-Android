@@ -20,7 +20,7 @@ import kotlinx.serialization.json.decodeFromStream
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
-/** The server rejected the login or the account is not active. Fixed text; the server's own is never shown. */
+/** The server rejected the login, or the account is expired, banned or disabled. Fixed text; the server's own is never shown. */
 internal class XtreamAuthException(status: String?) : Exception(
     when (status?.lowercase()) {
         "expired" -> "This account has expired."
@@ -30,13 +30,16 @@ internal class XtreamAuthException(status: String?) : Exception(
     },
 )
 
+private val REFUSED_STATUSES = setOf("expired", "banned", "disabled")
+
 class XtreamCodesApi(private val client: OkHttpClient) {
 
-    private val json = Json { ignoreUnknownKeys = true }
+    // Lenient: some panels send ids, ports and names as bare numbers (parity-t68.51).
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     /**
-     * [preSaveCheck]: also fail on `auth: 0` and on an HTTP error for the category or stream list,
-     * which a normal refresh ignores and treats as an empty list.
+     * [preSaveCheck]: also fail on an HTTP error for the category or stream list, which a normal
+     * refresh treats as an empty list.
      */
     suspend fun getChannels(config: AccountType.XtreamCodes, preSaveCheck: Boolean = false): List<Channel> =
         withContext(Dispatchers.IO) {
@@ -47,12 +50,13 @@ class XtreamCodesApi(private val client: OkHttpClient) {
             val authResponse = authenticate(baseUrl, config.username, config.password)
             val status = authResponse.userInfo?.status
             if (authResponse.error != null ||
-                (status != null && status != "Active") ||
-                (preSaveCheck && status == null && authResponse.userInfo?.auth?.content == "0")
+                // As on iOS. Checked first: panels can still send `auth: 1` for these.
+                status?.lowercase() in REFUSED_STATUSES ||
+                (authResponse.userInfo?.auth?.content != "1" && status != "Active")
             ) {
                 throw XtreamAuthException(status)
             }
-            val allowedFormats = authResponse.userInfo?.allowedOutputFormats ?: emptyList()
+            val allowedFormats = authResponse.userInfo.allowedOutputFormats
             val preferredExt = when {
                 allowedFormats.contains("m3u8") -> "m3u8"
                 allowedFormats.contains("ts") -> "ts"
