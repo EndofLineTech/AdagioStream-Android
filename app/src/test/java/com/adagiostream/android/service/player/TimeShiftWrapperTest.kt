@@ -1,6 +1,7 @@
 package com.adagiostream.android.service.player
 
 import android.app.Application
+import android.content.Intent
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.os.Looper
@@ -24,6 +25,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetwork
 import org.videolan.libvlc.MediaPlayer
 import java.util.concurrent.CountDownLatch
 
@@ -182,7 +184,7 @@ class TimeShiftWrapperTest : FakeVlcTest() {
 
     // ---- drops ---------------------------------------------------------------
 
-    private fun assertRejoinsLiveAfter(endEvent: Int) {
+    private fun rejoinAfter(endEvent: Int) {
         playLive()
         pauseAndCapture(5)
         resumeBehind()
@@ -190,6 +192,10 @@ class TimeShiftWrapperTest : FakeVlcTest() {
         assertEquals(PlaybackState.Buffering, state)
         assertNull(status)
         await("new connection") { live.sockets.size == 2 }
+    }
+
+    private fun assertRejoinsLiveAfter(endEvent: Int) {
+        rejoinAfter(endEvent)
         opens { live.send(mp3Frames(10)) }
         vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
         assertEquals(PlaybackState.Playing, state)
@@ -272,6 +278,30 @@ class TimeShiftWrapperTest : FakeVlcTest() {
             opens { server.send(mp3Frames(10)) }
             vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
             assertEquals(PlaybackState.Playing, state)
+        }
+    }
+
+    @Test
+    fun `a station that failed and was paused stays silent when the network is back, until play`() {
+        val pauses = listOf<() -> Unit>(
+            { context.sendBroadcast(Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY)) }, // unplugged
+            { wrapper.pause() },
+            { wrapper.pause(buffer = false) },
+        )
+        for (pause in pauses) LiveServer().use { server ->
+            failUntilError(server)
+            pause()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(PlaybackState.Paused, state)
+            val connections = server.sockets.size
+            networkChanged()
+            advance(10_000)
+            Thread.sleep(200)
+            assertEquals(connections, server.sockets.size)
+            assertEquals(PlaybackState.Paused, state)
+            wrapper.resume()
+            await("live") { server.sockets.size == connections + 1 }
+            wrapper.stop()
         }
     }
 
@@ -451,31 +481,298 @@ class TimeShiftWrapperTest : FakeVlcTest() {
         assertResumedFromSavedAudio()
     }
 
-    /** From Buffering. */
-    private fun assertTapRestarts() {
+    private fun startConnecting() {
+        wrapper.play(station)
+        await("station connected") { live.sockets.size == 1 }
         assertEquals(PlaybackState.Buffering, state)
-        val connections = live.sockets.size
-        wrapper.play(sameStream)
+    }
+
+    @Test
+    fun `a call while the station connects holds it, and it starts live afterwards`() {
+        startConnecting()
+        focusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        assertEquals(PlaybackState.Paused, state)
+        assertTrue("the service stays, to start it", wrapper.needsForegroundWhilePaused)
+        advance(60_000)
+        assertEquals("silent during the call", 0, plays.get())
+        focusChange(AudioManager.AUDIOFOCUS_GAIN)
+        await("live") { live.sockets.size == 2 }
+        opens { live.send(mp3Frames(10)) }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        assertEquals(PlaybackState.Playing, state)
+    }
+
+    @Test
+    fun `a play command while the station connects or waits for a retry changes nothing`() {
+        startConnecting()
+        wrapper.resume() // a headset that has just connected
+        opens { live.send(mp3Frames(10)) }
+        assertEquals("only the station was opened", 1, plays.get())
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 1
+        vlc(MediaPlayer.Event.EncounteredError)
+        wrapper.resume()
         assertEquals(PlaybackState.Buffering, state)
         advance(2_000)
-        await("new connection") { live.sockets.size == connections + 1 }
+        await("retried") { live.sockets.size == 2 }
+        opens { live.send(mp3Frames(10)) }
+        assertEquals(2, plays.get())
+    }
+
+    @Test
+    fun `a call during the switch to another station holds that one`() {
+        playLive()
+        val other = channel("b", live.url + "/b")
+        wrapper.play(other)
+        focusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        assertEquals(PlaybackState.Paused, state)
         advance(10_000)
-        assertEquals("and no retry beside it", connections + 1, live.sockets.size)
+        Thread.sleep(100)
+        assertEquals(1, live.sockets.size)
+        focusChange(AudioManager.AUDIOFOCUS_GAIN)
+        await("the new station") { live.sockets.size == 2 }
+        assertEquals(other, wrapper.currentChannel.value)
+    }
+
+    @Test
+    fun `a call while the station waits for its next retry holds it`() {
+        playLive()
+        vlc(MediaPlayer.Event.EncounteredError)
+        assertEquals(PlaybackState.Buffering, state)
+        focusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        advance(10_000)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals(1, live.sockets.size)
+        assertEquals(1, plays.get())
+    }
+
+    @Test
+    fun `another app taking over while the station connects leaves it paused, and play is live`() {
+        startConnecting()
+        focusChange(AudioManager.AUDIOFOCUS_LOSS)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals(station, wrapper.currentChannel.value)
+        focusChange(AudioManager.AUDIOFOCUS_GAIN)
+        advance(10_000)
+        assertEquals(0, plays.get())
+        wrapper.resume()
+        await("live") { live.sockets.size == 2 }
+    }
+
+    @Test
+    fun `another app taking over while ducked - the volume comes back after the pause, not before`() {
+        playLive()
+        focusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+        await("ducked") { volume == 40 }
+        var restoredWhilePlaying = false
+        onVolume = { if (it == 100 && vlcPlaying) restoredWhilePlaying = true }
+        focusChange(AudioManager.AUDIOFOCUS_LOSS)
+        await("full volume") { volume == 100 }
+        assertFalse("a blip", restoredWhilePlaying)
+        assertEquals(PlaybackState.Paused, state)
+    }
+
+    /** From Buffering. */
+    private fun assertTapIgnored(connections: Int) {
+        assertEquals(PlaybackState.Buffering, state)
+        wrapper.play(sameStream)
+        assertEquals(PlaybackState.Buffering, state)
+        assertEquals("next and previous go from where it was tapped", sameStream, wrapper.currentChannel.value)
+        advance(10_000)
+        await("the one start") { live.sockets.size == connections }
+        Thread.sleep(100)
+        assertEquals(connections, live.sockets.size)
         assertEquals(sameStream, wrapper.currentChannel.value)
     }
 
     @Test
-    fun `tapping the station while it is buffering restarts it`() {
-        wrapper.play(station)
-        await("station connected") { live.sockets.size == 1 }
-        assertTapRestarts()
+    fun `tapping the station while it is buffering changes nothing`() {
+        startConnecting()
+        assertTapIgnored(connections = 1)
     }
 
     @Test
-    fun `tapping the station while it is reconnecting restarts it`() {
+    fun `tapping the station while it waits for its next retry changes nothing`() {
         playLive()
         vlc(MediaPlayer.Event.EncounteredError)
-        assertTapRestarts()
+        assertTapIgnored(connections = 2) // the retry itself
+    }
+
+    @Test
+    fun `tapping the station again during the switch to it changes nothing`() {
+        playLive(channel("b", live.url + "/b"))
+        wrapper.play(station)
+        advance(1_000)
+        assertTapIgnored(connections = 2)
+    }
+
+    @Test
+    fun `the play button pauses a station that is connecting`() {
+        startConnecting()
+        wrapper.togglePlayPause()
+        assertEquals(PlaybackState.Paused, state)
+        advance(10_000)
+        assertEquals(1, live.sockets.size)
+        wrapper.togglePlayPause()
+        await("live") { live.sockets.size == 2 }
+    }
+
+    @Test
+    fun `a pause while rejoining live takes back the message`() {
+        rejoinAfter(MediaPlayer.Event.EndReached)
+        wrapper.pause()
+        assertEquals(PlaybackState.Paused, state)
+        opens {
+            wrapper.resume()
+            await("station connected") { live.sockets.size == 3 }
+            live.send(mp3Frames(10))
+        }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        assertEquals(PlaybackState.Playing, state)
+        assertFalse(TimeShiftEvent.BackToLive in events)
+    }
+
+    // ---- another network (parity-t68.53) ---------------------------------------
+
+    private var networks = 0
+    private fun networkChanged() {
+        val network = ShadowNetwork.newInstance(1_000 + networks++)
+        shadowOf(context.getSystemService(ConnectivityManager::class.java)).networkCallbacks.forEach { it.onAvailable(network) }
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    @Test
+    fun `another network while live reconnects at once, and the player plays on`() {
+        playLive()
+        networkChanged()
+        await("new connection") { live.sockets.size == 2 } // without any time passing
+        assertEquals("the old connection is closed", -1, live.sockets[0].getInputStream().read())
+        live.send(mp3Frames(10))
+        assertEquals(PlaybackState.Playing, state)
+        networkChanged() // within the cooldown
+        Thread.sleep(200)
+        assertEquals(2, live.sockets.size)
+        advance(6_000)
+        networkChanged()
+        await("and again") { live.sockets.size == 3 }
+        assertEquals("one player throughout", 1, plays.get())
+        assertTrue(events.isEmpty())
+    }
+
+    @Test
+    fun `another network while the station connects starts it there`() {
+        startConnecting()
+        networkChanged()
+        await("new connection") { live.sockets.size == 2 }
+        opens { live.send(mp3Frames(10)) }
+    }
+
+    @Test
+    fun `another network once the connection was given up restarts the station`() {
+        playLive()
+        live.sockets.last().close()
+        await("retried at once") { advance(100); live.sockets.size == 2 }
+        live.sockets.last().close()
+        await("given up") { !capturing() }
+        networkChanged()
+        await("new connection") { live.sockets.size == 3 }
+        assertEquals(PlaybackState.Buffering, state)
+    }
+
+    @Test
+    fun `another network leaves a station alone that is paused, behind live or about to switch`() {
+        fun unchanged() {
+            val connections = live.sockets.size
+            networkChanged()
+            Thread.sleep(200)
+            assertEquals(connections, live.sockets.size)
+            advance(6_000)
+        }
+        playLive()
+        pauseAndCapture(5)
+        unchanged()
+        resumeBehind()
+        unchanged()
+        wrapper.stop()
+        networkChanged()
+        assertEquals(PlaybackState.Idle, state)
+        wrapper.play(station) // debounced
+        unchanged()
+    }
+
+    @Test
+    fun `on the direct path another network restarts the station`() {
+        wrapper.saveAudioWhenPaused = false
+        opens { wrapper.play(station) }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        opens { networkChanged() }
+        assertEquals(PlaybackState.Buffering, state)
+    }
+
+    // ---- a player that gives up, or stays silent (parity-t68.53) -----------------
+
+    @Test
+    fun `a player that stops by itself behind live goes on where it was, but not again and again`() {
+        for (end in listOf(MediaPlayer.Event.EndReached, MediaPlayer.Event.EncounteredError)) {
+            val connections = live.sockets.size + 1
+            playLive()
+            pauseAndCapture(20)
+            resumeBehind()
+            air(11)
+            opens { vlc(end) }
+            vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+            played = 1
+            assertEquals(PlaybackState.CatchingUp, state)
+            assertEquals(Mode.Behind, status?.mode)
+            assertEquals(20_000.0, status!!.ms.toDouble(), 1_500.0)
+            assertEquals("the same connection", connections, live.sockets.size)
+            air(3)
+            vlc(end)
+            assertEquals(PlaybackState.Buffering, state)
+            await("live") { live.sockets.size == connections + 1 }
+            wrapper.stop()
+        }
+    }
+
+    @Test
+    fun `a player that stops by itself while live goes on from our connection`() {
+        playLive()
+        air(11)
+        opens { vlc(MediaPlayer.Event.EncounteredError) }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        assertEquals(PlaybackState.Playing, state)
+        assertEquals(1, live.sockets.size)
+    }
+
+    @Test
+    fun `a reopened player that stays silent rejoins live`() {
+        playLive()
+        wrapper.pause()
+        air(130) // past the window: reopened
+        opens { wrapper.resume() }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        assertEquals(PlaybackState.CatchingUp, state)
+        advance(14_000) // 10 s of buffer + 5
+        assertEquals(1, live.sockets.size)
+        advance(2_000)
+        await("live") { live.sockets.size == 2 }
+        opens { live.send(mp3Frames(10)) }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        assertEquals(PlaybackState.Playing, state)
+        await("message") { TimeShiftEvent.BackToLive in events }
+    }
+
+    @Test
+    fun `a reopened player that is heard stays`() {
+        playLive()
+        wrapper.pause()
+        air(130)
+        opens { wrapper.resume() }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 1
+        air(20)
+        assertEquals(PlaybackState.CatchingUp, state)
+        assertEquals(1, live.sockets.size)
     }
 
     @Test
@@ -494,6 +791,63 @@ class TimeShiftWrapperTest : FakeVlcTest() {
 
     @Test
     fun `startup play starts live even from saved audio`() = assertDiscardedBy { wrapper.playFromLive(station) }
+
+    // ---- the buffer setting (parity-t68.50) ------------------------------------
+
+    @Test
+    fun `changing the buffer while the station plays, connects or waits for a retry restarts it`() {
+        startConnecting()
+        for (connection in 2..4) {
+            wrapper.updateBufferDuration(3 + connection)
+            advance(2_000)
+            await("restarted") { live.sockets.size == connection }
+            opens { live.send(mp3Frames(10)) }
+            vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+            assertEquals(PlaybackState.Playing, state)
+            played = 1
+            if (connection == 3) vlc(MediaPlayer.Event.EncounteredError).also { assertEquals(PlaybackState.Buffering, state) }
+        }
+    }
+
+    @Test
+    fun `changing the buffer after a pause too short to count restarts the station, behind live it doesn't`() {
+        playLive()
+        wrapper.pause()
+        advance(600)
+        wrapper.resume()
+        assertEquals(PlaybackState.Playing, state)
+        wrapper.updateBufferDuration(6)
+        advance(2_000)
+        await("restarted") { live.sockets.size == 2 }
+        opens { live.send(mp3Frames(10)) }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 1
+        pauseAndCapture(5)
+        resumeBehind()
+        wrapper.updateBufferDuration(7)
+        advance(2_000)
+        assertEquals(PlaybackState.CatchingUp, state)
+        assertEquals(2, live.sockets.size)
+    }
+
+    @Test
+    fun `changing the buffer leaves a paused station and on-demand content alone`() {
+        playLive()
+        wrapper.pause(buffer = false)
+        wrapper.updateBufferDuration(5)
+        advance(5_000)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals(1, live.sockets.size)
+
+        opens { wrapper.playLibraryTrack("http://127.0.0.1/t", PlaybackSource.Library(TestFixtures.makeTracks(1), 0), 0) }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        val stopped = stops.get()
+        wrapper.updateBufferDuration(15)
+        advance(5_000)
+        Thread.sleep(100)
+        assertEquals("the track plays on", stopped, stops.get())
+        assertEquals(PlaybackState.Playing, state)
+    }
 
     // ---- the direct path -----------------------------------------------------
 

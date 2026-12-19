@@ -3,6 +3,7 @@ package com.adagiostream.android.service.player
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -144,7 +145,25 @@ class TimeShiftStreamTest {
         assertEquals(7L, hlsNextSequence(media(0, 10), next = 51)) // the server restarted its numbering
         assertEquals("another server, a segment behind", 51L, hlsNextSequence(media(40, 10), next = 51))
         assertEquals("a playlist's length behind", 60L, hlsNextSequence(media(40, 10), next = 60))
+        assertEquals("empty", 51L, hlsNextSequence(media(0, 0), next = 51, stalled = true))
+        assertEquals("empty from the start", -1L, hlsNextSequence(media(0, 0), next = -1))
         assertEquals("further than that", 47L, hlsNextSequence(media(40, 10), next = 61))
+    }
+
+    @Test
+    fun `the clock of a transport stream packet`() {
+        val packet = tsPackets(1)
+        assertNull("no adaptation field", tsClockMs(packet))
+        byteArrayOf(0x30, 7, 0x10, 0x80.toByte(), 0, 0, 0, 0x80.toByte()).copyInto(packet, 3)
+        assertEquals("all 33 bits", ((1L shl 32) + 1) / 90, tsClockMs(packet))
+        packet[5] = 0
+        assertNull("no PCR in it", tsClockMs(packet))
+        packet[5] = 0x10
+        packet[4] = 0
+        assertNull("empty", tsClockMs(packet))
+        packet[4] = 7
+        packet[0] = 0
+        assertNull("not a packet", tsClockMs(packet))
     }
 
     @Test
