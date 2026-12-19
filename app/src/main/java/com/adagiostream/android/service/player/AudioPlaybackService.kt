@@ -135,6 +135,9 @@ class AudioPlaybackService : MediaLibraryService() {
      */
     private val cachedRandomSongs = mutableListOf<Track>()
 
+    /** The account [cachedRandomSongs] belongs to. */
+    private var randomSongsAccount: AccountType.Subsonic? = null
+
     // ---- Audiobookshelf browse state (beads_adagio-59p.1.7) ----------------
 
     /**
@@ -308,7 +311,6 @@ class AudioPlaybackService : MediaLibraryService() {
 
         // Watch for Subsonic account changes → resolve API, pre-fetch playlists (baw.7.1)
         serviceScope.launch {
-            var lastSubsonic: AccountType.Subsonic? = null
             accountManager.accounts.collect { accounts ->
                 val subsonic = accounts
                     .filter { it.isEnabled }
@@ -317,8 +319,6 @@ class AudioPlaybackService : MediaLibraryService() {
                     navidromeApiFactory.create(s.host, s.username, s.password)
                 }
                 val apiChanged = newApi?.let { true } ?: (subsonicApi != null)
-                val isNewSubsonic = subsonic != lastSubsonic
-                lastSubsonic = subsonic
                 subsonicApi = newApi
                 // Audiobookshelf account changes (beads_adagio-59p.1.7): the
                 // provider caches per account id+host, so a token rotation
@@ -359,13 +359,7 @@ class AudioPlaybackService : MediaLibraryService() {
                     prefetchMusicList(MusicAutoMediaMapper.MUSIC_ALBUMS_ID, cachedMusicAlbums, "album") {
                         newApi.getAlbumList2(type = AlbumListType.NEWEST, size = 50)
                     }
-                    // Random: fetching again reorders an open list, so not on every account save (a token
-                    // refresh is one).
-                    if (isNewSubsonic || cachedRandomSongs.isEmpty()) {
-                        prefetchMusicList(MusicAutoMediaMapper.MUSIC_SONGS_ID, cachedRandomSongs, "song") {
-                            newApi.getRandomSongs(size = 100)
-                        }
-                    }
+                    loadRandomSongs(subsonic, newApi)
                 }
             }
         }
@@ -1398,6 +1392,23 @@ class AudioPlaybackService : MediaLibraryService() {
                     .build()
             )
             .build()
+    }
+
+    /**
+     * Fetches the random songs for a new account, or if there are none yet. They are random, so fetching
+     * again reorders an open list: not on every account save (a token refresh is one).
+     */
+    internal fun loadRandomSongs(account: AccountType.Subsonic, api: NavidromeApi) {
+        val isNew = account != randomSongsAccount
+        randomSongsAccount = account
+        if (isNew && cachedRandomSongs.isNotEmpty()) {
+            cachedRandomSongs.clear()
+            notifyChildrenChangedAll(MusicAutoMediaMapper.MUSIC_SONGS_ID, 0)
+        }
+        if (cachedRandomSongs.isNotEmpty()) return
+        serviceScope.prefetchMusicList(MusicAutoMediaMapper.MUSIC_SONGS_ID, cachedRandomSongs, "song") {
+            api.getRandomSongs(size = 100).also { check(account == randomSongsAccount) { "account changed" } }
+        }
     }
 
     /**

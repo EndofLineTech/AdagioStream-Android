@@ -13,12 +13,15 @@ import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.ChannelGroup
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.model.TrackMetadata
+import com.adagiostream.android.service.navidrome.NavidromeApi
+import com.adagiostream.android.service.navidrome.Track
 import com.adagiostream.android.testutil.TestFixtures
 import com.google.common.util.concurrent.ListenableFuture
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -30,6 +33,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.io.IOException
 
 /** A real MediaBrowser on a real session: it loads a list again whenever it is told to, as the car does. */
 @RunWith(RobolectricTestRunner::class)
@@ -182,5 +186,44 @@ class CarBrowserTest {
             assertEquals(before.map { it.mediaMetadata.title }, after.map { it.mediaMetadata.title })
             if (id == FAVORITES_ID) assertEquals("Miles Davis \u2013 So What", after[0].mediaMetadata.subtitle.toString())
         }
+    }
+
+    private fun api(songs: suspend () -> List<Track>) =
+        mockk<NavidromeApi>(relaxed = true) { coEvery { getRandomSongs(any()) } coAnswers { songs() } }
+
+    private fun MediaBrowser.songTitles(): List<String> {
+        settle()
+        return getChildren("music_songs", 0, 1000, null).await().value!!.map { it.mediaMetadata.title.toString() }
+    }
+
+    @Test
+    fun `random songs load once per account, and a new account never shows the old ones`() {
+        val car = browser()
+        val old = AccountType.Subsonic("http://old", "u", "p")
+        val new = old.copy(host = "http://new")
+        var fetches = 0
+        val oldApi = api { fetches++; songs.take(2) }
+        service.loadRandomSongs(old, oldApi)
+        assertEquals(listOf("Track 0", "Track 1"), car.songTitles())
+        service.loadRandomSongs(old.copy(), oldApi)
+        car.songTitles()
+        assertEquals("saving the same account again does not reload", 1, fetches)
+
+        service.loadRandomSongs(new, api { throw IOException("down") })
+        assertEquals(emptyList<String>(), car.songTitles())
+        service.loadRandomSongs(new, api { songs.takeLast(1) })
+        assertEquals("the next save retries", listOf("Track 2"), car.songTitles())
+    }
+
+    @Test
+    fun `a late reply from the old account's server is dropped`() {
+        val car = browser()
+        val old = AccountType.Subsonic("http://old", "u", "p")
+        val late = CompletableDeferred<List<Track>>()
+        service.loadRandomSongs(old, api { late.await() })
+        service.loadRandomSongs(old.copy(host = "http://new"), api { songs.takeLast(1) })
+        assertEquals(listOf("Track 2"), car.songTitles())
+        late.complete(songs.take(2))
+        assertEquals(listOf("Track 2"), car.songTitles())
     }
 }

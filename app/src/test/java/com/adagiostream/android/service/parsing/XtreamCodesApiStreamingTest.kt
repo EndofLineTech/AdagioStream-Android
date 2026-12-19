@@ -158,7 +158,7 @@ class XtreamCodesApiStreamingTest {
     @Test
     fun `an error that is false or empty does not refuse a login the server accepts`() {
         val one = """[{"stream_id":1,"name":"One"}]"""
-        for (error in listOf("false", "\"\"", "null", "\"false\"")) {
+        for (error in listOf("false", "0", "\"\"", "null", "\"false\"")) {
             assertEquals(error, 1, channels(one, """{"error":$error,"user_info":{"auth":1}}""").size)
             assertTrue(error, runCatching { channels(one, """{"error":$error,"user_info":{"auth":0}}""") }.exceptionOrNull() is XtreamAuthException)
         }

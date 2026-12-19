@@ -31,7 +31,7 @@ internal class XtreamAuthException(status: String?) : Exception(
 )
 
 private val REFUSED_STATUSES = setOf("expired", "banned", "disabled")
-private val NO_ERROR = setOf("", "false")
+private val NO_ERROR = setOf("", "false", "0")
 
 /** Some panels send false, 0 or "" for a channel without a guide; as an id, those channels would share one. */
 private fun guideId(value: String?): String? = value?.takeUnless { it.isBlank() || it == "0" || it == "false" }
