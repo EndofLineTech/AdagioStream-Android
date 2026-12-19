@@ -15,6 +15,8 @@ publishes the signed AAB automatically when a `v*` tag is pushed.
 
 ## [Unreleased]
 
+## [1.0.158] — 2026-12-18
+
 ### Added
 
 - **Explicit SiriusXM channel groups** — Choose exact raw channel-group names
@@ -88,6 +90,22 @@ publishes the signed AAB automatically when a `v*` tag is pushed.
   backoff and attaches metadata to the playing channel as soon as it
   succeeds.
 - Track titles can no longer show the stream file name (e.g. "20998.ts").
+- Program guide for channels from a second (or later) Xtream Codes account
+  no longer queries the first account's server (beads_adagio-98h, #55).
+- Time-shift and Chromecast now use the resolved stream for .m3u/.pls
+  playlist stations instead of the playlist URL, and M3U channels sharing a
+  tvg-id no longer highlight as the same channel (beads_adagio-4f3,
+  beads_adagio-hid, #51).
+- Audiobooks show the correct chapter after seeking to a chapter start, and
+  a pending sleep-timer pause can no longer pause a different book
+  (beads_adagio-93r, beads_adagio-ir7.15.6, #52).
+- Navidrome downloads show the real album title instead of the artist name,
+  and artist/album screens in Offline Mode show downloaded content instead of
+  spinning forever (beads_adagio-44g, beads_adagio-qz2, #53).
+- Cancelled Audiobookshelf downloads no longer leave orphaned files, and
+  deleting an Audiobookshelf account now removes its downloads instead of
+  leaving them queued forever. Deleting any account now asks for
+  confirmation (beads_adagio-8no, beads_adagio-295, #54).
 
 ---
 
