@@ -20,9 +20,6 @@ data class Channel(
 /** EPG map key scoped to the owning account, so accounts sharing an epg id keep their own programmes. */
 fun Channel.epgKey(): String = "$accountId:${epgChannelID ?: id}"
 
-/**
- * The account's own programmes first; falls back to the unscoped key, which only M3U EPG sources
- * write, so one XMLTV URL can still serve channels from several accounts.
- */
+/** The account's own programmes first, else the shared entries under the bare id (see AccountManager.loadEPG). */
 fun Map<String, List<EPGEntry>>.epgFor(channel: Channel): List<EPGEntry>? =
     get(channel.epgKey()) ?: get(channel.epgChannelID ?: channel.id)

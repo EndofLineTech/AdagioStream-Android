@@ -226,4 +226,72 @@ class AccountManagerXtreamShortEpgTest {
         assertEquals("Guide One", epg.epgFor(liveChannel(manager, "one"))?.single()?.title)
         assertEquals("Show", epg.epgFor(liveChannel(manager, "two"))?.single()?.title)
     }
+
+    // Shared-entry rule: own account first, else the bare id; first account in list order owns it.
+    private suspend fun twoGuides(order: List<String>): AccountManager {
+        server1.dispatcher = recordingDispatcher(shortEpg1, guideTitle = "Guide One")
+        server2.dispatcher = recordingDispatcher(shortEpg2, guideTitle = "Guide Two")
+        val all = mapOf("one" to xtream("one", server1, "user1"), "two" to xtream("two", server2, "user2"))
+        return manager(order.map { all.getValue(it) }).also { it.awaitInitialLoad() }
+    }
+
+    @Test
+    fun `M3U channel without an EPG URL reads Xtream data`() = runTest {
+        val manager = twoGuides(listOf("one", "two"))
+        advanceUntilIdle()
+
+        assertEquals("Guide One", manager.epgEntries.value.epgFor(channel("m3u"))?.single()?.title)
+    }
+
+    @Test
+    fun `account with an empty guide borrows the shared entries`() = runTest {
+        server1.dispatcher = recordingDispatcher(shortEpg1, guideTitle = "Guide One")
+        val manager = manager(listOf(xtream("one", server1, "user1"), xtream("two", server2, "user2")))
+        manager.awaitInitialLoad()
+        advanceUntilIdle()
+
+        assertEquals("Guide One", manager.epgEntries.value.epgFor(liveChannel(manager, "two"))?.single()?.title)
+    }
+
+    @Test
+    fun `shared winner follows account order, not load order`() = runTest {
+        val a = twoGuides(listOf("one", "two"))
+        advanceUntilIdle()
+        val b = twoGuides(listOf("two", "one"))
+        advanceUntilIdle()
+
+        assertEquals("Guide One", a.epgEntries.value.epgFor(channel(null))?.single()?.title)
+        assertEquals("Guide Two", b.epgEntries.value.epgFor(channel(null))?.single()?.title)
+    }
+
+    @Test
+    fun `channel without an account reads the shared entries`() = runTest {
+        val manager = twoGuides(listOf("one", "two"))
+        advanceUntilIdle()
+
+        assertEquals("Guide One", manager.epgEntries.value.epgFor(channel(null))?.single()?.title)
+    }
+
+    @Test
+    fun `short EPG updates shared entries only for the account that supplied them`() = runTest {
+        val manager = twoGuides(listOf("one", "two"))
+        advanceUntilIdle()
+
+        manager.loadXtreamEPGForChannel(liveChannel(manager, "two"))
+        assertEquals("Guide One", manager.epgEntries.value.epgFor(channel(null))?.single()?.title)
+
+        manager.loadXtreamEPGForChannel(liveChannel(manager, "one"))
+        assertEquals("Show", manager.epgEntries.value.epgFor(channel(null))?.single()?.title)
+    }
+
+    @Test
+    fun `short EPG fills a shared gap`() = runTest {
+        val manager = manager(listOf(xtream("one", server1, "user1")))
+        manager.awaitInitialLoad()
+        advanceUntilIdle()
+
+        manager.loadXtreamEPGForChannel(liveChannel(manager, "one"))
+
+        assertEquals("Show", manager.epgEntries.value.epgFor(channel(null))?.single()?.title)
+    }
 }

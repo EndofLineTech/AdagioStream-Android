@@ -100,6 +100,9 @@ class AccountManager @Inject constructor(
     private val _epgEntries = MutableStateFlow<Map<String, List<EPGEntry>>>(emptyMap())
     val epgEntries: StateFlow<Map<String, List<EPGEntry>>> = _epgEntries.asStateFlow()
 
+    // Account that supplied each shared (bare-id) EPG entry, so only it can refresh that entry.
+    private var sharedEpgOwner = mapOf<String, String>()
+
     private val _trackMetadata = MutableStateFlow<Map<String, TrackMetadata>>(emptyMap())
     val trackMetadata: StateFlow<Map<String, TrackMetadata>> = _trackMetadata.asStateFlow()
     private var trackMetadataJob: Job? = null
@@ -624,6 +627,13 @@ class AccountManager @Inject constructor(
             if (entries.isNotEmpty()) {
                 val updated = _epgEntries.value.toMutableMap()
                 updated[channel.epgKey()] = entries
+                // Shared entry: fill a gap, or refresh what this account supplied; never take another's.
+                val bare = channel.epgChannelID ?: channel.id
+                val owner = sharedEpgOwner[bare]
+                if (owner == null || owner == channel.accountId) {
+                    updated[bare] = entries
+                    sharedEpgOwner = sharedEpgOwner + (bare to channel.accountId.orEmpty())
+                }
                 _epgEntries.value = updated
             }
         } catch (_: Exception) {
@@ -633,6 +643,14 @@ class AccountManager @Inject constructor(
 
     private suspend fun loadEPG(generation: Long) {
         val allEntries = mutableMapOf<String, List<EPGEntry>>()
+        val owners = mutableMapOf<String, String>()
+        // Own entries under "<accountId>:<id>"; shared entries under the bare id, first account in list wins.
+        fun add(accountId: String, entries: Map<String, List<EPGEntry>>) {
+            entries.forEach { (k, v) ->
+                allEntries["$accountId:$k"] = v
+                if (owners.putIfAbsent(k, accountId) == null) allEntries[k] = v
+            }
+        }
 
         for (account in _accounts.value) {
             if (generation != channelLoadGeneration.get()) return
@@ -643,9 +661,7 @@ class AccountManager @Inject constructor(
                         try {
                             val entries = epgParser.parse(epgUrl)
                             if (generation != channelLoadGeneration.get()) return
-                            // Unscoped keys stay for M3U: one EPG URL may serve other accounts' channels.
-                            allEntries.putAll(entries)
-                            entries.forEach { (k, v) -> allEntries["${account.id}:$k"] = v }
+                            add(account.id, entries)
                         } catch (_: Exception) {
                             // EPG loading is best-effort
                         }
@@ -658,8 +674,7 @@ class AccountManager @Inject constructor(
                         val xmltvUrl = "$baseUrl/xmltv.php?username=${type.username}&password=${type.password}"
                         val entries = epgParser.parse(xmltvUrl)
                         if (generation != channelLoadGeneration.get()) return
-                        // Xtream XMLTV belongs to this account only, so it is stored scoped.
-                        entries.forEach { (k, v) -> allEntries["${account.id}:$k"] = v }
+                        add(account.id, entries)
                         DebugLogger.log(
                             "Loaded ${entries.size} EPG channels from XC provider ${account.name}",
                             DebugLogger.Category.GENERAL,
@@ -675,6 +690,7 @@ class AccountManager @Inject constructor(
         }
 
         if (generation == channelLoadGeneration.get()) {
+            sharedEpgOwner = owners
             _epgEntries.value = allEntries
         }
     }

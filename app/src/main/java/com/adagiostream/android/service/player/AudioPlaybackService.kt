@@ -1686,7 +1686,7 @@ class AudioPlaybackService : MediaLibraryService() {
             return game.displayText
         }
         // EPG current program
-        channel.epgChannelID?.let { _ ->
+        if (channel.epgChannelID != null) {
             accountManager.epgEntries.value.epgFor(channel)?.firstOrNull { it.isCurrentlyAiring }?.let { entry ->
                 return entry.title
             }
