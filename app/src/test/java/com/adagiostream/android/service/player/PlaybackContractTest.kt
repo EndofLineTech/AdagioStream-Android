@@ -238,6 +238,14 @@ class PlaybackContractTest {
     }
 
     @Test
+    fun `playlist entries with a space, pipe, caret or bare percent are playable (beads_adagio-2jx)`() {
+        for (uri in listOf("http://a/x y.mp3", "https://a/s|t", "http://a/s^t", "http://a/100%")) {
+            assertTrue(uri, PlaybackContract.isPlayableSubItemUri(uri))
+        }
+        assertEquals("http://a/x y|z", PlaybackContract.liveStreamUrl("http://a/c", "http://a/c", "http://a/x y|z"))
+    }
+
+    @Test
     fun `a playlist entry may only open stream schemes, never local files or descriptors`() {
         for (uri in listOf("http://a/s.mp3", "https://a/s", "rtsp://a/s", "rtmp://a/s", "mms://a/s", "HTTP://a/s")) {
             assertTrue(uri, PlaybackContract.isPlayableSubItemUri(uri))

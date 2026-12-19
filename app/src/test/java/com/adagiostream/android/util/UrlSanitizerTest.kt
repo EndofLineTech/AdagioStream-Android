@@ -3,6 +3,7 @@ package com.adagiostream.android.util
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -546,6 +547,74 @@ class UrlSanitizerTest {
             "content://com.example/data", "javascript:alert(1)", "", "not a url at all",
         )) {
             assertFalse(u, UrlSanitizer.isSharableStreamUrl(u))
+        }
+    }
+
+    // --- beads_adagio-2jx: scheme check must not depend on java.net.URI syntax ---
+
+    @Test
+    fun `isHttpUrl and isSharableStreamUrl accept URLs OkHttp and the player accept (2jx)`() {
+        for (u in listOf(
+            "http://h/a b.m3u8", "http://h/live|User-Agent=VLC", "https://h/a^b", "http://h/100%", "http://h/%zz",
+            "http://h/a{b}[c]", "http://h/p?q=a b&x=|^", "HTTP://h/a b", "http://u:p@h:8080/a|b", "http://h/\u00e9",
+        )) {
+            assertTrue(u, UrlSanitizer.isHttpUrl(u))
+            assertTrue(u, UrlSanitizer.isSharableStreamUrl(u))
+        }
+        assertTrue(UrlSanitizer.isSharableStreamUrl("rtmp://h/a b"))
+        UrlSanitizer.requireHttpUrl("http://h/a b|c^d%")
+    }
+
+    @Test
+    fun `OkHttp accepts the same odd URLs, so M3UParser parse() can fetch them (2jx)`() {
+        for (u in listOf("http://h/a b|c^d%", "http://h/p?q=a b|^%zz")) {
+            assertNotNull(u, okhttp3.HttpUrl.Companion.run { u.toHttpUrlOrNull() })
+        }
+    }
+
+    @Test
+    fun `odd characters never smuggle in a disallowed scheme (2jx)`() {
+        for (u in listOf(
+            "file:///a b", "file:///etc/passwd|http://h", "content://x/a b", "intent://x#Intent;scheme=http;end",
+            "javascript:alert(1)", "javascript://%0Aalert(1)", "FILE:///x", "FiLe:///x", "ftp://h/a b",
+            "vlc://a b", "fd://3", "data:text/html,a b",
+            // scheme hidden behind leading whitespace, control characters, or other junk
+            " http://h", "\thttp://h", "\nfile:///x", "\u0000http://h", "\u0001file:///x", "\u00a0http://h",
+            "x|file:///x", "|http://h", "^http://h", "%68ttp://h", "ht tp://h", "http //h", "1http://h", "+http://h",
+            "\uff48ttp://h",
+            // no scheme at all
+            "", " ", "not a url at all", "h/a b", "//h/a", "/sdcard/a b.mp3", "://h", "a|b:c",
+            // http-ish but not an authority URL, or no host
+            "http:", "http:/", "http://", "http:///x", "http://?x", "http://#x", "http:h/x", "https:",
+            // control character inside the URL (log/line forging, header injection)
+            "http://h/a\nfile:///x", "http://h/a\u0000b", "http://h/a\rb",
+        )) {
+            assertFalse(u.replace("\n", "\\n"), UrlSanitizer.isHttpUrl(u))
+            assertFalse(u.replace("\n", "\\n"), UrlSanitizer.isSharableStreamUrl(u))
+        }
+        assertFalse(runCatching { UrlSanitizer.requireHttpUrl("file:///a b"); true }.getOrDefault(false))
+    }
+
+    @Test
+    fun `scheme check stays linear on very long input (2jx)`() {
+        val t0 = System.nanoTime()
+        for (u in listOf(
+            "http://h/" + "a b|^%".repeat(500_000), "a".repeat(2_000_000), "a".repeat(2_000_000) + "://h",
+            " ".repeat(2_000_000) + "http://h", "http://" + "/".repeat(2_000_000),
+        )) { UrlSanitizer.isHttpUrl(u); UrlSanitizer.isSharableStreamUrl(u) }
+        assertTrue("took ${(System.nanoTime() - t0) / 1_000_000}ms", (System.nanoTime() - t0) / 1_000_000 < 2_000)
+    }
+
+    @Test
+    fun `redact still hides credentials in URLs with spaces pipes carets and bare percent (2jx)`() {
+        for (u in listOf(
+            "http://user:secret@h/a b|c^d%",
+            "http://h/get.php?username=bob&password=secret&x=a b|User-Agent=VLC",
+            "http://h/live/bob/secret/12 3.ts|User-Agent=VLC",
+            "http://h/bob/secret/123.ts|Referer=http://x^y%",
+        )) {
+            val r = UrlSanitizer.redact(u)
+            assertFalse(u + " -> " + r, r.contains("secret") || r.contains("bob"))
         }
     }
 }

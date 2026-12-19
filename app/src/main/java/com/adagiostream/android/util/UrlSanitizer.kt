@@ -1,6 +1,5 @@
 package com.adagiostream.android.util
 
-import java.net.URI
 import java.io.ByteArrayOutputStream
 
 object UrlSanitizer {
@@ -160,6 +159,16 @@ object UrlSanitizer {
     /** Scheme allowlist for stream URLs shared in from other apps. Logo/artwork code keeps [isHttpUrl]. */
     fun isSharableStreamUrl(url: String): Boolean = schemeOf(url) in sharableStreamSchemes
 
-    private fun schemeOf(url: String): String? =
-        try { URI(url).scheme?.lowercase() } catch (_: Exception) { null }
+    /**
+     * `scheme://` at the very start plus a non-empty authority, no control characters anywhere. Not
+     * java.net.URI: it rejects a space, `|`, `^` or a bare `%` that OkHttp and the player accept (2jx).
+     * Anchored and ASCII-only, so leading whitespace, a scheme behind junk (`x|file://`) or a lookalike
+     * scheme matches nothing; the allowlists above stay the only gate.
+     */
+    private val schemePattern = Regex("""^([A-Za-z][A-Za-z0-9+.-]*)://[^/?#]""")
+
+    private fun schemeOf(url: String): String? {
+        if (url.any { it.isISOControl() }) return null
+        return schemePattern.find(url)?.groupValues?.get(1)?.lowercase()
+    }
 }
