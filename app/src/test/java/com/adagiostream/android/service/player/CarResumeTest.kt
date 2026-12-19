@@ -3,11 +3,14 @@ package com.adagiostream.android.service.player
 import android.app.Application
 import android.content.ContentProvider
 import android.content.ContentValues
+import android.content.Intent
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Looper
+import androidx.media3.session.MediaController
+import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.MediaSession
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
@@ -43,6 +46,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.time.Duration
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 
 /** parity-t68.14: what plays when Android Auto reconnects, on the real service with the real car check. */
 @RunWith(RobolectricTestRunner::class)
@@ -71,8 +77,11 @@ class CarResumeTest {
     private val source = MutableStateFlow<PlaybackSource?>(null)
     private val playState = MutableStateFlow<PlaybackState>(PlaybackState.Idle)
     private val loadedChannels = MutableStateFlow<List<Channel>>(emptyList())
+    private val custom = TestFixtures.makeChannel(id = "c:1", name = "Mine", group = "Mine")
+    private var customChannels = emptyList<Channel>()
+    private var hasFocus = true
     private val loadedAccounts = MutableStateFlow<List<Account>>(emptyList())
-    private val firstLoad = CompletableDeferred<Unit>()
+    private var firstLoad = CompletableDeferred<Unit>()
     private val saved = mutableListOf<LastPlayed>()
     private val book = PlaybackSource.Audiobook("book", "Book", null, null, 400.0, "http://h/cover?token=secret")
 
@@ -85,6 +94,8 @@ class CarResumeTest {
         every { channelList } returns list
         every { setChannelList(any()) } answers { list.value = firstArg() }
         every { play(any()) } answers { source.value = PlaybackSource.Radio(firstArg()) }
+        every { playStartupStation(any(), any()) } answers { if (source.value == null) source.value = PlaybackSource.Radio(firstArg()) }
+        every { requestFocus() } answers { hasFocus }
     }
     private val music = mockk<MusicPlaybackCoordinator>(relaxed = true) {
         every { nowPlayingAlbumTitle } returns MutableStateFlow("Album")
@@ -99,10 +110,11 @@ class CarResumeTest {
     private val persistence = mockk<PersistenceService>(relaxed = true) {
         coEvery { loadSettings() } answers { this@CarResumeTest.settings }
         coEvery { loadLastPlayed() } answers { last }
-        coEvery { saveLastPlayed(capture(saved)) } returns true
+        coEvery { saveLastPlayed(capture(saved)) } returns Unit
     }
     private val manager = mockk<AccountManager>(relaxed = true) {
         every { channels } returns loadedChannels
+        every { allChannels } answers { loadedChannels.value + customChannels }
         every { visibleChannels } answers { loadedChannels.value - hidden }
         every { listWithoutTap(any()) } answers { loadedChannels.value - hidden }
         every { groups } returns MutableStateFlow(emptyList())
@@ -113,7 +125,9 @@ class CarResumeTest {
         every { lovedTracks } returns MutableStateFlow(emptyList())
         coEvery { awaitInitialLoad() } coAnswers { firstLoad.await() }
     }
+    private val connection = CarConnection(RuntimeEnvironment.getApplication()).apply { io = Dispatchers.Unconfined }
     private val service = Robolectric.buildService(AudioPlaybackService::class.java).get().apply {
+        carConnection = connection
         vlcPlayerWrapper = wrapper
         musicPlaybackCoordinator = music
         audiobookPlaybackCoordinator = books
@@ -122,7 +136,10 @@ class CarResumeTest {
         accountManager = manager
         persistenceService = persistence
         espnScoreService = mockk { every { gamesByChannel } returns MutableStateFlow(emptyMap()) }
-        customPlaylistManager = mockk { every { playlists } returns MutableStateFlow(emptyList()) }
+        customPlaylistManager = mockk {
+            every { playlists } returns MutableStateFlow(emptyList())
+            every { isLoaded } returns MutableStateFlow(true)
+        }
         navidromeApiFactory = mockk { every { create(any(), any(), any()) } returns mockk(relaxed = true) }
     }
     private val callback = service.LibraryCallback()
@@ -132,12 +149,17 @@ class CarResumeTest {
     fun setUp() {
         CarProvider.state = 0
         Robolectric.buildContentProvider(CarProvider::class.java).create("androidx.car.app.connection")
+        connection.attach(service::onCarChecked)
     }
 
     @After
     fun tearDown() = scope.cancel()
 
-    private fun settle() = repeat(20) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(2) }
+    /** Main doesn't run while this waits, so an answer is there already, or never comes. */
+    private fun <T> Future<T>.now(): T = get(1, TimeUnit.SECONDS)
+
+    /** Everything here runs on Main, so this is all that can happen until something changes. */
+    private fun settle() = shadowOf(Looper.getMainLooper()).idle()
 
     private fun load() {
         loadedAccounts.value = listOf(navidrome, abs)
@@ -148,23 +170,30 @@ class CarResumeTest {
 
     private fun controller(pkg: String): MediaSession.ControllerInfo = mockk(relaxed = true) { every { packageName } returns pkg }
 
+    private fun session(pkg: String): MediaSession =
+        mockk(relaxed = true) { every { isAutoCompanionController(any()) } returns (pkg == AUTO_PACKAGE) }
+
     private fun connect(pkg: String) {
-        callback.onConnect(
-            mockk(relaxed = true) { every { isAutoCompanionController(any()) } returns (pkg == AUTO_PACKAGE) },
-            controller(pkg),
-        )
+        callback.onConnect(session(pkg), controller(pkg))
         settle()
     }
 
     private fun car(connected: Boolean) {
         CarProvider.state = if (connected) 2 else 0
-        service.checkCarConnection()
+        tellOfCarChange()
+    }
+
+    private fun tellOfCarChange() {
+        RuntimeEnvironment.getApplication().sendBroadcast(Intent("androidx.car.app.connection.action.CAR_CONNECTION_UPDATED"))
         settle()
     }
 
     private fun getIn() { connect(AUTO_PACKAGE); car(true) }
 
-    private fun resumption() = callback.onPlaybackResumption(mockk(relaxed = true), controller("com.android.systemui")).also { settle() }
+    private fun resumption(pkg: String = "com.android.systemui", from: MediaSession.ControllerInfo = controller(pkg)) =
+        callback.onPlaybackResumption(session(pkg), from).also { settle() }
+
+    private fun refuseForeground() = shadowOf(service).setThrowInStartForeground(IllegalStateException("not allowed"))
 
     private fun assertNothingPlayed(what: String = "") {
         verify(exactly = 0) { wrapper.play(any()) }
@@ -360,7 +389,29 @@ class CarResumeTest {
         getIn(); connect(AUTO_PACKAGE); car(true)
         verify(exactly = 1) { wrapper.play(any()) }
 
-        car(false); car(true)
+        car(false); car(true) // now another app is on there
+        verify(exactly = 1) { wrapper.play(any()) }
+        connect(AUTO_PACKAGE)
+        verify(exactly = 2) { wrapper.play(jazz) }
+    }
+
+    @Test
+    fun `a service started again in the same drive does not try again, in the next one it does`() {
+        settings = AppSettings(carResume = CarResume.LAST_PLAYED)
+        last = LastPlayed.Channel("x:1")
+        load(); getIn()
+        source.value = null
+        connection.detach()
+        connection.attach(service::onCarChecked)
+        connect(AUTO_PACKAGE)
+        verify(exactly = 1) { wrapper.play(any()) }
+
+        // Android tells a process without a service only when it is needed again: that the car was left, and entered.
+        connection.detach()
+        connection.attach(service::onCarChecked)
+        connect(AUTO_PACKAGE)
+        verify(exactly = 1) { wrapper.play(any()) }
+        repeat(2) { tellOfCarChange() }
         verify(exactly = 2) { wrapper.play(jazz) }
     }
 
@@ -382,7 +433,7 @@ class CarResumeTest {
         loadedAccounts.value = listOf(abs) // the channels may take much longer
         settle()
         coVerify(exactly = 1) { bookLauncher.play(abs, "book", null) }
-        assertEquals(1, result.get().mediaItems.size)
+        assertEquals(1, result.now().mediaItems.size)
     }
 
     @Test
@@ -397,7 +448,7 @@ class CarResumeTest {
         val result = resumption()
         load()
         verify(exactly = 1) { wrapper.play(jazz) }
-        assertEquals("x:1", result.get().mediaItems.single().mediaId)
+        assertEquals("x:1", result.now().mediaItems.single().mediaId)
     }
 
     @Test
@@ -405,9 +456,9 @@ class CarResumeTest {
         last = LastPlayed.Audiobook("book")
         loadedAccounts.value = listOf(abs)
         coEvery { bookLauncher.play(any(), any(), any()) } returns Unit
-        assertTrue(resumption().get().mediaItems.isEmpty())
+        assertTrue(resumption().now().mediaItems.isEmpty())
         coEvery { bookLauncher.play(any(), any(), any()) } throws IllegalStateException()
-        assertTrue(resumption().get().mediaItems.isEmpty())
+        assertTrue(resumption().now().mediaItems.isEmpty())
     }
 
     @Test
@@ -417,7 +468,7 @@ class CarResumeTest {
         source.value = book
         load()
         verify(exactly = 0) { wrapper.play(any()) }
-        assertTrue(result.get().mediaItems.isEmpty())
+        assertTrue(result.now().mediaItems.isEmpty())
     }
 
     @Test
@@ -425,11 +476,192 @@ class CarResumeTest {
         settings = AppSettings(carResume = CarResume.SPECIFIC_STATION, carResumeStation = CarResumeStation("x:2", "News"))
         last = LastPlayed.Channel("x:1")
         getIn()
-        val result = resumption()
+        val result = resumption(AUTO_PACKAGE)
         load()
         verify(exactly = 1) { wrapper.play(news) }
         verify(exactly = 0) { wrapper.play(jazz) }
         assertTrue(result.isDone)
+    }
+
+    @Test
+    fun `the car's play request starts the startup station, else the setting's, else the last played`() {
+        last = LastPlayed.Channel("x:1")
+        load()
+        val station = CarResumeStation("x:2", "News")
+        val specific = AppSettings(carResume = CarResume.SPECIFIC_STATION, carResumeStation = station)
+        for ((chosen, expected) in listOf(
+            AppSettings(startupStreamID = "x:2") to news,
+            specific.copy(startupStreamID = "x:1") to jazz,
+            specific to news,
+            specific.copy(carResumeStation = CarResumeStation("gone", "Old")) to jazz,
+            AppSettings(carResume = CarResume.LAST_PLAYED, startupStreamID = "gone") to jazz,
+            AppSettings() to jazz,
+        )) {
+            settings = chosen
+            // Neither opened nor connected as far as we know: Play can be first.
+            assertEquals("$chosen", expected.id, resumption(AUTO_PACKAGE).now().mediaItems.single().mediaId)
+            assertEquals("$chosen", PlaybackSource.Radio(expected), source.value)
+            source.value = null
+            resumption()
+            assertEquals("not the car", PlaybackSource.Radio(jazz), source.value)
+            source.value = null
+        }
+    }
+
+    @Test
+    fun `play in the car after a call that blocked the resume starts the setting's station`() {
+        settings = AppSettings(carResume = CarResume.SPECIFIC_STATION, carResumeStation = CarResumeStation("x:2", "News"))
+        last = LastPlayed.Channel("x:1")
+        val audio = RuntimeEnvironment.getApplication().getSystemService(AudioManager::class.java)
+        audio.mode = AudioManager.MODE_IN_CALL
+        load(); getIn()
+        assertNothingPlayed()
+        audio.mode = AudioManager.MODE_NORMAL
+        resumption(AUTO_PACKAGE)
+        assertEquals(PlaybackSource.Radio(news), source.value)
+    }
+
+    // ---- a play request that is no longer wanted ----------------------------
+
+    @Test
+    fun `a waiting play request gives up when the listener does, or after 20 seconds`() {
+        last = LastPlayed.Channel("x:1")
+        car(true)
+        val car = controller(AUTO_PACKAGE)
+        for ((what, giveUp) in mapOf<String, () -> Unit>(
+            "left the car" to { car(false) },
+            "disconnected" to { callback.onDisconnected(session(AUTO_PACKAGE), car) },
+            "paused or stopped" to { service.onPlayerHalted(outputGone = false) },
+            "waited too long" to { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(20)) },
+        )) {
+            loadedChannels.value = emptyList()
+            val result = resumption(AUTO_PACKAGE, car)
+            callback.onDisconnected(session(AUTO_PACKAGE), controller("com.android.bluetooth"))
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(if (what == "waited too long") 0 else 19))
+            assertEquals(what, false, result.isDone)
+            giveUp()
+            settle()
+            assertTrue(what, result.now().mediaItems.isEmpty())
+            loadedChannels.value = listOf(jazz)
+            settle()
+            assertNothingPlayed(what)
+        }
+    }
+
+    @Test
+    fun `a pause ends the car's waiting resume, losing Bluetooth to the car doesn't`() {
+        settings = AppSettings(carResume = CarResume.LAST_PLAYED)
+        last = LastPlayed.Channel("x:1")
+        getIn()
+        service.onPlayerHalted(outputGone = true)
+        load()
+        verify(exactly = 1) { wrapper.play(jazz) }
+
+        car(false)
+        source.value = null
+        loadedChannels.value = emptyList()
+        firstLoad = CompletableDeferred()
+        getIn()
+        service.onPlayerHalted(outputGone = false)
+        load()
+        verify(exactly = 1) { wrapper.play(any()) }
+    }
+
+    /** Media3 plays after any answer, so an empty one could un-pause what was paused meanwhile. */
+    @Test
+    fun `a request that gave up plays nothing, the next play does`() {
+        last = LastPlayed.Channel("x:1")
+        val player = VLCSessionPlayer(wrapper)
+        service.sessionPlayer = player
+        val session = MediaLibrarySession.Builder(service, player, callback).build()
+        val future = MediaController.Builder(RuntimeEnvironment.getApplication(), session.token).buildAsync()
+        settle()
+        val controller = future.now()
+        controller.play()
+        settle()
+        service.onPlayerHalted(outputGone = false)
+        settle()
+        verify(exactly = 0) { wrapper.resume() }
+
+        source.value = book
+        settle()
+        controller.play()
+        settle()
+        verify(exactly = 1) { wrapper.resume() }
+        session.release()
+    }
+
+    @Test
+    fun `a play request leaves a book that is being opened alone`() {
+        last = LastPlayed.Channel("x:1")
+        every { books.isOpening } returns true
+        load()
+        assertTrue(resumption().now().mediaItems.isEmpty())
+        assertNothingPlayed()
+    }
+
+    // ---- in the background --------------------------------------------------
+
+    @Test
+    fun `without audio focus nothing is loaded, and the next play tries again`() {
+        hasFocus = false
+        load()
+        for (entry in listOf(LastPlayed.Channel("x:1"), LastPlayed.Audiobook("book"), LastPlayed.LibraryTrack(songs, 0))) {
+            last = entry
+            assertTrue("$entry", resumption().now().mediaItems.isEmpty())
+            settings = AppSettings(carResume = CarResume.LAST_PLAYED)
+            getIn(); car(false)
+            settings = AppSettings(startupStreamID = "x:1")
+            connect("com.android.bluetooth")
+            settings = AppSettings()
+            assertNothingPlayed("$entry")
+        }
+        assertTrue("no notification stays", shadowOf(service).isForegroundStopped)
+        hasFocus = true
+        last = LastPlayed.Channel("x:1")
+        resumption()
+        verify(exactly = 1) { wrapper.play(jazz) }
+    }
+
+    @Test
+    fun `without a notification it starts only where the car has the controls`() {
+        refuseForeground()
+        last = LastPlayed.Channel("x:1")
+        load()
+        assertTrue(resumption().now().mediaItems.isEmpty())
+        settings = AppSettings(startupStreamID = "x:1")
+        connect("com.android.bluetooth")
+        assertNothingPlayed()
+        settings = AppSettings()
+        car(true)
+        resumption()
+        verify(exactly = 1) { wrapper.play(jazz) }
+    }
+
+    // ---- what it finds ------------------------------------------------------
+
+    @Test
+    fun `a custom playlist's station resumes too, without the providers' channels`() {
+        customChannels = listOf(custom)
+        last = LastPlayed.Channel(custom.id)
+        resumption()
+        verify(exactly = 1) { wrapper.play(custom) }
+    }
+
+    @Test
+    fun `a book resumes on its own account, and not on another once that is gone`() {
+        val second = abs.copy(id = "b2", name = "More books")
+        loadedAccounts.value = listOf(abs, second)
+        for (entry in listOf(LastPlayed.Audiobook("book", "b2"), LastPlayed.PodcastEpisode("show", "e1", "b2"))) {
+            last = entry
+            resumption()
+            source.value = null
+        }
+        coVerify(exactly = 1) { bookLauncher.play(second, "book", null) }
+        coVerify(exactly = 1) { episodeLauncher.play(second, "show", "e1", null) }
+
+        loadedAccounts.value = listOf(abs)
+        assertTrue(resumption().now().mediaItems.isEmpty())
     }
 
     // ---- next and previous afterwards (parity-t68.58) -----------------------
@@ -491,9 +723,9 @@ class CarResumeTest {
         settle()
         assertEquals("a new chapter is the same book", listOf<LastPlayed>(LastPlayed.Audiobook("book")), saved)
 
-        source.value = book.copy(libraryItemId = "show", episodeId = "e1")
+        source.value = book.copy(libraryItemId = "show", episodeId = "e1", accountId = "b2")
         settle()
-        assertEquals(LastPlayed.PodcastEpisode("show", "e1"), saved.last())
+        assertEquals(LastPlayed.PodcastEpisode("show", "e1", "b2"), saved.last())
     }
 
     @Test

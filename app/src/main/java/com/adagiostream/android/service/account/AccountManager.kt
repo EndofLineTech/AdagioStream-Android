@@ -96,6 +96,13 @@ class AccountManager @Inject constructor(
     val visibleChannels: List<Channel>
         get() = (_channels.value.filter { isGroupEnabled(it.group) } + customChannels()).distinctBy { it.id }
 
+    /** Hidden ones too: every channel that can be resumed. */
+    val allChannels: List<Channel>
+        get() = _channels.value + customChannels()
+
+    /** An account was deleted, or with null everything: whoever kept channels must drop them. */
+    var onChannelsGone: (accountId: String?) -> Unit = {}
+
     /** What next and previous step through after [channel] when nobody chose it in a list (parity-t68.58). */
     fun listWithoutTap(channel: Channel): List<Channel> =
         visibleChannels.takeIf { shown -> shown.any { it.id == channel.id } }
@@ -242,6 +249,7 @@ class AccountManager @Inject constructor(
         channelLoadGeneration.incrementAndGet()
         _isLoading.value = false
         customPlaylistManager.resetAll()
+        onChannelsGone(null)
         _accounts.value = emptyList()
         _channels.value = emptyList()
         _groups.value = emptyList()
@@ -477,6 +485,7 @@ class AccountManager @Inject constructor(
         val updated = _accounts.value.filter { it.id != accountId }
         _accounts.value = updated
         persistenceService.saveAccounts(updated)
+        onChannelsGone(accountId)
         audiobookDownloads.deleteAllForAccount(accountId) // beads_adagio-295
         loadAllChannels()
     }

@@ -96,7 +96,7 @@ internal fun CarResumeSettings(
         ) {
             Text("Station", style = MaterialTheme.typography.bodyLarge)
             Text(
-                carResumeStationLabel(station, groups.flatMap { it.channels }),
+                remember(station, groups) { carResumeStationLabel(station, groups.flatMap { it.channels }) },
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.End,

@@ -17,7 +17,8 @@ import kotlinx.serialization.Serializable
  * stores the queue rather than re-deriving it from a bare track id.
  *
  * Books and episodes are only their ids (parity-t68.14): the place comes from the server or the
- * download, and everything else about them may hold the account's token.
+ * download, and everything else about them may hold the account's token. The account is its id too; null in
+ * records from before it was saved.
  */
 @Serializable
 sealed interface LastPlayed {
@@ -37,9 +38,9 @@ sealed interface LastPlayed {
 
     @Serializable
     @SerialName("audiobook")
-    data class Audiobook(val itemId: String) : LastPlayed
+    data class Audiobook(val itemId: String, val accountId: String? = null) : LastPlayed
 
     @Serializable
     @SerialName("podcast_episode")
-    data class PodcastEpisode(val showId: String, val episodeId: String) : LastPlayed
+    data class PodcastEpisode(val showId: String, val episodeId: String, val accountId: String? = null) : LastPlayed
 }

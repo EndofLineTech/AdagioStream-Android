@@ -547,6 +547,7 @@ class AudiobookPlaybackCoordinatorTest {
         assertEquals(50_000L, play.startPositionMs) // manifest-cached resume
         assertEquals("My Book", play.source.bookTitle)
         assertEquals(400.0, play.source.totalDurationSeconds, 1e-9)
+        assertEquals(account.id, play.source.accountId)
     }
 
     @Test
@@ -1212,5 +1213,6 @@ class AudiobookPlaybackCoordinatorTest {
         gate.complete(Unit)
         play.join()
         assertEquals(false, c.isOpening)
+        assertEquals(account.id, player.lastPlay!!.source.accountId)
     }
 }

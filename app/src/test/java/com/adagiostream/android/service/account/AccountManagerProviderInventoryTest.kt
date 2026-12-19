@@ -266,11 +266,16 @@ class AccountManagerProviderInventoryTest {
         }
         val manager = manager(listOf(account("abs", "/a.m3u"), account("keep", "/k.m3u")))
         manager.awaitInitialLoad()
+        val gone = mutableListOf<String?>()
+        manager.onChannelsGone = { gone += it }
 
         manager.deleteAccount("abs")
+        assertEquals(listOf<String?>("abs"), gone)
 
         io.mockk.coVerify(exactly = 1) { audiobookDownloads.deleteAllForAccount("abs") }
         assertEquals(listOf("keep"), manager.accounts.value.map { it.id })
+        manager.resetAll()
+        assertEquals("a reset is all of them", listOf("abs", null), gone)
     }
 
     @Test

@@ -10,6 +10,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.PlaybackParameters
+import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.model.epgFor
 import com.adagiostream.android.service.account.AccountManager
@@ -57,6 +58,48 @@ class VLCSessionPlayer(
         const val CHANNEL_ANNOUNCE_MS = 2000L
     }
 
+    /** Media3 plays after any answer to a play request: not after one that gave up (parity-t68.14). */
+    var ignoresPlay = false
+
+    private var builtChannels: List<Channel> = emptyList()
+    private var builtItems: List<MediaItemData> = emptyList()
+
+    /** [channels] as playlist items, none of them on. Kept until the channels change: state is built on every update. */
+    private fun channelItems(channels: List<Channel>): List<MediaItemData> {
+        if (channels !== builtChannels) {
+            builtItems = channels.mapIndexed { index, ch ->
+                val mediaItem = MediaItem.Builder()
+                    .setMediaId(ch.id)
+                    .setUri(ch.streamURL)
+                    .setMediaMetadata(
+                        MediaMetadata.Builder()
+                            .setTitle(ch.name)
+                            .setStation(ch.name)
+                            .setArtist(ch.group)
+                            .setMediaType(MediaMetadata.MEDIA_TYPE_RADIO_STATION)
+                            .setIsPlayable(true)
+                            .build()
+                    )
+                    .build()
+                liveItem(slotUid(index, ch.id), mediaItem, isPlaceholder = true)
+            }
+            builtChannels = channels
+        }
+        return builtItems
+    }
+
+    /** Per-source playback contract (baw.3.7) of live radio, which a null source stands for. */
+    private fun liveItem(uid: Long, item: MediaItem, isPlaceholder: Boolean): MediaItemData =
+        MediaItemData.Builder(uid)
+            .setMediaItem(item)
+            .setMediaMetadata(item.mediaMetadata)
+            .setIsPlaceholder(isPlaceholder)
+            .setDefaultPositionUs(0)
+            .setDurationUs(PlaybackContract.durationUs(null))
+            .setIsSeekable(PlaybackContract.isSeekable(null))
+            .setIsDynamic(PlaybackContract.isDynamic(null))
+            .build()
+
     init {
         DebugLogger.log("VLCSessionPlayer init", AUTO)
         // Library playback (baw.3.4): refresh session state whenever the active
@@ -83,7 +126,7 @@ class VLCSessionPlayer(
                 vlcWrapper.timeShiftStatus.map { it?.coarse }.distinctUntilChanged(),
             ) { values ->
                 @Suppress("UNCHECKED_CAST")
-                Triple(values[0] as PlaybackState, values[1] as com.adagiostream.android.model.Channel?, values[6] as TimeShiftStatus?)
+                Triple(values[0] as PlaybackState, values[1] as Channel?, values[6] as TimeShiftStatus?)
             }.collect { (state, channel, timeShift) ->
                 val prevState = currentPlaybackState
                 currentPlaybackState = when (state) {
@@ -389,59 +432,16 @@ class VLCSessionPlayer(
             val meta = activeItem.mediaMetadata
             DebugLogger.log("getState() - mediaId=${activeItem.mediaId}, title=${meta.title}, artist=${meta.artist}, station=${meta.station}, artworkUri=${meta.artworkUri}", AUTO)
 
-            // Per-source playback contract (baw.3.7). This block only runs for the
-            // live path (gated on currentChannel != null), so the source is Radio
-            // (or null) and these resolve to the existing live values —
-            // isSeekable=false, durationUs=TIME_UNSET, isDynamic=true. Reading them
-            // from PlaybackContract keeps the live MediaItemData locked to a single
-            // source of truth that PlaybackContractTest guards.
-            val source = vlcWrapper.playbackSource.value
-            val liveSeekable = PlaybackContract.isSeekable(source)
-            val liveDurationUs = PlaybackContract.durationUs(source)
-            val liveDynamic = PlaybackContract.isDynamic(source)
-
             // Build playlist from channel list so Media3 exposes skip next/previous actions
             val channels = vlcWrapper.channelList.value
-            if (channels.size > 1) {
-                val currentIndex = channels.indexOfFirst { it.id == currentChannel.id }.coerceAtLeast(0)
-                val playlistItems = channels.mapIndexed { index, ch ->
-                    val mediaItem = if (ch.id == currentChannel.id) activeItem else {
-                        MediaItem.Builder()
-                            .setMediaId(ch.id)
-                            .setUri(ch.streamURL)
-                            .setMediaMetadata(
-                                MediaMetadata.Builder()
-                                    .setTitle(ch.name)
-                                    .setStation(ch.name)
-                                    .setArtist(ch.group)
-                                    .setMediaType(MediaMetadata.MEDIA_TYPE_RADIO_STATION)
-                                    .setIsPlayable(true)
-                                    .build()
-                            )
-                            .build()
-                    }
-                    SimpleBasePlayer.MediaItemData.Builder(slotUid(index, ch.id))
-                        .setMediaItem(mediaItem)
-                        .setMediaMetadata(mediaItem.mediaMetadata)
-                        .setIsPlaceholder(index != currentIndex)
-                        .setDefaultPositionUs(0)
-                        .setDurationUs(liveDurationUs)
-                        .setIsSeekable(liveSeekable)
-                        .setIsDynamic(liveDynamic)
-                        .build()
-                }
+            val currentIndex = channels.indexOfFirst { it.id == currentChannel.id }
+            if (channels.size > 1 && currentIndex >= 0) {
+                val playlistItems = channelItems(channels).toMutableList()
+                playlistItems[currentIndex] = liveItem(slotUid(currentIndex, currentChannel.id), activeItem, isPlaceholder = false)
                 builder.setPlaylist(playlistItems)
                 builder.setCurrentMediaItemIndex(currentIndex)
-            } else {
-                builder.setPlaylist(listOf(SimpleBasePlayer.MediaItemData.Builder(activeItem.mediaId.hashCode().toLong())
-                    .setMediaItem(activeItem)
-                    .setMediaMetadata(activeItem.mediaMetadata)
-                    .setIsPlaceholder(false)
-                    .setDefaultPositionUs(0)
-                    .setDurationUs(liveDurationUs)
-                    .setIsSeekable(liveSeekable)
-                    .setIsDynamic(liveDynamic)
-                    .build()))
+            } else { // alone, or its account was deleted
+                builder.setPlaylist(listOf(liveItem(activeItem.mediaId.hashCode().toLong(), activeItem, isPlaceholder = false)))
                 builder.setCurrentMediaItemIndex(0)
             }
 
@@ -470,9 +470,9 @@ class VLCSessionPlayer(
     }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
-        DebugLogger.log("handleSetPlayWhenReady($playWhenReady)", AUTO)
+        DebugLogger.log("handleSetPlayWhenReady($playWhenReady), ignoresPlay=$ignoresPlay", AUTO)
         if (playWhenReady) {
-            vlcWrapper.resume()
+            if (!ignoresPlay) vlcWrapper.resume()
         } else {
             vlcWrapper.pause()
         }

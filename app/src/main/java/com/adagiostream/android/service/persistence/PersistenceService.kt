@@ -3,6 +3,7 @@ package com.adagiostream.android.service.persistence
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import com.adagiostream.android.util.DebugLogger
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.CustomPlaylist
@@ -17,6 +18,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import java.io.File
+import java.io.IOException
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -323,18 +325,25 @@ class PersistenceService(
     private val lastPlayedPositionFile: File
         get() = File(context.filesDir, "last_played_pos.txt")
 
-    suspend fun saveLastPlayed(lastPlayed: LastPlayed) = withContext(Dispatchers.IO) {
+    suspend fun saveLastPlayed(lastPlayed: LastPlayed) = saveWhilePlaying {
+        lastPlayedFile.writeText(json.encodeToString(lastPlayed))
+        lastPlayedPositionFile.delete() // full save supersedes any stale sidecar
+    }
+
+    /** Runs unasked all through playback, so a full disk must not end that. */
+    private suspend fun saveWhilePlaying(write: () -> Unit) = withContext(Dispatchers.IO) {
         mutex.withLock {
-            lastPlayedFile.writeText(json.encodeToString(lastPlayed))
-            lastPlayedPositionFile.delete() // full save supersedes any stale sidecar
+            try {
+                write()
+            } catch (e: IOException) {
+                DebugLogger.log("Saving what plays failed: ${e::class.simpleName}", DebugLogger.Category.PLAYER)
+            }
         }
     }
 
     /** Cheap position-only update against the queue already saved by [saveLastPlayed] (baw.14). */
-    suspend fun saveLastPlayedPosition(index: Int, positionMs: Long) = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            lastPlayedPositionFile.writeText("$index $positionMs")
-        }
+    suspend fun saveLastPlayedPosition(index: Int, positionMs: Long) = saveWhilePlaying {
+        lastPlayedPositionFile.writeText("$index $positionMs")
     }
 
     /**

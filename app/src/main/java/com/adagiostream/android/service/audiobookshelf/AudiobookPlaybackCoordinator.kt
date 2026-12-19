@@ -140,6 +140,9 @@ class AudiobookPlaybackCoordinator(
     /** The account the active session plays through — auto-play-next replays it. */
     private var activeAccount: Account? = null
 
+    /** Also for a download, which has no [activeAccount]. */
+    private var accountId: String? = null
+
     /** Whether an audiobook session is active (drives every guard below). */
     @Volatile
     private var active = false
@@ -359,7 +362,7 @@ class AudiobookPlaybackCoordinator(
                 return
             }
             withContext(mainDispatcher) {
-                if (request.isWanted()) startOffline(api, offline, resumeOverride, pendingPosition, ctx, episodeId)
+                if (request.isWanted()) startOffline(api, account, offline, resumeOverride, pendingPosition, ctx, episodeId)
             }
             return
         }
@@ -397,6 +400,7 @@ class AudiobookPlaybackCoordinator(
         this.episodeId = episodeId
         this.podcastContext = if (episodeId != null) ctx else null
         this.activeAccount = account
+        this.accountId = account.id
         this.sessionId = session.id.takeIf { it.isNotEmpty() }
         if (episodeId != null) {
             // Media3 metadata: title = episode title, artist = show title,
@@ -437,6 +441,7 @@ class AudiobookPlaybackCoordinator(
      */
     private fun startOffline(
         api: AudiobookshelfApi,
+        account: Account,
         offline: OfflineAudiobook,
         resumeOverride: Double?,
         pendingPosition: Double?,
@@ -448,6 +453,7 @@ class AudiobookPlaybackCoordinator(
         this.libraryItemId = offline.libraryItemId
         this.episodeId = episodeId
         this.podcastContext = if (episodeId != null) ctx else null
+        this.accountId = account.id
         this.sessionId = null // syncs go to the queue only
         this.bookTitle = offline.title
         this.author = offline.author
@@ -804,6 +810,7 @@ class AudiobookPlaybackCoordinator(
             episodeId = episodeId,
             fileStartSeconds = currentFile?.startOffset ?: 0.0,
             fileEndSeconds = currentFile?.let { it.startOffset + it.duration } ?: totalDuration,
+            accountId = accountId,
         )
 
     private fun publishSource(globalSeconds: Double) {

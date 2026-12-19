@@ -97,6 +97,12 @@ class VLCPlayerWrapper(
      */
     var onAudiobookFileEnded: (() -> Unit)? = null
 
+    /** A pause or stop, also with nothing loaded: what still waits to start by itself is no longer wanted. */
+    var onHalt: (outputGone: Boolean) -> Unit = {}
+
+    /** Whether the user has chosen a book or episode that isn't loaded yet. */
+    var isOpeningBook: () -> Boolean = { false }
+
     private val _bitrateKbps = kotlinx.coroutines.flow.MutableStateFlow(0f)
     val bitrateKbps: kotlinx.coroutines.flow.StateFlow<Float> = _bitrateKbps
 
@@ -311,7 +317,7 @@ class VLCPlayerWrapper(
         override fun onReceive(context: Context, intent: Intent) {
             if (castOwnsTransport) return
             DebugLogger.log("Audio output gone, pausing", DebugLogger.Category.AUDIO)
-            pause()
+            pause(outputGone = true)
         }
     }
 
@@ -1202,9 +1208,28 @@ class VLCPlayerWrapper(
         playFromLive(channel)
     }
 
+    /**
+     * For a start without the user's tap: asks before anything is loaded. Android 15 refuses an app that has
+     * neither a screen nor a foreground service, and a refused item would stay loaded, silent.
+     */
+    fun requestFocus(): Boolean = castManager.isCasting.value ||
+        audioManager.requestAudioFocus(audioFocusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+
+    /** Nothing started after [requestFocus]. */
+    fun abandonFocus() {
+        audioManager.abandonAudioFocusRequest(audioFocusRequest)
+    }
+
+    /** Drops a deleted account's stations, or with null all: next and previous must not play them (parity-t68.58). */
+    fun forgetChannels(accountId: String?) {
+        fun isGone(channel: Channel) = accountId == null || channel.accountId == accountId
+        _channelList.value = _channelList.value.filterNot(::isGone)
+        if (lastChannel?.let(::isGone) == true) lastChannel = null
+    }
+
     /** The startup station, when the app or the car comes up. Not over anything loaded, paused or not. */
     fun playStartupStation(channel: Channel, channelList: List<Channel>) {
-        if (_playbackSource.value != null || _currentChannel.value != null) return
+        if (_playbackSource.value != null || _currentChannel.value != null || isOpeningBook()) return
         setChannelList(channelList)
         playFromLive(channel)
     }
@@ -1499,7 +1524,8 @@ class VLCPlayerWrapper(
      * [buffer] false pauses radio without a time-shift buffer, so the next play is live (sleep timer,
      * spec §5); on-demand ignores it.
      */
-    fun pause(buffer: Boolean = true) {
+    fun pause(buffer: Boolean = true, outputGone: Boolean = false) {
+        onHalt(outputGone)
         // A user pause during an interruption cancels the pending resume. After the sleep timer nothing
         // resumes by itself anyway, and the capture is the place for the next play.
         if (!focus.sleepHold) focus.cancel()
@@ -1588,6 +1614,7 @@ class VLCPlayerWrapper(
     }
 
     override fun stop() {
+        onHalt(false)
         DebugLogger.log("stop(): channel=${_currentChannel.value?.name}", DebugLogger.Category.PLAYER)
         pendingPlayJob?.cancel()
         retryJob?.cancel()

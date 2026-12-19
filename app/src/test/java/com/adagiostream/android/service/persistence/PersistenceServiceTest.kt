@@ -142,9 +142,17 @@ class PersistenceServiceTest {
         assertEquals(LastPlayed.Audiobook("book"), service.loadLastPlayed())
         assertEquals("""{"type":"audiobook","itemId":"book"}""", file.readText())
 
-        service.saveLastPlayed(LastPlayed.PodcastEpisode("show", "e1"))
-        assertEquals(LastPlayed.PodcastEpisode("show", "e1"), service.loadLastPlayed())
-        assertEquals("""{"type":"podcast_episode","showId":"show","episodeId":"e1"}""", file.readText())
+        service.saveLastPlayed(LastPlayed.PodcastEpisode("show", "e1", "account"))
+        assertEquals(LastPlayed.PodcastEpisode("show", "e1", "account"), service.loadLastPlayed())
+        assertEquals("""{"type":"podcast_episode","showId":"show","episodeId":"e1","accountId":"account"}""", file.readText())
+    }
+
+    @Test
+    fun `a full disk does not end playback`() = runTest {
+        val files = RuntimeEnvironment.getApplication().filesDir
+        listOf("last_played.txt", "last_played_pos.txt").forEach { java.io.File(files, it).mkdirs() } // can't be written
+        service.saveLastPlayed(LastPlayed.Channel("chan-1"))
+        service.saveLastPlayedPosition(0, 5)
     }
 
     @Test

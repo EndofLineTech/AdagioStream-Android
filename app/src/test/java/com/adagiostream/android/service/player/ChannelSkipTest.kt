@@ -70,6 +70,57 @@ class ChannelSkipTest : FakeVlcTest() {
         assertEquals("a", current)
     }
 
+    /** parity-t68.58: their addresses hold the account's login. */
+    @Test
+    fun `the stations of a deleted account, or all, are forgotten`() {
+        val other = channel("b", live.url + "/b").copy(accountId = "keep")
+        wrapper.setChannelList(listOf(station.copy(accountId = "gone"), other))
+        playLive(station.copy(accountId = "gone"))
+        wrapper.stop()
+        wrapper.forgetChannels("gone")
+        assertEquals(listOf(other), wrapper.channelList.value)
+        wrapper.playNext()
+        assertEquals(null, current)
+
+        playLive(other)
+        wrapper.stop()
+        wrapper.forgetChannels(null)
+        assertEquals(emptyList<Any>(), wrapper.channelList.value)
+        wrapper.setChannelList(listOf(other))
+        wrapper.playNext()
+        assertEquals(null, current)
+    }
+
+    /** parity-t68.14: what waits to start by itself hears of it, though nothing is loaded. */
+    @Test
+    fun `every pause and stop is told`() {
+        val told = mutableListOf<Boolean>()
+        wrapper.onHalt = { told += it }
+        wrapper.pause()
+        wrapper.stop()
+        context.sendBroadcast(android.content.Intent(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        advance(0)
+        assertEquals(listOf(false, false, true), told)
+    }
+
+    @Test
+    fun `the startup station does not replace a book that is being opened`() {
+        wrapper.isOpeningBook = { true }
+        wrapper.playStartupStation(station, listOf(station))
+        assertEquals(null, current)
+    }
+
+    @Test
+    fun `audio focus is asked for, and refused during a call`() {
+        val focus = org.robolectric.Shadows.shadowOf(context.getSystemService(android.media.AudioManager::class.java))
+        focus.setNextFocusRequestResponse(android.media.AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        assertEquals(false, wrapper.requestFocus())
+        focus.setNextFocusRequestResponse(android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        assertEquals(true, wrapper.requestFocus())
+        wrapper.abandonFocus()
+        assertEquals(focus.lastAudioFocusRequest.audioFocusRequest, focus.lastAbandonedAudioFocusRequest)
+    }
+
     /** What a headset or the car sends: the session has no item then. */
     @Test
     fun `after Stop, the session's next reaches the player`() {

@@ -29,7 +29,7 @@ object ResumptionPolicy {
         ) : Plan
 
         /** A podcast episode of the show [itemId] when [episodeId] is set. Its launcher knows the place. */
-        data class ResumeAudiobook(val itemId: String, val episodeId: String? = null) : Plan
+        data class ResumeAudiobook(val accountId: String, val itemId: String, val episodeId: String? = null) : Plan
         object NothingToResume : Plan
     }
 
@@ -37,19 +37,23 @@ object ResumptionPolicy {
      * @param channels the current channel pool to resolve a persisted channel id against.
      * @param hasSubsonicApi whether a Subsonic account/API is currently resolvable —
      *   without it a library track's stream URL can't be built, so resume is a no-op.
+     * @param audiobookshelfIds the enabled Audiobookshelf accounts. A book plays only on its own one; a record
+     *   without an account, from an earlier version, on the first.
      */
     fun resolve(
         lastPlayed: LastPlayed?,
         channels: List<Channel>,
         hasSubsonicApi: Boolean,
-        hasAudiobookshelf: Boolean = false,
+        audiobookshelfIds: List<String> = emptyList(),
     ): Plan {
+        fun account(id: String?) = audiobookshelfIds.firstOrNull { id == null || it == id }
         return when (lastPlayed) {
             null -> Plan.NothingToResume
             is LastPlayed.Audiobook ->
-                if (hasAudiobookshelf) Plan.ResumeAudiobook(lastPlayed.itemId) else Plan.NothingToResume
+                account(lastPlayed.accountId)?.let { Plan.ResumeAudiobook(it, lastPlayed.itemId) } ?: Plan.NothingToResume
             is LastPlayed.PodcastEpisode ->
-                if (hasAudiobookshelf) Plan.ResumeAudiobook(lastPlayed.showId, lastPlayed.episodeId) else Plan.NothingToResume
+                account(lastPlayed.accountId)?.let { Plan.ResumeAudiobook(it, lastPlayed.showId, lastPlayed.episodeId) }
+                    ?: Plan.NothingToResume
             is LastPlayed.Channel -> {
                 val channel = channels.find { it.id == lastPlayed.channelId }
                 if (channel != null) Plan.ResumeChannel(channel) else Plan.NothingToResume

@@ -103,7 +103,7 @@ object AudiobookshelfModule {
                 }
             },
             offlineBooks = offlineBooks,
-        )
+        ).also { wrapper.isOpeningBook = { it.isOpening } }
     }
 
     /**
