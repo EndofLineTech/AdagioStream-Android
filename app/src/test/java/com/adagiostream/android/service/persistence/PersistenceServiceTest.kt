@@ -138,9 +138,9 @@ class PersistenceServiceTest {
     @Test
     fun `a book and an episode round-trip, with nothing but their ids on disk`() = runTest {
         val file = java.io.File(RuntimeEnvironment.getApplication().filesDir, "last_played.txt")
-        service.saveLastPlayed(LastPlayed.Audiobook("book"))
-        assertEquals(LastPlayed.Audiobook("book"), service.loadLastPlayed())
-        assertEquals("""{"type":"audiobook","itemId":"book"}""", file.readText())
+        service.saveLastPlayed(LastPlayed.Audiobook("book", "account"))
+        assertEquals(LastPlayed.Audiobook("book", "account"), service.loadLastPlayed())
+        assertEquals("""{"type":"audiobook","itemId":"book","accountId":"account"}""", file.readText())
 
         service.saveLastPlayed(LastPlayed.PodcastEpisode("show", "e1", "account"))
         assertEquals(LastPlayed.PodcastEpisode("show", "e1", "account"), service.loadLastPlayed())
@@ -160,6 +160,8 @@ class PersistenceServiceTest {
         val file = java.io.File(RuntimeEnvironment.getApplication().filesDir, "last_played.txt")
         file.writeText("""{"type":"channel","channelId":"chan-1"}""")
         assertEquals(LastPlayed.Channel("chan-1"), service.loadLastPlayed())
+        file.writeText("""{"type":"audiobook","itemId":"book"}""") // from before accounts were
+        assertEquals(LastPlayed.Audiobook("book"), service.loadLastPlayed())
         file.writeText("""{"type":"library_track","queue":[{"id":"t","albumId":"al","artistId":"ar","title":"T","updatedAt":1}],"index":0,"positionMs":5}""")
         assertEquals(5L, (service.loadLastPlayed() as LastPlayed.LibraryTrack).positionMs)
     }
