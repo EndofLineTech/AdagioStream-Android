@@ -142,6 +142,9 @@ class TimeShiftStreamTest {
         assertEquals(51L, hlsNextSequence(media(41, 10), next = 51)) // nothing new yet
         assertEquals(60L, hlsNextSequence(media(60, 10), next = 51)) // fell out of the playlist
         assertEquals(7L, hlsNextSequence(media(0, 10), next = 51)) // the server restarted its numbering
+        assertEquals("another server, a segment behind", 51L, hlsNextSequence(media(40, 10), next = 51))
+        assertEquals("a playlist's length behind", 60L, hlsNextSequence(media(40, 10), next = 60))
+        assertEquals("further than that", 47L, hlsNextSequence(media(40, 10), next = 61))
     }
 
     @Test

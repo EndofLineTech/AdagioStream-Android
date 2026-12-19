@@ -151,9 +151,12 @@ private const val MAX_SEGMENT_S = 120
 
 /**
  * The media sequence to fetch next, given the one after the last fetched ([next], -1 = none yet).
- * A capture starts three segments from the end, where HLS players sit. After falling out of the playlist, or a server restart, it rejoins there.
+ * A capture starts three segments from the end, where HLS players sit, and rejoins there after a server restart.
+ * A playlist that ends before [next] has nothing new: one of several servers can be a little behind. It
+ * counts as a restart when it is more than its own length behind, or when nothing new has come for long ([stalled]).
  */
-internal fun hlsNextSequence(media: HlsPlaylist.Media, next: Long): Long {
+internal fun hlsNextSequence(media: HlsPlaylist.Media, next: Long, stalled: Boolean = false): Long {
     val end = media.firstSequence + media.segments.size
-    return if (next < 0 || next > end) maxOf(media.firstSequence, end - 3) else maxOf(media.firstSequence, next)
+    val restarted = next - end > if (stalled) 0 else media.segments.size
+    return if (next < 0 || restarted) maxOf(media.firstSequence, end - 3) else maxOf(media.firstSequence, next)
 }

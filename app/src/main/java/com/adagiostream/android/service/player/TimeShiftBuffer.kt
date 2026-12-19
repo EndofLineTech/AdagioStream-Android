@@ -393,7 +393,8 @@ class TimeShiftBuffer(
         while (!closed) {
             val media = playlist as? HlsPlaylist.Media ?: throw NotBufferable("this kind of HLS can't be buffered")
             if (hlsNext < 0 && media.ended) throw NotBufferable("a finished playlist, not a live stream")
-            val next = hlsNextSequence(media, hlsNext)
+            fun stalled() = clock() - lastByteMs > 3 * media.targetMs
+            val next = hlsNextSequence(media, hlsNext, stalled())
             val fresh = media.segments.drop((next - media.firstSequence).toInt())
             if (hlsNext < 0) cushionMs = bufferMs + fresh.sumOf { it.durationMs }
             if (next != hlsNext) {
@@ -415,7 +416,7 @@ class TimeShiftBuffer(
                 hlsPartial = 0
             }
             if (media.ended) throw GiveUp("the broadcast is over")
-            if (clock() - lastByteMs > 3 * media.targetMs) throw IOException("playlist stalled")
+            if (stalled()) throw IOException("playlist stalled")
             sleep((media.targetMs / 2).coerceAtLeast(500))
             playlist = load(playlistUrl.toString())
         }

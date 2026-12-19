@@ -539,6 +539,51 @@ class TimeShiftBufferTest {
         assertEquals(3 * 3_760, out.size())
     }
 
+    /** A live playlist of three 2 s segments from [first]. Each segment carries its number. */
+    private fun rolling(first: AtomicLong) = serve { request ->
+        val path = request.url.encodedPath
+        if (!path.endsWith(".m3u8")) body(segment(path.substringAfterLast('/').removeSuffix(".ts").toInt()))
+        else first.get().let { f ->
+            body(("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:$f\n" + (f..f + 2).joinToString("") { "#EXTINF:2,\n$it.ts\n" }).toByteArray())
+        }
+    }
+    private fun segment(n: Int) = tsPackets(20).also { it[5] = n.toByte() }
+
+    @Test
+    fun `hls - a playlist that is briefly out of date replays nothing`() {
+        val first = AtomicLong(10)
+        val buf = buffer(rolling(first).url("/live.m3u8").toString()).apply { start() }
+        eventually("segments") { buf.end == 3 * 3_760L }
+        first.set(9) // another server, a segment behind
+        Thread.sleep(2_500) // two polls
+        assertEquals(3 * 3_760L, buf.end)
+        first.set(11)
+        eventually("next segment") { buf.end == 4 * 3_760L }
+        first.set(12)
+        eventually("the one after") { buf.end == 5 * 3_760L }
+        val out = ByteArrayOutputStream()
+        thread { buf.copyTo(out) { Long.MAX_VALUE } }
+        eventually("read") { out.size() == 5 * 3_760 }
+        assertArrayEquals((10..14).map(::segment).reduce(ByteArray::plus), out.toByteArray())
+    }
+
+    @Test
+    fun `hls - a server that restarted slightly lower is followed again once nothing new has come for a while`() {
+        val first = AtomicLong(10)
+        val buf = buffer(rolling(first).url("/live.m3u8").toString()).apply { start() }
+        eventually("segments") { buf.end == 3 * 3_760L }
+        first.set(9)
+        Thread.sleep(1_500)
+        assertEquals(3 * 3_760L, buf.end)
+        now.addAndGet(7_000) // three target durations
+        eventually("rejoined") { buf.end == 6 * 3_760L }
+        first.set(10)
+        eventually("goes on from there") { buf.end == 7 * 3_760L }
+        assertFalse(buf.snapshot().ended)
+        val out = ByteArrayOutputStream()
+        assertEquals("the timestamps restart here", 3 * 3_760L, buf.copyTo(out) { Long.MAX_VALUE })
+    }
+
     @Test
     fun `hls - a live player that runs dry twice is sent to libVLC, one behind live never`() {
         for (behind in listOf(false, true)) {
