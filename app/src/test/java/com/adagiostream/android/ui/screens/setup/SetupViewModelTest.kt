@@ -213,4 +213,25 @@ class SetupViewModelTest {
         assertEquals("https://example.com/guide.xml", (saved.value.single().type as AccountType.M3U).epgUrl)
         coVerify(exactly = 0) { accountManager.setAllGroupsEnabled(any()) }
     }
+
+    /** beads_adagio-8c9: not first-run setup, the user has accounts. */
+    @Test
+    fun `setup is left at once when the stored accounts can't be read`() = runTest {
+        coEvery { accountManager.storedAccountsUnreadable() } returns true
+        val vm = viewModel()
+        advanceUntilIdle()
+        assertTrue(vm.setupComplete.value)
+    }
+
+    /** beads_adagio-8c9: there must always be a way on. */
+    @Test
+    fun `setup ends even when that can't be stored`() = runTest {
+        val persistence = mockk<PersistenceService>(relaxed = true) {
+            coEvery { updateSettings(any()) } throws java.io.IOException("disk full")
+        }
+        val vm = SetupViewModel(persistence, accountManager)
+        vm.skip()
+        advanceUntilIdle()
+        assertTrue(vm.setupComplete.value)
+    }
 }

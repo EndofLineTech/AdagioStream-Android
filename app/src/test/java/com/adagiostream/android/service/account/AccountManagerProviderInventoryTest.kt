@@ -55,7 +55,7 @@ class AccountManagerProviderInventoryTest {
         every { playlists } returns MutableStateFlow(emptyList())
         every { isLoaded } returns MutableStateFlow(true)
         every { loadError } returns MutableStateFlow(null)
-        every { resetAll() } returns Unit
+        coEvery { resetAll() } returns Unit
     }
     private val audiobookDownloads = mockk<AudiobookDownloadActions>(relaxed = true)
     private var storedSettings = AppSettings(sxmChannelGroups = null)
@@ -382,14 +382,14 @@ class AccountManagerProviderInventoryTest {
     }
 
     @Test
-    fun `resetAll clears loadError`() = runTest {
+    fun `deleteAllData clears loadError`() = runTest {
         server.dispatcher = failingBad()
         val manager = manager(listOf(account("ok", "/ok.m3u"), account("bad", "/bad.m3u")))
         manager.awaitInitialLoad()
         advanceUntilIdle()
         assertTrue(manager.loadError.value != null)
 
-        manager.resetAll()
+        manager.deleteAllData()
 
         assertNull(manager.loadError.value)
     }

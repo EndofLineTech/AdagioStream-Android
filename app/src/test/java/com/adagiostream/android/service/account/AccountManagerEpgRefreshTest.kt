@@ -224,14 +224,14 @@ class AccountManagerEpgRefreshTest {
         guides["/a.xml"] = epg("Early")
         val manager = manager(listOf(account("a", "/a.xml")))
         manager.awaitInitialLoad()
-        // Persist-only update: no reload, so the generation guard alone would not catch it.
-        manager.updateAccountCredentials(account("a", "/slow.xml"))
+        // Stored only: no reload, so the generation guard alone would not catch it.
+        manager.changeAccounts { listOf(account("a", "/slow.xml")) }
 
         val load = async { manager.loadAllChannels() }
         var started = false
         repeat(500) { if (!started) { runCurrent(); started = slowStarted.await(10, TimeUnit.MILLISECONDS) } }
         assertTrue(started)
-        manager.updateAccountCredentials(account("a", "/slow.xml", enabled = false))
+        manager.changeAccounts { listOf(account("a", "/slow.xml", enabled = false)) }
         releaseSlow.countDown()
         load.await()
 

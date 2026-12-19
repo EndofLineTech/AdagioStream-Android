@@ -5,6 +5,7 @@ import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.model.CustomPlaylistEntry
 import com.adagiostream.android.model.CustomPlaylistGroup
 import com.adagiostream.android.service.persistence.PersistenceService
+import com.adagiostream.android.util.DebugLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -12,6 +13,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -28,6 +31,15 @@ class CustomPlaylistManager @Inject constructor(
     private val _loadError = MutableStateFlow<String?>(null)
     val loadError: StateFlow<String?> = _loadError.asStateFlow()
 
+    private val _saveError = MutableStateFlow<String?>(null)
+    /** The last change that could not be stored, and so was undone. */
+    val saveError: StateFlow<String?> = _saveError.asStateFlow()
+
+    /** Held for each read, change and reset, so they run one at a time, in call order. */
+    private val mutex = Mutex()
+    /** The stored playlists were not read, so the list in memory must not be saved over them. */
+    private var unread = true
+
     init {
         loadPlaylists()
     }
@@ -37,13 +49,26 @@ class CustomPlaylistManager @Inject constructor(
         _loadError.value = null
         scope.launch {
             try {
-                persistenceService.loadCustomPlaylistsResult()
-                    .onSuccess { _playlists.value = it }
-                    .onFailure { _loadError.value = "Custom channel groups could not be loaded." }
+                mutex.withLock { read() }
             } finally {
                 _isLoaded.value = true
             }
         }
+    }
+
+    /** Call with [mutex] held. */
+    private suspend fun read() {
+        persistenceService.loadCustomPlaylistsResult()
+            .onSuccess {
+                _playlists.value = it
+                unread = false
+                _loadError.value = null
+            }
+            .onFailure {
+                // Broken for good: go on without them. The next save keeps a copy of the file.
+                unread = it !is IllegalArgumentException
+                _loadError.value = "Custom channel groups could not be loaded."
+            }
     }
 
     fun retryLoad() {
@@ -51,17 +76,27 @@ class CustomPlaylistManager @Inject constructor(
         loadPlaylists()
     }
 
-    private fun persist() {
+    /**
+     * The only way to change the playlists: one change at a time, after the read at launch, on the list as it is
+     * by then, and in memory only once stored. A failure changes nothing; see [saveError].
+     */
+    private fun mutate(block: MutableList<CustomPlaylist>.() -> Unit) {
         scope.launch {
-            persistenceService.saveCustomPlaylists(_playlists.value)
+            mutex.withLock {
+                try {
+                    if (unread) read()
+                    check(!unread)
+                    val updated = _playlists.value.toMutableList().apply(block)
+                    persistenceService.saveCustomPlaylists(updated)
+                    _playlists.value = updated
+                    _saveError.value = null
+                } catch (_: Exception) {
+                    // Without the cause, which can quote an address.
+                    DebugLogger.log("Could not save playlists", DebugLogger.Category.GENERAL)
+                    _saveError.value = "Could not save your playlists."
+                }
+            }
         }
-    }
-
-    private inline fun mutate(block: MutableList<CustomPlaylist>.() -> Unit) {
-        val list = _playlists.value.toMutableList()
-        list.block()
-        _playlists.value = list
-        persist()
     }
 
     // Playlist operations
@@ -91,8 +126,11 @@ class CustomPlaylistManager @Inject constructor(
         }
     }
 
-    fun resetAll() {
+    /** Waits for the changes made before it, so that they don't store the old playlists again. */
+    suspend fun resetAll() = mutex.withLock {
         _playlists.value = emptyList()
+        unread = false
+        _saveError.value = null
         _loadError.value = null
     }
 
@@ -198,7 +236,7 @@ class CustomPlaylistManager @Inject constructor(
 
     // Internal helper
 
-    private inline fun mutatePlaylist(playlistId: String, transform: (CustomPlaylist) -> CustomPlaylist) {
+    private fun mutatePlaylist(playlistId: String, transform: (CustomPlaylist) -> CustomPlaylist) {
         mutate {
             val i = indexOfFirst { it.id == playlistId }
             if (i >= 0) this[i] = transform(this[i]).copy(updatedAt = System.currentTimeMillis())
