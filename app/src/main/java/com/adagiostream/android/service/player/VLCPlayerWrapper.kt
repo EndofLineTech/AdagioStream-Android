@@ -686,7 +686,7 @@ class VLCPlayerWrapper(
 
     private fun isStreamed() = onDemandStreamUrl?.startsWith("http", ignoreCase = true) == true
 
-    private fun isAtCut(positionMs: Long) = 
+    private fun isAtCut(positionMs: Long) =
         _playbackSource.value is PlaybackSource.Audiobook && cutAtMs?.let { abs(positionMs - it) <= SAME_PLACE_MS } == true
 
     /** Whether a stream ended before its file does: the signal or the server went away. */
