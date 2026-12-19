@@ -45,9 +45,8 @@ interface AudiobookFilePlayer {
     fun stop()
 
     /**
-     * Pauses through the normal user-pause path (sleep timer, ir7.15.4). Safe
-     * to call from any thread; never stops or clears the session. A no-op
-     * unless [libraryItemId] is still the loaded book when the pause runs.
+     * The listener moved within the book: an "End of chapter" sleep timer now means the chapter
+     * ending at [chapterEnd] (global seconds), or nothing outside every chapter.
      */
-    fun pauseAudiobook(libraryItemId: String)
+    fun retargetSleepTimer(chapterEnd: Double?)
 }

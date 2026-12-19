@@ -211,12 +211,11 @@ object PlaybackContract {
      * no channel, so Error/Idle must re-open the loaded item, not replay a channel.
      */
     fun toggleAction(state: PlaybackState, source: PlaybackSource?): ToggleAction = when (state) {
-        PlaybackState.Playing, PlaybackState.CatchingUp -> ToggleAction.Pause
+        PlaybackState.Playing, PlaybackState.CatchingUp, PlaybackState.Buffering -> ToggleAction.Pause
         PlaybackState.Paused -> ToggleAction.Resume
         is PlaybackState.Error, PlaybackState.Idle ->
             if (source is PlaybackSource.Library || source is PlaybackSource.Audiobook) ToggleAction.ReopenOnDemand
             else ToggleAction.PlayChannel
-        PlaybackState.Buffering -> ToggleAction.PlayChannel
     }
 
     /**
@@ -224,17 +223,6 @@ object PlaybackContract {
      * transport stays local even while a cast session is connected (ir7.3 #1).
      */
     fun castOwnsTransport(isCasting: Boolean, hasChannel: Boolean) = isCasting && hasChannel
-
-    /**
-     * Whether a sleep-timer pause posted for book [postedItemId] may still pause + hold
-     * (ir7.15.6). Keyed to the book, not the player generation: a focus-loss stop of an
-     * opening file bumps the generation but must not void the pause (review M).
-     * ponytail: a same-id reload (restart, another episode of the show) inside the post's
-     * ms window gets paused too — redundant, never an auto-resume; key to a per-load
-     * counter captured on Main if that ever matters.
-     */
-    internal fun sleepPauseApplies(current: PlaybackSource?, postedItemId: String): Boolean =
-        (current as? PlaybackSource.Audiobook)?.libraryItemId == postedItemId
 
     /**
      * Whether starting [next] zeroes the session listening timer (beads_adagio-5p5), mirroring
@@ -264,6 +252,8 @@ object PlaybackContract {
     ): ResumeRoute = when {
         castOwnsTransport(isCasting, hasChannel) -> ResumeRoute.CastPlay
         hasFocusCapture -> ResumeRoute.FocusPlan
+        // It plays by itself once connected, e.g. when a Bluetooth headset sends Play as it connects.
+        state is PlaybackState.Buffering -> ResumeRoute.Ignore
         needsReopenOnResume(source, state, hasReceivedPlayingEvent) -> ResumeRoute.Reopen
         // Radio Error: dead media — play(channel) resets retries and opens fresh.
         state is PlaybackState.Error && hasChannel -> ResumeRoute.PlayChannel
@@ -272,23 +262,24 @@ object PlaybackContract {
     }
 
     /**
-     * Network came back (beads_adagio-ir7.4): reconnect the current channel only
-     * from a terminal Error. Other states resolve on their own (Buffering/Playing)
-     * or are user-driven (Idle/Paused); a channel switch or cast owns playback.
+     * Another network, or the network is back (beads_adagio-ir7.4): reconnect a station that failed,
+     * connects or plays live. Behind live there is audio left to play, and a paused one waits for the listener.
      */
-    fun shouldReconnectOnNetwork(state: PlaybackState, switching: Boolean, casting: Boolean): Boolean =
-        !switching && !casting && state is PlaybackState.Error
+    fun shouldReconnectOnNetwork(state: PlaybackState, casting: Boolean): Boolean =
+        !casting && (state is PlaybackState.Error || state is PlaybackState.Buffering || state is PlaybackState.Playing)
 
     /**
      * Whether a libVLC Buffering event shows as Buffering: only before audio starts. Mid-playback
      * refills (live or behind live) send no new Playing event, so they would leave it stuck and
-     * stop the listening timer (beads_adagio-6ir).
+     * stop the listening timer (beads_adagio-6ir). So would the refill for a seek while paused,
+     * and the play button would then pause instead of play (beads_adagio-g9y).
      */
-    fun showsBuffering(percent: Float, state: PlaybackState): Boolean = percent < 100f && !countsListening(state)
+    fun showsBuffering(percent: Float, state: PlaybackState): Boolean =
+        percent < 100f && !countsListening(state) && state !is PlaybackState.Paused
 
-    /** Permanent focus loss pauses loaded radio, keeping its buffer (time-shift spec E11); anything else stops. */
+    /** Permanent focus loss pauses loaded radio, keeping any buffer (time-shift spec E11); anything else stops. */
     fun pausesOnFocusLoss(source: PlaybackSource?, state: PlaybackState): Boolean =
-        source is PlaybackSource.Radio && (countsListening(state) || state is PlaybackState.Paused)
+        source is PlaybackSource.Radio && (countsListening(state) || state is PlaybackState.Paused || state is PlaybackState.Buffering)
 
     private const val MICROS_PER_SECOND = 1_000_000L
 }
@@ -348,7 +339,7 @@ enum class TerminalGuard {
 enum class ToggleAction { Pause, Resume, PlayChannel, ReopenOnDemand }
 
 /** Outcome of [PlaybackContract.resumeRoute]. */
-enum class ResumeRoute { CastPlay, FocusPlan, Reopen, PlayChannel, Radio, ResumeLocal }
+enum class ResumeRoute { CastPlay, FocusPlan, Ignore, Reopen, PlayChannel, Radio, ResumeLocal }
 
 /** Outcome of [PlaybackContract.focusResumePlan]. */
 sealed interface FocusResumePlan {

@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
 import kotlin.concurrent.thread
+import kotlin.math.abs
 
 /**
  * Our connection to a live station, and the audio it delivered (beads_adagio-6ir). The only connection
@@ -105,7 +106,7 @@ class TimeShiftBuffer(
     /** Paused or behind live: drops are retried after a pause, and the stream may run ahead of the player. */
     @Volatile var behind = false
 
-    /** How old what is heard is while live: the player's buffer, plus the first HLS segments. */
+    /** How old what is heard is while live: the player's buffer, or the first HLS segments if they are longer. */
     @Volatile var cushionMs = bufferMs
         private set
 
@@ -120,10 +121,15 @@ class TimeShiftBuffer(
     @Volatile var demux: String? = null
         private set
 
-    // Capture thread only.
-    private var hlsNext = -1L
+    /** Another network: the connection is dropped on purpose, so this is no failure. */
+    @Volatile private var moved = false
+
+    // Written by the capture thread only.
+    @Volatile private var hlsNext = -1L
     private var hlsPartial = 0L // bytes already stored of segment hlsNext
     private var breakNext = false
+    private var wentBack = false // the playlist ended before hlsNext
+    private var expectedClockMs: Long? = null // MPEG-TS: where the next segment should start
     private var isIcecast = false
     private var starvedAt = -1L // reader thread only, as is the next one
     private var starvations = 0
@@ -136,6 +142,20 @@ class TimeShiftBuffer(
 
     /** From now on everything is kept, in files: the listener has paused. */
     fun keep() { kept = true }
+
+    /**
+     * The network changed: replaces the connection now, not when it is found dead after [STALL_S]. False when the
+     * capture is over, so there is nothing to reconnect.
+     */
+    fun reconnect(): Boolean {
+        if (ended || closed) return false
+        synchronized(lock) {
+            moved = true
+            lock.notifyAll()
+        }
+        call?.cancel()
+        return true
+    }
 
     override fun close() {
         closed = true
@@ -174,20 +194,24 @@ class TimeShiftBuffer(
                     if (closed) break
                     log("capture error: ${e.message}")
                     // libVLC may still cope with this server.
-                    if (demux == null && (e is SSLHandshakeException || e is SSLPeerUnverifiedException || e is ProtocolException)) throw NotBufferable("${e.message}")
+                    if (demux == null && !moved && (e is SSLHandshakeException || e is SSLPeerUnverifiedException || e is ProtocolException)) throw NotBufferable("${e.message}")
                     icecastFull = isIcecast && e is EmptyBody
                 }
                 receiving = false
-                if (demux == null) {
+                val onPurpose = moved
+                moved = false
+                if (onPurpose) {
+                    client.connectionPool.evictAll() // on the old network
+                } else if (demux == null) {
                     event = Event.Failed(icecastFull)
                     break
                 }
                 // One retry per drop. One that went on to receive real audio earns the next drop its own.
-                if (retriedAt >= 0 && end - retriedAt < MIN_RETRY_BYTES) break
-                retriedAt = end
+                if (!onPurpose && retriedAt >= 0 && end - retriedAt < MIN_RETRY_BYTES) break
+                retriedAt = if (onPurpose) -1 else end
                 if (demux == DEMUX_TS && hlsNext < 0) breakNext = true // its clock restarts with the connection
                 // At once while live, as libVLC does, but never in a tight loop.
-                if (behind || clock() - startedMs < retryDelayMs) sleep(retryDelayMs)
+                if (!onPurpose && (behind || clock() - startedMs < retryDelayMs)) sleep(retryDelayMs)
             }
         } catch (e: NotBufferable) {
             event = Event.Direct("${e.message}")
@@ -244,6 +268,7 @@ class TimeShiftBuffer(
         val newCall = (if (demux == null) firstClient else client).newCall(request.build())
         call = newCall
         if (closed) throw IOException("closed")
+        if (moved) throw IOException("the network changed")
         val response = newCall.execute()
         if (!response.isSuccessful) response.use {
             if (it.code in 300..399) throw NotBufferable("redirect to something that isn't http")
@@ -326,7 +351,7 @@ class TimeShiftBuffer(
             }
             if (marks.isEmpty() || now - marks.last().ms >= MARK_MS) marks += Mark(end, now)
             end += bytes.size
-            val oldest = segments.firstOrNull()?.start ?: memory.first().start
+            val oldest = oldest()
             while (marks.size > 1 && marks[1].offset <= oldest) marks.removeFirst()
             while (breaks.isNotEmpty() && breaks.first() < oldest) breaks.removeFirst()
             lastByteMs = now
@@ -335,6 +360,9 @@ class TimeShiftBuffer(
         }
         if (isFirst && !closed) onEvent(Event.Playable)
     }
+
+    /** The first byte still kept. Holds [lock]. */
+    private fun oldest() = segments.firstOrNull()?.start ?: memory.firstOrNull()?.start ?: end
 
     /** Holds [lock]. Without space: memory is enough while live, and a pause is a plain one (E17). */
     private fun moveToFiles() {
@@ -395,8 +423,9 @@ class TimeShiftBuffer(
             if (hlsNext < 0 && media.ended) throw NotBufferable("a finished playlist, not a live stream")
             fun stalled() = clock() - lastByteMs > 3 * media.targetMs
             val next = hlsNextSequence(media, hlsNext, stalled())
-            val fresh = media.segments.drop((next - media.firstSequence).toInt())
-            if (hlsNext < 0) cushionMs = bufferMs + fresh.sumOf { it.durationMs }
+            val fresh = media.segments.drop((next - media.firstSequence).toInt().coerceAtLeast(0))
+            if (media.segments.isNotEmpty() && media.firstSequence + media.segments.size < hlsNext) wentBack = true
+            if (hlsNext < 0) cushionMs = maxOf(bufferMs, fresh.sumOf { it.durationMs })
             if (next != hlsNext) {
                 hlsPartial = 0
                 if (hlsNext >= 0 && demux == DEMUX_TS) breakNext = true // segments went missing
@@ -408,6 +437,14 @@ class TimeShiftBuffer(
                 get(resolve(segment.uri)).use { response ->
                     response.body.source().run {
                         if (demux == null) identify(this, response.header("Content-Type"), isSegment = true)
+                        if (hlsPartial == 0L && demux == DEMUX_TS) {
+                            val clockMs = clockOf(this)
+                            val expected = expectedClockMs
+                            // Back, and now caught up: a server that was only behind goes on with the same clock, a restarted one doesn't.
+                            if (wentBack && clockMs != null && expected != null && abs(clockMs - expected) > media.targetMs) breakNext = true
+                            wentBack = false
+                            expectedClockMs = clockMs?.plus(segment.durationMs)
+                        }
                         skip(hlsPartial) // a retry picks the segment up where it broke off
                         store(this) { hlsPartial += it }
                     }
@@ -417,12 +454,22 @@ class TimeShiftBuffer(
             }
             if (media.ended) throw GiveUp("the broadcast is over")
             if (stalled()) throw IOException("playlist stalled")
-            sleep((media.targetMs / 2).coerceAtLeast(500))
+            sleep((media.targetMs / 2).coerceAtLeast(500)) // [reconnect] ends it early
             playlist = load(playlistUrl.toString())
         }
     }
 
-    private fun sleep(ms: Long) = synchronized(lock) { if (!closed) lock.wait(ms) }
+    /** The first clock value of an MPEG-TS segment, without consuming any of it. */
+    private fun clockOf(segment: BufferedSource): Long? {
+        val ahead = segment.peek()
+        repeat(PROBE / TS_PACKET) {
+            if (!ahead.request(TS_PACKET.toLong())) return null
+            tsClockMs(ahead.readByteArray(TS_PACKET.toLong()))?.let { return it }
+        }
+        return null
+    }
+
+    private fun sleep(ms: Long) = synchronized(lock) { if (!closed && !moved) lock.wait(ms) }
 
     private fun closeFile() {
         try { out?.close() } catch (_: IOException) {}
@@ -439,7 +486,10 @@ class TimeShiftBuffer(
      */
     fun copyTo(sink: OutputStream, fromMs: Long? = null, fromOffset: Long = 0, maxIdleMs: () -> Long): Long? {
         var position = fromOffset
-        if (fromMs != null) position = synchronized(lock) { (marks.lastOrNull { it.ms <= fromMs } ?: marks.firstOrNull())?.offset } ?: return null
+        if (fromMs != null) position = synchronized(lock) {
+            val mark = marks.lastOrNull { it.ms <= fromMs } ?: marks.firstOrNull() ?: return null
+            maxOf(mark.offset, oldest()) // what followed the oldest mark may be gone already
+        }
         // Stations cut in anywhere, and in a pipe libVLC knows the format only by how it begins.
         val probe = ByteArray(PROBE)
         var probed = 0
@@ -497,7 +547,7 @@ class TimeShiftBuffer(
 
     /** Live HLS whose player ran dry twice does better with libVLC, which handles its own requests. */
     private fun countStarvation(position: Long) {
-        if (behind || cushionMs == bufferMs || starvedAt == position) return
+        if (behind || hlsNext < 0 || starvedAt == position) return
         starvedAt = position
         if (++starvations == 2) onEvent(Event.Direct("HLS starved twice"))
     }

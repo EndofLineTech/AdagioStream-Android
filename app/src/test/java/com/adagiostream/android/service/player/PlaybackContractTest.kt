@@ -357,11 +357,11 @@ class PlaybackContractTest {
     }
 
     @Test
-    fun `toggle - Playing and behind-live pause, Paused resumes, Buffering keeps the channel path`() {
+    fun `toggle - Playing, behind live and connecting pause, Paused resumes`() {
         for (source in listOf(library(), book, radio, null)) {
             assertEquals(ToggleAction.Pause, PlaybackContract.toggleAction(PlaybackState.Playing, source))
             assertEquals(ToggleAction.Resume, PlaybackContract.toggleAction(PlaybackState.Paused, source))
-            assertEquals(ToggleAction.PlayChannel, PlaybackContract.toggleAction(PlaybackState.Buffering, source))
+            assertEquals(ToggleAction.Pause, PlaybackContract.toggleAction(PlaybackState.Buffering, source))
             assertEquals(ToggleAction.Pause, PlaybackContract.toggleAction(PlaybackState.CatchingUp, source))
         }
     }
@@ -382,6 +382,14 @@ class PlaybackContractTest {
         assertEquals(ResumeRoute.Reopen, route(PlaybackState.Error("x"), library(), casting = true))
         assertEquals(ResumeRoute.Reopen, route(PlaybackState.Error("x"), book, casting = true))
         assertEquals(ResumeRoute.ResumeLocal, route(PlaybackState.Paused, library(), casting = true))
+    }
+
+    @Test
+    fun `resume - what is connecting is left alone, unless an interruption holds it`() {
+        for (source in listOf(radio, library(), book)) for (played in listOf(true, false)) {
+            assertEquals(ResumeRoute.Ignore, route(PlaybackState.Buffering, source, played = played))
+            assertEquals(ResumeRoute.FocusPlan, route(PlaybackState.Buffering, source, capture = true, played = played))
+        }
     }
 
     @Test
@@ -422,8 +430,9 @@ class PlaybackContractTest {
     // ---- time shift (beads_adagio-6ir) ------------------------------------
 
     @Test
-    fun `a buffering event only shows Buffering while no audio is playing`() {
-        for (state in listOf(PlaybackState.Playing, PlaybackState.CatchingUp)) {
+    fun `a buffering event only shows Buffering while audio is being opened`() {
+        // Paused: libVLC re-buffers after a seek, but sends nothing that would show Paused again.
+        for (state in listOf(PlaybackState.Playing, PlaybackState.CatchingUp, PlaybackState.Paused)) {
             assertFalse(PlaybackContract.showsBuffering(40f, state))
         }
         assertTrue(PlaybackContract.showsBuffering(40f, PlaybackState.Buffering))
@@ -431,46 +440,14 @@ class PlaybackContractTest {
     }
 
     @Test
-    fun `permanent focus loss keeps radio that is playing, behind or paused, and stops the rest`() {
-        for (state in listOf(PlaybackState.Playing, PlaybackState.CatchingUp, PlaybackState.Paused)) {
+    fun `permanent focus loss keeps radio that is playing, behind, paused or connecting, and stops the rest`() {
+        for (state in listOf(PlaybackState.Playing, PlaybackState.CatchingUp, PlaybackState.Paused, PlaybackState.Buffering)) {
             assertTrue(PlaybackContract.pausesOnFocusLoss(radio, state))
             assertFalse(PlaybackContract.pausesOnFocusLoss(library(), state))
             assertFalse(PlaybackContract.pausesOnFocusLoss(book, state))
         }
-        assertFalse(PlaybackContract.pausesOnFocusLoss(radio, PlaybackState.Buffering))
+        assertFalse(PlaybackContract.pausesOnFocusLoss(radio, PlaybackState.Error("x")))
         assertFalse(PlaybackContract.pausesOnFocusLoss(null, PlaybackState.Playing))
-    }
-
-    // ---- sleep-timer pause post (ir7.15.6) -------------------------------
-
-    @Test
-    fun `a sleep pause posted for one book does not hold a book started before it ran`() {
-        // A's timer fires (pause queued on Main); user starts book B before the post runs.
-        val bookB = PlaybackSource.Audiobook("book-2", "Other", null, null, 3600.0, null)
-        assertFalse(PlaybackContract.sleepPauseApplies(bookB, book.libraryItemId))
-    }
-
-    // Review M (ir7.15.6): a transient loss while the file opens stops the player
-    // (a generation bump) and captures it; the queued sleep pause must still drop
-    // that capture and hold, or focus regain resumes the book past the sleep timer.
-    @Test
-    fun `a sleep pause survives a focus-loss stop while the file opens`() {
-        val focus = FocusResumeState()
-        // sleep pause queued on Main; then the focus loss's opening branch stops + captures
-        focus.capture(book, "http://x", 0L, 1.0f, playerStopped = true)
-        if (PlaybackContract.sleepPauseApplies(book, book.libraryItemId)) { // the post runs
-            focus.cancel() // pause() drops the capture
-            focus.holdForSleep()
-        }
-        assertTrue(focus.sleepHold)
-        assertNull(focus.onGain(book, restartAfterMs = 0L).plan) // regain must not resume
-    }
-
-    @Test
-    fun `a sleep pause posted for the playing book applies`() {
-        assertTrue(PlaybackContract.sleepPauseApplies(book, book.libraryItemId))
-        assertFalse(PlaybackContract.sleepPauseApplies(radio, book.libraryItemId)) // music/radio took over
-        assertFalse(PlaybackContract.sleepPauseApplies(null, book.libraryItemId))
     }
 
     // ---- session listening timer reset (beads_adagio-5p5; iOS AudioPlayerService) ----

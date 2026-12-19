@@ -2,6 +2,7 @@ package com.adagiostream.android.ui.screens.settings
 
 import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.AppearanceMode
+import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.SortMode
 import com.adagiostream.android.model.TextSizeMode
 import com.adagiostream.android.service.account.AccountManager
@@ -234,6 +235,18 @@ class SettingsViewModelTest {
     }
 
     // --- Clear Favorites ---
+
+    @Test
+    fun `the startup station starts once, also when the screen is recreated`() = runTest {
+        val channel = Channel(id = "c1", name = "One", streamURL = "http://h/1", group = "g")
+        every { accountManager.channels } returns MutableStateFlow(listOf(channel))
+        coEvery { persistenceService.loadSettings() } returns AppSettings(startupStreamID = "c1")
+        val vm = createViewModel()
+        advanceUntilIdle()
+        vm.playStartupStream()
+        vm.playStartupStream() // after a rotation
+        verify(exactly = 1) { vlcPlayerWrapper.playStartupStation(channel, listOf(channel)) }
+    }
 
     @Test
     fun `clearAllFavorites delegates to AccountManager`() = runTest {

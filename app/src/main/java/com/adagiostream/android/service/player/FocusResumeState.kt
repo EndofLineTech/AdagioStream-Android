@@ -34,10 +34,8 @@ class FocusResumeState(private val clock: () -> Long = System::currentTimeMillis
     val holdsStoppedPlayer: Boolean get() = capture?.playerStopped == true
 
     /**
-     * The sleep timer paused the book (ir7.15.4 L-a): no focus regain may resume
-     * it. A transient loss racing the timer's pause still captures (keeping
-     * [holdsStoppedPlayer] for an opening-state stop), but [onGain] drops the
-     * capture. Released only by an explicit user resume/play.
+     * The sleep timer paused (ir7.15.4 L-a): no focus regain may resume. The
+     * capture stays for the user's own play, which releases this.
      */
     var sleepHold = false
         private set
@@ -73,14 +71,12 @@ class FocusResumeState(private val clock: () -> Long = System::currentTimeMillis
 
     /**
      * AUDIOFOCUS_GAIN: un-duck if ducked AND resume any capture (a duck can
-     * precede a transient loss). Under [sleepHold] the capture is consumed but
-     * nothing resumes.
+     * precede a transient loss). Under [sleepHold] nothing resumes.
      */
     fun onGain(current: PlaybackSource?, restartAfterMs: Long): FocusGain {
         val wasDucking = isDucking
         isDucking = false
-        val plan = take(current, restartAfterMs)
-        return FocusGain(wasDucking, if (sleepHold) null else plan)
+        return FocusGain(wasDucking, if (sleepHold) null else take(current, restartAfterMs))
     }
 }
 
@@ -93,6 +89,15 @@ private fun isOnDemand(source: PlaybackSource?) = source != null && source !is P
  */
 fun isOpeningOnDemand(source: PlaybackSource?, state: PlaybackState, isPlaying: Boolean, hasReceivedPlayingEvent: Boolean) =
     isOnDemand(source) && !isPlaying && !hasReceivedPlayingEvent && state is PlaybackState.Buffering
+
+/**
+ * Whether an on-demand item really is where its player says. libVLC sends Playing, and reports the old place
+ * (0 for a new item), before it has sought to [targetMs]. [buffersHeard] counts audio put out since the open
+ * or seek. The first of it can still be from before the seek, so it counts only near the target, until there
+ * is so much that the seek must have failed: then the player is right, wherever it is.
+ */
+fun hasLanded(buffersHeard: Int, playerTimeMs: Long, targetMs: Long) =
+    buffersHeard >= 50 || buffersHeard > 0 && playerTimeMs - targetMs in -1_000L..10_000L
 
 /**
  * Before its first Playing event an on-demand item is at (or headed to) its

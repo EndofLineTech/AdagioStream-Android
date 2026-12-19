@@ -48,7 +48,11 @@ object ResumptionPolicy {
                     Plan.ResumeLibraryTrack(
                         queue = lastPlayed.queue,
                         index = lastPlayed.index,
-                        positionMs = lastPlayed.positionMs,
+                        // Paused at the very end (sleep timer, End of track): nothing would play from there.
+                        positionMs = lastPlayed.positionMs.takeUnless {
+                            val durationMs = (lastPlayed.queue[lastPlayed.index].duration ?: 0) * 1000L
+                            durationMs > 0 && it >= durationMs - 1_000
+                        } ?: 0L,
                         albumTitle = lastPlayed.albumTitle,
                     )
                 }

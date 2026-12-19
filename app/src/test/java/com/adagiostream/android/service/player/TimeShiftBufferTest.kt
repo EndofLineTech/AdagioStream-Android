@@ -95,6 +95,14 @@ class TimeShiftBufferTest {
     private fun drain(buf: TimeShiftBuffer, fromMs: Long = 0) =
         ByteArrayOutputStream().also { buf.copyTo(it, fromMs) { Long.MAX_VALUE } }.toByteArray()
 
+    /** Of a capture that goes on. */
+    private fun drainNow(buf: TimeShiftBuffer): ByteArray {
+        val out = ByteArrayOutputStream()
+        thread(isDaemon = true) { buf.copyTo(out) { Long.MAX_VALUE } }
+        eventually("read") { out.size().toLong() == buf.end }
+        return out.toByteArray()
+    }
+
     private fun serve(respond: (RecordedRequest) -> MockResponse.Builder) = MockWebServer().also { closeables += it }.apply {
         dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest) = respond(request).build() }
         start()
@@ -143,6 +151,29 @@ class TimeShiftBufferTest {
         eventually("end") { buf.snapshot().ended }
         // Through a pipe libVLC isn't told the type, and recognises MP3 and AAC only by how they begin.
         assertArrayEquals(mp3Frames(19), ByteArrayOutputStream().also { buf.copyTo(it) { Long.MAX_VALUE } }.toByteArray())
+    }
+
+    @Test
+    fun `a player reopened while live starts with the oldest audio still there`() {
+        val live = live()
+        val buf = buffer(live.url).apply { start() }
+        live.connected()
+        val heard = ByteArrayOutputStream()
+        val reader = thread(isDaemon = true) { buf.copyTo(heard) { Long.MAX_VALUE } }
+        fun arrive(frames: ByteArray) {
+            val before = buf.end
+            live.send(frames)
+            // Read, and the buffer knows: the reader is back at the edge, waiting for more.
+            eventually("read") { buf.end == before + frames.size && heard.size().toLong() == buf.end && reader.state == Thread.State.TIMED_WAITING }
+        }
+        arrive(mp3Frames(10))
+        now.addAndGet(50) // too soon for a mark of its own
+        arrive(mp3Frames(10))
+        now.addAndGet(975) // the first is now older than the 1 s cushion, the second isn't
+        arrive(mp3Frames(10))
+        val out = ByteArrayOutputStream()
+        thread(isDaemon = true) { buf.copyTo(out, fromMs = now.get() - buf.cushionMs) { Long.MAX_VALUE } }
+        eventually("both that are left") { out.size() == 2 * 4_170 }
     }
 
     @Test
@@ -272,6 +303,55 @@ class TimeShiftBufferTest {
         eventually("end") { buf.snapshot().ended }
         assertArrayEquals(mp3Frames(170), drain(buf))
         assertEquals("a capture that has played ends quietly", listOf(TimeShiftBuffer.Event.Playable), events)
+    }
+
+    @Test
+    fun `another network drops the connection, opens one at once, and uses up no retry`() {
+        val live = live()
+        val buf = buffer(live.url, retryDelayMs = 4_000).apply { start() }
+        live.connected()
+        live.stream(buf, 1)
+        val startedNs = System.nanoTime()
+        repeat(3) { // no audio in between
+            val old = live.sockets.last()
+            assertTrue(buf.reconnect())
+            live.connected(it + 2)
+            assertEquals("never two", -1, old.getInputStream().read())
+        }
+        assertTrue("no waiting", System.nanoTime() - startedNs < 4_000_000_000)
+        live.stream(buf, 1)
+        assertArrayEquals(mp3Frames(20), drainNow(buf))
+        live.close()
+        eventually("end") { buf.snapshot().ended }
+        assertFalse("nothing left to reconnect", buf.reconnect())
+    }
+
+    @Test
+    fun `another network before the first answer starts over, as the same start`() {
+        val live = LiveServer("").also { closeables += it } // accepts, and says nothing
+        val buf = buffer(live.url).apply { start() }
+        live.connected()
+        buf.reconnect()
+        live.connected(2)
+        assertTrue(events.isEmpty())
+        live.send(("HTTP/1.0 200 OK\r\nContent-Type: audio/mpeg\r\n\r\n").toByteArray() + mp3Frames(10))
+        eventually("playable") { events.toList() == listOf(TimeShiftBuffer.Event.Playable) }
+    }
+
+    @Test
+    fun `hls - another network doesn't wait for the next poll`() {
+        val first = AtomicLong(10)
+        val server = rolling(first, targetSeconds = 120) // a poll a minute, far beyond what we wait for
+        val buf = buffer(server.url("/live.m3u8").toString()).apply { start() }
+        eventually("segments") { buf.end == 3 * 3_760L }
+        repeat(3) {
+            val polls = server.requestCount
+            buf.reconnect()
+            eventually("poll") { server.requestCount > polls }
+        }
+        first.set(11)
+        buf.reconnect()
+        eventually("nothing twice, nothing missing") { buf.end == 4 * 3_760L }
     }
 
     @Test
@@ -499,7 +579,7 @@ class TimeShiftBufferTest {
         eventually("end") { buf.snapshot().ended }
         // Starts three segments back (12), then 15 and 16 as the playlist moves on.
         assertArrayEquals((12..16).map(segment).reduce(ByteArray::plus), drain(buf))
-        assertEquals("the player's buffer and the three segments", 4_000L, buf.cushionMs)
+        assertEquals("the three segments, as that is longer than the player's buffer", 3_000L, buf.cushionMs)
     }
 
     /** [respond] gets the number of each segment asked for; the playlist ends on its second load. */
@@ -539,23 +619,32 @@ class TimeShiftBufferTest {
         assertEquals(3 * 3_760, out.size())
     }
 
-    /** A live playlist of three 2 s segments from [first]. Each segment carries its number. */
-    private fun rolling(first: AtomicLong) = serve { request ->
+    /** A live playlist of three 2 s segments from [first], or of none if that is [EMPTY]. Each [segment] carries its number. */
+    private fun rolling(first: AtomicLong, segment: (Int) -> ByteArray = ::segment, targetSeconds: Int = 2) = serve { request ->
         val path = request.url.encodedPath
         if (!path.endsWith(".m3u8")) body(segment(path.substringAfterLast('/').removeSuffix(".ts").toInt()))
         else first.get().let { f ->
-            body(("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:$f\n" + (f..f + 2).joinToString("") { "#EXTINF:2,\n$it.ts\n" }).toByteArray())
+            body(("#EXTM3U\n#EXT-X-TARGETDURATION:$targetSeconds\n" + if (f == EMPTY) "#EXT-X-MEDIA-SEQUENCE:0\n" else
+                "#EXT-X-MEDIA-SEQUENCE:$f\n" + (f..f + 2).joinToString("") { "#EXTINF:2,\n$it.ts\n" }).toByteArray())
         }
+    }
+    private val EMPTY = -1L
+
+    /** Waits until the capture has dealt with [n] playlists asked for from now on: the next request comes only after that. */
+    private fun MockWebServer.polled(n: Int) {
+        val asked = requestCount
+        eventually("$n polls") { requestCount > asked + n }
     }
     private fun segment(n: Int) = tsPackets(20).also { it[5] = n.toByte() }
 
     @Test
     fun `hls - a playlist that is briefly out of date replays nothing`() {
         val first = AtomicLong(10)
-        val buf = buffer(rolling(first).url("/live.m3u8").toString()).apply { start() }
+        val server = rolling(first)
+        val buf = buffer(server.url("/live.m3u8").toString()).apply { start() }
         eventually("segments") { buf.end == 3 * 3_760L }
         first.set(9) // another server, a segment behind
-        Thread.sleep(2_500) // two polls
+        server.polled(2)
         assertEquals(3 * 3_760L, buf.end)
         first.set(11)
         eventually("next segment") { buf.end == 4 * 3_760L }
@@ -568,12 +657,63 @@ class TimeShiftBufferTest {
     }
 
     @Test
+    fun `hls - an empty playlist is no restart`() {
+        val first = AtomicLong(EMPTY)
+        val server = rolling(first)
+        val buf = buffer(server.url("/live.m3u8").toString()).apply { start() }
+        eventually("polls") { server.requestCount >= 2 }
+        first.set(10)
+        eventually("segments") { buf.end == 3 * 3_760L }
+        assertEquals("the first segments count, not the empty playlist", 6_000L, buf.cushionMs)
+        first.set(EMPTY)
+        server.polled(1)
+        first.set(11)
+        eventually("next segment") { buf.end >= 4 * 3_760L }
+        assertArrayEquals("nothing twice", (10..13).map(::segment).reduce(ByteArray::plus), drainNow(buf))
+    }
+
+    /** [n]'s segment, starting at [seconds] on the stream's clock: a PCR in its third packet, as after the tables. */
+    private fun clocked(n: Int, seconds: Int) = segment(n).also {
+        val pcr = seconds * 90_000L
+        byteArrayOf(0x30, 7, 0x10, (pcr shr 25).toByte(), (pcr shr 17).toByte(), (pcr shr 9).toByte(), (pcr shr 1).toByte(), (pcr shl 7).toByte())
+            .copyInto(it, 2 * 188 + 3)
+    }
+
+    @Test
+    fun `hls - a server that restarted and catches up at once gets a new player, one that was behind doesn't`() {
+        for (restarted in listOf(true, false)) {
+            val first = AtomicLong(10)
+            fun segment(n: Int) = clocked(n, if (n >= 13 && restarted) (n - 8) * 2 else n * 2)
+            val server = rolling(first, ::segment)
+            val buf = buffer(server.url("/live.m3u8").toString()).apply { start() }
+            eventually("segments") { buf.end == 3 * 3_760L }
+            first.set(8)
+            server.polled(1)
+            first.set(11)
+            eventually("caught up") { buf.end == 4 * 3_760L }
+            first.set(12)
+            eventually("goes on") { buf.end == 5 * 3_760L }
+            val out = ByteArrayOutputStream()
+            var next: Long? = null
+            val reader = thread(isDaemon = true) { next = buf.copyTo(out) { Long.MAX_VALUE } }
+            if (restarted) {
+                reader.join(5_000)
+                assertEquals("the timestamps restart here", 3 * 3_760L, next)
+                thread(isDaemon = true) { next = buf.copyTo(out, fromOffset = 3 * 3_760L) { Long.MAX_VALUE } }
+            }
+            eventually("read, with no other break") { out.size() == 5 * 3_760 }
+            buf.close()
+        }
+    }
+
+    @Test
     fun `hls - a server that restarted slightly lower is followed again once nothing new has come for a while`() {
         val first = AtomicLong(10)
-        val buf = buffer(rolling(first).url("/live.m3u8").toString()).apply { start() }
+        val server = rolling(first)
+        val buf = buffer(server.url("/live.m3u8").toString()).apply { start() }
         eventually("segments") { buf.end == 3 * 3_760L }
         first.set(9)
-        Thread.sleep(1_500)
+        server.polled(1)
         assertEquals(3 * 3_760L, buf.end)
         now.addAndGet(7_000) // three target durations
         eventually("rejoined") { buf.end == 6 * 3_760L }
@@ -597,7 +737,7 @@ class TimeShiftBufferTest {
             val buf = buffer(server.url("/live.m3u8").toString()).apply { start(); this.behind = behind }
             eventually("segments") { buf.end == 3 * 3_760L }
             val reader = thread { buf.copyTo(ByteArrayOutputStream()) { Long.MAX_VALUE } }
-            now.addAndGet(5_000) // past the 4 s cushion
+            now.addAndGet(5_000) // past the 3 s cushion
             Thread.sleep(500)
             assertEquals("once is a hiccup", 1, events.size)
             first.set(2)

@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
@@ -117,6 +119,7 @@ fun NowPlayingSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState()) // large text on a small screen
                 .padding(horizontal = 24.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -350,6 +353,9 @@ fun NowPlayingSheet(
                 LiveButton(onClick = { viewModel.seekToLive() }, style = MaterialTheme.typography.labelLarge)
             }
 
+            Spacer(modifier = Modifier.height(16.dp))
+            SleepTimerMenu(viewModel)
+
             Spacer(modifier = Modifier.height(32.dp))
         }
     }
@@ -390,6 +396,7 @@ private fun LibraryNowPlayingSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState()) // large text on a small screen
                 .padding(horizontal = 24.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -562,6 +569,9 @@ private fun LibraryNowPlayingSheet(
                     )
                 }
             }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            SleepTimerMenu(viewModel)
 
             Spacer(modifier = Modifier.height(32.dp))
         }

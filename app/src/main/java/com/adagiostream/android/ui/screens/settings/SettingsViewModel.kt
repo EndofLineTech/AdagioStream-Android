@@ -319,11 +319,15 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    // Here, not in the screen, which a rotation recreates: it must not start again after Stop.
+    private var hasAttemptedStartupStream = false
+
     fun playStartupStream() {
+        if (hasAttemptedStartupStream) return
+        hasAttemptedStartupStream = true
         val streamId = _settings.value.startupStreamID ?: return
         val channel = accountManager.channels.value.find { it.id == streamId } ?: return
-        vlcPlayerWrapper.setChannelList(accountManager.channels.value)
-        vlcPlayerWrapper.playFromLive(channel)
+        vlcPlayerWrapper.playStartupStation(channel, accountManager.channels.value)
     }
 
     fun clearAllFavorites() {
