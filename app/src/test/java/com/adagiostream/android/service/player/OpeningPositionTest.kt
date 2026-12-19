@@ -2,7 +2,9 @@ package com.adagiostream.android.service.player
 
 import android.app.Application
 import android.media.AudioFocusRequest
+import android.content.Intent
 import android.media.AudioManager
+import android.net.ConnectivityManager
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.PlaybackState
@@ -268,5 +270,231 @@ class OpeningPositionTest : FakeVlcTest() {
         assertEquals(2, lookups)
         wrapper.pause()
         assertEquals("again", PlaybackState.Paused, state)
+    }
+
+    @Test
+    fun `only the listener's own play, pause and stop count as choices`() {
+        fun choices(what: String, expected: Int, action: () -> Unit) {
+            val before = wrapper.listenerChoices
+            action()
+            assertEquals(what, expected, wrapper.listenerChoices - before)
+        }
+        val tracks = TestFixtures.makeTracks(2)
+        fun play(index: Int) = wrapper.playLibraryTrack("http://127.0.0.1/t", PlaybackSource.Library(tracks, index), 0)
+        choices("a track", 1) { opens { play(0) } }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 100
+        choices("a call", 0) {
+            focus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+            focus(AudioManager.AUDIOFOCUS_GAIN)
+        }
+        wrapper.onLibraryTrackEnded = { play(1) }
+        vlc(MediaPlayer.Event.Playing)
+        choices("the next track by itself", 0) { opens { vlc(MediaPlayer.Event.EndReached) } }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        wrapper.onLibraryTrackEnded = { wrapper.stop() }
+        choices("the end of the queue", 0) { vlc(MediaPlayer.Event.EndReached) }
+        choices("a station, however late it starts", 1) { wrapper.play(station); advance(2_000) }
+        choices("pause", 1) { wrapper.pause() }
+        choices("play", 1) { wrapper.resume() }
+        choices("stop", 1) { wrapper.stop() }
+    }
+
+    @Test
+    fun `once landed, the place never jumps back to the target`() {
+        val c = open(Kind.OneFile)
+        played = 10
+        time = 18_009_000
+        assertEquals(deep + 9, c.globalPositionSeconds(), 0.0)
+        played = 12 // few, very long buffers
+        time = 18_011_000
+        assertEquals(deep + 11, c.globalPositionSeconds(), 0.0)
+        wrapper.seekToPositionMs(100_000)
+        await("sought") { time == 100_000L }
+        time = 18_011_000
+        assertEquals("seeking", 100.0, c.globalPositionSeconds(), 0.0)
+        main.cancel()
+    }
+
+    @Test
+    fun `an item that is still opening shows pause, and pausing it keeps it from starting`() {
+        val track = PlaybackSource.Library(TestFixtures.makeTracks(1), 0)
+        val book = PlaybackSource.Audiobook("b", "B", null, null, 400.0, null, fileEndSeconds = 400.0)
+        for (source in listOf(track, book)) {
+            opens {
+                if (source === track) wrapper.playLibraryTrack("http://127.0.0.1/t", track, 30_000)
+                else wrapper.playAudiobookFile("http://127.0.0.1/b", book, 30_000, 1f)
+            }
+            assertEquals(ToggleAction.Pause, PlaybackContract.toggleAction(state, source))
+            val before = stops.get()
+            wrapper.togglePlayPause()
+            assertEquals(PlaybackState.Paused, state)
+            await("stopped") { stops.get() > before }
+            assertEquals(30_000, wrapper.currentPositionMs())
+            opens { wrapper.togglePlayPause() }
+            assertEquals(30_000, wrapper.currentPositionMs())
+        }
+    }
+
+    @Test
+    fun `the next episode can only be looked up again by play`() {
+        var lookups = 0
+        wrapper.onAudiobookFileEnded = { lookups++ }
+        val episode = PlaybackSource.Audiobook("b", "E", null, null, 400.0, null, fileEndSeconds = 400.0, episodeId = "e")
+        opens { wrapper.playAudiobookFile("http://127.0.0.1/e", episode, 0, 1f) }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 100
+        vlc(MediaPlayer.Event.EndReached)
+        assertEquals(1, lookups)
+        val before = plays.get()
+        wrapper.resume()
+        assertEquals("play", 2, lookups)
+        val network = shadowOf(context.getSystemService(ConnectivityManager::class.java))
+        fun networkIsBack() { network.networkCallbacks.forEach { it.onAvailable(mockk(relaxed = true)) }; advance(0) }
+        wrapper.giveUpNext("No")
+        assertEquals(PlaybackState.Error("No"), state)
+        assertEquals(400_000, wrapper.currentPositionMs())
+        networkIsBack()
+        assertEquals("given up", 2, lookups)
+        wrapper.togglePlayPause()
+        assertEquals("retry", 3, lookups)
+        wrapper.pause()
+        networkIsBack()
+        assertEquals("paused", 3, lookups)
+        assertEquals("the ended episode is never started over", before, plays.get())
+    }
+
+    @Test
+    fun `an item paused for hours is opened again where it was, not skipped`() {
+        val track = PlaybackSource.Library(TestFixtures.makeTracks(1), 0)
+        var ended = 0
+        wrapper.onLibraryTrackEnded = { ended++ }
+        fun pauseAt90(url: String) {
+            opens { wrapper.playLibraryTrack(url, track, 0) }
+            vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+            played = 100
+            time = 90_000
+            wrapper.pause()
+            await("paused") { !vlcPlaying }
+            vlc(MediaPlayer.Event.Paused)
+        }
+        pauseAt90("http://127.0.0.1/t")
+        advance(3_600_000)
+        val before = stops.get()
+        opens { wrapper.resume() }
+        assertTrue("re-opened", stops.get() > before)
+        assertEquals(90_000, wrapper.currentPositionMs())
+
+        pauseAt90("http://127.0.0.1/t") // the server closes the stream meanwhile
+        time = 0
+        vlc(MediaPlayer.Event.EndReached)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals("not skipped", 0, ended)
+        assertEquals(90_000, wrapper.currentPositionMs())
+        opens { wrapper.resume() }
+        assertEquals(90_000, wrapper.currentPositionMs())
+
+        for ((url, pauseMs) in listOf("http://127.0.0.1/t" to 20_000L, "file:///t.mp3" to 3_600_000L)) {
+            pauseAt90(url)
+            advance(pauseMs)
+            val stopped = stops.get()
+            opens { wrapper.resume() }
+            assertEquals("$url goes on in place", stopped, stops.get())
+        }
+    }
+
+    private fun networkIsBack() {
+        shadowOf(context.getSystemService(ConnectivityManager::class.java)).networkCallbacks.forEach { it.onAvailable(mockk(relaxed = true)) }
+        advance(0)
+    }
+
+    @Test
+    fun `a stream cut in the middle keeps its place, and play or the network opens it there`() {
+        var ended = 0
+        wrapper.onAudiobookFileEnded = { ended++ }
+        val episode = PlaybackSource.Audiobook("b", "E", null, null, 400.0, null, fileEndSeconds = 400.0, episodeId = "e")
+        fun cutAt(ms: Long) {
+            opens { wrapper.playAudiobookFile("http://127.0.0.1/e", episode, 0, 1f) }
+            vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+            played = 100
+            time = ms
+            vlc(MediaPlayer.Event.EndReached)
+        }
+        fun assertCut() {
+            assertTrue("$state", state is PlaybackState.Error)
+            assertEquals(200_000, wrapper.currentPositionMs())
+            assertEquals("not ended", 0, ended)
+        }
+        cutAt(200_000)
+        assertCut()
+        opens { wrapper.togglePlayPause() }
+        assertEquals("play", 200_000, wrapper.currentPositionMs())
+
+        cutAt(200_000)
+        opens { networkIsBack() }
+        assertEquals("network", 200_000, wrapper.currentPositionMs())
+
+        cutAt(200_000)
+        advance(5 * 60_000 + 1_000L)
+        var before = plays.get()
+        networkIsBack()
+        assertCut()
+        assertEquals("too late to start by itself", before, plays.get())
+        opens { wrapper.resume() }
+
+        advance(60_000)
+        cutAt(200_000)
+        context.sendBroadcast(Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        advance(0)
+        before = plays.get()
+        networkIsBack()
+        assertEquals("not on the speaker", before, plays.get())
+        opens { wrapper.resume() }
+        assertEquals(200_000, wrapper.currentPositionMs())
+
+        advance(60_000)
+        cutAt(391_000)
+        assertEquals("the real end", 1, ended)
+    }
+
+    @Test
+    fun `cut just after the network changed, the stream is opened again at once`() {
+        val book = PlaybackSource.Audiobook("b", "B", null, null, 400.0, null, fileEndSeconds = 400.0)
+        opens { wrapper.playAudiobookFile("http://127.0.0.1/b", book, 0, 1f) }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 100
+        time = 200_000
+        networkIsBack() // mobile data took over; the buffer still plays
+        advance(5_000)
+        opens { vlc(MediaPlayer.Event.EndReached) }
+        assertEquals(200_000, wrapper.currentPositionMs())
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 100
+        vlc(MediaPlayer.Event.EndReached)
+        assertTrue("only once", state is PlaybackState.Error)
+    }
+
+    @Test
+    fun `unplugged while the next episode is looked for, it counts as a pause`() {
+        wrapper.onAudiobookFileEnded = {}
+        val episode = PlaybackSource.Audiobook("b", "E", null, null, 400.0, null, fileEndSeconds = 400.0, episodeId = "e")
+        opens { wrapper.playAudiobookFile("http://127.0.0.1/e", episode, 0, 1f) }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 100
+        time = 400_000
+        vlc(MediaPlayer.Event.EndReached)
+        val before = wrapper.listenerChoices
+        context.sendBroadcast(Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        advance(0)
+        assertEquals(PlaybackState.Paused, state)
+        assertTrue(wrapper.listenerChoices > before)
+    }
+
+    @Test
+    fun `play with nothing loaded, as Media3 sends it, and the startup station are nobody's choice`() {
+        wrapper.resume()
+        assertEquals(0, wrapper.listenerChoices)
+        wrapper.playStartupStation(station, listOf(station))
+        assertEquals(0, wrapper.listenerChoices)
     }
 }

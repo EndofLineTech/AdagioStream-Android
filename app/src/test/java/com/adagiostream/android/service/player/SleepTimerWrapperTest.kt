@@ -221,8 +221,7 @@ class SleepTimerWrapperTest : FakeVlcTest() {
         vlc(MediaPlayer.Event.Paused)
         advance(60_000)
         assertEquals(200_000.0, left(), 1_500.0)
-        wrapper.resume()
-        vlcPlaying = true
+        opens { wrapper.resume() }
         vlc(MediaPlayer.Event.Playing)
         hear(10_000)
         assertEquals(190_000.0, left(), 2_500.0)
@@ -231,7 +230,7 @@ class SleepTimerWrapperTest : FakeVlcTest() {
         vlc(MediaPlayer.Event.Paused)
         advance(60_000)
         assertEquals(190_000.0, left(), 3_500.0)
-        focus(AudioManager.AUDIOFOCUS_GAIN)
+        opens { focus(AudioManager.AUDIOFOCUS_GAIN) }
         vlc(MediaPlayer.Event.Playing)
         hear(10_000)
         assertEquals(180_000.0, left(), 4_500.0)
@@ -249,7 +248,7 @@ class SleepTimerWrapperTest : FakeVlcTest() {
         vlc(MediaPlayer.Event.Paused)
         advance(5_000)
         ShadowSystemClock.simulateDeepSleep(Duration.ofHours(1))
-        wrapper.resume()
+        opens { wrapper.resume() }
         vlc(MediaPlayer.Event.Playing)
         hear(1_000) // the tick that was due all along
         assertEquals(200_000.0, (timer as Countdown).remainingMs.toDouble(), 3_000.0)
@@ -742,5 +741,27 @@ class SleepTimerWrapperTest : FakeVlcTest() {
         verify(exactly = 1) { cast.loadMedia(any(), any(), any()) } // only castRadio's
         wrapper.resume()
         verify(exactly = 2) { cast.loadMedia(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a Cast session that ends while paused leaves the phone paused, one that ends while playing does not`() {
+        castRadio()
+        wrapper.pause()
+        advance(0)
+        remote.value = PlaybackState.Idle // the receiver closes before the session does
+        advance(0)
+        casting.value = false
+        cast.onCastSessionEnded!!()
+        advance(5_000)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals("not on the phone", 0, live.sockets.size)
+        wrapper.resume()
+        await("play starts it on the phone") { live.sockets.size == 1 }
+
+        wrapper.stop()
+        castRadio()
+        casting.value = false
+        cast.onCastSessionEnded!!()
+        await("goes on on the phone") { live.sockets.size >= 2 }
     }
 }

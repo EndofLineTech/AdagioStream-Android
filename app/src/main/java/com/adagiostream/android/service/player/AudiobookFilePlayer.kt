@@ -41,6 +41,9 @@ interface AudiobookFilePlayer {
     /** Applies a playback rate to the active media. */
     fun setRate(rate: Float)
 
+    /** Nothing more is tried to open what follows the ended item: shows [message], and Play tries again. */
+    fun giveUpNext(message: String)
+
     /** Stops playback entirely. */
     fun stop()
 

@@ -59,8 +59,10 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.adagiostream.android.model.ArtworkDisplayMode
 import com.adagiostream.android.model.PlaybackState
+import com.adagiostream.android.service.player.PlaybackContract
 import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.service.player.RepeatMode
+import com.adagiostream.android.service.player.ToggleAction
 import com.adagiostream.android.service.player.radioStatusText
 import com.adagiostream.android.ui.components.BaseballDiamond
 import com.adagiostream.android.ui.components.CastButton
@@ -377,6 +379,7 @@ private fun LibraryNowPlayingSheet(
     viewModel: NowPlayingViewModel,
 ) {
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+    val playbackSource by viewModel.playbackSource.collectAsStateWithLifecycle()
     val track by viewModel.currentLibraryTrack.collectAsStateWithLifecycle()
     val artworkUrl by viewModel.libraryArtworkUrl.collectAsStateWithLifecycle()
     val albumTitle by viewModel.libraryAlbumTitle.collectAsStateWithLifecycle()
@@ -501,8 +504,8 @@ private fun LibraryNowPlayingSheet(
                     modifier = Modifier.size(64.dp),
                 ) {
                     Icon(
-                        imageVector = when (playbackState) {
-                            is PlaybackState.Playing, is PlaybackState.CatchingUp -> Icons.Default.Pause
+                        imageVector = when (PlaybackContract.toggleAction(playbackState, playbackSource)) {
+                            ToggleAction.Pause -> Icons.Default.Pause
                             else -> Icons.Default.PlayArrow
                         },
                         contentDescription = "Play/Pause",

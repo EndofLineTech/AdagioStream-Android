@@ -14,10 +14,12 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -25,6 +27,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -58,6 +61,8 @@ class AudiobookPlaybackCoordinatorTest {
         var pauseCount = 0
         var positionMs = 0L
         var lastSourceUpdate: PlaybackSource.Audiobook? = null
+        /** How often the listener pressed play, pause or stop. */
+        var choices = 0
         val calls = mutableListOf<String>() // play/pause order
         var onMain = false
         val offMain = mutableListOf<String>()
@@ -89,6 +94,12 @@ class AudiobookPlaybackCoordinatorTest {
         override fun stop() {
             touched("stop")
             stopCount++
+        }
+
+        var gaveUp: String? = null
+        override fun giveUpNext(message: String) {
+            touched("give up")
+            gaveUp = message
         }
 
         val retargets = mutableListOf<Double?>()
@@ -166,6 +177,7 @@ class AudiobookPlaybackCoordinatorTest {
     private fun coordinator(
         offlineBooks: OfflineAudiobookSource? = null,
         persistenceService: PersistenceService? = null,
+        scope: CoroutineScope = testScope,
     ) = AudiobookPlaybackCoordinator(
         player = player,
         queue = queue,
@@ -173,8 +185,9 @@ class AudiobookPlaybackCoordinatorTest {
         persistenceService = persistenceService,
         playerState = playerState,
         playbackSource = sourceFlow,
+        listenerChoices = { player.choices },
         offlineBooks = offlineBooks,
-        scope = testScope,
+        scope = scope,
         mainDispatcher = main,
         clock = { nowMs },
     )
@@ -207,11 +220,11 @@ class AudiobookPlaybackCoordinatorTest {
     @Test
     fun `resumePosition applies strict four-level precedence`() {
         val resume = AudiobookPlaybackCoordinator.Companion::resumePosition
-        assertEquals(0.0, resume(null, null, null, null), 1e-9)
-        assertEquals(4.0, resume(null, null, null, 4.0), 1e-9)
-        assertEquals(3.0, resume(null, null, 3.0, 4.0), 1e-9)
-        assertEquals(2.0, resume(null, 2.0, 3.0, 4.0), 1e-9)
-        assertEquals(1.0, resume(1.0, 2.0, 3.0, 4.0), 1e-9)
+        assertEquals(0.0, resume(null, null, null, null, 100.0), 1e-9)
+        assertEquals(4.0, resume(null, null, null, 4.0, 100.0), 1e-9)
+        assertEquals(3.0, resume(null, null, 3.0, 4.0, 100.0), 1e-9)
+        assertEquals(2.0, resume(null, 2.0, 3.0, 4.0, 100.0), 1e-9)
+        assertEquals(1.0, resume(1.0, 2.0, 3.0, 4.0, 100.0), 1e-9)
     }
 
     // ---- resume precedence (integration) ----------------------------------
@@ -1105,6 +1118,7 @@ class AudiobookPlaybackCoordinatorTest {
 
     /** What can happen to the player while a request is under way. */
     private fun supersede(how: String, c: AudiobookPlaybackCoordinator) {
+        if (how != "stop") player.choices++
         when (how) {
             "pause" -> playerState.value = PlaybackState.Paused
             "stop" -> c.stop()
@@ -1133,6 +1147,7 @@ class AudiobookPlaybackCoordinatorTest {
             assertEquals("$how during $during", 1, player.played.size)
             if (how != "pause") continue
             // Play goes on: the wrapper reports the end again.
+            player.choices++
             playerState.value = PlaybackState.Buffering
             c.onFileEnded()
             assertEquals("play after $how during $during", "Episode Two", player.lastPlay!!.source.bookTitle)
@@ -1197,5 +1212,296 @@ class AudiobookPlaybackCoordinatorTest {
         coVerify { api.syncSession("sess2", currentTime = 50.0, timeListened = any(), duration = 400.0) }
         coVerify(exactly = 0) { api.syncSession("reopened", any(), any(), any()) }
         coVerify { api.closeSession("reopened") }
+    }
+
+    @Test
+    fun `music going on or ending by itself, or a late station, does not cancel a chosen book`() = runTest {
+        val changes = mapOf<String, () -> Unit>(
+            "next track" to { sourceFlow.value = PlaybackSource.Library(TestFixtures.makeTracks(2), 1) },
+            "last track" to { sourceFlow.value = null; playerState.value = PlaybackState.Idle },
+            "late station" to { sourceFlow.value = PlaybackSource.Radio(TestFixtures.makeChannel()) },
+        )
+        for ((what, change) in changes) {
+            setUp()
+            sourceFlow.value = PlaybackSource.Library(TestFixtures.makeTracks(2), 0)
+            val gate = CompletableDeferred<Unit>()
+            coEvery { api.openPlaybackSession("book1", any(), any(), any()) } coAnswers { gate.await(); session() }
+            val c = coordinator()
+            launch(UnconfinedTestDispatcher(testScheduler)) { c.playAudiobook(account, "book1") }
+            change()
+            gate.complete(Unit)
+            assertEquals(what, 1, player.played.size)
+        }
+    }
+
+    @Test
+    fun `play on the old book after choosing another keeps the old one`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.openPlaybackSession("book2", any(), any(), any()) } coAnswers { gate.await(); session("sess2") }
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        launch(UnconfinedTestDispatcher(testScheduler)) { c.playAudiobook(account, "book2") }
+        supersede("pause", c)
+        player.choices++ // and play
+        playerState.value = PlaybackState.Playing
+        gate.complete(Unit)
+        assertEquals(1, player.played.size)
+    }
+
+    @Test
+    fun `a sync that fails after a switch does not queue the old book with the new one's length`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var syncs = 0
+        coEvery { api.syncSession("sess1", any(), any(), any()) } coAnswers {
+            if (syncs++ == 0) gate.await()
+            throw IOException("gone")
+        }
+        coEvery { api.batchUpdateProgress(any()) } throws IOException("gone")
+        coEvery { api.openPlaybackSession("book2", any(), any(), any()) } returns
+            session("sess2").copy(audioTracks = listOf(track(0, 0.0, 40.0)), chapters = emptyList())
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        player.positionMs = 50_000
+        nowMs = 20_000
+        c.onTick() // parked
+        c.playAudiobook(account, "book2")
+        nowMs = 30_000
+        gate.complete(Unit)
+        val queued = queue.snapshot().single { it.libraryItemId == "book1" }
+        assertEquals(50.0, queued.currentTime, 0.0)
+        assertEquals(400.0, queued.duration, 0.0)
+        assertFalse(queued.isFinished)
+    }
+
+    @Test
+    fun `a position read for one book never reaches the next, however late its sync runs`() = runTest {
+        coEvery { api.openPlaybackSession("book2", any(), any(), any()) } returns session("sess2")
+        val later = TestCoroutineScheduler()
+        val c = coordinator(scope = CoroutineScope(StandardTestDispatcher(later)))
+        c.playAudiobook(account, "book1")
+        player.positionMs = 50_000
+        nowMs = 20_000
+        c.onTick()
+        c.playAudiobook(account, "book2")
+        later.runCurrent()
+        coVerify(exactly = 0) { api.syncSession("sess2", currentTime = 50.0, timeListened = any(), duration = any()) }
+        coVerify { api.syncSession("sess1", currentTime = 50.0, timeListened = any(), duration = 400.0) }
+    }
+
+    @Test
+    fun `the first book's last place is sent when the next one starts, not only when it is chosen`() = runTest {
+        for (closedByServer in listOf(false, true)) {
+            setUp()
+            val gate = CompletableDeferred<Unit>()
+            coEvery { api.openPlaybackSession("book2", any(), any(), any()) } coAnswers { gate.await(); session("sess2") }
+            val c = coordinator()
+            c.playAudiobook(account, "book1")
+            player.positionMs = 30_000
+            c.onTick()
+            launch(UnconfinedTestDispatcher(testScheduler)) { c.playAudiobook(account, "book2") }
+            coVerify { api.syncSession("sess1", currentTime = 30.0, timeListened = any(), duration = 400.0) }
+            coVerify { api.closeSession("sess1") }
+
+            player.positionMs = 42_000 // still heard while book2 opens
+            c.onTick()
+            if (closedByServer) coEvery { api.syncSession("sess1", any(), any(), any()) } throws AudiobookshelfApiException.SessionNotFound
+            gate.complete(Unit)
+            if (closedByServer) {
+                coVerify { api.batchUpdateProgress(match { it.single().libraryItemId == "book1" && it.single().currentTime == 42.0 }) }
+                assertTrue(queue.isEmpty)
+            } else {
+                coVerify { api.syncSession("sess1", currentTime = 42.0, timeListened = any(), duration = 400.0) }
+            }
+            assertEquals("book2", player.lastPlay!!.source.libraryItemId)
+        }
+    }
+
+    @Test
+    fun `an old book that did not move is sent and closed once`() = runTest {
+        coEvery { api.openPlaybackSession("book2", any(), any(), any()) } returns session("sess2")
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        c.playAudiobook(account, "book2")
+        coVerify(exactly = 1) { api.syncSession("sess1", any(), any(), any()) }
+        coVerify(exactly = 1) { api.closeSession("sess1") }
+    }
+
+    // ---- the next episode can't be opened -----------------------------------
+
+    /** Plays ep1 to its end with ep2 failing to open until [works] says so. */
+    /** Time goes by, on the clock too. */
+    private fun pass(ms: Long) = repeat((ms / 1_000).toInt()) {
+        nowMs += 1_000
+        testScope.advanceTimeBy(1_000)
+    }
+
+    private suspend fun endWithoutNext(works: () -> Boolean): AudiobookPlaybackCoordinator {
+        stubEpisodeSessions()
+        coEvery { api.openPlaybackSession("show1", "ep2", any(), any()) } coAnswers {
+            if (works()) episodeSession("esess2") else throw IOException("offline")
+        }
+        val c = coordinator()
+        c.playPodcastEpisode(account, "show1", "ep1", podcastContext())
+        player.positionMs = 1_800_000
+        playerState.value = PlaybackState.Buffering
+        c.onFileEnded()
+        assertEquals(1, player.played.size)
+        return c
+    }
+
+    @Test
+    fun `an episode that can't be opened is tried again by itself`() = runTest {
+        var online = false
+        endWithoutNext { online }
+        pass(60_000)
+        assertEquals(1, player.played.size)
+        online = true
+        pass(16_000)
+        assertEquals("Episode Two", player.lastPlay!!.source.bookTitle)
+        assertNull(player.gaveUp)
+    }
+
+    @Test
+    fun `one play tries it again at once`() = runTest {
+        var online = false
+        val c = endWithoutNext { online }
+        online = true
+        player.choices++
+        c.onFileEnded() // what the player's play does here
+        assertEquals("Episode Two", player.lastPlay!!.source.bookTitle)
+        pass(60_000)
+        assertEquals("once", 2, player.played.size)
+    }
+
+    @Test
+    fun `nothing is tried again after a pause or stop`() = runTest {
+        for (how in listOf("pause", "stop", "player stop")) {
+            setUp()
+            var online = false
+            val c = endWithoutNext { online }
+            supersede(how, c)
+            online = true
+            pass(60_000)
+            assertEquals(how, 1, player.played.size)
+        }
+    }
+
+    @Test
+    fun `after five minutes it gives up and says so, and nothing starts until play`() = runTest {
+        var online = false
+        val c = endWithoutNext { online }
+        pass(5 * 60_000 + 20_000)
+        assertEquals("Couldn't open the next item", player.gaveUp)
+        coVerify(atMost = 25) { api.openPlaybackSession("show1", "ep2", any(), any()) }
+        assertTrue(player.offMain.toString(), player.offMain.isEmpty())
+        online = true
+        pass(60_000)
+        assertEquals(1, player.played.size)
+        player.choices++
+        c.onFileEnded()
+        assertEquals("Episode Two", player.lastPlay!!.source.bookTitle)
+    }
+
+    @Test
+    fun `asleep during a try, the phone does not start the next episode hours later`() = runTest {
+        stubEpisodeSessions()
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.openPlaybackSession("show1", "ep2", any(), any()) } coAnswers { gate.await(); episodeSession("esess2") }
+        val c = coordinator()
+        c.playPodcastEpisode(account, "show1", "ep1", podcastContext())
+        c.onFileEnded()
+        nowMs += 3 * 3_600_000
+        gate.complete(Unit)
+        pass(60_000)
+        assertEquals(1, player.played.size)
+        assertEquals("Couldn't open the next item", player.gaveUp)
+    }
+
+    @Test
+    fun `a book chosen as an episode ends is what is tried again, never the show's next episode`() = runTest {
+        for (chosen in listOf("before the end", "after it")) for (how in listOf("by itself", "play")) {
+            setUp()
+            stubEpisodeSessions()
+            var online = false
+            coEvery { api.openPlaybackSession("show1", "ep2", any(), any()) } coAnswers {
+                if (chosen == "after it" && !online) throw IOException("offline") else episodeSession("esess2")
+            }
+            val gate = CompletableDeferred<Unit>()
+            coEvery { api.openPlaybackSession("book2", any(), any(), any()) } coAnswers {
+                gate.await()
+                if (online) session("sess2") else throw IOException("offline")
+            }
+            val c = coordinator()
+            c.playPodcastEpisode(account, "show1", "ep1", podcastContext())
+            fun end() {
+                player.positionMs = 1_800_000
+                playerState.value = PlaybackState.Buffering
+                c.onFileEnded()
+            }
+            if (chosen == "after it") end()
+            launch(UnconfinedTestDispatcher(testScheduler)) { c.playAudiobook(account, "book2") }
+            if (chosen == "before the end") end()
+            gate.complete(Unit)
+            pass(20_000)
+            assertEquals("$chosen, $how", 1, player.played.size)
+            online = true
+            if (how == "play") {
+                player.choices++
+                c.onFileEnded()
+            } else pass(16_000)
+            assertEquals("$chosen, $how", listOf("show1", "book2"), player.played.map { it.source.libraryItemId })
+            pass(60_000)
+            assertEquals("$chosen, $how: once", 2, player.played.size)
+        }
+    }
+
+    @Test
+    fun `the place a stream was cut off at is sent, and is not the end`() = runTest {
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        player.positionMs = 50_000
+        playerState.value = PlaybackState.Error("cut")
+        coVerify { api.syncSession("sess1", currentTime = 50.0, timeListened = any(), duration = 400.0) }
+        assertEquals("book1", c.nowPlaying.value?.libraryItemId)
+    }
+
+    @Test
+    fun `an item left at its end starts over, downloaded or streamed`() = runTest {
+        for ((resumeAt, start) in listOf(400.0 to 0.0, 391.0 to 0.0, 389.0 to 389.0)) {
+            setUp()
+            coordinator(offlineBooks = FakeOfflineSource(book = offlineBook(currentTime = resumeAt))).also {
+                coEvery { api.openPlaybackSession("book1", any(), any(), any()) } throws IOException("offline")
+                it.playAudiobook(account, "book1")
+                assertEquals("downloaded, from $resumeAt", start, it.globalPositionSeconds(), 0.5)
+            }
+            setUp()
+            coEvery { api.openPlaybackSession("book1", any(), any(), any()) } returns session().copy(currentTime = resumeAt)
+            coordinator().also {
+                it.playAudiobook(account, "book1")
+                assertEquals("streamed, from $resumeAt", start, it.globalPositionSeconds(), 0.5)
+            }
+        }
+        setUp()
+        val c = coordinator()
+        c.playAudiobook(account, "book1", resumeOverride = 395.0)
+        assertEquals("a chosen place", 395.0, c.globalPositionSeconds(), 0.5)
+    }
+
+    @Test
+    fun `an end while a book opened does not end that book when another one fails to open`() = runTest {
+        stubEpisodeSessions()
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.openPlaybackSession("book2", any(), any(), any()) } coAnswers { gate.await(); session("sess2") }
+        coEvery { api.openPlaybackSession("book3", any(), any(), any()) } throws IOException("offline")
+        val c = coordinator()
+        c.playPodcastEpisode(account, "show1", "ep1", podcastContext())
+        launch(UnconfinedTestDispatcher(testScheduler)) { c.playAudiobook(account, "book2") }
+        c.onFileEnded()
+        gate.complete(Unit)
+        val played = player.played.size
+        c.playAudiobook(account, "book3")
+        assertEquals("book2", player.lastPlay!!.source.libraryItemId)
+        assertEquals(played, player.played.size)
+        assertEquals("book2", c.nowPlaying.value?.libraryItemId)
     }
 }

@@ -219,4 +219,4 @@ class CastManager(private val context: Context) {
 }
 
 /** User-visible Cast load error. The exception text can embed the credentialed stream URL. */
-internal fun castErrorMessage(e: Throwable): String = "Cast error: ${UrlSanitizer.redact(e.message ?: "Unknown error")}"
+internal fun castErrorMessage(e: Throwable): String = "Cast error: ${UrlSanitizer.redact(e.message ?: e.javaClass.simpleName)}"

@@ -54,8 +54,10 @@ import com.adagiostream.android.model.ESPNGameInfo
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.model.TrackMetadata
 import com.adagiostream.android.service.player.JUMP_TO_LIVE
+import com.adagiostream.android.service.player.PlaybackContract
 import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.service.player.TimeShiftStatus
+import com.adagiostream.android.service.player.ToggleAction
 import com.adagiostream.android.service.player.radioStatusText
 import com.adagiostream.android.ui.theme.glassBackground
 import com.adagiostream.android.util.rememberListeningTime
@@ -219,7 +221,7 @@ fun MiniPlayerBar(
                 }
 
                 IconButton(onClick = onPlayPause) {
-                    val isActive = playbackState is PlaybackState.Playing || playbackState is PlaybackState.CatchingUp
+                    val isActive = PlaybackContract.toggleAction(playbackState, source) == ToggleAction.Pause
                     Icon(
                         imageVector = if (isActive) Icons.Default.Pause else Icons.Default.PlayArrow,
                         contentDescription = if (isActive) "Pause" else "Play",

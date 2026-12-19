@@ -106,6 +106,17 @@ class VLCPlayerWrapper(
     private val _channelList = kotlinx.coroutines.flow.MutableStateFlow<List<Channel>>(emptyList())
     val channelList: kotlinx.coroutines.flow.StateFlow<List<Channel>> = _channelList
 
+    /** Counts the listener's own play, pause and stop, and the sleep timer's pause: not what the player does by itself. */
+    @Volatile
+    var listenerChoices = 0
+        private set
+
+    private inline fun notChosen(action: () -> Unit) {
+        val before = listenerChoices
+        action()
+        listenerChoices = before
+    }
+
     var bufferDurationSeconds: Int = initialBufferSeconds
         private set
 
@@ -256,6 +267,10 @@ class VLCPlayerWrapper(
         const val MAX_RETRIES = 3
         // libVLC updates its statistics every 250 ms; this long without new audio is a stall.
         const val STALL_MS = 1_500L
+        /** Paused longer than this, an HTTP item is opened again: servers commonly drop a stalled reader after 60 s. */
+        private const val SERVER_IDLE_MS = 55_000L
+        private const val NETWORK_CUT_MS = 30_000L
+        private const val CUT_OFF_MESSAGE = "The connection was lost"
         /** More than a late tick at triple speed can pass a chapter end by. */
         const val FAR_PAST_MS = 10_000L
         const val DEBOUNCE_WINDOW_MS = 10_000L
@@ -289,6 +304,14 @@ class VLCPlayerWrapper(
     private var onDemandStartPositionMs: Long = 0L
     /** [IMedia.Stats.playedAbuffers] when [onDemandStartPositionMs] was set; every new item starts at 0. */
     private var buffersAtStartPosition = 0
+    /** Whether [hasLanded] was true once since the last open or seek: it stays so. */
+    private var landed = false
+    private var onDemandPausedAtMs = 0L
+    /** Until then the network's return opens a book or episode again whose stream was cut off; later it could surprise. */
+    private var reopenUntilMs = 0L
+    private var networkChangedAtMs = -NETWORK_CUT_MS
+    /** The Cast receiver was paused, here or there, and has not played since. */
+    private var castPaused = false
     /** The episode or file ended, and the coordinator is finding out what comes next. */
     private var awaitingNext = false
 
@@ -325,6 +348,10 @@ class VLCPlayerWrapper(
     }
 
     private fun handleNetworkAvailable() {
+        if (_playbackState.value is PlaybackState.Error && SystemClock.elapsedRealtime() < reopenUntilMs) {
+            return reopenOnDemand(_playbackSource.value, onDemandStartPositionMs, onDemandRate)
+        }
+        networkChangedAtMs = SystemClock.elapsedRealtime()
         val channel = _currentChannel.value ?: return
         val state = _playbackState.value
         if (!PlaybackContract.shouldReconnectOnNetwork(state, castManager.isCasting.value)) return
@@ -341,6 +368,7 @@ class VLCPlayerWrapper(
     private fun setupCastCallbacks() {
         castManager.onCastSessionStarted = {
             try {
+                castPaused = false
                 // Transfer current local playback to Cast
                 val channel = _currentChannel.value
                 // Asleep, a session that reconnects by itself must not start playing: the next play casts.
@@ -367,8 +395,8 @@ class VLCPlayerWrapper(
             try {
                 // Resume local playback if we had a channel
                 val channel = _currentChannel.value
-                if (channel != null && focus.sleepHold) {
-                    pauseRadioWithoutBuffer() // e.g. the receiver's idle timeout, long after the sleep timer fired
+                if (channel != null && (focus.sleepHold || castPaused)) {
+                    pauseRadioWithoutBuffer() // e.g. the receiver's idle timeout, long after it was paused
                 } else if (channel != null) {
                     DebugLogger.log("Cast disconnected — resuming ${channel.name} locally", DebugLogger.Category.PLAYER)
                     doPlay(channel)
@@ -383,6 +411,8 @@ class VLCPlayerWrapper(
             castManager.remotePlaybackState.collect { remoteState ->
                 if (castManager.isCasting.value) {
                     _playbackState.value = remoteState
+                    if (remoteState is PlaybackState.Paused) castPaused = true
+                    if (remoteState is PlaybackState.Playing) castPaused = false
                     when (remoteState) {
                         is PlaybackState.Playing -> {
                             listeningTimer.start()
@@ -426,6 +456,14 @@ class VLCPlayerWrapper(
         if (event.type == MediaPlayer.Event.Opening) {
             isSwitchingChannels = false
             pipe?.openedAtMs = SystemClock.elapsedRealtime()
+        }
+        // Paused for long, the server closed the stream: not the item's end. Play opens it again at
+        // onDemandStartPositionMs. An interruption has its own way to do that.
+        if (event.type in listOf(MediaPlayer.Event.EndReached, MediaPlayer.Event.EncounteredError) && hasReceivedPlayingEvent &&
+            isOnDemand(_playbackSource.value) && _playbackState.value is PlaybackState.Paused && focus.capture == null
+        ) {
+            hasReceivedPlayingEvent = false
+            return
         }
         if (timeShift?.isPaused == true) when (event.type) {
             in START_EVENTS -> return
@@ -476,6 +514,8 @@ class VLCPlayerWrapper(
             // event must not undo a quick resume.
             MediaPlayer.Event.Paused -> if (_playbackSource.value !is PlaybackSource.Radio) {
                 DebugLogger.log("Paused", DebugLogger.Category.VLC)
+                onDemandStartPositionMs = currentPositionMs()
+                onDemandPausedAtMs = SystemClock.elapsedRealtime()
                 _playbackState.value = PlaybackState.Paused
                 stopBitratePolling()
                 listeningTimer.fold()
@@ -626,6 +666,24 @@ class VLCPlayerWrapper(
         _playbackState.value = PlaybackState.Error(message)
     }
 
+    /** Whether the stream of a book or episode ended before its file does: the signal or the server went away. */
+    private fun wasCutOff(): Boolean {
+        val book = _playbackSource.value as? PlaybackSource.Audiobook ?: return false
+        return playerTimeMs() > 0 && !isItemEnd(currentPositionMs() / 1000.0, book.fileEndSeconds - book.fileStartSeconds)
+    }
+
+    private fun cutOff() {
+        DebugLogger.log("Stream cut off at ${currentPositionMs()}ms", DebugLogger.Category.PLAYER)
+        fail(CUT_OFF_MESSAGE)
+        val now = SystemClock.elapsedRealtime()
+        // The network may have changed already while the player played on from its buffer.
+        if (now - networkChangedAtMs < NETWORK_CUT_MS) {
+            networkChangedAtMs = -NETWORK_CUT_MS
+            return reopenOnDemand(_playbackSource.value, onDemandStartPositionMs, onDemandRate)
+        }
+        reopenUntilMs = now + AUTO_START_LIMIT_MS
+    }
+
     /** Live retry within the existing budget, else a terminal error. */
     private fun retryOrFail(reason: String, exhaustedMessage: String = reason) {
         if (retryCount < MAX_RETRIES) {
@@ -649,6 +707,7 @@ class VLCPlayerWrapper(
                 // A pending focus capture means we paused it — the item can't
                 // have legitimately finished (server closed the paused stream).
                 focus.capture != null -> Unit
+                wasCutOff() -> cutOff()
                 sleepRunner.firesAtEndOf(_playbackSource.value) -> holdAtEnd()
                 else -> onDemandEnded()
             }
@@ -675,6 +734,17 @@ class VLCPlayerWrapper(
         }
     }
 
+    /** A book's or episode's file has ended and what follows has not opened yet, or could not be. */
+    private fun isFindingNext() = awaitingNext && _playbackSource.value is PlaybackSource.Audiobook &&
+        (_playbackState.value is PlaybackState.Buffering || _playbackState.value is PlaybackState.Error)
+
+    override fun giveUpNext(message: String) {
+        if (!isFindingNext()) return
+        onDemandStartPositionMs = itemEndMs() ?: return
+        hasReceivedPlayingEvent = false
+        _playbackState.value = PlaybackState.Error(message)
+    }
+
     private fun onDemandEnded() {
         DebugLogger.log("On-demand item ended, auto-advancing", DebugLogger.Category.VLC)
         // Finding the next episode can take a moment; the sleep timer must not fire into it.
@@ -684,7 +754,7 @@ class VLCPlayerWrapper(
                 awaitingNext = true
                 onAudiobookFileEnded?.invoke()
             }
-            else -> onLibraryTrackEnded?.invoke()
+            else -> notChosen { onLibraryTrackEnded?.invoke() } // the next track, or a stop after the last
         }
     }
 
@@ -750,6 +820,7 @@ class VLCPlayerWrapper(
     private fun holdAtEnd() {
         DebugLogger.log("Paused at the end of the item", DebugLogger.Category.PLAYER)
         awaitingNext = false
+        listenerChoices++
         val endMs = itemEndMs() ?: return
         focus.cancel()
         haltPlayer()
@@ -833,7 +904,7 @@ class VLCPlayerWrapper(
                 // Un-duck AND resume: a duck can be followed by a transient loss.
                 val gain = focus.onGain(_playbackSource.value, restartAfterMs())
                 if (gain.restoreVolume) applyVolume()
-                gain.plan?.let(::applyFocusResumePlan)
+                gain.plan?.let { notChosen { applyFocusResumePlan(it) } }
             }
             AudioManager.AUDIOFOCUS_LOSS -> {
                 DebugLogger.log("Audio focus lost permanently", DebugLogger.Category.AUDIO)
@@ -858,7 +929,7 @@ class VLCPlayerWrapper(
                 } else if (source != null && (playing || opening)) {
                     val positionMs = currentPositionMs() // pending start while opening
                     val rate = onDemandRate
-                    pause() // before capturing: pause() drops any pending capture
+                    notChosen { pause() } // before capturing: pause() drops any pending capture
                     focus.capture(source, onDemandStreamUrl, positionMs, rate, playerStopped = opening)
                 }
             }
@@ -1186,6 +1257,7 @@ class VLCPlayerWrapper(
      * §3): paused, it resumes from its saved audio; connecting or playing, live or behind, it is left alone.
      */
     fun play(channel: Channel) {
+        listenerChoices++
         val state = _playbackState.value
         val hasSavedAudio = state is PlaybackState.Paused && timeShift != null
         if (_currentChannel.value?.isSameStation(channel) == true && !castManager.isCasting.value &&
@@ -1260,6 +1332,7 @@ class VLCPlayerWrapper(
         onDemandStreamUrl = null
         playlistExpansions = 0
         resolvedStreamUrl = null
+        castPaused = false
 
         load(channel)
         _playbackState.value = PlaybackState.Buffering
@@ -1307,8 +1380,10 @@ class VLCPlayerWrapper(
      * for the scrubber); behavior against a forced-transcode Subsonic stream
      * is unverified (tracked as baw.15).
      */
-    override fun playLibraryTrack(streamUrl: String, source: PlaybackSource.Library, startPositionMs: Long) =
+    override fun playLibraryTrack(streamUrl: String, source: PlaybackSource.Library, startPositionMs: Long) {
+        listenerChoices++
         startLibraryTrack(streamUrl, source, startPositionMs, isReopen = false)
+    }
 
     /** [isReopen]: resuming the same track (focus restart, error retry) keeps the session timer. */
     private fun startLibraryTrack(streamUrl: String, source: PlaybackSource.Library, startPositionMs: Long, isReopen: Boolean) {
@@ -1330,6 +1405,7 @@ class VLCPlayerWrapper(
         onDemandStreamUrl = streamUrl
         onDemandStartPositionMs = startPositionMs
         buffersAtStartPosition = 0
+        landed = false
         awaitingNext = false
         playlistExpansions = 0
         resolvedStreamUrl = null
@@ -1406,9 +1482,11 @@ class VLCPlayerWrapper(
         onDemandStreamUrl = streamUrl
         onDemandStartPositionMs = startPositionMs
         buffersAtStartPosition = 0
+        landed = false
         awaitingNext = false
         playlistExpansions = 0
         resolvedStreamUrl = null
+        reopenUntilMs = 0
         onDemandRate = rate
 
         startListeningSession(PlaybackContract.resetsListeningTime(_playbackSource.value, source))
@@ -1457,8 +1535,11 @@ class VLCPlayerWrapper(
     }
 
     /** Whether the player's own time counts, see [hasLanded]. */
-    private fun hasLanded() = hasReceivedPlayingEvent &&
-        hasLanded((mediaStats()?.playedAbuffers ?: 0) - buffersAtStartPosition, playerTimeMs(), onDemandStartPositionMs)
+    private fun hasLanded(): Boolean {
+        if (!hasReceivedPlayingEvent) return false
+        if (!landed) landed = hasLanded((mediaStats()?.playedAbuffers ?: 0) - buffersAtStartPosition, playerTimeMs(), onDemandStartPositionMs)
+        return landed
+    }
 
     /** Current playback position in milliseconds (library scrubber; baw.3.6). */
     override fun currentPositionMs(): Long = reportedPositionMs(
@@ -1481,6 +1562,7 @@ class VLCPlayerWrapper(
         // Until it is heard from there, the seek is the new pending start —
         // reported position and any re-open honour it.
         onDemandStartPositionMs = target
+        landed = false
         buffersAtStartPosition = if (hasReceivedPlayingEvent) mediaStats()?.playedAbuffers ?: 0 else 0
     }
 
@@ -1501,11 +1583,14 @@ class VLCPlayerWrapper(
      * spec §5); on-demand ignores it.
      */
     fun pause(buffer: Boolean = true) {
+        listenerChoices++
+        reopenUntilMs = 0
         // A user pause during an interruption cancels the pending resume. After the sleep timer nothing
         // resumes by itself anyway, and the capture is the place for the next play.
         if (!focus.sleepHold) focus.cancel()
         if (castOwnsTransport) {
             listeningTimer.fold()
+            castPaused = true
             castManager.pause()
             return
         }
@@ -1527,11 +1612,14 @@ class VLCPlayerWrapper(
     private val castOwnsTransport get() = PlaybackContract.castOwnsTransport(castManager.isCasting.value, _currentChannel.value != null)
 
     fun resume() {
+        // Media3 sends play even when it found nothing to resume: not a choice against a book being opened.
+        if (_playbackSource.value != null || _currentChannel.value != null) listenerChoices++
         focus.releaseSleepHold() // explicit user play from any surface (UI, session, notification, Auto)
         if (heldAtEnd) {
             heldAtEnd = false
             return onDemandEnded()
         }
+        if (isFindingNext()) return onDemandEnded() // never the ended item again
         val channel = _currentChannel.value
         val route = PlaybackContract.resumeRoute(
             _playbackState.value, _playbackSource.value, castManager.isCasting.value,
@@ -1540,6 +1628,7 @@ class VLCPlayerWrapper(
         )
         if (route == ResumeRoute.CastPlay) {
             // Live, not from where the receiver paused: there is no buffer while casting (E16).
+            castPaused = false
             channel?.let { castManager.loadMedia(it, liveStreamUrl(it)) }
             return
         }
@@ -1560,6 +1649,11 @@ class VLCPlayerWrapper(
             ResumeRoute.Radio -> resumeRadio()
             ResumeRoute.Ignore -> Unit
             ResumeRoute.CastPlay, ResumeRoute.ResumeLocal -> {
+                // The server may have closed the connection; playing on would reach its end and skip to the next item.
+                if (isOnDemand(_playbackSource.value) && _playbackState.value is PlaybackState.Paused &&
+                    onDemandStreamUrl?.startsWith("http", ignoreCase = true) == true &&
+                    SystemClock.elapsedRealtime() - onDemandPausedAtMs > SERVER_IDLE_MS
+                ) return reopenOnDemand(_playbackSource.value, currentPositionMs(), onDemandRate)
                 listeningTimer.start()
                 command { it.play() }
             }
@@ -1568,6 +1662,7 @@ class VLCPlayerWrapper(
 
     fun seekToLive() {
         val channel = _currentChannel.value ?: return
+        listenerChoices++
         DebugLogger.log("seekToLive(): restarting stream at live edge", DebugLogger.Category.TIMESHIFT)
         // As resume(): during a call, keep the buffer rather than give it up for nothing.
         if (!castManager.isCasting.value &&
@@ -1589,6 +1684,7 @@ class VLCPlayerWrapper(
     }
 
     override fun stop() {
+        listenerChoices++
         DebugLogger.log("stop(): channel=${_currentChannel.value?.name}", DebugLogger.Category.PLAYER)
         pendingPlayJob?.cancel()
         retryJob?.cancel()

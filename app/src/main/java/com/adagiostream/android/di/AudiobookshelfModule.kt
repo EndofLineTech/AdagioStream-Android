@@ -85,6 +85,7 @@ object AudiobookshelfModule {
             persistenceService = persistenceService,
             playerState = wrapper.playbackState,
             playbackSource = wrapper.playbackSource,
+            listenerChoices = { wrapper.listenerChoices },
             onTokensRotated = { account, tokens ->
                 val abs = account.type as? AccountType.Audiobookshelf
                 if (abs != null) {

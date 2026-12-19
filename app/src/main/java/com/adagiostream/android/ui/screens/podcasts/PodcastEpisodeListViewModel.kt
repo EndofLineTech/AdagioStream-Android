@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
+import com.adagiostream.android.network.loadErrorMessage
 import com.adagiostream.android.service.account.AccountRepository
 import com.adagiostream.android.service.audiobookshelf.AbsEpisode
 import com.adagiostream.android.service.audiobookshelf.AbsMediaProgress
@@ -132,7 +133,7 @@ class PodcastEpisodeListViewModel @Inject constructor(
             } catch (e: AudiobookshelfApiException) {
                 _episodesState.value = AbsLoadState.Error(e.userMessage)
             } catch (e: Exception) {
-                _episodesState.value = AbsLoadState.Error(e.message ?: "Unknown error")
+                _episodesState.value = AbsLoadState.Error(loadErrorMessage(e))
             }
         }
     }
