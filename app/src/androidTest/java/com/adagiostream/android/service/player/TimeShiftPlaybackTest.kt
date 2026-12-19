@@ -76,6 +76,12 @@ class TimeShiftPlaybackTest {
         val path = s.getInputStream().bufferedReader().run { readLine().also { while (!readLine().isNullOrEmpty()) Unit } }.split(" ")[1]
         val out = s.getOutputStream()
         if (!online) return
+        if (path == "/two-variants.m3u8") {
+            val body = (0..1).joinToString("", "#EXTM3U\n") { "#EXT-X-STREAM-INF:BANDWIDTH=${it + 1}28000,CODECS=\"mp4a.40.2\"\n/hls/$it.m3u8\n" }
+            out.write("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body".toByteArray())
+            out.flush()
+            return
+        }
         if (path.startsWith("/hls/")) {
             val ts = asset("timeshift.ts")
             fun packet(second: Int) = (ts.size.toLong() * second / 60 / 188 * 188).toInt()
@@ -134,7 +140,7 @@ class TimeShiftPlaybackTest {
 
     private fun play(path: String) {
         main { wrapper.play(Channel(id = path, name = path, streamURL = "http://127.0.0.1:${server.localPort}/$path", group = "test")) }
-        await("playing") { state is PlaybackState.Playing }
+        await("playing") { state is PlaybackState.Playing && played() > 0 } // a pause before any sound is a plain one
         SystemClock.sleep(1_000)
     }
 
@@ -146,7 +152,7 @@ class TimeShiftPlaybackTest {
         val end = SystemClock.elapsedRealtime() + ms
         var last = played()
         while (SystemClock.elapsedRealtime() < end) {
-            SystemClock.sleep(1_500)
+            SystemClock.sleep(3_000) // at the fixtures' 16 kbps libVLC counts in large steps
             assertEquals(PlaybackState.CatchingUp, state)
             assertTrue("timer runs", wrapper.listeningSegmentStartMs.value > 0)
             val now = played()
@@ -207,17 +213,55 @@ class TimeShiftPlaybackTest {
     }
 
     @Test
-    fun quickPauseResumesInPlace() {
+    fun quickPauseCountsAsLiveAndWritesNothing() {
         play("timeshift.mp3")
-        val before = wrapper.testMediaStats()!!.playedAbuffers
+        val before = played()
         main { wrapper.pause() }
         SystemClock.sleep(500)
         main { wrapper.resume() }
-        await("playing on") { wrapper.listeningSegmentStartMs.value > 0 && wrapper.testMediaStats()!!.playedAbuffers > before }
+        await("playing on") { wrapper.listeningSegmentStartMs.value > 0 && played() > before }
         SystemClock.sleep(2_000)
         assertEquals(PlaybackState.Playing, state)
         assertNull(status)
         assertTrue(events.isEmpty())
+        assertTrue("no files", File(context.cacheDir, "timeshift").list().orEmpty().isEmpty())
+    }
+
+    /** Samples can't be captured here; that the same player goes on without a lost buffer can be seen. */
+    @Test
+    fun aPauseKeepsThePlayerAndEverythingItHolds() {
+        play("timeshift.aac")
+        val before = played()
+        main { wrapper.pause() }
+        SystemClock.sleep(3_000) // libVLC pauses once its current read is done
+        val paused = played()
+        SystemClock.sleep(7_000)
+        assertTrue("$before..$paused..${played()}", paused >= before && played() == paused)
+        main { wrapper.resume() }
+        await("goes on") { played() > paused } // a new player would count from 0
+        SystemClock.sleep(3_000)
+        assertEquals(0, wrapper.testMediaStats()!!.lostAbuffers)
+        assertEquals("one connection throughout", 1, mostStreams.get())
+    }
+
+    private fun assertPlainPause(path: String) {
+        play(path)
+        main { wrapper.pause() }
+        SystemClock.sleep(4_000)
+        assertEquals(PlaybackState.Paused, state)
+        assertNull(status)
+        assertTrue("nothing kept", File(context.cacheDir, "timeshift").list().orEmpty().isEmpty())
+        main { wrapper.resume() }
+        await("live") { state is PlaybackState.Playing && played() > 0 }
+        assertNull(status)
+    }
+
+    @Test fun severalVariantsPlayDirectly() = assertPlainPause("two-variants.m3u8")
+
+    @Test
+    fun theSettingTurnsItOff() {
+        main { wrapper.saveAudioWhenPaused = false }
+        assertPlainPause("timeshift.mp3")
     }
 
     @Test
