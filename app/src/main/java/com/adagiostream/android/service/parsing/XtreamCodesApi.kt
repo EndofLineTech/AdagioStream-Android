@@ -2,7 +2,6 @@
 
 package com.adagiostream.android.service.parsing
 
-import android.util.Base64
 import androidx.annotation.VisibleForTesting
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.EPGEntry
@@ -146,17 +145,23 @@ class XtreamCodesApi(private val client: OkHttpClient) {
         }
     }
 
+    /**
+     * Xtream short-EPG titles/descriptions are base64 of UTF-8 text. Decode only when the value is
+     * strictly canonical base64 (so plain text with spaces, quotes, %, + etc. is untouched) and the
+     * bytes are valid UTF-8 without control characters (so a plain word that merely happens to be
+     * valid base64, like "Test", decodes to invalid UTF-8 and is kept).
+     */
     @VisibleForTesting
     internal fun decodeIfBase64(value: String): String {
+        val text = value.trim()
+        if (text.isEmpty() || text.length % 4 != 0) return value
         return try {
-            val decoded = Base64.decode(value, Base64.DEFAULT)
-            val result = String(decoded, Charsets.UTF_8)
-            // Heuristic: if decoded string is printable, it was base64
-            if (result.all { it.isLetterOrDigit() || it.isWhitespace() || it in ".,!?;:'-/()&@#" }) {
-                result
-            } else {
-                value
-            }
+            val bytes = java.util.Base64.getDecoder().decode(text)
+            val result = Charsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+            if (result.any { it.isISOControl() && it != '\n' && it != '\r' && it != '\t' }) value else result
         } catch (_: Exception) {
             value
         }

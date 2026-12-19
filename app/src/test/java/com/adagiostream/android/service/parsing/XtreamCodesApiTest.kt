@@ -73,4 +73,28 @@ class XtreamCodesApiTest {
         val result = api.decodeIfBase64(encoded.trim())
         assertEquals(original, result)
     }
+
+    // parity-t68.31: the printable-character whitelist rejected decoded titles with " % + etc.
+    private fun enc(s: String) = Base64.encodeToString(s.toByteArray(), Base64.NO_WRAP)
+
+    @Test
+    fun `decodeIfBase64 decodes titles containing quote percent and plus`() {
+        for (original in listOf("The \"Big\" Game", "100% Sports", "A+E Live", "Café – Ñandú ★")) {
+            assertEquals(original, api.decodeIfBase64(enc(original)))
+        }
+    }
+
+    @Test
+    fun `decodeIfBase64 keeps plain titles that happen to be valid base64`() {
+        for (plain in listOf("Test", "News", "abcd", "Live", "Sports")) {
+            assertEquals(plain, api.decodeIfBase64(plain))
+        }
+    }
+
+    @Test
+    fun `decodeIfBase64 keeps plain titles with quote percent or plus`() {
+        for (plain in listOf("The \"Big\" Game", "100% Sports", "A+E")) {
+            assertEquals(plain, api.decodeIfBase64(plain))
+        }
+    }
 }
