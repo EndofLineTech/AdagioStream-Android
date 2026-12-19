@@ -1,12 +1,15 @@
 package com.adagiostream.android.service.player
 
 import android.app.Application
+import android.net.ConnectivityManager
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.service.player.TimeShiftStatus.Mode
 import com.adagiostream.android.testutil.TestFixtures
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkConstructor
+import io.mockk.unmockkConstructor
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -15,8 +18,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.videolan.libvlc.MediaPlayer
+import java.util.concurrent.CountDownLatch
 
 /** beads_adagio-6ir: pausing, resuming and discarding the time-shift buffer, through the production wrapper. */
 @RunWith(RobolectricTestRunner::class)
@@ -243,6 +248,75 @@ class TimeShiftWrapperTest : FakeVlcTest() {
         assertEquals(PlaybackState.Playing, state)
         assertTrue(events.isEmpty())
     }
+
+    /** The server refuses everything until the retries run out. */
+    private fun failUntilError(server: LiveServer) {
+        wrapper.play(channel("f", server.url))
+        await("error") { server.sockets.forEach { it.close() }; advance(1_000); state is PlaybackState.Error }
+    }
+
+    @Test
+    fun `a station that failed reconnects when the network is back`() {
+        LiveServer().use { server ->
+            failUntilError(server)
+            val connections = server.sockets.size
+            val network = context.getSystemService(ConnectivityManager::class.java)
+            shadowOf(network).networkCallbacks.forEach { it.onAvailable(mockk(relaxed = true)) }
+            await("new connection") { server.sockets.size == connections + 1 }
+            assertEquals(PlaybackState.Buffering, state)
+            opens { server.send(mp3Frames(10)) }
+            vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+            assertEquals(PlaybackState.Playing, state)
+        }
+    }
+
+    @Test
+    fun `a retry that is due can't undo a pause`() {
+        playLive()
+        air(3)
+        vlc(MediaPlayer.Event.EncounteredError) // libVLC gave up, our connection didn't
+        assertEquals(PlaybackState.Buffering, state)
+        pauseAndCapture(10)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals(1, live.sockets.size)
+        opens { wrapper.resume() } // that player is dead: un-pausing it would be silence
+        assertEquals(PlaybackState.CatchingUp, state)
+        assertEquals(1, live.sockets.size)
+    }
+
+    @Test
+    fun `an error closes a connection that is still alive`() {
+        playLive()
+        for (connection in 2..4) { // the retry budget
+            vlc(MediaPlayer.Event.EncounteredError)
+            await("retry") { advance(1_000); live.sockets.size == connection }
+            opens { live.send(mp3Frames(10)) }
+            vlc(MediaPlayer.Event.Opening)
+            played = 1
+        }
+        vlc(MediaPlayer.Event.EncounteredError)
+        assertEquals(PlaybackState.Error("Playback error"), state)
+        await("disconnected") { !capturing() }
+    }
+
+    private fun assertSilentBeforeDisconnecting(action: () -> Unit) {
+        val stuck = CountDownLatch(1)
+        mockkConstructor(TimeShiftBuffer::class)
+        try {
+            every { anyConstructed<TimeShiftBuffer>().awaitDisconnected() } answers { stuck.await() }
+            playLive()
+            val before = stops.get()
+            action()
+            await("player stopped") { stops.get() > before }
+        } finally {
+            stuck.countDown()
+            unmockkConstructor(TimeShiftBuffer::class)
+        }
+    }
+
+    @Test fun `stop doesn't wait for our connection`() = assertSilentBeforeDisconnecting { wrapper.stop() }
+
+    @Test fun `the sleep timer doesn't wait for our connection`() = assertSilentBeforeDisconnecting { wrapper.pause(buffer = false) }
 
     // ---- the direct path -----------------------------------------------------
 

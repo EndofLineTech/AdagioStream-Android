@@ -2,6 +2,7 @@ package com.adagiostream.android.service.player
 
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -279,6 +280,28 @@ class TimeShiftPlaybackTest {
         await("back to live") { events.lastOrNull() == TimeShiftEvent.BackToLive }
         assertEquals(PlaybackState.Playing, state)
         assertNull(status)
+    }
+
+    private fun shell(command: String) =
+        ParcelFileDescriptor.AutoCloseInputStream(instr.uiAutomation.executeShellCommand(command)).use { it.readBytes() }
+
+    /** Takes the device's own network away and back; the test server is local, so it stays reachable. */
+    @Test
+    fun reconnectsByItselfAfterAnOutage() {
+        play("timeshift.mp3")
+        online = false
+        await("error", 60_000) { state is PlaybackState.Error }
+        online = true
+        SystemClock.sleep(5_000)
+        assertTrue("only the network brings it back: $state", state is PlaybackState.Error)
+        try {
+            shell("cmd connectivity airplane-mode enable")
+            SystemClock.sleep(3_000)
+        } finally {
+            shell("cmd connectivity airplane-mode disable")
+        }
+        await("playing again", 60_000) { state is PlaybackState.Playing && played() > 0 }
+        assertEquals("one connection at a time", 1, mostStreams.get())
     }
 
     @Test

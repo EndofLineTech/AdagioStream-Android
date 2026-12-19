@@ -546,6 +546,7 @@ class VLCPlayerWrapper(
             DebugLogger.log("$reason for ${_currentChannel.value?.name} (retries exhausted)", DebugLogger.Category.VLC)
             _playbackState.value = PlaybackState.Error(exhaustedMessage)
             stopBitratePolling()
+            endCapture() // libVLC can fail while our connection is fine
         }
     }
 
@@ -780,6 +781,7 @@ class VLCPlayerWrapper(
             }
             is TimeShiftBuffer.Event.Failed -> {
                 endCapture()
+                isSwitchingChannels = false // the station has been tried: libVLC's Opening says so on the direct path
                 // As when libVLC finds out itself ([terminalAction]).
                 if (event.icecastFull) retryOrFail("Stream ended", ZERO_BYTES_MESSAGE) else retryOrFail(PLAYBACK_ERROR_MESSAGE)
             }
@@ -842,14 +844,16 @@ class VLCPlayerWrapper(
         val buffer = capture
         val heard = heardAudio()
         if (buffer == null || (timeShift == null && !heard)) return pauseRadioWithoutBuffer()
+        val playerEnded = retryJob?.isActive == true
+        retryJob?.cancel()
         val shift = timeShift ?: TimeShift().also { timeShift = it }
         val now = SystemClock.elapsedRealtime()
         shift.heardAtMs = now - shift.lagMs
         shift.pausedAtMs = now
         shift.interrupted = interrupted
         // Not isPlaying: it lags behind a quick resume. A player that is still opening can't be paused reliably.
-        shift.playerHeld = heard
-        if (heard) command { it.pause() } else haltPlayer()
+        shift.playerHeld = heard && !playerEnded
+        if (shift.playerHeld) command { it.pause() } else haltPlayer()
         buffer.behind = true
         starvedAfterMs = Long.MAX_VALUE
         stopBitratePolling()
@@ -870,8 +874,8 @@ class VLCPlayerWrapper(
     private fun pauseRadioWithoutBuffer() {
         pendingPlayJob?.cancel()
         retryJob?.cancel()
-        endCapture()
         haltPlayer()
+        endCapture() // after the stop: this waits for our connection
         stopBitratePolling()
         _playbackState.value = PlaybackState.Paused
     }
@@ -1357,7 +1361,6 @@ class VLCPlayerWrapper(
         pendingPlayJob?.cancel()
         retryJob?.cancel()
         stablePlaybackJob?.cancel()
-        endCapture()
         rejoiningChannelId = null
         retryCount = 0
         hasReceivedPlayingEvent = false
@@ -1368,6 +1371,7 @@ class VLCPlayerWrapper(
             castManager.stop()
         }
         stopPlayer()
+        endCapture() // after the stop: this waits for our connection
         stopBitratePolling()
         _playbackState.value = PlaybackState.Idle
         _bitrateKbps.value = 0f
@@ -1473,7 +1477,6 @@ class VLCPlayerWrapper(
 
     fun release() {
         stopBitratePolling()
-        endCapture()
         listeningTimer.reset()
         try { connectivityManager.unregisterNetworkCallback(networkCallback) } catch (_: Exception) {}
         scope.cancel()
@@ -1483,6 +1486,7 @@ class VLCPlayerWrapper(
         player.setEventListener(null)
         // scope is cancelled, so this boundary never lands: stays stale, reads never touch the released player.
         stopPlayer { player.release(); lib.release() }
+        endCapture() // after the stop: this waits for our connection
         playerThread.shutdown()
         _playbackState.value = PlaybackState.Idle
         _bitrateKbps.value = 0f
