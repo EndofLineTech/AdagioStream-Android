@@ -89,7 +89,9 @@ fun AlbumDetailScreen(
         viewModel.loadTracks(albumIdArg)
     }
 
+    val starError by viewModel.starError.collectAsStateWithLifecycle()
     Column(modifier = Modifier.fillMaxSize()) {
+        StarErrorDialog(starError, viewModel::clearStarError)
         TopAppBar(
             title = { Text(selectedAlbum?.title ?: "Album") },
             navigationIcon = {
@@ -163,6 +165,7 @@ fun AlbumDetailScreen(
                             artistName = artistName,
                             // Cover art is a network fetch — suppressed offline (mirrors MusicPlaybackCoordinator).
                             api = api.takeIf { !offlineMode },
+                            onToggleStar = { viewModel.toggleAlbumStar() },
                         )
                     }
 
@@ -205,6 +208,7 @@ private fun AlbumHeader(
     album: com.adagiostream.android.service.navidrome.Album?,
     artistName: String?,
     api: com.adagiostream.android.service.navidrome.NavidromeApi?,
+    onToggleStar: () -> Unit,
 ) {
     val context = LocalContext.current
 
@@ -259,6 +263,8 @@ private fun AlbumHeader(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        // Album star toggle (beads_adagio-4ik; iOS AlbumDetailView header)
+        if (album != null) StarButton(starred = album.starred, onToggle = onToggleStar, itemName = album.title)
     }
 }
 
@@ -334,7 +340,7 @@ private fun TrackRow(
         }
 
         // Star toggle (baw.5.2)
-        StarButton(starred = track.starred ?: false, onToggle = onToggleStar)
+        StarButton(starred = track.starred ?: false, onToggle = onToggleStar, itemName = track.title)
 
         // Download button — 5 states (baw.6.2)
         TrackDownloadButton(state = downloadState, onTap = { onDownloadTap(downloadState) })

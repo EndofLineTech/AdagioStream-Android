@@ -12,6 +12,7 @@ import com.adagiostream.android.service.navidrome.Track
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.player.MusicPlaybackCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -197,6 +198,48 @@ class NavidromePlaylistViewModel @Inject constructor(
             albumTitle = _selectedPlaylist.value?.name,
         )
     }
+
+    /**
+     * Optimistically toggles [track]'s Navidrome star, reverting on failure
+     * (beads_adagio-4ik). Mirrors [NavidromeLibraryViewModel.toggleStar].
+     */
+    fun toggleStar(track: Track) {
+        if (persistenceService.settings.value.offlineMode) {
+            _starError.value = STAR_OFFLINE_MESSAGE
+            return
+        }
+        val currentApi = _api.value ?: return
+        if (!starsInFlight.add(track.id)) return
+        val wasStarred = track.starred ?: false
+        fun apply(starred: Boolean) {
+            _playlistTracks.value = _playlistTracks.value.map { if (it.id == track.id) it.copy(starred = starred) else it }
+        }
+        apply(!wasStarred)
+        viewModelScope.launch {
+            try {
+                if (wasStarred) currentApi.unstar(track.id) else currentApi.star(track.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                apply(wasStarred)
+                _starError.value = (e as? NavidromeApiException)?.userMessage ?: STAR_FAILED_MESSAGE
+            } finally {
+                starsInFlight.remove(track.id)
+            }
+        }
+    }
+
+    private val _starError = MutableStateFlow<String?>(null)
+
+    /** Message of the last failed star toggle, shown as an alert; null when none. */
+    val starError: StateFlow<String?> = _starError.asStateFlow()
+
+    fun clearStarError() {
+        _starError.value = null
+    }
+
+    /** Track ids with a star request in flight — further taps are ignored until it settles. */
+    private val starsInFlight = mutableSetOf<String>()
 
     /** Plays the playlist from the first track. */
     fun playAllPlaylistTracks() {

@@ -17,7 +17,7 @@ fun Artist.toEntity(): ArtistEntity = ArtistEntity(
     sortName = sortName,
     albumCount = albumCount,
     coverArt = coverArt,
-    starred = false,
+    starred = starred,
     updatedAt = updatedAt,
 )
 
@@ -27,6 +27,7 @@ fun ArtistEntity.toRecord(): Artist = Artist(
     sortName = sortName,
     albumCount = albumCount,
     coverArt = coverArt,
+    starred = starred,
     updatedAt = updatedAt,
 )
 
@@ -39,7 +40,7 @@ fun Album.toEntity(): AlbumEntity = AlbumEntity(
     genre = genre,
     trackCount = trackCount,
     coverArt = coverArt,
-    starred = false,
+    starred = starred,
     playCount = 0,
     updatedAt = updatedAt,
 )
@@ -53,6 +54,7 @@ fun AlbumEntity.toRecord(): Album = Album(
     genre = genre,
     trackCount = trackCount,
     coverArt = coverArt,
+    starred = starred,
     updatedAt = updatedAt,
 )
 

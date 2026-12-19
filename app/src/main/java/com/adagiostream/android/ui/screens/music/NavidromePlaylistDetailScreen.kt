@@ -92,7 +92,9 @@ fun NavidromePlaylistDetailScreen(
         }
     }
 
+    val starError by viewModel.starError.collectAsStateWithLifecycle()
     Column(modifier = Modifier.fillMaxSize()) {
+        StarErrorDialog(starError, viewModel::clearStarError)
         TopAppBar(
             title = {
                 Text(
@@ -223,6 +225,7 @@ fun NavidromePlaylistDetailScreen(
                             track = track,
                             downloadState = downloadStates[track.id] ?: DownloadUiState.NOT_DOWNLOADED,
                             onClick = { viewModel.playPlaylistTrack(track) },
+                            onToggleStar = { viewModel.toggleStar(track) },
                             onAddToPlaylist = { addToPlaylistTrackId = track.id },
                             // Removal is index-based (baw.9.2) — always the row's
                             // position in THIS list, never the track id, so
@@ -314,6 +317,7 @@ private fun PlaylistTrackRow(
     track: Track,
     downloadState: DownloadUiState,
     onClick: () -> Unit,
+    onToggleStar: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onRemoveFromPlaylist: () -> Unit,
     isRemoveEnabled: Boolean = true,
@@ -345,6 +349,9 @@ private fun PlaylistTrackRow(
                 )
             }
         }
+
+        // Star toggle (beads_adagio-4ik; iOS PlaylistBrowseView)
+        StarButton(starred = track.starred ?: false, onToggle = onToggleStar, itemName = track.title)
 
         // Download button — 5 states (baw.6.2)
         TrackDownloadButton(state = downloadState, onTap = { onDownloadTap(downloadState) })

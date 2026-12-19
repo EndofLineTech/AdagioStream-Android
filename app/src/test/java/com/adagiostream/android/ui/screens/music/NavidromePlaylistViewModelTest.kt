@@ -22,6 +22,7 @@ import com.adagiostream.android.testutil.testHttpClient
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -698,6 +699,75 @@ class NavidromePlaylistViewModelTest {
             originalSize,
             viewModel.playlists.value.size,
         )
+    }
+
+    // -------------------------------------------------------------------------
+    // Track star toggle (beads_adagio-4ik; iOS PlaylistBrowseView TrackRowView)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `toggleStar flips the playlist track optimistically and calls star`() = runTest {
+        setSubsonicAccount()
+        server.enqueue(mockOk(PLAYLIST_DETAIL_FIXTURE))
+        viewModel.playlistDetailState.test(timeout = 10.seconds) {
+            assertEquals(NavidromePlaylistViewModel.LoadState.Idle, awaitItem())
+            viewModel.loadPlaylistDetail(
+                com.adagiostream.android.service.navidrome.NavidromePlaylist(id = "p1", name = "My Mix", songCount = 2),
+            )
+            awaitSettled(NavidromePlaylistViewModel.LoadState.Loading)
+            cancelAndIgnoreRemainingEvents()
+        }
+        server.takeRequest() // getPlaylist
+        server.enqueue(statusOk())
+
+        viewModel.toggleStar(viewModel.playlistTracks.value.first())
+
+        assertEquals(true, viewModel.playlistTracks.value.first().starred)
+        assertEquals(false, viewModel.playlistTracks.value.last().starred)
+        val request = server.takeRequest()
+        assertEquals("/rest/star.view", request.url.encodedPath)
+        assertEquals("s1", request.url.queryParameter("id"))
+    }
+
+    private suspend fun openPlaylist() {
+        server.enqueue(mockOk(PLAYLIST_DETAIL_FIXTURE))
+        viewModel.loadPlaylistDetail(
+            com.adagiostream.android.service.navidrome.NavidromePlaylist(id = "p1", name = "My Mix", songCount = 2),
+        )
+        viewModel.playlistDetailState.first { it == NavidromePlaylistViewModel.LoadState.Loaded }
+        server.takeRequest() // getPlaylist
+    }
+
+    @Test
+    fun `toggleStar reverts the playlist track and surfaces the API error on failure`() = runTest {
+        setSubsonicAccount()
+        openPlaylist()
+        server.enqueue(
+            mockOk("""{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":40,"message":"Forbidden"}}}"""),
+        )
+
+        viewModel.toggleStar(viewModel.playlistTracks.value.first())
+        assertEquals(true, viewModel.playlistTracks.value.first().starred) // optimistic
+        viewModel.starError.first { it != null }
+
+        assertEquals("Authentication failed. Check your username and password in Settings → Accounts.", viewModel.starError.value)
+        assertEquals(false, viewModel.playlistTracks.value.first().starred) // reverted
+        viewModel.clearStarError()
+        assertEquals(null, viewModel.starError.value)
+    }
+
+    @Test
+    fun `toggleStar offline tells the user and fires no request`() = runTest {
+        setSubsonicAccount()
+        openPlaylist()
+        settingsFlow.value = AppSettings(offlineMode = true)
+        val before = server.requestCount
+
+        viewModel.toggleStar(viewModel.playlistTracks.value.first())
+
+        assertEquals("You're offline. Turn off Offline Mode to change stars.", viewModel.starError.value)
+        assertEquals(false, viewModel.playlistTracks.value.first().starred)
+        assertEquals(before, server.requestCount)
     }
 
     // -------------------------------------------------------------------------

@@ -85,7 +85,9 @@ fun GenreDetailScreen(
         }
     }
 
+    val starError by viewModel.starError.collectAsStateWithLifecycle()
     Column(modifier = Modifier.fillMaxSize()) {
+        StarErrorDialog(starError, viewModel::clearStarError)
         TopAppBar(
             title = { Text(selectedGenre?.name ?: genreNameArg ?: "Genre") },
             navigationIcon = {
@@ -221,7 +223,7 @@ private fun GenreTrackRow(
         }
 
         // Star toggle (baw.5.2)
-        StarButton(starred = track.starred ?: false, onToggle = onToggleStar)
+        StarButton(starred = track.starred ?: false, onToggle = onToggleStar, itemName = track.title)
 
         if (track.duration != null) {
             Spacer(modifier = Modifier.width(8.dp))

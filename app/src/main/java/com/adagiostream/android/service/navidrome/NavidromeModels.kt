@@ -85,6 +85,8 @@ data class Artist(
     val albumCount: Int = 0,
     val coverArt: String? = null,
     val updatedAt: Int,
+    /** Navidrome server-side star (beads_adagio-4ik). */
+    val starred: Boolean = false,
 )
 
 /**
@@ -104,6 +106,8 @@ data class Album(
     val trackCount: Int = 0,
     val coverArt: String? = null,
     val updatedAt: Int,
+    /** Navidrome server-side star (beads_adagio-4ik). */
+    val starred: Boolean = false,
 )
 
 /** A music track record. */
@@ -251,6 +255,7 @@ data class GetArtistPayload(
             name = name,
             albumCount = albumCount ?: 0,
             coverArt = coverArt,
+            starred = starred,
             updatedAt = updatedAt,
         )
     }
@@ -307,6 +312,7 @@ data class GetAlbumPayload(
             genre = genre,
             trackCount = songCount ?: songs.size,
             coverArt = coverArt,
+            starred = starred,
             updatedAt = updatedAt,
         )
     }
@@ -447,6 +453,7 @@ data class SubsonicArtistDto(
         name = name,
         albumCount = albumCount ?: 0,
         coverArt = coverArt,
+        starred = starred,
         updatedAt = updatedAt,
     )
 }
@@ -491,6 +498,7 @@ data class SubsonicAlbumDto(
         genre = genre,
         trackCount = songCount ?: 0,
         coverArt = coverArt,
+        starred = starred,
         updatedAt = updatedAt,
     )
 }

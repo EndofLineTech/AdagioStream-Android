@@ -1228,6 +1228,144 @@ class NavidromeLibraryViewModelTest {
     }
 
     // -------------------------------------------------------------------------
+    // Album / artist star toggle (beads_adagio-4ik; iOS NavidromeStarButton)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `loadTracks exposes album starred state and toggleAlbumStar unstars it`() = runTest {
+        setSubsonicAccount()
+        server.enqueue(mockOk(ALBUM_DETAIL_FIXTURE.replace("\"year\": 1997,", "\"year\": 1997, \"starred\": \"2024-01-01T00:00:00Z\",")))
+        viewModel.tracksState.test(timeout = 10.seconds) {
+            assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
+            viewModel.loadTracks("al1")
+            awaitSettled(NavidromeLibraryViewModel.LoadState.Loading)
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertTrue(viewModel.selectedAlbum.value!!.starred)
+        server.takeRequest() // getAlbum
+
+        server.enqueue(mockOk("""{"subsonic-response":{"status":"ok","version":"1.16.1"}}"""))
+        viewModel.toggleAlbumStar()
+
+        assertEquals(false, viewModel.selectedAlbum.value!!.starred) // optimistic
+        val request = server.takeRequest()
+        assertEquals("/rest/unstar.view", request.url.encodedPath)
+        assertEquals("al1", request.url.queryParameter("id"))
+    }
+
+    @Test
+    fun `toggleArtistStar stars the artist and reverts on API error`() = runTest {
+        setSubsonicAccount()
+        server.enqueue(mockOk(ARTIST_DETAIL_FIXTURE))
+        viewModel.albumsState.test(timeout = 10.seconds) {
+            assertEquals(NavidromeLibraryViewModel.LoadState.Idle, awaitItem())
+            viewModel.loadAlbums("ar1")
+            awaitSettled(NavidromeLibraryViewModel.LoadState.Loading)
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(false, viewModel.selectedArtist.value!!.starred)
+        server.takeRequest() // getArtist
+
+        server.enqueue(
+            mockOk("""{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":40,"message":"Forbidden"}}}"""),
+        )
+        viewModel.selectedArtist.test(timeout = 10.seconds) {
+            assertEquals(false, awaitItem()!!.starred)
+            viewModel.toggleArtistStar()
+            assertEquals(true, awaitItem()!!.starred)  // optimistic
+            assertEquals(false, awaitItem()!!.starred) // reverted
+            cancelAndIgnoreRemainingEvents()
+        }
+        val request = server.takeRequest()
+        assertEquals("/rest/star.view", request.url.encodedPath)
+        assertEquals("ar1", request.url.queryParameter("id"))
+    }
+
+    private val starFailed =
+        """{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":40,"message":"Forbidden"}}}"""
+
+    private suspend fun openAlbum(id: String, fixture: String) {
+        server.enqueue(mockOk(fixture))
+        viewModel.loadTracks(id)
+        viewModel.tracksState.first { it == NavidromeLibraryViewModel.LoadState.Loaded }
+        server.takeRequest() // getAlbum
+    }
+
+    @Test
+    fun `toggleAlbumStar reverts and surfaces the API error on failure`() = runTest {
+        setSubsonicAccount()
+        openAlbum("al1", ALBUM_DETAIL_FIXTURE)
+        server.enqueue(mockOk(starFailed))
+
+        viewModel.toggleAlbumStar()
+        assertEquals(true, viewModel.selectedAlbum.value!!.starred) // optimistic
+        viewModel.starError.first { it != null }
+
+        assertEquals("Authentication failed. Check your username and password in Settings → Accounts.", viewModel.starError.value)
+        assertEquals(false, viewModel.selectedAlbum.value!!.starred) // reverted
+        viewModel.clearStarError()
+        assertEquals(null, viewModel.starError.value)
+    }
+
+    @Test
+    fun `star toggles offline tell the user and fire no request`() = runTest {
+        setSubsonicAccount()
+        openAlbum("al1", ALBUM_DETAIL_FIXTURE)
+        settingsFlow.value = AppSettings(offlineMode = true)
+        viewModel.offlineMode.first { it }
+        val before = server.requestCount
+
+        viewModel.toggleAlbumStar()
+
+        assertEquals("You're offline. Turn off Offline Mode to change stars.", viewModel.starError.value)
+        assertEquals(false, viewModel.selectedAlbum.value!!.starred)
+        assertEquals(before, server.requestCount)
+    }
+
+    @Test
+    fun `a second tap while the first star request is in flight is ignored`() = runTest {
+        setSubsonicAccount()
+        openAlbum("al1", ALBUM_DETAIL_FIXTURE)
+        server.enqueue(
+            MockResponse.Builder().code(200).body(starFailed).bodyDelay(300, java.util.concurrent.TimeUnit.MILLISECONDS).build(),
+        )
+
+        viewModel.toggleAlbumStar()
+        viewModel.toggleAlbumStar() // would otherwise un-star optimistically and send a 2nd request
+        assertEquals(true, viewModel.selectedAlbum.value!!.starred)
+        viewModel.starError.first { it != null }
+
+        assertEquals(false, viewModel.selectedAlbum.value!!.starred)
+        assertEquals(2, server.requestCount) // getAlbum + one star
+    }
+
+    @Test
+    fun `a late star failure is ignored after navigating to another album`() = runTest {
+        setSubsonicAccount()
+        openAlbum("al1", ALBUM_DETAIL_FIXTURE)
+        val albumB = ALBUM_DETAIL_FIXTURE
+            .replace("\"id\": \"al1\"", "\"id\": \"al9\"")
+            .replace("\"year\": 1997,", "\"year\": 1997, \"starred\": \"2024-01-01T00:00:00Z\",")
+        server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse =
+                if (request.url.encodedPath == "/rest/star.view") {
+                    MockResponse.Builder().code(200).body(starFailed)
+                        .bodyDelay(400, java.util.concurrent.TimeUnit.MILLISECONDS).build()
+                } else {
+                    mockOk(albumB)
+                }
+        }
+
+        viewModel.toggleAlbumStar() // album A, response arrives late
+        viewModel.loadTracks("al9")
+        viewModel.selectedAlbum.first { it?.id == "al9" }
+        viewModel.starError.first { it != null }
+
+        assertEquals("al9", viewModel.selectedAlbum.value!!.id)
+        assertEquals(true, viewModel.selectedAlbum.value!!.starred) // B untouched by A's revert
+    }
+
+    // -------------------------------------------------------------------------
     // Fixtures
     // -------------------------------------------------------------------------
 

@@ -17,6 +17,7 @@ import com.adagiostream.android.service.navidrome.Track
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.player.MusicPlaybackCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -613,19 +614,59 @@ class NavidromeLibraryViewModel @Inject constructor(
      * [favoriteIds]): stars are a Navidrome-only concept, stored server-side.
      */
     fun toggleStar(track: Track) {
-        val api = browseApi() ?: return
-        val newStarred = !(track.starred ?: false)
-        val updated = track.copy(starred = newStarred)
+        toggleStar(track.id, track.starred ?: false) { updateTrackInLists(track.copy(starred = it)) }
+    }
 
-        // Optimistic update across all in-memory track lists.
-        updateTrackInLists(updated)
+    /** Toggles the open album's star — album detail header (beads_adagio-4ik; iOS AlbumDetailView). */
+    fun toggleAlbumStar() {
+        val album = _selectedAlbum.value ?: return
+        toggleStar(album.id, album.starred) { starred ->
+            _selectedAlbum.value = _selectedAlbum.value?.let { if (it.id == album.id) it.copy(starred = starred) else it }
+        }
+    }
 
+    /** Toggles the open artist's star — artist detail top bar (beads_adagio-4ik; iOS ArtistDetailView). */
+    fun toggleArtistStar() {
+        val artist = _selectedArtist.value ?: return
+        toggleStar(artist.id, artist.starred) { starred ->
+            _selectedArtist.value = _selectedArtist.value?.let { if (it.id == artist.id) it.copy(starred = starred) else it }
+        }
+    }
+
+    private val _starError = MutableStateFlow<String?>(null)
+
+    /** Message of the last failed star toggle, shown as an alert; null when none (beads_adagio-4ik). */
+    val starError: StateFlow<String?> = _starError.asStateFlow()
+
+    fun clearStarError() {
+        _starError.value = null
+    }
+
+    /** Ids with a star request in flight — further taps on them are ignored until it settles. */
+    private val starsInFlight = mutableSetOf<String>()
+
+    /**
+     * Optimistic star/unstar of [id]: [apply] the new state now, re-[apply] the old one on failure
+     * and surface the error. Offline Mode reports an error instead of silently doing nothing.
+     */
+    private fun toggleStar(id: String, current: Boolean, apply: (Boolean) -> Unit) {
+        if (_offlineMode.value) {
+            _starError.value = STAR_OFFLINE_MESSAGE
+            return
+        }
+        val api = _api.value ?: return
+        if (!starsInFlight.add(id)) return
+        apply(!current)
         viewModelScope.launch {
             try {
-                if (newStarred) api.star(track.id) else api.unstar(track.id)
-            } catch (_: Exception) {
-                // Revert optimistic update on error.
-                updateTrackInLists(track)
+                if (!current) api.star(id) else api.unstar(id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                apply(current)
+                _starError.value = (e as? NavidromeApiException)?.userMessage ?: STAR_FAILED_MESSAGE
+            } finally {
+                starsInFlight.remove(id)
             }
         }
     }
@@ -669,7 +710,7 @@ class NavidromeLibraryViewModel @Inject constructor(
  * Maps a [NavidromeApiException] to a short user-facing message suitable for
  * display in error states.  Never leaks internal server details.
  */
-private val NavidromeApiException.userMessage: String
+internal val NavidromeApiException.userMessage: String
     get() = when (this) {
         is NavidromeApiException.AuthFailed ->
             "Authentication failed. Check your username and password in Settings → Accounts."
