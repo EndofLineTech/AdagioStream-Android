@@ -84,6 +84,42 @@ class AddAccountViewModelTest {
     }
 
     @Test
+    fun `isCleartextHttpUrl trims and ignores scheme case`() {
+        assertTrue(isCleartextHttpUrl("  HTTP://music.local:4533 "))
+        assertFalse(isCleartextHttpUrl("https://music.example.com"))
+        assertFalse(isCleartextHttpUrl(""))
+    }
+
+    @Test
+    fun `cleartext warning shows for xtream, subsonic and audiobookshelf on http`() {
+        listOf<(AddAccountViewModel) -> Unit>(
+            { it.setIsXtream(true) },
+            { it.setIsSubsonic(true) },
+            { it.setIsAudiobookshelf(true) },
+        ).forEach { selectType ->
+            val vm = createViewModel()
+            selectType(vm)
+            vm.setHost("http://192.168.1.10:8080")
+            assertTrue(vm.showsCleartextWarning())
+            vm.setHost("https://example.com")
+            assertFalse(vm.showsCleartextWarning())
+        }
+    }
+
+    @Test
+    fun `cleartext warning never shows for m3u and epg urls`() {
+        val vm = createViewModel()
+        vm.setM3uUrl("http://example.com/playlist.m3u")
+        vm.setEpgUrl("http://example.com/epg.xml")
+        assertFalse(vm.showsCleartextWarning())
+        // A stale http host from another type must not leak into the M3U form.
+        vm.setIsXtream(true)
+        vm.setHost("http://example.com")
+        vm.setIsXtream(false)
+        assertFalse(vm.showsCleartextWarning())
+    }
+
+    @Test
     fun `cleartext warning copy matches iOS and does not claim token auth is safe`() {
         assertEquals(
             "This connection is not encrypted. Your credentials and library info could be " +
