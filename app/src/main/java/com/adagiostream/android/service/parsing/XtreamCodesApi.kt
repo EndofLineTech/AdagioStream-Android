@@ -31,6 +31,10 @@ internal class XtreamAuthException(status: String?) : Exception(
 )
 
 private val REFUSED_STATUSES = setOf("expired", "banned", "disabled")
+private val NO_ERROR = setOf("", "false")
+
+/** Some panels send false, 0 or "" for a channel without a guide; as an id, those channels would share one. */
+private fun guideId(value: String?): String? = value?.takeUnless { it.isBlank() || it == "0" || it == "false" }
 
 class XtreamCodesApi(private val client: OkHttpClient) {
 
@@ -49,7 +53,7 @@ class XtreamCodesApi(private val client: OkHttpClient) {
             // Authenticate first to get allowed output formats
             val authResponse = authenticate(baseUrl, config.username, config.password)
             val status = authResponse.userInfo?.status
-            if (authResponse.error != null ||
+            if (authResponse.error.orEmpty() !in NO_ERROR ||
                 // As on iOS. Checked first: panels can still send `auth: 1` for these.
                 status?.lowercase() in REFUSED_STATUSES ||
                 (authResponse.userInfo?.auth?.content != "1" && status != "Active")
@@ -76,11 +80,11 @@ class XtreamCodesApi(private val client: OkHttpClient) {
 
                 Channel(
                     id = stream.streamId.toString(),
-                    name = stream.name,
+                    name = stream.name ?: "Unknown",
                     streamURL = streamUrl,
                     logoURL = stream.streamIcon?.ifBlank { null }?.takeIf { UrlSanitizer.isHttpUrl(it) },
                     group = group,
-                    epgChannelID = stream.epgChannelId?.ifBlank { null },
+                    epgChannelID = guideId(stream.epgChannelId),
                     xtreamStreamId = stream.streamId,
                 )
             }
@@ -106,7 +110,7 @@ class XtreamCodesApi(private val client: OkHttpClient) {
                 val end = listing.stopTimestamp ?: return@mapNotNull null
 
                 EPGEntry(
-                    channelID = listing.epgId?.ifBlank { null } ?: "stream:$streamId", // see Channel.epgKey
+                    channelID = guideId(listing.epgId) ?: "stream:$streamId", // see Channel.epgKey
                     title = title,
                     description = description?.ifBlank { null },
                     start = start * 1000L, // API returns seconds, EPGEntry uses millis
@@ -224,7 +228,7 @@ class XtreamCodesApi(private val client: OkHttpClient) {
     @Serializable
     private data class XtreamStream(
         @SerialName("stream_id") val streamId: Long,
-        @SerialName("name") val name: String,
+        @SerialName("name") val name: String? = null,
         @SerialName("stream_icon") val streamIcon: String? = null,
         @SerialName("epg_channel_id") val epgChannelId: String? = null,
         @SerialName("category_id") val categoryId: String? = null,

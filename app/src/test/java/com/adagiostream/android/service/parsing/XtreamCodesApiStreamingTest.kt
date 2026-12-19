@@ -128,4 +128,40 @@ class XtreamCodesApiStreamingTest {
         assertEquals(listOf("101", "105", "24", "77", null), listOf(first.id, first.name, first.group, first.epgChannelID, first.logoURL))
         assertEquals(listOf("102", "null", "Uncategorized", null, null), listOf(second.id, second.name, second.group, second.epgChannelID, second.logoURL))
     }
+
+    private fun channels(streams: String, auth: String = """{"user_info":{"auth":1}}""") = runBlocking {
+        val client = buildClient { req ->
+            val url = req.url.toString()
+            when {
+                url.contains("action=get_live_categories") -> "[]"
+                url.contains("action=get_live_streams") -> streams
+                else -> auth
+            }
+        }
+        XtreamCodesApi(client).getChannels(AccountType.XtreamCodes(host = "http://example.com", username = "u", password = "p"))
+    }
+
+    @Test
+    fun `false, 0 and empty are no guide id, so those channels share no guide`() {
+        val values = listOf("false", "\"false\"", "0", "\"0\"", "\"\"", "\" \"", "null", "\"bbc1\"", "10")
+        val streams = values.mapIndexed { i, v -> """{"stream_id":$i,"name":"N","epg_channel_id":$v}""" }
+        assertEquals(List(7) { null } + listOf("bbc1", "10"), channels("$streams").map { it.epgChannelID })
+    }
+
+    @Test
+    fun `a missing channel name is Unknown and the list still loads`() {
+        val list = channels("""[{"stream_id":1,"name":null},{"stream_id":2},{"stream_id":3,"name":"Three"}]""")
+        assertEquals(listOf("Unknown", "Unknown", "Three"), list.map { it.name })
+        assertEquals(listOf("1", "2", "3"), list.map { it.id })
+    }
+
+    @Test
+    fun `an error that is false or empty does not refuse a login the server accepts`() {
+        val one = """[{"stream_id":1,"name":"One"}]"""
+        for (error in listOf("false", "\"\"", "null", "\"false\"")) {
+            assertEquals(error, 1, channels(one, """{"error":$error,"user_info":{"auth":1}}""").size)
+            assertTrue(error, runCatching { channels(one, """{"error":$error,"user_info":{"auth":0}}""") }.exceptionOrNull() is XtreamAuthException)
+        }
+        assertTrue(runCatching { channels(one, """{"error":"no","user_info":{"auth":1}}""") }.exceptionOrNull() is XtreamAuthException)
+    }
 }
