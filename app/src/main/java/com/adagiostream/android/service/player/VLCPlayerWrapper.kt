@@ -137,7 +137,8 @@ class VLCPlayerWrapper(
     private class TimeShift {
         /** Null during the grace second. */
         var buffer: TimeShiftBuffer? = null
-        @Volatile var delayMs = 0L
+        /** How long ago the audio being heard aired. Grows past the window while a frozen buffer is held. */
+        @Volatile var lagMs = 0L
         /** 0 = playing. */
         @Volatile var pausedAtMs = 0L
         /** When the audio at the pause point aired. */
@@ -316,6 +317,8 @@ class VLCPlayerWrapper(
         // S-1: an opening-state capture stopped the player; start events still
         // queued from before the stop must not overwrite Paused.
         if (focus.holdsStoppedPlayer && event.type in START_EVENTS) return
+        // Even when dropped below: pausing right after a resume must not leave the new medium's end ignored.
+        if (event.type == MediaPlayer.Event.Opening) isSwitchingChannels = false
         if (timeShift?.isPaused == true) when (event.type) {
             in START_EVENTS -> return
             // The held player lost its input; resume re-opens from the buffer, or live.
@@ -326,7 +329,6 @@ class VLCPlayerWrapper(
         }
         when (event.type) {
             MediaPlayer.Event.Opening -> {
-                isSwitchingChannels = false
                 DebugLogger.log("Opening stream for ${_currentChannel.value?.name}", DebugLogger.Category.VLC)
                 if (!isPlayingBuffer) _playbackState.value = PlaybackState.Buffering
             }
@@ -613,7 +615,7 @@ class VLCPlayerWrapper(
         if (wasPlaying && currentCh != null) {
             play(currentCh)
         } else if (wasBehind) {
-            timeShift?.let { openBuffer(it, SystemClock.elapsedRealtime() - it.delayMs) }
+            timeShift?.let { openBuffer(it, SystemClock.elapsedRealtime() - it.lagMs) }
         }
     }
 
@@ -721,7 +723,7 @@ class VLCPlayerWrapper(
         if (!PlaybackContract.countsListening(state)) return
         val shift = timeShift ?: TimeShift().also { timeShift = it }
         val now = SystemClock.elapsedRealtime()
-        shift.heardAtMs = now - shift.delayMs
+        shift.heardAtMs = now - shift.lagMs
         shift.pausedAtMs = now
         shift.interrupted = interrupted
         shift.playerHeld = playerIsPlaying()
@@ -762,10 +764,8 @@ class VLCPlayerWrapper(
 
     private fun startCapture(shift: TimeShift) {
         val url = _currentChannel.value?.let(::liveStreamUrl)
-        if (url == null || !UrlSanitizer.isHttpUrl(url)) {
-            DebugLogger.log("TimeShift: not an http stream, pausing without a buffer", DebugLogger.Category.TIMESHIFT)
-            return pauseRadioWithoutBuffer()
-        }
+            ?: return pauseRadioWithoutBuffer()
+        // Any URL: OkHttp decides. One it can't open (rtsp, udp...) ends the capture, and the hold with it.
         val buffer = TimeShiftBuffer(File(timeShiftDir, UUID.randomUUID().toString()), timeShiftClient, url, SystemClock::elapsedRealtime)
         shift.buffer = buffer
         shift.playerHeld = false
@@ -800,7 +800,7 @@ class VLCPlayerWrapper(
                     timeShift = null
                     _playbackState.value = PlaybackState.Playing
                 } else {
-                    playBehind(shift, TimeShiftPolicy.delayMs(shift.heardAtMs, now))
+                    playBehind(shift, shift.heardAtMs)
                 }
             }
             is TimeShiftPolicy.ResumePlan.FromBuffer -> {
@@ -831,13 +831,13 @@ class VLCPlayerWrapper(
         }
         val gen = haltPlayer()
         bufferPipe = readEnd
-        playBehind(shift, TimeShiftPolicy.delayMs(heardAtMs, SystemClock.elapsedRealtime()))
+        playBehind(shift, heardAtMs)
         thread(name = "timeshift-feed") {
             try {
                 ParcelFileDescriptor.AutoCloseOutputStream(writeEnd).use { sink ->
                     // The player runs dry once the stream has been silent for as long as it is behind.
                     buffer.copyTo(sink, heardAtMs) {
-                        if (shift.isPaused) Long.MAX_VALUE else maxOf(MIN_STARVED_MS, shift.delayMs + buffer.prerollMs)
+                        if (shift.isPaused) Long.MAX_VALUE else maxOf(MIN_STARVED_MS, shift.lagMs + buffer.prerollMs)
                     }
                 }
             } catch (_: IOException) {
@@ -850,8 +850,10 @@ class VLCPlayerWrapper(
         openMedia(gen, media)
     }
 
-    private fun playBehind(shift: TimeShift, delayMs: Long) {
-        shift.delayMs = delayMs
+    private fun playBehind(shift: TimeShift, heardAtMs: Long) {
+        val now = SystemClock.elapsedRealtime()
+        shift.lagMs = now - heardAtMs
+        val delayMs = TimeShiftPolicy.delayMs(heardAtMs, now)
         _playbackState.value = PlaybackState.CatchingUp
         _timeShiftStatus.value = TimeShiftStatus(TimeShiftStatus.Mode.Behind, delayMs)
         _timeShiftEvents.tryEmit(TimeShiftEvent.Resumed(delayMs))
