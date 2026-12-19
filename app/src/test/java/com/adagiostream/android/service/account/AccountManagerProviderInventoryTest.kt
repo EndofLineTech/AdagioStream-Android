@@ -343,6 +343,28 @@ class AccountManagerProviderInventoryTest {
         assertNull(manager.loadError.value)
     }
 
+    // beads_adagio-oqn: Live's red line and the text below it must name the same, enabled account.
+    @Test
+    fun `error skips a disabled account when every account fails`() = runTest {
+        server.dispatcher = failingBad()
+        val manager = manager(listOf(account("off", "/1.m3u", enabled = false), account("on", "/2.m3u")))
+        manager.awaitInitialLoad()
+        advanceUntilIdle()
+
+        assertTrue(manager.error.value, manager.error.value!!.startsWith("Failed to load on: "))
+        assertEquals(manager.loadError.value, manager.error.value)
+    }
+
+    @Test
+    fun `a failing disabled account alone is not an error`() = runTest {
+        server.dispatcher = failingBad()
+        val manager = manager(listOf(account("off", "/1.m3u", enabled = false)))
+        manager.awaitInitialLoad()
+        advanceUntilIdle()
+
+        assertNull(manager.error.value)
+    }
+
     @Test
     fun `loadError clears when the failed account recovers`() = runTest {
         val failBad = AtomicBoolean(true)

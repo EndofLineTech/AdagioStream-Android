@@ -10,7 +10,11 @@ import android.view.KeyEvent
 import android.widget.RemoteViews
 import com.adagiostream.android.MainActivity
 import com.adagiostream.android.R
+import com.adagiostream.android.model.Channel
+import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.service.player.AudioPlaybackService
+import com.adagiostream.android.service.player.PlaybackSource
+import com.adagiostream.android.ui.components.onDemandMiniPlayerLines
 
 class NowPlayingWidgetProvider : AppWidgetProvider() {
 
@@ -93,3 +97,10 @@ class NowPlayingWidgetProvider : AppWidgetProvider() {
         appWidgetManager.updateAppWidget(appWidgetIds, views)
     }
 }
+
+/**
+ * The widget's first line: the channel, or the track, chapter or episode title as in the mini player
+ * (parity-t68.33). Null shows Not Playing: a finished queue stays the source while the player is idle.
+ */
+internal fun widgetTitle(channel: Channel?, source: PlaybackSource?, state: PlaybackState): String? =
+    channel?.name ?: source?.takeIf { state !is PlaybackState.Idle }?.let { onDemandMiniPlayerLines(it, state)?.title }
