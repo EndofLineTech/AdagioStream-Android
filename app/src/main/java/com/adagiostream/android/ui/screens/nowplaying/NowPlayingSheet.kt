@@ -379,13 +379,10 @@ private fun LibraryNowPlayingSheet(
     val artworkUrl by viewModel.libraryArtworkUrl.collectAsStateWithLifecycle()
     val albumTitle by viewModel.libraryAlbumTitle.collectAsStateWithLifecycle()
     val durationMs by viewModel.libraryDurationMs.collectAsStateWithLifecycle()
-<<<<<<< HEAD
     val listeningTimeMs by viewModel.listeningTimeMs.collectAsStateWithLifecycle()
     val listeningSegmentStartMs by viewModel.listeningSegmentStartMs.collectAsStateWithLifecycle()
-=======
     val isShuffleEnabled by viewModel.isShuffleEnabled.collectAsStateWithLifecycle()
     val repeatMode by viewModel.repeatMode.collectAsStateWithLifecycle()
->>>>>>> origin/main
     var showUpNext by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val currentTrack = track ?: return
