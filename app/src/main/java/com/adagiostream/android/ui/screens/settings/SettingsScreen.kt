@@ -44,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -483,15 +484,18 @@ fun SettingsScreen(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth(),
         ) {
+            // Applied on release: it restarts the station.
+            var seconds by remember(settings.bufferDurationSeconds) { mutableIntStateOf(settings.bufferDurationSeconds) }
             Slider(
-                value = settings.bufferDurationSeconds.toFloat(),
-                onValueChange = { viewModel.updateBufferDuration(it.roundToInt()) },
+                value = seconds.toFloat(),
+                onValueChange = { seconds = it.roundToInt() },
+                onValueChangeFinished = { viewModel.updateBufferDuration(seconds) },
                 valueRange = 5f..15f,
                 steps = 9,
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = "${settings.bufferDurationSeconds}s",
+                text = "${seconds}s",
                 style = MaterialTheme.typography.bodyLarge,
                 modifier = Modifier.padding(start = 12.dp),
             )

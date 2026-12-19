@@ -108,14 +108,10 @@ fun MainScreen(
     val isSleepTimerOn by nowPlayingViewModel.isSleepTimerOn.collectAsStateWithLifecycle()
     val channels by settingsViewModel.channels.collectAsStateWithLifecycle()
     var showNowPlaying by remember { mutableStateOf(false) }
-    var hasAttemptedStartupStream by remember { mutableStateOf(false) }
     var showSplash by remember { mutableStateOf(true) }
 
     LaunchedEffect(channels, settings.startupStreamID) {
-        if (!hasAttemptedStartupStream && settings.startupStreamID != null && channels.isNotEmpty()) {
-            hasAttemptedStartupStream = true
-            settingsViewModel.playStartupStream()
-        }
+        if (settings.startupStreamID != null && channels.isNotEmpty()) settingsViewModel.playStartupStream()
     }
 
     // Time-shift moments (beads_adagio-6ir) and the sleep timer's (beads_adagio-g9y), only while the app
