@@ -6,6 +6,7 @@ import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.player.AudiobookFilePlayer
 import com.adagiostream.android.service.player.PlaybackSource
+import com.adagiostream.android.service.player.isItemEnd
 import com.adagiostream.android.util.DebugLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -106,13 +107,18 @@ class AudiobookPlaybackCoordinator(
          * the bead pins strict precedence, which is equivalent in the
          * only-reachable case (a pending entry exists exactly when the server
          * hasn't seen a newer position).
+         *
+         * An item left at its end ([duration]) starts over, unless the override says otherwise.
          */
         internal fun resumePosition(
             override: Double?,
             pendingQueue: Double?,
             sessionTime: Double?,
             cached: Double?,
-        ): Double = override ?: pendingQueue ?: sessionTime ?: cached ?: 0.0
+            duration: Double,
+        ): Double = override
+            ?: (pendingQueue ?: sessionTime ?: cached)?.takeUnless { duration > 0 && isItemEnd(it, duration) }
+            ?: 0.0
 
         /**
          * Auto-delete gate (bead .2.3, iOS parity `shouldAutoDeleteEpisode`):
@@ -428,6 +434,7 @@ class AudiobookPlaybackCoordinator(
             pendingQueue = pendingPosition,
             sessionTime = session.currentTime,
             cached = lastKnownPositions[progressKey(libraryItemId, episodeId)],
+            duration = totalDuration,
         ).coerceIn(0.0, timeline.totalDuration)
 
         lastSyncedGlobal = resume
@@ -473,6 +480,7 @@ class AudiobookPlaybackCoordinator(
             sessionTime = null,
             cached = lastKnownPositions[progressKey(offline.libraryItemId, episodeId)]
                 ?: offline.currentTime.takeIf { it > 0.0 },
+            duration = totalDuration,
         ).coerceIn(0.0, offline.timeline.totalDuration)
 
         lastSyncedGlobal = resume

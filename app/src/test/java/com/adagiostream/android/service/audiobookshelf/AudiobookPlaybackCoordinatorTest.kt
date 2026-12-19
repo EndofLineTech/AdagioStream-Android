@@ -220,11 +220,11 @@ class AudiobookPlaybackCoordinatorTest {
     @Test
     fun `resumePosition applies strict four-level precedence`() {
         val resume = AudiobookPlaybackCoordinator.Companion::resumePosition
-        assertEquals(0.0, resume(null, null, null, null), 1e-9)
-        assertEquals(4.0, resume(null, null, null, 4.0), 1e-9)
-        assertEquals(3.0, resume(null, null, 3.0, 4.0), 1e-9)
-        assertEquals(2.0, resume(null, 2.0, 3.0, 4.0), 1e-9)
-        assertEquals(1.0, resume(1.0, 2.0, 3.0, 4.0), 1e-9)
+        assertEquals(0.0, resume(null, null, null, null, 100.0), 1e-9)
+        assertEquals(4.0, resume(null, null, null, 4.0, 100.0), 1e-9)
+        assertEquals(3.0, resume(null, null, 3.0, 4.0, 100.0), 1e-9)
+        assertEquals(2.0, resume(null, 2.0, 3.0, 4.0, 100.0), 1e-9)
+        assertEquals(1.0, resume(1.0, 2.0, 3.0, 4.0, 100.0), 1e-9)
     }
 
     // ---- resume precedence (integration) ----------------------------------
@@ -1413,5 +1413,27 @@ class AudiobookPlaybackCoordinatorTest {
         playerState.value = PlaybackState.Error("cut")
         coVerify { api.syncSession("sess1", currentTime = 50.0, timeListened = any(), duration = 400.0) }
         assertEquals("book1", c.nowPlaying.value?.libraryItemId)
+    }
+
+    @Test
+    fun `an item left at its end starts over, downloaded or streamed`() = runTest {
+        for ((resumeAt, start) in listOf(400.0 to 0.0, 391.0 to 0.0, 389.0 to 389.0)) {
+            setUp()
+            coordinator(offlineBooks = FakeOfflineSource(book = offlineBook(currentTime = resumeAt))).also {
+                coEvery { api.openPlaybackSession("book1", any(), any(), any()) } throws IOException("offline")
+                it.playAudiobook(account, "book1")
+                assertEquals("downloaded, from $resumeAt", start, it.globalPositionSeconds(), 0.5)
+            }
+            setUp()
+            coEvery { api.openPlaybackSession("book1", any(), any(), any()) } returns session().copy(currentTime = resumeAt)
+            coordinator().also {
+                it.playAudiobook(account, "book1")
+                assertEquals("streamed, from $resumeAt", start, it.globalPositionSeconds(), 0.5)
+            }
+        }
+        setUp()
+        val c = coordinator()
+        c.playAudiobook(account, "book1", resumeOverride = 395.0)
+        assertEquals("a chosen place", 395.0, c.globalPositionSeconds(), 0.5)
     }
 }
