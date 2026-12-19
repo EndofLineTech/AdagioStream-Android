@@ -4,6 +4,7 @@ import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.service.persistence.PersistenceService
+import com.adagiostream.android.service.player.AUTO_START_LIMIT_MS
 import com.adagiostream.android.service.player.AudiobookFilePlayer
 import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.service.player.isItemEnd
@@ -93,9 +94,8 @@ class AudiobookPlaybackCoordinator(
 
         private const val TICK_MS = 1_000L
 
-        /** Waits between tries to open the next episode, the last one repeated until [NEXT_GIVE_UP_MS]. */
+        /** Waits between tries to open the next item, the last one repeated until [AUTO_START_LIMIT_MS]. */
         private val NEXT_RETRY_MS = listOf(2_000L, 4_000L, 8_000L, 15_000L)
-        private const val NEXT_GIVE_UP_MS = 10 * 60_000L
 
         /**
          * Resume precedence (bead .1.5 contract): explicit override >
@@ -162,20 +162,25 @@ class AudiobookPlaybackCoordinator(
     @Volatile
     private var opening: Request? = null
 
-    /** The active item ended while [opening]: if that fails, it goes on as after any end. */
-    private var endedMeanwhile = false
+    /** The active item has ended, and nothing has started since. */
+    private var ended = false
+
+    /** The listener's own choice, if it could not be opened and the active item [ended]: this comes next, not its successor. */
+    private var chosenNext: (suspend (Request) -> Boolean)? = null
 
     /**
      * A play still looking for its episode or session. The listener's last choice wins: any later play or
      * [stop] here takes its place, and so does one in the player. What the player does by itself, such as
      * going on to the next track, does not.
      */
-    private inner class Request {
+    private inner class Request(private val deadline: Long = Long.MAX_VALUE) {
         private val id = requests.incrementAndGet()
         private val choices = listenerChoices()
 
+        fun isLast(): Boolean = id == requests.get() && choices == listenerChoices()
+
         /** Call on [mainDispatcher], right before acting on it. */
-        fun isWanted(): Boolean = id == requests.get() && choices == listenerChoices()
+        fun isWanted(): Boolean = isLast() && clock() < deadline
     }
 
     /** The session [syncPrevious] has closed: still [sessionId] unless a later sync reopened it. */
@@ -267,7 +272,7 @@ class AudiobookPlaybackCoordinator(
      * AudiobookPlaybackLauncher calls.
      */
     suspend fun playAudiobook(account: Account, libraryItemId: String, resumeOverride: Double? = null) {
-        startPlayback(account, libraryItemId, episodeId = null, context = null, resumeOverride = resumeOverride)
+        playChosen { startPlayback(account, libraryItemId, episodeId = null, context = null, resumeOverride, it) }
     }
 
     /**
@@ -287,7 +292,38 @@ class AudiobookPlaybackCoordinator(
         context: PodcastPlaybackContext? = null,
         resumeOverride: Double? = null,
     ) {
-        startPlayback(account, showLibraryItemId, episodeId, context, resumeOverride)
+        playChosen { startPlayback(account, showLibraryItemId, episodeId, context, resumeOverride, it) }
+    }
+
+    private suspend fun playChosen(play: suspend (Request) -> Boolean) {
+        val request = Request()
+        var started = false
+        try {
+            started = play(request)
+        } finally {
+            // Not in the caller's scope: the screen it was chosen on may be gone.
+            if (!started) scope.launch {
+                withContext(mainDispatcher) {
+                    if (ended && request.isWanted()) {
+                        chosenNext = play
+                        openNext(play)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Tries to [open] what comes next until it starts or the listener chooses otherwise, but not for long: see [AUTO_START_LIMIT_MS]. */
+    private fun openNext(open: suspend (Request) -> Boolean) {
+        val request = Request(clock() + AUTO_START_LIMIT_MS)
+        scope.launch {
+            var tries = 0
+            while (withContext(mainDispatcher) { request.isWanted() }) {
+                if (open(request)) return@launch
+                delay(NEXT_RETRY_MS[tries++.coerceAtMost(NEXT_RETRY_MS.lastIndex)])
+            }
+            withContext(mainDispatcher) { if (request.isLast()) player.giveUpNext("Couldn't open the next item") }
+        }
     }
 
     /**
@@ -301,21 +337,15 @@ class AudiobookPlaybackCoordinator(
         episodeId: String?,
         context: PodcastPlaybackContext?,
         resumeOverride: Double?,
-        request: Request = Request(),
+        request: Request,
     ): Boolean {
         val abs = account.type as? AccountType.Audiobookshelf ?: return false
         opening = request
-        var started = false
         try {
-            started = open(abs, account, libraryItemId, episodeId, context, resumeOverride, request)
+            return open(abs, account, libraryItemId, episodeId, context, resumeOverride, request)
         } finally {
             if (opening === request) opening = null
-            // Not in the caller's scope: the screen it was chosen on may be gone.
-            if (!started) scope.launch {
-                withContext(mainDispatcher) { if (endedMeanwhile && opening == null && request.isWanted()) onFileEnded() }
-            }
         }
-        return started
     }
 
     private suspend fun open(
@@ -526,6 +556,8 @@ class AudiobookPlaybackCoordinator(
         val preSeek = globalPositionSeconds()
         val listened = (preSeek - lastSyncedGlobal).coerceAtLeast(0.0)
         val target = globalSeconds.coerceIn(0.0, tl.totalDuration)
+        ended = false
+        chosenNext = null
         val location = tl.locate(target) ?: return
         lastObservedGlobal = target
         lastChapterTitle = tl.chapterAt(target)?.title
@@ -594,9 +626,12 @@ class AudiobookPlaybackCoordinator(
         // idempotent on position (last-write-wins) and the second carries
         // zero additional timeListened.
         scope.launch { syncAt(endGlobal, tl) }
-        // What comes next is being opened already, unless the listener has pressed play since.
-        endedMeanwhile = opening?.isWanted() == true && tl.fileAfter(file) == null
-        if (endedMeanwhile) return
+        if (tl.fileAfter(file) == null) {
+            ended = true
+            // What comes next is being opened already, unless the listener has pressed play since.
+            if (opening?.isWanted() == true) return
+            chosenNext?.let { return openNext(it) }
+        }
         val ctx = podcastContext
         val epId = episodeId
         if (epId != null) {
@@ -615,7 +650,6 @@ class AudiobookPlaybackCoordinator(
      * End-of-episode: apply the persisted [PodcastEpisodeEndBehavior] — select
      * the next episode (hydrating candidate progress lazily via
      * [selectNextEpisode]) and chain into it, or stop when nothing qualifies.
-     * One that can't be opened is tried again until the listener chooses otherwise.
      */
     private fun onEpisodeEnded(ctx: PodcastPlaybackContext?, epId: String) {
         val api = this.api
@@ -624,8 +658,7 @@ class AudiobookPlaybackCoordinator(
             stop()
             return
         }
-        val request = Request()
-        scope.launch {
+        openNext { request ->
             val settings = persistenceService?.loadSettings()
             // Auto-delete (bead .2.3): episode finished NATURALLY (this is the
             // file-ended path — user stop never reaches here). Delete before
@@ -639,30 +672,21 @@ class AudiobookPlaybackCoordinator(
             // CONTINUE_IN_SORT_ORDER freezes the display order for the show
             // session even though end-behavior is re-read live above (matches
             // iOS PodcastPlaybackContext, which carries its own frozen order).
-            var waited = 0L
-            var tries = 0
-            while (true) {
-                val next = selectNextEpisode(ctx, epId, behavior) { candidateId ->
-                    // A failed lookup reads as unplayed — same as the list badges.
-                    runCatching { api.getEpisodeProgress(ctx.libraryItemId, candidateId) }.getOrNull()
-                }
-                // The selector suspended on network — the user may have paused,
-                // stopped or chosen something else in that window.
-                if (!withContext(mainDispatcher) { request.isWanted() }) return@launch
-                if (next == null) {
-                    DebugLogger.log("ABS podcast: reached end of show ${ctx.libraryItemId}", DebugLogger.Category.PLAYER)
-                    withContext(mainDispatcher) { if (request.isWanted()) stop() }
-                    return@launch
-                }
-                DebugLogger.log("ABS podcast: episode $epId ended — auto-playing ${next.id}", DebugLogger.Category.PLAYER)
-                if (startPlayback(account, ctx.libraryItemId, next.id, ctx, resumeOverride = null, request)) return@launch
-                if (waited >= NEXT_GIVE_UP_MS) break
-                val wait = NEXT_RETRY_MS[tries++.coerceAtMost(NEXT_RETRY_MS.lastIndex)]
-                delay(wait)
-                waited += wait
-                if (!withContext(mainDispatcher) { request.isWanted() }) return@launch
+            val next = selectNextEpisode(ctx, epId, behavior) { candidateId ->
+                // A failed lookup reads as unplayed — same as the list badges.
+                runCatching { api.getEpisodeProgress(ctx.libraryItemId, candidateId) }.getOrNull()
             }
-            withContext(mainDispatcher) { if (request.isWanted()) player.giveUpNext("Couldn't open the next episode") }
+            // The selector suspended on network — the user may have paused,
+            // stopped or chosen something else in that window.
+            if (!withContext(mainDispatcher) { request.isWanted() }) return@openNext false
+            if (next != null) {
+                DebugLogger.log("ABS podcast: episode $epId ended — auto-playing ${next.id}", DebugLogger.Category.PLAYER)
+                startPlayback(account, ctx.libraryItemId, next.id, ctx, resumeOverride = null, request)
+            } else {
+                DebugLogger.log("ABS podcast: reached end of show ${ctx.libraryItemId}", DebugLogger.Category.PLAYER)
+                withContext(mainDispatcher) { if (request.isWanted()) stop() }
+                true
+            }
         }
     }
 
@@ -917,6 +941,8 @@ class AudiobookPlaybackCoordinator(
         if (!active) return null
         val final = finalState()
         active = false
+        ended = false
+        chosenNext = null
         tickerJob?.cancel()
         val itemId = libraryItemId
         val epId = episodeId
@@ -985,6 +1011,8 @@ class AudiobookPlaybackCoordinator(
 
     /** The next item is about to start: sends what was heard of the previous one since [syncPrevious]. */
     private fun finishPrevious(nextItemId: String, nextEpisodeId: String?) {
+        ended = false
+        chosenNext = null
         val final = finalState() ?: return
         val reopened = final.sessionId != closedSessionId
         if (final.libraryItemId == nextItemId && final.episodeId == nextEpisodeId) { // its place is set anew

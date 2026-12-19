@@ -337,7 +337,7 @@ class OpeningPositionTest : FakeVlcTest() {
     }
 
     @Test
-    fun `play, the network coming back and giving up all lead to another lookup`() {
+    fun `the next episode can only be looked up again by play`() {
         var lookups = 0
         wrapper.onAudiobookFileEnded = { lookups++ }
         val episode = PlaybackSource.Audiobook("b", "E", null, null, 400.0, null, fileEndSeconds = 400.0, episodeId = "e")
@@ -351,18 +351,16 @@ class OpeningPositionTest : FakeVlcTest() {
         assertEquals("play", 2, lookups)
         val network = shadowOf(context.getSystemService(ConnectivityManager::class.java))
         fun networkIsBack() { network.networkCallbacks.forEach { it.onAvailable(mockk(relaxed = true)) }; advance(0) }
-        networkIsBack()
-        assertEquals("network", 3, lookups)
         wrapper.giveUpNext("No")
         assertEquals(PlaybackState.Error("No"), state)
         assertEquals(400_000, wrapper.currentPositionMs())
         networkIsBack()
-        assertEquals("given up", 3, lookups)
+        assertEquals("given up", 2, lookups)
         wrapper.togglePlayPause()
-        assertEquals("retry", 4, lookups)
+        assertEquals("retry", 3, lookups)
         wrapper.pause()
         networkIsBack()
-        assertEquals("paused", 4, lookups)
+        assertEquals("paused", 3, lookups)
         assertEquals("the ended episode is never started over", before, plays.get())
     }
 
@@ -474,5 +472,21 @@ class OpeningPositionTest : FakeVlcTest() {
         played = 100
         vlc(MediaPlayer.Event.EndReached)
         assertTrue("only once", state is PlaybackState.Error)
+    }
+
+    @Test
+    fun `unplugged while the next episode is looked for, it counts as a pause`() {
+        wrapper.onAudiobookFileEnded = {}
+        val episode = PlaybackSource.Audiobook("b", "E", null, null, 400.0, null, fileEndSeconds = 400.0, episodeId = "e")
+        opens { wrapper.playAudiobookFile("http://127.0.0.1/e", episode, 0, 1f) }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 100
+        time = 400_000
+        vlc(MediaPlayer.Event.EndReached)
+        val before = wrapper.listenerChoices
+        context.sendBroadcast(Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        advance(0)
+        assertEquals(PlaybackState.Paused, state)
+        assertTrue(wrapper.listenerChoices > before)
     }
 }

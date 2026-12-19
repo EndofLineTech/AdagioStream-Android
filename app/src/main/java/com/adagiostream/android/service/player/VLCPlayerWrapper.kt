@@ -352,7 +352,6 @@ class VLCPlayerWrapper(
             return reopenOnDemand(_playbackSource.value, onDemandStartPositionMs, onDemandRate)
         }
         networkChangedAtMs = SystemClock.elapsedRealtime()
-        if (isFindingNext() && _playbackState.value is PlaybackState.Buffering) return onDemandEnded()
         val channel = _currentChannel.value ?: return
         val state = _playbackState.value
         if (!PlaybackContract.shouldReconnectOnNetwork(state, castManager.isCasting.value)) return
