@@ -28,7 +28,6 @@ import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -45,8 +44,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -54,7 +56,10 @@ import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.service.audiobookshelf.AbsChapter
 import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
 import com.adagiostream.android.service.player.PlaybackSource
+import com.adagiostream.android.ui.components.A11yLabels
+import com.adagiostream.android.ui.components.BufferingBar
 import com.adagiostream.android.ui.components.RetryableAsyncImage
+import com.adagiostream.android.ui.components.spokenTimes
 import com.adagiostream.android.util.rememberListeningTime
 import kotlinx.coroutines.delay
 import kotlin.math.abs
@@ -98,7 +103,7 @@ internal fun AudiobookNowPlayingSheet(
             if (book.coverUrl != null) {
                 RetryableAsyncImage(
                     model = book.coverUrl,
-                    contentDescription = book.bookTitle,
+                    contentDescription = null, // the title is below it
                     modifier = Modifier
                         .size(160.dp)
                         .clip(RoundedCornerShape(16.dp)),
@@ -139,7 +144,7 @@ internal fun AudiobookNowPlayingSheet(
 
             if (playbackState is PlaybackState.Buffering) {
                 Spacer(modifier = Modifier.height(8.dp))
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                BufferingBar()
             }
 
             // The play button below re-opens the book after an error (ToggleAction.ReopenOnDemand).
@@ -169,7 +174,7 @@ internal fun AudiobookNowPlayingSheet(
                 FilledIconButton(onClick = { viewModel.togglePlayPause() }, modifier = Modifier.size(64.dp)) {
                     Icon(
                         imageVector = if (isActive) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (isActive) "Pause" else "Play",
+                        contentDescription = A11yLabels.playPause(playbackState),
                         modifier = Modifier.size(36.dp),
                     )
                 }
@@ -193,8 +198,10 @@ internal fun AudiobookNowPlayingSheet(
 
             rememberListeningTime(accumulatedMs = listeningTimeMs, segmentStartMs = listeningSegmentStartMs)?.let {
                 Spacer(modifier = Modifier.height(8.dp))
+                val text = if (playbackState is PlaybackState.Paused) "Paused \u00B7 $it" else it
                 Text(
-                    text = if (playbackState is PlaybackState.Paused) "Paused \u00B7 $it" else it,
+                    text = text,
+                    modifier = Modifier.spokenTimes(text),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -241,12 +248,14 @@ private fun AudiobookScrubber(totalSeconds: Double, viewModel: NowPlayingViewMod
                     positionMs = { (scope.positionOf(viewModel.audiobookPositionSeconds()) * 1000).toLong() },
                     durationMs = durationMs,
                     onSeek = { ms -> viewModel.audiobookSeekTo(scope.globalOf(ms / 1000.0)) },
+                    label = if (chapter != null) "Seek within chapter" else "Seek audiobook",
                 )
             }
         }
         bookProgressCaption(viewModel.audiobookChapters(), chapter, globalSeconds, totalSeconds)?.let {
             Text(
                 text = it,
+                modifier = Modifier.spokenTimes(it),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -261,16 +270,20 @@ private fun SpeedMenu(speed: Float, onSelect: (Float) -> Unit) {
     Box {
         FilledTonalButton(
             onClick = { expanded = true },
-            modifier = Modifier.semantics { contentDescription = "Playback speed ${speedLabel(speed)}" },
+            modifier = Modifier.semantics {
+                contentDescription = "Playback speed"
+                stateDescription = speedLabel(speed)
+            },
         ) {
-            Text(speedLabel(speed))
+            Text(speedLabel(speed), modifier = Modifier.clearAndSetSemantics {})
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             AudiobookPlaybackCoordinator.SPEED_STEPS.forEach { step ->
                 DropdownMenuItem(
                     text = { Text(speedLabel(step)) },
+                    modifier = Modifier.semantics { selected = isSelectedSpeed(step, speed) },
                     leadingIcon = if (isSelectedSpeed(step, speed)) {
-                        { Icon(Icons.Default.Check, contentDescription = "Selected") }
+                        { Icon(Icons.Default.Check, contentDescription = null) }
                     } else null,
                     onClick = {
                         onSelect(step)

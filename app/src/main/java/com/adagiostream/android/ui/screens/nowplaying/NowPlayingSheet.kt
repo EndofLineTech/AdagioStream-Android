@@ -31,7 +31,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
@@ -48,8 +47,13 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
@@ -62,15 +66,20 @@ import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.service.player.RepeatMode
 import com.adagiostream.android.service.player.radioStatusText
+import com.adagiostream.android.service.player.spokenDuration
+import com.adagiostream.android.ui.components.A11yLabels
 import com.adagiostream.android.ui.components.BaseballDiamond
+import com.adagiostream.android.ui.components.BufferingBar
 import com.adagiostream.android.ui.components.CastButton
 import com.adagiostream.android.ui.components.LiveButton
 import com.adagiostream.android.ui.components.RetryableAsyncImage
 import com.adagiostream.android.ui.components.showLiveButton
+import com.adagiostream.android.ui.components.spokenTimes
 import com.adagiostream.android.ui.components.timeShiftSemantics
 import com.adagiostream.android.util.BitrateFormatter
 import com.adagiostream.android.util.rememberListeningTime
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -136,7 +145,7 @@ fun NowPlayingSheet(
             if (mainImageUrl != null) {
                 RetryableAsyncImage(
                     model = mainImageUrl,
-                    contentDescription = channel.name,
+                    contentDescription = null, // the name is below it
                     modifier = Modifier
                         .size(160.dp)
                         .clip(RoundedCornerShape(16.dp)),
@@ -184,7 +193,7 @@ fun NowPlayingSheet(
             }
             Text(
                 text = statusText,
-                modifier = Modifier.timeShiftSemantics(timeShift),
+                modifier = if (timeShift != null) Modifier.timeShiftSemantics(timeShift) else Modifier.spokenTimes(statusText),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -239,7 +248,7 @@ fun NowPlayingSheet(
                 if (artworkDisplayMode == ArtworkDisplayMode.CHANNEL_LOGO && trackMetadata!!.albumArtURL != null) {
                     RetryableAsyncImage(
                         model = trackMetadata!!.albumArtURL,
-                        contentDescription = "Album art",
+                        contentDescription = null, // the song is below it
                         modifier = Modifier
                             .size(80.dp)
                             .clip(RoundedCornerShape(8.dp)),
@@ -268,11 +277,12 @@ fun NowPlayingSheet(
                     }
                     IconButton(
                         onClick = { viewModel.toggleLovedTrack() },
-                        modifier = Modifier.align(Alignment.CenterEnd),
+                        modifier = Modifier.align(Alignment.CenterEnd)
+                            .semantics { stateDescription = if (isTrackLoved) "Loved" else "Not loved" },
                     ) {
                         Icon(
                             imageVector = if (isTrackLoved) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                            contentDescription = if (isTrackLoved) "Unlove track" else "Love track",
+                            contentDescription = if (isTrackLoved) "Remove from Loved" else "Love",
                             tint = if (isTrackLoved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -281,7 +291,7 @@ fun NowPlayingSheet(
 
             if (playbackState is PlaybackState.Buffering) {
                 Spacer(modifier = Modifier.height(8.dp))
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                BufferingBar(Modifier.clearAndSetSemantics {}) // the status line says so
             }
 
             if (playbackState is PlaybackState.Error) {
@@ -301,7 +311,7 @@ fun NowPlayingSheet(
                 IconButton(onClick = { viewModel.playPrevious() }) {
                     Icon(
                         Icons.Default.SkipPrevious,
-                        contentDescription = "Previous",
+                        contentDescription = "Previous channel",
                         modifier = Modifier.size(36.dp),
                     )
                 }
@@ -315,7 +325,7 @@ fun NowPlayingSheet(
                             is PlaybackState.Playing, is PlaybackState.CatchingUp -> Icons.Default.Pause
                             else -> Icons.Default.PlayArrow
                         },
-                        contentDescription = "Play/Pause",
+                        contentDescription = A11yLabels.playPause(playbackState),
                         modifier = Modifier.size(36.dp),
                     )
                 }
@@ -323,21 +333,24 @@ fun NowPlayingSheet(
                 IconButton(onClick = { viewModel.playNext() }) {
                     Icon(
                         Icons.Default.SkipNext,
-                        contentDescription = "Next",
+                        contentDescription = "Next channel",
                         modifier = Modifier.size(36.dp),
                     )
                 }
 
-                IconButton(onClick = { viewModel.toggleFavorite() }) {
+                IconButton(
+                    onClick = { viewModel.toggleFavorite() },
+                    modifier = Modifier.semantics { stateDescription = A11yLabels.favoritedState(isFavorite) },
+                ) {
                     Icon(
                         imageVector = if (isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
-                        contentDescription = if (isFavorite) "Remove from favorites" else "Add to favorites",
+                        contentDescription = A11yLabels.favoriteChannel(channel.name, isFavorite),
                         modifier = Modifier.size(36.dp),
                         tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
-                CastButton(modifier = Modifier.size(36.dp))
+                CastButton(modifier = Modifier.size(48.dp))
 
                 IconButton(onClick = { viewModel.stop() }) {
                     Icon(
@@ -403,7 +416,7 @@ private fun LibraryNowPlayingSheet(
             if (artworkUrl != null) {
                 RetryableAsyncImage(
                     model = artworkUrl,
-                    contentDescription = currentTrack.title,
+                    contentDescription = null, // the title is below it
                     modifier = Modifier
                         .size(160.dp)
                         .clip(RoundedCornerShape(16.dp)),
@@ -444,7 +457,7 @@ private fun LibraryNowPlayingSheet(
 
             if (playbackState is PlaybackState.Buffering) {
                 Spacer(modifier = Modifier.height(8.dp))
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                BufferingBar()
             }
 
             // beads_adagio-ir7.3: show the error; the play button below re-opens (retry).
@@ -474,8 +487,10 @@ private fun LibraryNowPlayingSheet(
             // source and format as the radio/audiobook sheets and mini player.
             rememberListeningTime(accumulatedMs = listeningTimeMs, segmentStartMs = listeningSegmentStartMs)?.let {
                 Spacer(modifier = Modifier.height(8.dp))
+                val text = if (playbackState is PlaybackState.Paused) "Paused \u00B7 $it" else it
                 Text(
-                    text = if (playbackState is PlaybackState.Paused) "Paused \u00B7 $it" else it,
+                    text = text,
+                    modifier = Modifier.spokenTimes(text),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -491,7 +506,7 @@ private fun LibraryNowPlayingSheet(
                 IconButton(onClick = { viewModel.libraryPrevious() }) {
                     Icon(
                         Icons.Default.SkipPrevious,
-                        contentDescription = "Previous",
+                        contentDescription = "Previous track",
                         modifier = Modifier.size(36.dp),
                     )
                 }
@@ -505,7 +520,7 @@ private fun LibraryNowPlayingSheet(
                             is PlaybackState.Playing, is PlaybackState.CatchingUp -> Icons.Default.Pause
                             else -> Icons.Default.PlayArrow
                         },
-                        contentDescription = "Play/Pause",
+                        contentDescription = A11yLabels.playPause(playbackState),
                         modifier = Modifier.size(36.dp),
                     )
                 }
@@ -513,7 +528,7 @@ private fun LibraryNowPlayingSheet(
                 IconButton(onClick = { viewModel.libraryNext() }) {
                     Icon(
                         Icons.Default.SkipNext,
-                        contentDescription = "Next",
+                        contentDescription = "Next track",
                         modifier = Modifier.size(36.dp),
                     )
                 }
@@ -607,6 +622,7 @@ internal fun PositionSeekBar(
     positionMs: () -> Long,
     durationMs: Long,
     onSeek: (Long) -> Unit,
+    label: String = "Seek",
 ) {
     // The audiobook scope (current chapter) changes under a running poll loop.
     val currentPositionMs by rememberUpdatedState(positionMs)
@@ -623,7 +639,7 @@ internal fun PositionSeekBar(
                 val target = pendingSeekMs
                 livePositionMs = when {
                     target == null -> polled
-                    kotlin.math.abs(polled - target) <= SEEK_SETTLE_TOLERANCE_MS -> {
+                    abs(polled - target) <= SEEK_SETTLE_TOLERANCE_MS -> {
                         pendingSeekMs = null
                         polled
                     }
@@ -641,23 +657,46 @@ internal fun PositionSeekBar(
     val displayedPositionMs = if (isDragging) dragPositionMs else livePositionMs
     val sliderValue = (displayedPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
 
+    fun seek(toMs: Long) {
+        onSeek(toMs)
+        livePositionMs = toMs
+        pendingSeekMs = toMs
+        pendingSeekDeadline = System.currentTimeMillis() + SEEK_SETTLE_TIMEOUT_MS
+        isDragging = false
+    }
+
+    // TalkBack speaks every change of a focused slider's value. So what it gets follows the player only in
+    // large steps, and the listener's own seeks at once.
+    var spokenMs by remember { mutableLongStateOf(displayedPositionMs) }
+    if (abs(displayedPositionMs - spokenMs) >= SPOKEN_STEP_MS || pendingSeekMs != null) spokenMs = displayedPositionMs
+
     Column(modifier = Modifier.fillMaxWidth()) {
         Slider(
+            modifier = Modifier.semantics {
+                contentDescription = label
+                stateDescription = "${spokenDuration(spokenMs)} of ${spokenDuration(durationMs)}"
+                // In seconds, for steps of ten as on iOS.
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    current = (spokenMs / 1000f).coerceIn(0f, durationMs / 1000f),
+                    range = 0f..durationMs / 1000f,
+                    steps = (durationMs / SEEK_STEP_MS - 1).toInt().coerceAtLeast(0),
+                )
+                setProgress { seconds ->
+                    // Steps count from what was spoken; the player has gone on since.
+                    val movedMs = (seconds * 1000).toLong() - spokenMs
+                    seek((displayedPositionMs + movedMs).coerceIn(0, durationMs))
+                    true
+                }
+            },
             value = sliderValue,
             onValueChange = { fraction ->
                 isDragging = true
                 dragPositionMs = (fraction * durationMs).toLong()
             },
-            onValueChangeFinished = {
-                onSeek(dragPositionMs)
-                livePositionMs = dragPositionMs
-                pendingSeekMs = dragPositionMs
-                pendingSeekDeadline = System.currentTimeMillis() + SEEK_SETTLE_TIMEOUT_MS
-                isDragging = false
-            },
+            onValueChangeFinished = { seek(dragPositionMs) },
         )
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().clearAndSetSemantics {}, // the slider says both
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
@@ -679,6 +718,12 @@ private const val SEEK_SETTLE_TOLERANCE_MS = 750L
 
 /** Longest we'll pin the display to the seek target before trusting the poll anyway (baw.16). */
 private const val SEEK_SETTLE_TIMEOUT_MS = 1_000L
+
+/** One swipe or volume key on the seek bar with TalkBack (iOS: 10 s). */
+private const val SEEK_STEP_MS = 10_000L
+
+/** How far playback goes before the seek bar tells TalkBack. */
+private const val SPOKEN_STEP_MS = 10_000L
 
 private fun formatTrackTime(ms: Long): String = formatPlaybackTime(ms / 1000L)
 

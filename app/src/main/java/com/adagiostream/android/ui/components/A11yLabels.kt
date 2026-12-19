@@ -1,9 +1,16 @@
 package com.adagiostream.android.ui.components
 
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import com.adagiostream.android.model.PlaybackState
+import com.adagiostream.android.service.player.PlaybackContract
+import com.adagiostream.android.service.player.spokenDuration
 
 /** Pure label builders for TalkBack, kept out of composables so they can be unit tested. */
 internal object A11yLabels {
@@ -35,8 +42,29 @@ internal object A11yLabels {
 
     fun expandedState(expanded: Boolean): String = if (expanded) "Expanded" else "Collapsed"
 
+    private val clock = Regex("""\d+(:\d\d){1,2}""")
+
+    /** [text] with its clock times in words: "Playing \u00B7 1:05" is "Playing, 1 minute 5 seconds". */
+    fun spokenTimes(text: String): String = text.replace(clock) { time ->
+        spokenDuration(time.value.split(':').fold(0L) { total, part -> total * 60 + part.toLong() } * 1_000)
+    }.replace(Regex(" [\u00B7\u2022] "), ", ")
+
+    /** As on iOS, Play while a station connects, although a tap then pauses. */
+    fun playPause(state: PlaybackState): String = if (PlaybackContract.countsListening(state)) "Pause" else "Play"
+
+    fun upNext(title: String, index: Int, playing: Boolean): String =
+        if (playing) "$title, now playing" else "$title, track ${index + 1}"
+
     fun downloadAllProgress(done: Int, total: Int): String = "$done of $total complete"
 }
+
+/** For a [text] with clock times in it. Not a live region: many of them count up every second. */
+internal fun Modifier.spokenTimes(text: String): Modifier = semantics { contentDescription = A11yLabels.spokenTimes(text) }
+
+/** The bar across a player that is connecting. */
+@Composable
+internal fun BufferingBar(modifier: Modifier = Modifier) =
+    LinearProgressIndicator(modifier = modifier.fillMaxWidth().semantics { contentDescription = "Buffering" })
 
 /**
  * Move Up / Move Down actions so TalkBack users can reorder without dragging.

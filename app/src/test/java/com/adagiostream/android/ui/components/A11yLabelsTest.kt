@@ -1,5 +1,6 @@
 package com.adagiostream.android.ui.components
 
+import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.ui.screens.music.DownloadUiState
 import com.adagiostream.android.ui.screens.music.trackDownloadLabel
 import org.junit.Assert.assertEquals
@@ -48,5 +49,26 @@ class A11yLabelsTest {
         assertEquals("Remove ESPN from favorites", A11yLabels.favoriteChannel("ESPN", true))
         assertEquals("Favorited", A11yLabels.favoritedState(true))
         assertEquals("Not favorited", A11yLabels.favoritedState(false))
+    }
+
+    // beads_adagio-ayw: "1:05" is read as a time of day, or as digits.
+    @Test fun `clock times are spoken as durations`() {
+        assertEquals("Playing, 1 minute 5 seconds", A11yLabels.spokenTimes("Playing \u00B7 1:05"))
+        assertEquals("Paused, 0 seconds", A11yLabels.spokenTimes("Paused \u00B7 0:00"))
+        assertEquals("Chapter 1 of 2, 4 hours 32 minutes 10 seconds left in book", A11yLabels.spokenTimes("Chapter 1 of 2 \u2022 4:32:10 left in book"))
+        assertEquals("1 hour", A11yLabels.spokenTimes("1:00:00"))
+        assertEquals("Connection lost", A11yLabels.spokenTimes("Connection lost"))
+    }
+
+    @Test fun `play button says what it shows`() {
+        assertEquals("Pause", A11yLabels.playPause(PlaybackState.Playing))
+        assertEquals("Pause", A11yLabels.playPause(PlaybackState.CatchingUp))
+        assertEquals("Play", A11yLabels.playPause(PlaybackState.Paused))
+        assertEquals("Play", A11yLabels.playPause(PlaybackState.Buffering))
+    }
+
+    @Test fun `up next rows say the track or its place`() {
+        assertEquals("So What, now playing", A11yLabels.upNext("So What", 0, playing = true))
+        assertEquals("So What, track 3", A11yLabels.upNext("So What", 2, playing = false))
     }
 }

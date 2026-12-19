@@ -24,7 +24,6 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -89,12 +88,13 @@ fun MiniPlayerBar(
             .glassBackground(),
     ) {
             if (playbackState is PlaybackState.Buffering) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                // Radio says so in its status line.
+                BufferingBar(if (source is PlaybackSource.Radio) Modifier.clearAndSetSemantics {} else Modifier)
             }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClickLabel = "Open Now Playing", onClick = onClick)
+                    .clickable(onClickLabel = "open Now Playing", onClick = onClick)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -158,8 +158,6 @@ fun MiniPlayerBar(
                                 modifier = Modifier.timeShiftSemantics(timeShift),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
                         } else if (trackMetadata != null) {
                             Text(
@@ -196,6 +194,7 @@ fun MiniPlayerBar(
                             }
                             Text(
                                 text = statusText,
+                                modifier = Modifier.spokenTimes(statusText),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -212,7 +211,7 @@ fun MiniPlayerBar(
                     )
                 }
 
-                if (source is PlaybackSource.Radio) CastButton(modifier = Modifier.size(36.dp))
+                if (source is PlaybackSource.Radio) CastButton(modifier = Modifier.size(48.dp))
 
                 if (showLiveButton(source, timeShift != null)) {
                     LiveButton(onClick = onSeekToLive, style = MaterialTheme.typography.labelSmall)
@@ -222,7 +221,7 @@ fun MiniPlayerBar(
                     val isActive = playbackState is PlaybackState.Playing || playbackState is PlaybackState.CatchingUp
                     Icon(
                         imageVector = if (isActive) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (isActive) "Pause" else "Play",
+                        contentDescription = A11yLabels.playPause(playbackState),
                     )
                 }
 

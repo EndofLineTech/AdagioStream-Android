@@ -127,12 +127,13 @@ sealed class TimeShiftEvent(val announcement: String) {
 internal fun radioStatusText(state: PlaybackState, timeShift: TimeShiftStatus?): String? =
     timeShift?.text ?: if (state is PlaybackState.Paused) "Paused" else null
 
-private fun spokenDuration(ms: Long): String {
+internal fun spokenDuration(ms: Long): String {
     val total = ms / 1000
     fun unit(n: Long, name: String) = if (n == 1L) "1 $name" else "$n ${name}s"
-    val (m, s) = total / 60 to total % 60
+    val (h, m, s) = Triple(total / 3600, total / 60 % 60, total % 60)
     return listOfNotNull(
+        unit(h, "hour").takeIf { h > 0 },
         unit(m, "minute").takeIf { m > 0 },
-        unit(s, "second").takeIf { s > 0 || m == 0L },
+        unit(s, "second").takeIf { s > 0 || total < 60 },
     ).joinToString(" ")
 }
