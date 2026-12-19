@@ -93,6 +93,17 @@ class AccountManager @Inject constructor(
     private val _groups = MutableStateFlow<List<ChannelGroup>>(emptyList())
     val groups: StateFlow<List<ChannelGroup>> = _groups.asStateFlow()
 
+    /**
+     * What Live and the Guide list: [groups], then the custom playlist groups. Same name = one group
+     * (as on iOS), because the name is the list and expand key; hiding it hides the custom channels too.
+     */
+    private val _groupsWithCustom = MutableStateFlow<List<ChannelGroup>>(emptyList())
+    val groupsWithCustom: StateFlow<List<ChannelGroup>> = _groupsWithCustom.asStateFlow()
+
+    /** Channels per [allGroupNames] entry, hidden groups and same-named custom groups included. */
+    private val _groupChannelCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val groupChannelCounts: StateFlow<Map<String, Int>> = _groupChannelCounts.asStateFlow()
+
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
@@ -209,6 +220,8 @@ class AccountManager @Inject constructor(
         _accounts.value = emptyList()
         _channels.value = emptyList()
         _groups.value = emptyList()
+        _groupsWithCustom.value = emptyList()
+        _groupChannelCounts.value = emptyMap()
         _allGroupNames.value = emptySet()
         _lovedTracks.value = emptyList()
         _trackMetadata.value = emptyMap()
@@ -272,6 +285,7 @@ class AccountManager @Inject constructor(
             favoriteIds = persistenceService.loadFavoriteIds().toMutableList()
             _favoriteKeys.value = favoriteIds.toSet()
             _lovedTracks.value = persistenceService.loadLovedTracks()
+            rebuildGroups() // custom groups show during the first load, with their favourites marked
             loadAllChannels()
             _initialLoadComplete.complete(Unit)
         }
@@ -281,6 +295,7 @@ class AccountManager @Inject constructor(
                 customPlaylistManager.isLoaded,
                 customPlaylistManager.loadError,
             ) { _, _, _ -> Unit }.collect {
+                rebuildGroups()
                 refreshRawInventoryAndSxm()
             }
         }
@@ -355,22 +370,18 @@ class AccountManager @Inject constructor(
         persistenceService.saveAccounts(updated)
         loadAllChannels()
 
-        val newGroups = _allGroupNames.value - existingGroups
+        // A custom playlist group's name is not new: hiding it would hide the user's own channels.
+        val customNames = customChannels().mapTo(mutableSetOf()) { it.group }
+        val (customGroups, newGroups) = (_allGroupNames.value - existingGroups).partition { it in customNames }
         // When enableAllGroups is true (first-time setup), ensure all groups are enabled
         if (enableAllGroups) {
             enabledGroups = null
             _enabledGroupNames.value = null
             saveGroupSettings()
             rebuildGroups()
-        } else if (existingGroups.isNotEmpty() && newGroups.isNotEmpty()) {
-            for (groupName in newGroups) {
-                if (enabledGroups == null) {
-                    // Initialize enabledGroups with all existing groups (excluding new ones)
-                    enabledGroups = (existingGroups).toMutableSet()
-                } else {
-                    // New groups are already not in enabledGroups, so they're disabled
-                }
-            }
+        } else if (existingGroups.isNotEmpty() && (newGroups.isNotEmpty() || enabledGroups != null)) {
+            // Anything not in enabledGroups is hidden, so new groups only have to be left out.
+            enabledGroups = ((enabledGroups ?: existingGroups) + customGroups).toMutableSet()
             _enabledGroupNames.value = enabledGroups?.toSet()
             saveGroupSettings()
             rebuildGroups()
@@ -948,16 +959,7 @@ class AccountManager @Inject constructor(
         }
 
         _groups.value = filteredGrouped
-            .map { (name, channels) ->
-                val sorted = when (sortMode) {
-                    SortMode.ACCOUNT_ORDER -> channels
-                    SortMode.NATURAL -> channels.sortedWith(
-                        Comparator { a, b -> naturalCompare(strippedName(a.name), strippedName(b.name)) },
-                    )
-                    SortMode.ALPHABETICAL -> channels.sortedBy { strippedName(it.name) }
-                }
-                ChannelGroup(name, sorted)
-            }
+            .map { (name, channels) -> ChannelGroup(name, sortChannels(channels)) }
             .let { groups ->
                 val sorted = when (groupSortMode) {
                     SortMode.ACCOUNT_ORDER -> groups
@@ -977,6 +979,20 @@ class AccountManager @Inject constructor(
                     sorted
                 }
             }
+
+        val custom = customChannels().map { it.copy(isFavorite = favoriteKey(it) in favoriteIds) }.groupBy { it.group }
+        _groupChannelCounts.value = allGrouped.mapValues { (name, channels) -> channels.size + custom[name].orEmpty().size }
+        _groupsWithCustom.value = _groups.value.map { group ->
+            custom[group.name]?.let { group.copy(channels = sortChannels(group.channels + it)) } ?: group
+        } + (custom - allGrouped.keys).map { (name, channels) -> ChannelGroup(name, channels) }
+    }
+
+    private fun sortChannels(channels: List<Channel>): List<Channel> = when (sortMode) {
+        SortMode.ACCOUNT_ORDER -> channels
+        SortMode.NATURAL -> channels.sortedWith(
+            Comparator { a, b -> naturalCompare(strippedName(a.name), strippedName(b.name)) },
+        )
+        SortMode.ALPHABETICAL -> channels.sortedBy { strippedName(it.name) }
     }
 
     private fun customChannels(): List<Channel> = rawCustomChannels(customPlaylistManager.playlists.value)

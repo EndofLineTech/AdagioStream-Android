@@ -39,13 +39,12 @@ class ChannelsViewModelTest {
 
     private fun buildViewModel(player: VLCPlayerWrapper = mockk(relaxed = true)): ChannelsViewModel {
         val accountManager = mockk<AccountManager> {
-            every { groups } returns MutableStateFlow(
+            every { groupsWithCustom } returns MutableStateFlow(
                 listOf(
                     ChannelGroup(name = "Rock", channels = listOf(Channel(id = "1", name = "Rock One", streamURL = "http://r", group = "Rock"))),
                     ChannelGroup(name = "Jazz", channels = listOf(Channel(id = "2", name = "Jazz One", streamURL = "http://j", group = "Jazz"))),
                 )
             )
-            every { favoriteKeys } returns MutableStateFlow(emptySet())
             every { isLoading } returns MutableStateFlow(false)
             every { error } returns MutableStateFlow(null)
             every { feedMetadata } returns MutableStateFlow(emptyMap())

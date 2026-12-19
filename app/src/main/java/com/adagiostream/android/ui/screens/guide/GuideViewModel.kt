@@ -53,7 +53,7 @@ class GuideViewModel @Inject constructor(
     }
 
     val groups: StateFlow<List<GuideGroup>> = combine(
-        accountManager.groups,
+        accountManager.groupsWithCustom,
         accountManager.epgEntries,
         clock,
     ) { groups, epg, now ->
