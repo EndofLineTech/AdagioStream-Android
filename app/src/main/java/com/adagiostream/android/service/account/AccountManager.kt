@@ -343,7 +343,7 @@ class AccountManager @Inject constructor(
     suspend fun validateAccount(account: Account) {
         when (val type = account.type) {
             is AccountType.M3U -> validateChannelAccount(account.name) { m3uParser.parse(type.url) }
-            is AccountType.XtreamCodes -> validateChannelAccount(account.name) { xtreamApi.getChannels(type) }
+            is AccountType.XtreamCodes -> validateChannelAccount(account.name) { xtreamApi.getChannels(type, preSaveCheck = true) }
             else -> Unit
         }
     }
@@ -488,7 +488,7 @@ class AccountManager @Inject constructor(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    loadErrors.add("Failed to load ${account.name}: ${UrlSanitizer.redact(e.message ?: "Unknown error")}")
+                    loadErrors.add("Failed to load ${account.name}: ${channelLoadErrorMessage(e)}")
                 }
             }
             if (generation != channelLoadGeneration.get()) return

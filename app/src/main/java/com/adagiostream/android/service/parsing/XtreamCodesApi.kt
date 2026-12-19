@@ -6,6 +6,7 @@ import androidx.annotation.VisibleForTesting
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.EPGEntry
 import com.adagiostream.android.model.AccountType
+import com.adagiostream.android.network.HttpStatusException
 import com.adagiostream.android.network.fetch
 import com.adagiostream.android.util.UrlSanitizer
 import kotlinx.coroutines.CancellationException
@@ -14,27 +15,35 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromStream
 import okhttp3.OkHttpClient
 import okhttp3.Request
+
+/** The server rejected the login. iOS wording; the server's own text is not shown. */
+internal class XtreamAuthException : Exception("Authentication failed. Check your username and password.")
 
 class XtreamCodesApi(private val client: OkHttpClient) {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    suspend fun getChannels(config: AccountType.XtreamCodes): List<Channel> =
+    /**
+     * [preSaveCheck]: also fail on `auth: 0` and on an HTTP error for the stream list, which a normal
+     * refresh ignores and treats as an empty list.
+     */
+    suspend fun getChannels(config: AccountType.XtreamCodes, preSaveCheck: Boolean = false): List<Channel> =
         withContext(Dispatchers.IO) {
             val baseUrl = config.host.trimEnd('/')
             UrlSanitizer.requireHttpUrl(baseUrl)
 
             // Authenticate first to get allowed output formats
             val authResponse = authenticate(baseUrl, config.username, config.password)
-                ?: throw Exception("Authentication failed: could not connect to server")
-            if (authResponse.error != null) {
-                throw Exception("Authentication failed: ${authResponse.error}")
-            }
-            if (authResponse.userInfo?.status != null && authResponse.userInfo.status != "Active") {
-                throw Exception("Authentication failed: account status is ${authResponse.userInfo.status}")
+            val status = authResponse.userInfo?.status
+            if (authResponse.error != null ||
+                (status != null && status != "Active") ||
+                (preSaveCheck && status == null && authResponse.userInfo?.auth?.content == "0")
+            ) {
+                throw XtreamAuthException()
             }
             val allowedFormats = authResponse.userInfo?.allowedOutputFormats ?: emptyList()
             val preferredExt = when {
@@ -45,7 +54,7 @@ class XtreamCodesApi(private val client: OkHttpClient) {
             }
 
             val categories = fetchCategories(baseUrl, config.username, config.password)
-            val streams = fetchLiveStreams(baseUrl, config.username, config.password)
+            val streams = fetchLiveStreams(baseUrl, config.username, config.password, preSaveCheck)
 
             val categoryMap = categories.associate { it.categoryId to it.categoryName }
 
@@ -105,17 +114,12 @@ class XtreamCodesApi(private val client: OkHttpClient) {
         baseUrl: String,
         username: String,
         password: String,
-    ): AuthResponse? {
-        return try {
-            val url = "$baseUrl/player_api.php?username=$username&password=$password"
-            val request = Request.Builder().url(url).build()
-            client.fetch(request) { response ->
-                if (response.isSuccessful) json.decodeFromStream<AuthResponse>(response.body.byteStream()) else null
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
+    ): AuthResponse {
+        val url = "$baseUrl/player_api.php?username=$username&password=$password"
+        val request = Request.Builder().url(url).build()
+        return client.fetch(request) { response ->
+            if (!response.isSuccessful) throw HttpStatusException(response.code)
+            json.decodeFromStream<AuthResponse>(response.body.byteStream())
         }
     }
 
@@ -135,31 +139,41 @@ class XtreamCodesApi(private val client: OkHttpClient) {
         baseUrl: String,
         username: String,
         password: String,
+        failOnHttpError: Boolean,
     ): List<XtreamStream> {
         val url = "$baseUrl/player_api.php?username=$username&password=$password&action=get_live_streams"
         val request = Request.Builder().url(url).build()
         return client.fetch(request) { response ->
-            if (response.isSuccessful) json.decodeFromStream<List<XtreamStream>>(response.body.byteStream()) else emptyList()
+            when {
+                response.isSuccessful -> json.decodeFromStream<List<XtreamStream>>(response.body.byteStream())
+                failOnHttpError -> throw HttpStatusException(response.code)
+                else -> emptyList()
+            }
         }
     }
 
     /**
-     * Xtream short-EPG titles/descriptions are base64 of UTF-8 text. Decode only when the value is
-     * strictly canonical base64 (so plain text with spaces, quotes, %, + etc. is untouched) and the
-     * bytes are valid UTF-8 without control characters (so a plain word that merely happens to be
-     * valid base64, like "Test", decodes to invalid UTF-8 and is kept).
+     * Xtream short-EPG titles/descriptions are base64 of UTF-8 text, sometimes line-wrapped or unpadded.
+     * The value is kept as is when it is not canonical base64 (spaces, quotes, %, "TV"), when the bytes are
+     * not valid UTF-8 ("Test") or hold control characters, or when a letters-only word decodes to a line
+     * break or tab ("City").
+     * ponytail: a plain word that decodes to printable text ("Kids", "Rick") is still decoded; telling it
+     * apart needs a per-response check of whether the server encodes at all.
      */
     @VisibleForTesting
     internal fun decodeIfBase64(value: String): String {
-        val text = value.trim()
-        if (text.isEmpty() || text.length % 4 != 0) return value
+        val text = value.trim().replace("\r", "").replace("\n", "")
+        if (text.isEmpty()) return value
         return try {
             val bytes = java.util.Base64.getDecoder().decode(text)
+            // The decoder ignores leftover bits; a real encoder never sets them, so this is a plain word.
+            if (java.util.Base64.getEncoder().encodeToString(bytes).trimEnd('=') != text.trimEnd('=')) return value
             val result = Charsets.UTF_8.newDecoder()
                 .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
                 .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
                 .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
-            if (result.any { it.isISOControl() && it != '\n' && it != '\r' && it != '\t' }) value else result
+            val allowed = if (text.all { it.isLetter() }) "" else "\n\r\t"
+            if (result.any { it.isISOControl() && it !in allowed }) value else result
         } catch (_: Exception) {
             value
         }
@@ -176,6 +190,8 @@ class XtreamCodesApi(private val client: OkHttpClient) {
     private data class UserInfo(
         @SerialName("username") val username: String? = null,
         @SerialName("status") val status: String? = null,
+        // Panels send 1/0 as a number or a string.
+        @SerialName("auth") val auth: JsonPrimitive? = null,
         @SerialName("allowed_output_formats") val allowedOutputFormats: List<String> = emptyList(),
     )
 

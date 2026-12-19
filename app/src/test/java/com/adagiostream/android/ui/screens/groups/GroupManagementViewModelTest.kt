@@ -110,4 +110,11 @@ class GroupManagementViewModelTest {
             reorderFavorites(full, visible, 0, 1),
         )
     }
+
+    @Test
+    fun `reorder drops no favourite when the shown list has one that is no longer saved`() {
+        val full = listOf("Bravo", "Echo", "Delta")
+        val visible = listOf("Bravo", "Removed", "Echo", "Delta")
+        assertEquals(listOf("Echo", "Bravo", "Delta"), reorderFavorites(full, visible, 2, 0))
+    }
 }

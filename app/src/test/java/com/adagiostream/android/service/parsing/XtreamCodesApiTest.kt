@@ -84,9 +84,11 @@ class XtreamCodesApiTest {
         }
     }
 
+    // Only plain words whose decoded bytes are not text (bad UTF-8, control characters, line breaks) can be
+    // told apart from base64. "Kids" (*'l) and "Rick" (F'$) decode to printable text and are still decoded.
     @Test
-    fun `decodeIfBase64 keeps plain titles that happen to be valid base64`() {
-        for (plain in listOf("Test", "News", "abcd", "Live", "Sports")) {
+    fun `decodeIfBase64 keeps plain words that do not decode to text`() {
+        for (plain in listOf("Test", "News", "abcd", "Live", "Sports", "City", "Cats", "Dad", "TV")) {
             assertEquals(plain, api.decodeIfBase64(plain))
         }
     }
@@ -96,5 +98,22 @@ class XtreamCodesApiTest {
         for (plain in listOf("The \"Big\" Game", "100% Sports", "A+E")) {
             assertEquals(plain, api.decodeIfBase64(plain))
         }
+    }
+
+    @Test
+    fun `decodeIfBase64 decodes line-wrapped and unpadded base64`() {
+        val long = "A long description that the server wraps at 76 characters, as MIME base64 encoders do by default."
+        assertEquals(long, api.decodeIfBase64(Base64.encodeToString(long.toByteArray(), Base64.DEFAULT)))
+        assertEquals(long, api.decodeIfBase64(Base64.encodeToString(long.toByteArray(), Base64.CRLF)))
+        for (original in listOf("Morning News", "Morning Show", "Late Movie", "100% Sports")) {
+            val unpadded = Base64.encodeToString(original.toByteArray(), Base64.NO_WRAP or Base64.NO_PADDING)
+            assertEquals(original, api.decodeIfBase64(unpadded))
+        }
+    }
+
+    @Test
+    fun `decodeIfBase64 keeps line breaks inside an encoded description`() {
+        val original = "First line.\nSecond line."
+        assertEquals(original, api.decodeIfBase64(enc(original)))
     }
 }

@@ -1,6 +1,7 @@
 package com.adagiostream.android.service.parsing
 
 import com.adagiostream.android.model.Channel
+import com.adagiostream.android.network.HttpStatusException
 import com.adagiostream.android.network.fetch
 import com.adagiostream.android.util.UrlSanitizer
 import kotlinx.coroutines.Dispatchers
@@ -17,9 +18,7 @@ class M3UParser(private val client: OkHttpClient) {
         UrlSanitizer.requireHttpUrl(url)
         val request = Request.Builder().url(url).build()
         client.fetch(request) { response ->
-            if (!response.isSuccessful) {
-                throw IllegalStateException("HTTP ${response.code} from ${UrlSanitizer.redact(url)}")
-            }
+            if (!response.isSuccessful) throw HttpStatusException(response.code)
             parseContent(response.body.charStream().buffered())
         }
     }

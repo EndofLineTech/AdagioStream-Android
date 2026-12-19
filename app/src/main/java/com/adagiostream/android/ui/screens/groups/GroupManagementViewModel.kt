@@ -90,8 +90,9 @@ class GroupManagementViewModel @Inject constructor(
  * back into [full], so saved favourites that are not currently shown keep their place.
  */
 internal fun reorderFavorites(full: List<String>, visible: List<String>, from: Int, to: Int): List<String> {
-    val moved = visible.toMutableList().also { it.add(to, it.removeAt(from)) }
-    val shown = visible.toSet()
+    // [visible] can lag behind [full]: a name no longer saved must not push a real favourite out.
+    val moved = visible.toMutableList().also { it.add(to, it.removeAt(from)) }.filter { it in full }
+    val shown = moved.toSet()
     val it = moved.iterator()
     return full.map { name -> if (name in shown) it.next() else name }
 }
