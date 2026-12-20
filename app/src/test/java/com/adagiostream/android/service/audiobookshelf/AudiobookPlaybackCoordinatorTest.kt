@@ -594,6 +594,7 @@ class AudiobookPlaybackCoordinatorTest {
         assertEquals(50_000L, play.startPositionMs) // manifest-cached resume
         assertEquals("My Book", play.source.bookTitle)
         assertEquals(400.0, play.source.totalDurationSeconds, 1e-9)
+        assertEquals(account.id, play.source.accountId)
     }
 
     @Test
@@ -1278,6 +1279,124 @@ class AudiobookPlaybackCoordinatorTest {
         coVerify { api.syncSession("sess2", currentTime = 50.0, timeListened = any(), duration = 400.0) }
         coVerify(exactly = 0) { api.syncSession("reopened", any(), any(), any()) }
         coVerify { api.closeSession("reopened") }
+    }
+
+    /** parity-t68.14 */
+    @Test
+    fun `a chosen book counts as opening until it is loaded or has failed`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.openPlaybackSession("book1", any(), any(), any()) } coAnswers { gate.await(); session() }
+        val c = coordinator()
+        assertEquals(false, c.isOpening)
+        val play = launch { c.playAudiobook(account, "book1") }
+        runCurrent()
+        assertTrue(c.isOpening)
+        gate.complete(Unit)
+        play.join()
+        assertEquals(false, c.isOpening)
+        assertEquals(account.id, player.lastPlay!!.source.accountId)
+    }
+
+    // ---- started by the app itself, such as in the car (parity-t68.14) ----
+
+    @Test
+    fun `a chosen book the listener gave up on is not opening, one that a pause holds is, for five minutes`() = runTest {
+        for (how in listOf("stop", "player stop", "radio", "pause")) for (isReady in listOf(false, true)) {
+            setUp()
+            val gate = CompletableDeferred<Unit>()
+            coEvery { api.openPlaybackSession("book1", any(), any(), any()) } coAnswers { gate.await(); session() }
+            val c = coordinator()
+            val play = launch(UnconfinedTestDispatcher(testScheduler)) { c.playAudiobook(account, "book1") }
+            assertEquals(how, true, c.isOpening)
+            assertEquals(how, false, c.isHolding)
+            supersede(how, c)
+            if (isReady) gate.complete(Unit)
+            assertEquals("$how ready=$isReady", how == "pause", c.isHolding)
+            assertEquals("$how ready=$isReady", how == "pause", c.isOpening)
+            nowMs += 5 * 60_000
+            assertEquals("$how ready=$isReady, later", false, c.isOpening || c.isHolding)
+            play.cancel()
+        }
+    }
+
+    private fun stubProgress(finished: Boolean) {
+        val progress = AbsMediaProgress(currentTime = 0.0, isFinished = finished)
+        coEvery { api.getItem("book1") } returns AbsLibraryItem(id = "book1", userMediaProgress = progress)
+        coEvery { api.getEpisodeProgress("show1", any()) } returns progress
+        coEvery { api.getItem("show1") } returns AbsLibraryItem(id = "show1")
+    }
+
+    @Test
+    fun `a book started by itself continues at its place, and gives way to what the listener does`() = runTest {
+        for (how in listOf("nothing", "stop", "player stop", "radio", "another book")) {
+            setUp()
+            stubProgress(finished = false)
+            val gate = CompletableDeferred<Unit>()
+            coEvery { api.openPlaybackSession("book1", any(), any(), any()) } coAnswers { gate.await(); session(currentTime = 120.0) }
+            coEvery { api.openPlaybackSession("book2", any(), any(), any()) } returns session("sess2")
+            val c = coordinator()
+            var started: Boolean? = null
+            launch(UnconfinedTestDispatcher(testScheduler)) { started = c.resumeUnasked(account, "book1", null) }
+            assertEquals(how, true, c.isOpening)
+            assertEquals("$how: no choice", false, c.isChoiceOpening())
+            if (how == "another book") c.playAudiobook(account, "book2") else if (how != "nothing") supersede(how, c)
+            gate.complete(Unit)
+            pass(20_000)
+            assertEquals(how, how == "nothing", started)
+            val expected = when (how) { "nothing" -> listOf("book1"); "another book" -> listOf("book2"); else -> emptyList() }
+            assertEquals(how, expected, player.played.map { it.source.libraryItemId })
+            if (how == "nothing") assertEquals("120 s is 20 s into the second file", 20_000L, player.lastPlay!!.startPositionMs)
+        }
+    }
+
+    /** Its caller cancels it for a pause the listener means. */
+    @Test
+    fun `Bluetooth giving way to the car does not hold a book started by itself`() = runTest {
+        stubProgress(finished = false)
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.openPlaybackSession("book1", any(), any(), any()) } coAnswers { gate.await(); session() }
+        val c = coordinator()
+        launch(UnconfinedTestDispatcher(testScheduler)) { c.resumeUnasked(account, "book1", null) }
+        player.pause++
+        gate.complete(Unit)
+        assertEquals(1, player.played.size)
+    }
+
+    /** parity-t68.66. The server opens a finished item at 0, so its place alone doesn't tell. */
+    @Test
+    fun `a finished book or episode does not start over by itself, only when it is chosen`() = runTest {
+        val over = mapOf<String, () -> Unit>(
+            "server says so" to { stubProgress(finished = true) },
+            "left at its end" to {
+                coEvery { api.openPlaybackSession("book1", any(), any(), any()) } returns session(currentTime = 395.0)
+                coEvery { api.openPlaybackSession("show1", any(), any(), any()) } returns episodeSession("e", currentTime = 1_795.0)
+            },
+            "end not sent yet" to {
+                coEvery { api.batchUpdateProgress(any()) } throws IOException("offline")
+                queue.enqueue(AbsProgressUpdate.of("book1", currentTime = 400.0, duration = 400.0, isFinished = true, lastUpdate = 1))
+                queue.enqueue(AbsProgressUpdate.of("show1", "ep1", currentTime = 1_800.0, duration = 1_800.0, isFinished = true, lastUpdate = 1))
+            },
+            "offline" to { coEvery { api.openPlaybackSession(any(), any(), any(), any()) } throws IOException("offline") },
+            "can't tell" to {
+                coEvery { api.getItem(any()) } throws IOException("offline")
+                coEvery { api.getEpisodeProgress(any(), any()) } throws IOException("offline")
+            },
+        )
+        for ((what, arrange) in over) for (episode in listOf(null, "ep1")) {
+            setUp()
+            stubEpisodeSessions()
+            stubProgress(finished = false)
+            arrange()
+            val id = if (episode == null) "book1" else "show1"
+            val c = coordinator(FakeOfflineSource(offlineBook(currentTime = 400.0), offlineEpisode(currentTime = 1_800.0)))
+            assertEquals("$what $id", false, c.resumeUnasked(account, id, episode))
+            pass(20_000)
+            assertEquals("$what $id", 0, player.played.size)
+            if (what == "left at its end") coVerify(exactly = 1) { api.closeSession(any()) }
+
+            if (episode == null) c.playAudiobook(account, id) else c.playPodcastEpisode(account, id, episode)
+            assertEquals("$what $id, chosen", listOf(0L), player.played.map { it.startPositionMs })
+        }
     }
 
     @Test

@@ -107,4 +107,24 @@ class ResumptionPolicyTest {
         assertEquals(0L, resumeAt(180_000)) // sleep timer, End of track (beads_adagio-g9y)
         assertEquals(170_000L, resumeAt(170_000))
     }
+
+    /** parity-t68.14 */
+    @Test
+    fun `a book or episode resumes only with an account to play it through`() {
+        for ((entry, plan) in mapOf(
+            LastPlayed.Audiobook("b") to ResumptionPolicy.Plan.ResumeAudiobook("1", "b"), // an older record
+            LastPlayed.Audiobook("b", "2") to ResumptionPolicy.Plan.ResumeAudiobook("2", "b"),
+            LastPlayed.PodcastEpisode("s", "e", "2") to ResumptionPolicy.Plan.ResumeAudiobook("2", "s", "e"),
+        )) {
+            assertEquals(plan, ResumptionPolicy.resolve(entry, listOf(channel), hasSubsonicApi = true, audiobookshelfIds = listOf("1", "2")))
+            assertEquals(
+                ResumptionPolicy.Plan.NothingToResume,
+                ResumptionPolicy.resolve(entry, listOf(channel), hasSubsonicApi = true, audiobookshelfIds = emptyList()),
+            )
+        }
+        assertEquals(
+            ResumptionPolicy.Plan.NothingToResume,
+            ResumptionPolicy.resolve(LastPlayed.Audiobook("b", "gone"), emptyList(), hasSubsonicApi = true, audiobookshelfIds = listOf("1")),
+        )
+    }
 }

@@ -136,6 +136,22 @@ class AccountManager @Inject constructor(
     private val _channels = MutableStateFlow<List<Channel>>(emptyList())
     val channels: StateFlow<List<Channel>> = _channels.asStateFlow()
 
+    /** Every channel that isn't hidden, in account order, then those of the user's own playlists (iOS: `visibleChannels`). */
+    val visibleChannels: List<Channel>
+        get() = (_channels.value.filter { isGroupEnabled(it.group) } + customChannels()).distinctBy { it.id }
+
+    /** Hidden ones too: every channel that can be resumed. */
+    val allChannels: List<Channel>
+        get() = _channels.value + customChannels()
+
+    /** An account was deleted, or with null everything: whoever kept channels must drop them. */
+    var onChannelsGone: (accountId: String?) -> Unit = {}
+
+    /** What next and previous step through after [channel] when nobody chose it in a list (parity-t68.58). */
+    fun listWithoutTap(channel: Channel): List<Channel> =
+        visibleChannels.takeIf { shown -> shown.any { it.id == channel.id } }
+            ?: _channels.value.filter { it.group == channel.group } // in a hidden group
+
     private val _groups = MutableStateFlow<List<ChannelGroup>>(emptyList())
     val groups: StateFlow<List<ChannelGroup>> = _groups.asStateFlow()
 
@@ -296,6 +312,7 @@ class AccountManager @Inject constructor(
         // A load still running must not publish the old channels after the reset.
         channelLoadGeneration.incrementAndGet()
         _isLoading.value = false
+        onChannelsGone(null)
         _accounts.value = emptyList()
         accountsUnreadable = null
         _accountsError.value = null
@@ -631,6 +648,7 @@ class AccountManager @Inject constructor(
             accounts.filter { it.id != accountId }
         }
         if (!saved) return
+        onChannelsGone(accountId)
         audiobookDownloads.deleteAllForAccount(accountId) // beads_adagio-295
         loadAllChannels()
     }

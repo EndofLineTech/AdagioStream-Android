@@ -79,6 +79,47 @@ class VLCSessionPlayerTest {
         assertEquals(2, player.mediaItemCount)
     }
 
+    /** Twenty thousand stations, on every metadata and time-shift update. */
+    @Test
+    fun `the list is built again only when the channels change`() {
+        val stations = List(3) { Channel(id = "c$it", name = "C$it", streamURL = "http://$it", group = "G") }
+        val current = MutableStateFlow<Channel?>(stations[0])
+        val list = MutableStateFlow(stations)
+        val player = VLCSessionPlayer(mockk(relaxed = true) {
+            every { playbackSource } returns MutableStateFlow(null)
+            every { timeShiftStatus } returns MutableStateFlow<TimeShiftStatus?>(null)
+            every { playbackState } returns MutableStateFlow<PlaybackState>(PlaybackState.Playing)
+            every { currentChannel } returns current
+            every { channelList } returns list
+        })
+        shadowOf(Looper.getMainLooper()).idle()
+        val before = player.getMediaItemAt(2)
+
+        current.value = stations[1]
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(1, player.currentMediaItemIndex)
+        assertSame(before, player.getMediaItemAt(2))
+        assertEquals(listOf("C0", "C1", "C2"), (0..2).map { player.getMediaItemAt(it).mediaMetadata.title.toString() })
+
+        list.value = stations.drop(1)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf("c1", "c2"), (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId })
+    }
+
+    @Test
+    fun `a station that is no longer in the list shows itself, not the first one`() {
+        val stations = List(3) { Channel(id = "c$it", name = "C$it", streamURL = "http://$it", group = "G") }
+        val player = VLCSessionPlayer(mockk(relaxed = true) {
+            every { playbackSource } returns MutableStateFlow(null)
+            every { timeShiftStatus } returns MutableStateFlow<TimeShiftStatus?>(null)
+            every { playbackState } returns MutableStateFlow<PlaybackState>(PlaybackState.Playing)
+            every { currentChannel } returns MutableStateFlow<Channel?>(stations[0])
+            every { channelList } returns MutableStateFlow(stations.drop(1))
+        })
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("c0", player.currentMediaItem?.mediaId)
+    }
+
     /**
      * beads_adagio-ir7.3 (port of iOS evf): a playback Error reaches the media
      * session as a PlaybackException carrying the message, so Android Auto and
