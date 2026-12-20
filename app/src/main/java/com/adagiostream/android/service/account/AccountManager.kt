@@ -4,6 +4,7 @@ import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.Channel
+import com.adagiostream.android.model.epgFor
 import com.adagiostream.android.model.epgKey
 import com.adagiostream.android.model.sharedGuideId
 import com.adagiostream.android.model.ChannelGroup
@@ -32,6 +33,7 @@ import com.adagiostream.android.util.DebugLogger
 import com.adagiostream.android.util.UrlSanitizer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -65,6 +67,34 @@ class AccountManager @Inject constructor(
     private val audiobookDownloads: AudiobookDownloadActions,
 ) : AccountRepository {
     companion object {
+        /** [short] wins over every programme it overlaps (a changed start counts); the rest of [full] stays. */
+        internal fun mergeShortGuide(full: List<EPGEntry>, short: List<EPGEntry>): List<EPGEntry> =
+            (full.filter { old -> short.none { it.start < old.end && old.start < it.end } } + short).sortedBy { it.start }
+
+        /**
+         * [full] with the short guides on top, as iOS overlayShortGuides. [shorts] come in account list order.
+         * 1. Shared entries: only the [owners] account (the first with a full guide for the id) updates one; where no
+         *    full guide has the id, the first short guide creates it.
+         * 2. Each account's own entry: its short guide over its full guide, or over the shared entry if it has none.
+         */
+        private fun overlayShortGuides(
+            full: Map<String, List<EPGEntry>>,
+            owners: Map<String, String>,
+            shorts: List<ShortGuide>,
+        ): Map<String, List<EPGEntry>> {
+            val merged = full.toMutableMap()
+            for ((channel, entries) in shorts) {
+                val shared = channel.sharedGuideId ?: continue
+                if (shared !in merged || owners[shared] == channel.accountId) {
+                    merged[shared] = mergeShortGuide(merged[shared].orEmpty(), entries)
+                }
+            }
+            for ((channel, entries) in shorts) {
+                merged[channel.epgKey()] = mergeShortGuide(merged.epgFor(channel).orEmpty(), entries)
+            }
+            return merged
+        }
+
         // "All groups shown" also covers the groups of an account that isn't loaded, whose names are not
         // known. When it turns into a list of names, the list gets an entry for each such account, and the
         // hidden names, until the account is back (as on iOS). The NUL keeps both apart from real group names;
@@ -144,6 +174,7 @@ class AccountManager @Inject constructor(
     // On-demand short guides since the last full load, by epgKey.
     private val shortEpg = linkedMapOf<String, ShortGuide>()
     private var shortEpgExpiry: Job? = null
+    private val epgPublishMutex = Mutex()
     private data class ShortGuide(val channel: Channel, val entries: List<EPGEntry>, val type: AccountType)
     // Last good guide per account with the details it was downloaded for (iOS epgByProvider).
     private val epgByAccount = mutableMapOf<String, Pair<AccountType, Map<String, List<EPGEntry>>>>()
@@ -173,6 +204,8 @@ class AccountManager @Inject constructor(
     private var sxmRuntimeGeneration = 0
     /** Injectable clock for the ad-hold limit (beads_adagio-ir7.5). */
     internal var clock: () -> Long = System::currentTimeMillis
+    /** Where the guide map is rebuilt: copying it for tens of thousands of channels must not block the screen. */
+    internal var epgDispatcher: CoroutineDispatcher = Dispatchers.Default
 
     /**
      * Last time the poll or the feed returned a real track, by app channel ID.
@@ -922,7 +955,7 @@ class AccountManager @Inject constructor(
         val config = account.type as? AccountType.XtreamCodes ?: return
 
         try {
-            val entries = xtreamApi.getShortEPG(streamId, config).filter { it.end > clock() }
+            val entries = xtreamApi.getShortEPG(streamId, config).filter { it.end > maxOf(clock(), it.start) }
             // A late reply must not bring back listings of an account removed, disabled or edited meanwhile.
             val current = _accounts.value.find { it.id == account.id }
             if (entries.isNotEmpty() && current?.isEnabled == true && current.type == account.type) {
@@ -937,25 +970,27 @@ class AccountManager @Inject constructor(
     }
 
     /**
-     * Publishes [fullEpg] with each short guide replacing its channel's entries. Ended programmes are
-     * dropped, and this runs again when the next one ends, so a finished short guide hides nothing.
-     * delay() stands still in deep sleep, so the wait checks the clock at least once a minute.
+     * Publishes [fullEpg] with the short guides merged in. Ended programmes are dropped, and this runs
+     * again when the next one ends, so a finished short guide hides nothing.
+     * Runs in [scope], so a caller cancelled meanwhile (another channel tuned) doesn't lose a stored
+     * guide; one at a time, so an older map never replaces a newer one.
      */
-    private fun publishEpg() {
-        val now = clock()
-        shortEpg.replaceAll { _, short -> short.copy(entries = short.entries.filter { it.end > now }) }
-        shortEpg.values.removeAll { it.entries.isEmpty() }
-        val merged = fullEpg.toMutableMap()
-        val owners = sharedEpgOwner.toMutableMap()
-        for ((key, short) in shortEpg) {
-            val (channel, entries) = short
-            merged[key] = entries
-            // Shared entry: fill a gap, or refresh what this account supplied; never take another's.
-            val shared = channel.sharedGuideId ?: continue
-            if (owners.getOrPut(shared) { channel.accountId.orEmpty() } == channel.accountId) merged[shared] = entries
+    private suspend fun publishEpg() = scope.launch {
+        epgPublishMutex.withLock {
+            val now = clock()
+            shortEpg.replaceAll { _, short -> short.copy(entries = short.entries.filter { it.end > now }) }
+            shortEpg.values.removeAll { it.entries.isEmpty() }
+            val full = fullEpg
+            val owners = sharedEpgOwner
+            val shorts = _accounts.value.flatMap { account -> shortEpg.values.filter { it.channel.accountId == account.id } }
+            // Assigned there too: the flow compares the old and new maps.
+            withContext(epgDispatcher) { _epgEntries.value = overlayShortGuides(full, owners, shorts) }
         }
-        _epgEntries.value = merged
+        scheduleShortEpgExpiry()
+    }.join()
 
+    /** delay() stands still in deep sleep, so the wait checks the clock at least once a minute. */
+    private fun scheduleShortEpgExpiry() {
         shortEpgExpiry?.cancel()
         val nextEnd = shortEpg.values.flatMap { it.entries }.minOfOrNull { it.end } ?: return
         shortEpgExpiry = scope.launch {
