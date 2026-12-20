@@ -1,6 +1,10 @@
 package com.adagiostream.android.service.player
 
 import android.app.Application
+import android.app.ForegroundServiceStartNotAllowedException
+import android.content.ComponentName
+import android.content.ContextWrapper
+import android.content.Intent
 import android.media.AudioManager
 import android.net.Uri
 import android.os.SystemClock
@@ -79,7 +83,15 @@ class RecordingMedia {
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, shadows = [RecordingMedia::class])
 class ReopenTokenTest : FakeVlcTest() {
-    override fun createWrapper() = VLCPlayerWrapper(context, 1, CastManager(context))
+    /** Android refuses to start the service, as it does from the background. */
+    private var refusesService = false
+
+    override fun createWrapper() = VLCPlayerWrapper(object : ContextWrapper(context) {
+        override fun startForegroundService(service: Intent): ComponentName? {
+            if (refusesService) throw ForegroundServiceStartNotAllowedException("not allowed")
+            return super.startForegroundService(service)
+        }
+    }, 1, CastManager(context))
 
     /** Takes one access token at a time, and each refresh token once. */
     private class Server : Interceptor {
@@ -89,6 +101,7 @@ class ReopenTokenTest : FakeVlcTest() {
         /** Requests whose path contains this wait for [gate]. */
         @Volatile var held: String? = null
         val gate = CountDownLatch(1)
+        val arrived = CopyOnWriteArrayList<String>()
         val answered = CopyOnWriteArrayList<String>()
         /** The places synced. */
         val places = CopyOnWriteArrayList<Double>()
@@ -99,6 +112,7 @@ class ReopenTokenTest : FakeVlcTest() {
         override fun intercept(chain: Interceptor.Chain): Response {
             val request = chain.request()
             val path = request.url.encodedPath
+            arrived += path
             if (held?.let { it in path } == true) gate.await(20, TimeUnit.SECONDS)
             if (isDown) throw IOException("down")
             val (code, body) = synchronized(this) {
@@ -182,7 +196,7 @@ class ReopenTokenTest : FakeVlcTest() {
         RecordingMedia.opened.clear()
     }
 
-    private fun choose(id: String) { main.launch { coordinator.playAudiobook(account, id) }; advance(0) }
+    private fun choose(id: String) = main.launch { coordinator.playAudiobook(account, id) }.also { advance(0) }
 
     private fun hearTo(ms: Long) {
         vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
@@ -429,6 +443,108 @@ class ReopenTokenTest : FakeVlcTest() {
         }
     }
 
+    @Test
+    fun `a cut book that is chosen again without a signal still resumes when the network returns`() {
+        /** Chooses [id], which fails as there is no signal. */
+        fun fails(id: String) {
+            server.isDown = true
+            val choice = choose(id)
+            await("$id failed") { choice.isCompleted }
+            advance(0)
+        }
+        val cases = mapOf<String, () -> Unit>(
+            "chosen after the cut" to { cut(); fails("b") },
+            "chosen long after the cut" to { cut(); advance(6 * 60_000); fails("b") },
+            "chosen after a pause" to { cut(); wrapper.pause(); fails("b") },
+            "chosen after another book" to { cut(); fails("other"); fails("b") },
+            "cut while it opens" to {
+                server.held = "/play"
+                val choice = choose("b")
+                cut()
+                server.isDown = true
+                server.gate.countDown()
+                await("failed") { choice.isCompleted }
+                advance(0)
+            },
+            "chosen while the server is asked for an address" to {
+                cut()
+                server.held = "/"
+                networkIsBack()
+                assertEquals(PlaybackState.Buffering, state)
+                val choice = choose("b")
+                server.isDown = true
+                server.gate.countDown()
+                await("both failed") { choice.isCompleted && state !is PlaybackState.Buffering }
+            },
+        )
+        val stays = cases.filter { (what, act) ->
+            advance(60_000) // a cut right after the network changed is another case
+            start()
+            act()
+            assertNothingOpens(what)
+            server.isDown = false
+            networkIsBack()
+            repeat(40) { if (RecordingMedia.opened.isEmpty()) { Thread.sleep(10); advance(0) } }
+            if (RecordingMedia.opened.isNotEmpty()) {
+                assertOpened(what, "/b/f0", 200_000)
+                assertEquals("$what: no pause holds", 0, wrapper.listenerPause)
+            }
+            RecordingMedia.opened.isEmpty()
+        }
+        assertEquals("not resumed", emptySet<String>(), stays.keys)
+
+        advance(60_000)
+        start()
+        cut()
+        fails("b")
+        wrapper.pause()
+        server.isDown = false
+        networkIsBack()
+        assertNothingOpens("paused after the try")
+
+        advance(60_000)
+        start()
+        cut()
+        fails("b")
+        fails("other")
+        server.isDown = false
+        networkIsBack()
+        assertNothingOpens("another book chosen last")
+    }
+
+    @Test
+    fun `a book or track goes on after a long call although Android refuses the service`() {
+        fun call() {
+            focus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+            await("interrupted") { !vlcPlaying }
+            vlc(MediaPlayer.Event.Paused)
+            advance(60_000)
+            refusesService = true
+        }
+        start()
+        call()
+        opens { focus(AudioManager.AUDIOFOCUS_GAIN) }
+        assertOpened("book", "/b/f0", 200_000)
+        hearTo(200_000)
+
+        refusesService = false
+        start()
+        call()
+        server.isDown = true
+        focus(AudioManager.AUDIOFOCUS_GAIN)
+        await("the error") { state is PlaybackState.Error }
+        assertEquals("without the server too", 200_000, wrapper.currentPositionMs())
+
+        refusesService = false
+        server.isDown = false
+        opens { wrapper.playLibraryTrack("http://127.0.0.1/t", PlaybackSource.Library(TestFixtures.makeTracks(1), 0), 0) }
+        hearTo(90_000)
+        call()
+        opens { focus(AudioManager.AUDIOFOCUS_GAIN) }
+        assertEquals("music", 90_000, wrapper.currentPositionMs())
+        hearTo(90_000)
+    }
+
     private fun assertNothingElseOpens() {
         RecordingMedia.opened.clear()
         assertNothingOpens("after that")
@@ -579,6 +695,45 @@ class ReopenTokenTest : FakeVlcTest() {
         assertTrue("the library", runBlocking { withTimeout(1_000) { load.await() } }.isSuccess)
         await("the player") { "/api/session/s-b/sync 200" in server.answered }
         assertTrue("stored", server.takes(signIn.accessToken))
+    }
+
+    @Test
+    fun `requests that start together all succeed when the held and the stored tokens have both expired`() {
+        for (count in listOf(2, 4)) {
+            // The library, after the player refreshed.
+            start()
+            val library = library()
+            server.expire()
+            advance(21_000)
+            await("the player refreshed") { server.takes(signIn.accessToken) }
+            server.expire()
+            server.arrived.clear()
+            server.held = "/api/libraries"
+            val loads = List(count) { main.async(Dispatchers.IO) { runCatching { library.getLibraries() } } }
+            await("all asked") { server.arrived.count { it == "/api/libraries" } == count }
+            server.gate.countDown()
+            await("answered") { loads.all { it.isCompleted } }
+            val errors = loads.mapNotNull { load -> runBlocking { withTimeout(1_000) { load.await() } }.exceptionOrNull()?.message }
+            assertEquals("library, $count", emptyList<String>(), errors)
+            assertTrue("stored", server.takes(signIn.accessToken))
+
+            // The player, after the library refreshed: each seek into another file syncs and asks for an address.
+            start()
+            server.expire()
+            loads("library", library())
+            server.expire()
+            server.arrived.clear()
+            server.answered.clear()
+            server.held = "/api/"
+            val targets = listOf(450.0, 100.0).take(count / 2)
+            opens {
+                targets.forEach(coordinator::seekTo)
+                await("all asked") { server.arrived.size == count }
+                server.gate.countDown()
+            }
+            assertOpened("player, $count", if (count == 2) "/b/f1" else "/b/f0", if (count == 2) 50_000 else 100_000)
+            await("synced") { server.places.size == count / 2 }
+        }
     }
 
     @Test

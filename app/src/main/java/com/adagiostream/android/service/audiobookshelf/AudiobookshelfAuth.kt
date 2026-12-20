@@ -138,8 +138,8 @@ class AudiobookshelfAuth(
 
     /**
      * Executes [request] with `Authorization: Bearer` injected. On a 401 it
-     * refreshes once (rotating the refresh token, coalesced across concurrent
-     * callers), retries with the new token, and returns the retried response.
+     * refreshes at most once (rotating the refresh token, coalesced across concurrent
+     * callers), retries with each newer token, and returns the last response.
      * If no tokens are present it takes newer [storedTokens], or logs in first.
      *
      * The caller owns closing the returned [Response], and must not read or close it on Main: use [fetch].
@@ -176,11 +176,12 @@ class AudiobookshelfAuth(
      * Refreshes at most once for a wave of concurrent 401s. If someone already
      * rotated the pair since this caller's 401 (its access token changed), the
      * caller skips the refresh and just retries with the new token. Another session's newer pair is
-     * taken instead of a refresh. Returns whether it was.
+     * taken instead of a refresh. Returns whether the caller may come again: those tokens can have expired
+     * too. Never after its own refresh, so a server that refuses everything gets one from each request at most.
      */
     private suspend fun refreshIfNeeded(staleAccessToken: String): Boolean = refreshMutex.withLock {
         val current = tokens?.accessToken
-        if (current != null && current != staleAccessToken) return false // already rotated
+        if (current != null && current != staleAccessToken) return true // already rotated
         if (takeStored()) return true
         refresh()
         false
@@ -203,8 +204,8 @@ class AudiobookshelfAuth(
      * success.
      *
      * Failure policy: tokens are cleared (→ [AudiobookshelfApiException.ReauthRequired])
-     * ONLY on a definitive 4xx rejection from the server. Transport errors
-     * (timeout/unreachable), 5xx, and malformed 2xx bodies KEEP the stored pair
+     * ONLY on a definitive rejection from the server (400, 401, 403). Transport errors
+     * (timeout/unreachable), any other status, and malformed 2xx bodies KEEP the stored pair
      * and surface the matching typed error — a network blip must not force a
      * re-login. If the server really rotated and this response was lost, the
      * next refresh 401s and clears cleanly.
@@ -227,7 +228,7 @@ class AudiobookshelfAuth(
         val response = perform(request)
         response.use { resp ->
             when {
-                resp.code in 400..499 -> {
+                resp.code in REFUSED -> {
                     if (awaitStored()) return@withContext
                     // Definitive rejection — the pair is dead.
                     forgetTokens()
@@ -310,6 +311,9 @@ class AudiobookshelfAuth(
     private data class LoginRequest(val username: String, val password: String)
 
     companion object {
+        /** Replies to a refresh that mean the pair is dead. Others, such as 408 and 429, may pass. */
+        private val REFUSED = setOf(400, 401, 403)
+
         /** How long another session may take to store the tokens it got. */
         private const val STORING_MS = 2_000L
 

@@ -109,6 +109,12 @@ class AudiobookPlaybackCoordinatorTest {
             reopensCancelled++
         }
 
+        var reopensAllowed = 0
+        override fun allowReopen() {
+            touched("allow reopen")
+            reopensAllowed++
+        }
+
         var gaveUp: String? = null
         override fun giveUpNext(message: String) {
             touched("give up")
@@ -1782,5 +1788,31 @@ class AudiobookPlaybackCoordinatorTest {
         player.positionMs = 35_995_000
         c.syncNow()
         assertTrue("within 10 s", queue.snapshot().single().isFinished)
+    }
+
+    @Test
+    fun `only the active item chosen again, before its end, may still resume by itself`() = runTest {
+        val c = coordinator()
+        val context = PodcastPlaybackContext("show", "Show", emptyList(), PodcastEpisodeOrder.NEWEST_FIRST)
+        fun counts() = player.reopensAllowed to player.reopensCancelled
+        c.playPodcastEpisode(account, "show", "e1", context, resumeOverride = 300.0) // in its last file
+        assertEquals("the first", 0 to 1, counts())
+        coEvery { api.openPlaybackSession(any(), any(), any(), any()) } throws AudiobookshelfApiException.TimedOut
+
+        c.playPodcastEpisode(account, "show", "e1", context)
+        assertEquals("again", 1 to 1, counts())
+        c.playPodcastEpisode(account, "show", "e2", context)
+        assertEquals("another episode", 1 to 2, counts())
+        c.playAudiobook(account, "show")
+        assertEquals("another item", 1 to 3, counts())
+
+        val chosen = CompletableDeferred<AbsPlaybackSession>()
+        coEvery { api.openPlaybackSession(any(), any(), any(), any()) } coAnswers { chosen.await() }
+        testScope.launch { c.playPodcastEpisode(account, "show", "e1", context) }
+        assertEquals("again", 2 to 3, counts())
+        c.onFileEnded() // the episode being opened comes next, so this one stays active
+        testScope.launch { c.playPodcastEpisode(account, "show", "e1", context) }
+        assertEquals("after its end", 2 to 4, counts())
+        c.stop()
     }
 }

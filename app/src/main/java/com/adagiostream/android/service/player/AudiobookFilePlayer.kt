@@ -52,6 +52,9 @@ interface AudiobookFilePlayer {
      */
     fun cancelReopen()
 
+    /** The listener chose the loaded item again: if that fails, the network's return still opens it, if it was cut off. */
+    fun allowReopen()
+
     /** Stops playback entirely. */
     fun stop()
 

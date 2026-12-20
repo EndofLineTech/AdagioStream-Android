@@ -168,7 +168,7 @@ class AudiobookPlaybackCoordinator(
     private var ended = false
 
     /** The listener's own choice, if it could not be opened and the active item [ended]: this comes next, not its successor. */
-    private var chosenNext: (suspend (Request) -> Boolean)? = null
+    private var chosenNext: Choice? = null
 
     /** The listener's own choice that a pause kept from starting: the next play opens it, if it comes soon. */
     private var held: Request? = null
@@ -183,6 +183,12 @@ class AudiobookPlaybackCoordinator(
         while (true) tokens = refreshed[tokens] ?: return tokens
     }
 
+    private class Choice(val libraryItemId: String, val episodeId: String?, val play: suspend (Request) -> Boolean)
+
+    /** Whether the listener chose the active item again, unless it has [ended]. */
+    private fun Choice.isActiveItem() = active && !ended &&
+        libraryItemId == this@AudiobookPlaybackCoordinator.libraryItemId && episodeId == this@AudiobookPlaybackCoordinator.episodeId
+
     /**
      * A play still looking for its episode or session. The listener's last choice wins: any later play or
      * [stop] here takes its place, and so does one in the player. What the player does by itself, such as
@@ -191,7 +197,7 @@ class AudiobookPlaybackCoordinator(
     private inner class Request(
         private val deadline: Long = Long.MAX_VALUE,
         /** The listener's own, see [held]. */
-        val choice: (suspend (Request) -> Boolean)? = null,
+        val choice: Choice? = null,
     ) {
         val heldUntil = clock() + AUTO_START_LIMIT_MS
         private val id = requests.incrementAndGet()
@@ -302,7 +308,7 @@ class AudiobookPlaybackCoordinator(
      * AudiobookPlaybackLauncher calls.
      */
     suspend fun playAudiobook(account: Account, libraryItemId: String, resumeOverride: Double? = null) {
-        playChosen { startPlayback(account, libraryItemId, episodeId = null, context = null, resumeOverride, it) }
+        playChosen(Choice(libraryItemId, null) { startPlayback(account, libraryItemId, episodeId = null, context = null, resumeOverride, it) })
     }
 
     /**
@@ -322,7 +328,7 @@ class AudiobookPlaybackCoordinator(
         context: PodcastPlaybackContext? = null,
         resumeOverride: Double? = null,
     ) {
-        playChosen { startPlayback(account, showLibraryItemId, episodeId, context, resumeOverride, it) }
+        playChosen(Choice(showLibraryItemId, episodeId) { startPlayback(account, showLibraryItemId, episodeId, context, resumeOverride, it) })
     }
 
     /** The listener's play ended a pause. Call on [mainDispatcher]. */
@@ -330,8 +336,8 @@ class AudiobookPlaybackCoordinator(
         takeHeld()?.let { scope.launch { playChosen(it) } }
     }
 
-    /** Whether something the listener chose is still being opened. */
-    fun isChoiceOpening(): Boolean = opening?.choice != null
+    /** Whether something the listener chose is still being opened, other than the active item. */
+    fun isChoiceOpening(): Boolean = opening?.choice?.let { !it.isActiveItem() } ?: false
 
     /**
      * The loaded file's address: the token the book was opened with may have expired. Any
@@ -343,15 +349,15 @@ class AudiobookPlaybackCoordinator(
         return api.resolveContentUrl(file.contentUrl)?.toString() ?: throw AudiobookshelfApiException.ReauthRequired
     }
 
-    private suspend fun playChosen(play: suspend (Request) -> Boolean) {
+    private suspend fun playChosen(choice: Choice) {
         val request = withContext(mainDispatcher) {
             chosenNext = null
-            player.cancelReopen()
-            Request(choice = play)
+            if (choice.isActiveItem()) player.allowReopen() else player.cancelReopen()
+            Request(choice = choice)
         }
         var started = false
         try {
-            started = play(request)
+            started = choice.play(request)
         } finally {
             // Not in the caller's scope: the screen it was chosen on may be gone.
             if (!started) scope.launch {
@@ -360,8 +366,8 @@ class AudiobookPlaybackCoordinator(
                     if (request.isHeld()) {
                         held = request
                     } else if (ended) {
-                        chosenNext = play
-                        openNext(play)
+                        chosenNext = choice
+                        openNext(choice.play)
                     }
                 }
             }
@@ -702,7 +708,7 @@ class AudiobookPlaybackCoordinator(
             ended = true
             takeHeld()?.let { chosenNext = it }
             if (opening?.isWanted() == true) return // what comes next is being opened already
-            chosenNext?.let { return openNext(it) }
+            chosenNext?.let { return openNext(it.play) }
         }
         val ctx = podcastContext
         val epId = episodeId

@@ -8,6 +8,7 @@ import android.os.Looper
 import android.os.PowerManager
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.PlaybackState
+import io.mockk.clearMocks
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -92,6 +93,7 @@ abstract class FakeVlcTest {
         scope.cancel()
         live.close()
         unmockkObject(VlcFactory)
+        clearMocks(player, media, answers = false) // every recorded call holds a stack trace, and the suite's heap is nearly full
     }
 
     protected val state get() = wrapper.playbackState.value

@@ -108,7 +108,7 @@ class VLCPlayerWrapper(
     /** An address for the loaded book or episode file that works now, or throws why there is none. See [openWithFreshUrl]. */
     var freshAudiobookUrl: (suspend () -> String)? = null
 
-    /** Whether a book or episode the listener chose is being opened: until it plays or fails, nothing else starts by itself. */
+    /** Whether another book or episode the listener chose is being opened: until it plays or fails, the loaded one doesn't start by itself. */
     var isChoiceOpening: () -> Boolean = { false }
 
     private val _bitrateKbps = kotlinx.coroutines.flow.MutableStateFlow(0f)
@@ -388,6 +388,7 @@ class VLCPlayerWrapper(
         if (_playbackState.value is PlaybackState.Error && _playbackSource.value is PlaybackSource.Audiobook &&
             SystemClock.elapsedRealtime() < (lastCut?.reopenUntilMs ?: 0)
         ) {
+            listenerPause = 0 // one from before the listener chose it again
             return reopenOnDemand(_playbackSource.value, onDemandStartPositionMs, onDemandRate)
         }
         networkChangedAtMs = SystemClock.elapsedRealtime()
@@ -812,6 +813,10 @@ class VLCPlayerWrapper(
             haltPlayer()
             _playbackState.value = PlaybackState.Paused
         }
+    }
+
+    override fun allowReopen() {
+        lastCut?.reopenUntilMs = SystemClock.elapsedRealtime() + AUTO_START_LIMIT_MS
     }
 
     override fun giveUpNext(message: String) {
@@ -1249,7 +1254,7 @@ class VLCPlayerWrapper(
         val shift = timeShift
         val buffer = capture
         if (shift == null || buffer == null) return playLiveNow(channel)
-        startRadioService() // Android 16 stops it 10 min into a pause; the buffer outlives it
+        startPlaybackService() // Android 16 stops it 10 min into a pause; the buffer outlives it
         val now = SystemClock.elapsedRealtime()
         val plan = TimeShiftPolicy.resumePlan(shift.playerHeld, now - shift.pausedAtMs, shift.heardAtMs, buffer.snapshot())
         DebugLogger.log("TimeShift: resume after ${now - shift.pausedAtMs}ms: $plan", DebugLogger.Category.TIMESHIFT)
@@ -1282,7 +1287,7 @@ class VLCPlayerWrapper(
     }
 
     /** Android refuses this from the background, e.g. when a long call ends after it stopped the service. */
-    private fun startRadioService() {
+    private fun startPlaybackService() {
         try {
             ContextCompat.startForegroundService(context, Intent(context, AudioPlaybackService::class.java))
         } catch (e: IllegalStateException) {
@@ -1418,7 +1423,7 @@ class VLCPlayerWrapper(
         peakBitrateKbps = 0f
         _streamStartedAt.value = System.currentTimeMillis()
 
-        startRadioService()
+        startPlaybackService()
 
         if (castManager.isCasting.value) {
             DebugLogger.log("doPlay(): casting ${channel.name} to Cast device", DebugLogger.Category.PLAYER)
@@ -1500,9 +1505,7 @@ class VLCPlayerWrapper(
         peakBitrateKbps = 0f
         _streamStartedAt.value = System.currentTimeMillis()
 
-        ContextCompat.startForegroundService(
-            context, Intent(context, AudioPlaybackService::class.java)
-        )
+        startPlaybackService()
 
         val focusResult = audioManager.requestAudioFocus(audioFocusRequest)
         if (focusResult != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
@@ -1596,9 +1599,7 @@ class VLCPlayerWrapper(
         peakBitrateKbps = 0f
         _streamStartedAt.value = System.currentTimeMillis()
 
-        ContextCompat.startForegroundService(
-            context, Intent(context, AudioPlaybackService::class.java)
-        )
+        startPlaybackService()
 
         val focusResult = audioManager.requestAudioFocus(audioFocusRequest)
         if (focusResult != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
@@ -1788,7 +1789,7 @@ class VLCPlayerWrapper(
             // N-1: opening capture cancelled by a user pause left the player stopped.
             // S-B: Error/Idle on-demand — re-open at the failure point, not the dead media's :start-time.
             ResumeRoute.Reopen -> {
-                lastCut?.reopenUntilMs = SystemClock.elapsedRealtime() + AUTO_START_LIMIT_MS
+                allowReopen()
                 reopenOnDemand(_playbackSource.value, onDemandStartPositionMs, onDemandRate)
             }
             ResumeRoute.PlayChannel -> channel?.let { notChosen { play(it) } }
