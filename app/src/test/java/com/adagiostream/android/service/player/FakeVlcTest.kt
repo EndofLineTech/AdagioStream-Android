@@ -1,10 +1,14 @@
 package com.adagiostream.android.service.player
 
 import android.app.Application
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.net.ConnectivityManager
 import android.os.Looper
 import android.os.PowerManager
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.PlaybackState
+import io.mockk.clearMocks
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -39,6 +43,7 @@ abstract class FakeVlcTest {
     protected var vlcPlaying = false
     /** Audio buffers the current player has put out: 0 = not heard yet. */
     protected var played = 0
+    protected var read = 0
     /** The player's position, and the volume last set on it. */
     @Volatile protected var time = 0L
     @Volatile protected var volume = 100
@@ -47,7 +52,7 @@ abstract class FakeVlcTest {
     /** Called on the player's thread. */
     @Volatile protected var onVolume: (Int) -> Unit = {}
     private val media = mockk<IMedia>(relaxed = true) {
-        every { stats } answers { IMedia.Stats(0, 0f, 0, 0f, 0, 0, 0, 0, 0, 0, played, 0, 0, 0, 0f) }
+        every { stats } answers { IMedia.Stats(read, 0f, 0, 0f, 0, 0, 0, 0, 0, 0, played, 0, 0, 0, 0f) }
     }
     private var listener: MediaPlayer.EventListener? = null
     /** Calls to the player: opening and un-pausing both play. */
@@ -88,6 +93,7 @@ abstract class FakeVlcTest {
         scope.cancel()
         live.close()
         unmockkObject(VlcFactory)
+        clearMocks(player, media, answers = false) // every recorded call holds a stack trace, and the suite's heap is nearly full
     }
 
     protected val state get() = wrapper.playbackState.value
@@ -105,6 +111,18 @@ abstract class FakeVlcTest {
             check(System.nanoTime() < deadline) { "timed out: $what (state=$state status=$status events=$events)" }
             Thread.sleep(5)
         }
+    }
+
+    protected fun focus(change: Int) {
+        val request: AudioFocusRequest = shadowOf(context.getSystemService(AudioManager::class.java)).lastAudioFocusRequest.audioFocusRequest
+        val listener = AudioFocusRequest::class.java.getMethod("getOnAudioFocusChangeListener").invoke(request)
+        (listener as AudioManager.OnAudioFocusChangeListener).onAudioFocusChange(change)
+        advance(0)
+    }
+
+    protected fun networkIsBack() {
+        shadowOf(context.getSystemService(ConnectivityManager::class.java)).networkCallbacks.forEach { it.onAvailable(mockk(relaxed = true)) }
+        advance(0)
     }
 
     protected fun vlc(vararg types: Int) {

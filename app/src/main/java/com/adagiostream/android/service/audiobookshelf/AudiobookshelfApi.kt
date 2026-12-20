@@ -143,7 +143,7 @@ class AudiobookshelfApi(
             .url(buildUrl("/api/me/progress/$libraryItemId/$episodeId"))
             .get()
             .build()
-        return auth.execute(request).use { resp ->
+        return auth.fetch(request) { resp ->
             when {
                 resp.code == 404 -> null
                 resp.code !in 200..299 -> throw AudiobookshelfApiException.ServerError(resp.code)
@@ -191,7 +191,7 @@ class AudiobookshelfApi(
             .header("Content-Type", "application/json")
             .post(body.toRequestBody(AudiobookshelfAuth.JSON_MEDIA_TYPE))
             .build()
-        return auth.execute(request).use { resp ->
+        return auth.fetch(request) { resp ->
             if (resp.code !in 200..299) throw AudiobookshelfApiException.ServerError(resp.code)
             decode(AbsPlaybackSession.serializer(), resp.body.string())
         }
@@ -217,7 +217,7 @@ class AudiobookshelfApi(
             .header("Content-Type", "application/json")
             .post(body.toRequestBody(AudiobookshelfAuth.JSON_MEDIA_TYPE))
             .build()
-        auth.execute(request).use { resp ->
+        auth.fetch(request) { resp ->
             when {
                 resp.code == 404 -> throw AudiobookshelfApiException.SessionNotFound
                 resp.code !in 200..299 -> throw AudiobookshelfApiException.ServerError(resp.code)
@@ -234,7 +234,7 @@ class AudiobookshelfApi(
                 .header("Content-Type", "application/json")
                 .post("{}".toRequestBody(AudiobookshelfAuth.JSON_MEDIA_TYPE))
                 .build()
-            auth.execute(request).close()
+            auth.fetch(request) {}
         } catch (_: Exception) {
             // Best-effort.
         }
@@ -257,7 +257,7 @@ class AudiobookshelfApi(
             .header("Content-Type", "application/json")
             .patch(body.toRequestBody(AudiobookshelfAuth.JSON_MEDIA_TYPE))
             .build()
-        auth.execute(request).use { resp ->
+        auth.fetch(request) { resp ->
             if (resp.code !in 200..299) throw AudiobookshelfApiException.ServerError(resp.code)
         }
     }
@@ -314,7 +314,7 @@ class AudiobookshelfApi(
         params: Map<String, String> = emptyMap(),
     ): T {
         val request = Request.Builder().url(buildUrl(path, params)).get().build()
-        return auth.execute(request).use { resp ->
+        return auth.fetch(request) { resp ->
             if (resp.code !in 200..299) throw AudiobookshelfApiException.ServerError(resp.code)
             decode(deserializer, resp.body.string())
         }

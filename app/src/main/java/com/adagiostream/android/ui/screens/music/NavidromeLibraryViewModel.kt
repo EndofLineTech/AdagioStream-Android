@@ -3,6 +3,7 @@ package com.adagiostream.android.ui.screens.music
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.model.AccountType
+import com.adagiostream.android.network.loadErrorMessage
 import com.adagiostream.android.service.account.AccountRepository
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiProvider
 import com.adagiostream.android.service.library.MusicLibraryRepository
@@ -220,7 +221,7 @@ class NavidromeLibraryViewModel @Inject constructor(
             } catch (e: NavidromeApiException) {
                 _artistsState.value = LoadState.Error(e.userMessage)
             } catch (e: Exception) {
-                _artistsState.value = LoadState.Error(e.message ?: "Unknown error")
+                _artistsState.value = LoadState.Error(loadErrorMessage(e))
             }
         }
     }
@@ -304,7 +305,7 @@ class NavidromeLibraryViewModel @Inject constructor(
             } catch (e: NavidromeApiException) {
                 _albumsState.value = LoadState.Error(e.userMessage)
             } catch (e: Exception) {
-                _albumsState.value = LoadState.Error(e.message ?: "Unknown error")
+                _albumsState.value = LoadState.Error(loadErrorMessage(e))
             }
         }
     }
@@ -394,7 +395,7 @@ class NavidromeLibraryViewModel @Inject constructor(
             } catch (e: NavidromeApiException) {
                 _tracksState.value = LoadState.Error(e.userMessage)
             } catch (e: Exception) {
-                _tracksState.value = LoadState.Error(e.message ?: "Unknown error")
+                _tracksState.value = LoadState.Error(loadErrorMessage(e))
             }
         }
     }
@@ -411,7 +412,7 @@ class NavidromeLibraryViewModel @Inject constructor(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                LoadState.Error(e.message ?: "Unknown error")
+                LoadState.Error(loadErrorMessage(e))
             }
         }
     }
@@ -502,7 +503,7 @@ class NavidromeLibraryViewModel @Inject constructor(
             } catch (e: NavidromeApiException) {
                 _albumBrowseState.value = LoadState.Error(e.userMessage)
             } catch (e: Exception) {
-                _albumBrowseState.value = LoadState.Error(e.message ?: "Unknown error")
+                _albumBrowseState.value = LoadState.Error(loadErrorMessage(e))
             }
         }
     }
@@ -548,7 +549,7 @@ class NavidromeLibraryViewModel @Inject constructor(
             } catch (e: NavidromeApiException) {
                 _genresState.value = LoadState.Error(e.userMessage)
             } catch (e: Exception) {
-                _genresState.value = LoadState.Error(e.message ?: "Unknown error")
+                _genresState.value = LoadState.Error(loadErrorMessage(e))
             }
         }
     }
@@ -596,7 +597,7 @@ class NavidromeLibraryViewModel @Inject constructor(
             } catch (e: NavidromeApiException) {
                 _genreTracksState.value = LoadState.Error(e.userMessage)
             } catch (e: Exception) {
-                _genreTracksState.value = LoadState.Error(e.message ?: "Unknown error")
+                _genreTracksState.value = LoadState.Error(loadErrorMessage(e))
             }
         }
     }

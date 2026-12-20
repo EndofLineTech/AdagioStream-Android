@@ -591,12 +591,13 @@ class AccountManager @Inject constructor(
     /**
      * Stores the [tokens] that a session started with [signIn] got from the server (beads_adagio-59p.1.5). Only
      * the tokens change, on the account as it is by then, and only while it has that server and sign-in. No
-     * channel reload. Runs in the background, so a failure is only logged; the old tokens stay stored.
+     * channel reload. A refused refresh stores nothing: another session may have stored a newer pair. Runs in
+     * the background, so a failure is only logged; the old tokens stay stored.
      */
     suspend fun updateAccountTokens(
         accountId: String,
         signIn: AccountType.Audiobookshelf,
-        tokens: AudiobookshelfAuth.Tokens?,
+        tokens: AudiobookshelfAuth.Tokens,
     ) {
         try {
             changeAccounts { accounts ->
@@ -607,8 +608,8 @@ class AccountManager @Inject constructor(
                     if (type.host != signIn.host || type.username != signIn.username || signIn.refreshToken !in own) {
                         return@map account
                     }
-                    own += tokens?.refreshToken
-                    account.copy(type = type.copy(accessToken = tokens?.accessToken, refreshToken = tokens?.refreshToken))
+                    own += tokens.refreshToken
+                    account.copy(type = type.copy(accessToken = tokens.accessToken, refreshToken = tokens.refreshToken))
                 }
             }
         } catch (_: AccountStorageException) {

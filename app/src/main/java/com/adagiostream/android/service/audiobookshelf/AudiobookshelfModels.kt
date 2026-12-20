@@ -1,6 +1,7 @@
 package com.adagiostream.android.service.audiobookshelf
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
@@ -284,7 +285,11 @@ data class AbsProgressUpdate(
     val isFinished: Boolean,
     /** Client wall-clock Unix millis — the server uses it for last-writer-wins. */
     val lastUpdate: Long,
-) {
+    /** Which was read first since the app started, whatever the clock does; 0 for one from before. */
+    @Transient val readOrder: Long = 0,
+) : Comparable<AbsProgressUpdate> {
+    override fun compareTo(other: AbsProgressUpdate) = compareValuesBy(this, other, { it.readOrder }, { it.lastUpdate })
+
     companion object {
         /** Builds an update deriving `progress` from time/duration, clamped to 0..1. */
         fun of(
@@ -294,6 +299,7 @@ data class AbsProgressUpdate(
             duration: Double,
             isFinished: Boolean = false,
             lastUpdate: Long = System.currentTimeMillis(),
+            readOrder: Long = 0,
         ): AbsProgressUpdate = AbsProgressUpdate(
             libraryItemId = libraryItemId,
             episodeId = episodeId,
@@ -302,6 +308,7 @@ data class AbsProgressUpdate(
             progress = if (duration > 0) (currentTime / duration).coerceIn(0.0, 1.0) else 0.0,
             isFinished = isFinished,
             lastUpdate = lastUpdate,
+            readOrder = readOrder,
         )
     }
 }

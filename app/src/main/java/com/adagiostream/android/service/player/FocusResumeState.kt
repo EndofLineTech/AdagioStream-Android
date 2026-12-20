@@ -1,6 +1,7 @@
 package com.adagiostream.android.service.player
 
 import com.adagiostream.android.model.PlaybackState
+import kotlin.math.abs
 
 /**
  * What was playing when a TRANSIENT focus loss paused it (beads_adagio-ir7.1).
@@ -80,7 +81,34 @@ class FocusResumeState(private val clock: () -> Long = System::currentTimeMillis
     }
 }
 
-private fun isOnDemand(source: PlaybackSource?) = source != null && source !is PlaybackSource.Radio
+/** How long after a break something may start again by itself; later it could surprise, on the speaker or at night. */
+const val AUTO_START_LIMIT_MS = 5 * 60_000L
+
+/** How close to its length an on-demand item counts as ended. */
+private const val ITEM_END_SECONDS = 10.0
+private const val STREAM_END_MS = (ITEM_END_SECONDS * 1000).toLong()
+
+/** How much of the server's length a stream may lack and still have ended. */
+private const val MAX_MISSING = 0.05
+
+/** Whether [positionSeconds] is the end of an item of [lengthSeconds]: a stream that is cut off ends too, just earlier. */
+fun isItemEnd(positionSeconds: Double, lengthSeconds: Double) = lengthSeconds - positionSeconds <= ITEM_END_SECONDS
+
+/**
+ * Whether a stream that stopped at [placeMs] has really ended; otherwise it was cut off. Lengths are 0 if unknown.
+ * The server's can be a little too long: then the player's own decides or, without one, a [secondStop] at that place.
+ */
+fun hasStreamEnded(placeMs: Long, serverLengthMs: Long, playerLengthMs: Long, secondStop: Boolean): Boolean {
+    val missingMs = serverLengthMs - placeMs
+    return when {
+        serverLengthMs <= 0 -> playerLengthMs <= 0 || playerLengthMs - placeMs <= STREAM_END_MS
+        missingMs <= STREAM_END_MS -> true
+        missingMs > serverLengthMs * MAX_MISSING -> false
+        else -> if (playerLengthMs > 0) abs(playerLengthMs - placeMs) <= STREAM_END_MS else secondStop
+    }
+}
+
+internal fun isOnDemand(source: PlaybackSource?) = source != null && source !is PlaybackSource.Radio
 
 /**
  * A transient loss hit an on-demand item still opening/buffering (e.g. right
@@ -90,6 +118,9 @@ private fun isOnDemand(source: PlaybackSource?) = source != null && source !is P
 fun isOpeningOnDemand(source: PlaybackSource?, state: PlaybackState, isPlaying: Boolean, hasReceivedPlayingEvent: Boolean) =
     isOnDemand(source) && !isPlaying && !hasReceivedPlayingEvent && state is PlaybackState.Buffering
 
+/** This much audio put out since an open or seek can't be from before it. */
+internal const val LANDED_BUFFERS = 50
+
 /**
  * Whether an on-demand item really is where its player says. libVLC sends Playing, and reports the old place
  * (0 for a new item), before it has sought to [targetMs]. [buffersHeard] counts audio put out since the open
@@ -97,15 +128,15 @@ fun isOpeningOnDemand(source: PlaybackSource?, state: PlaybackState, isPlaying: 
  * is so much that the seek must have failed: then the player is right, wherever it is.
  */
 fun hasLanded(buffersHeard: Int, playerTimeMs: Long, targetMs: Long) =
-    buffersHeard >= 50 || buffersHeard > 0 && playerTimeMs - targetMs in -1_000L..10_000L
+    buffersHeard >= LANDED_BUFFERS || buffersHeard > 0 && playerTimeMs - targetMs in -1_000L..10_000L
 
 /**
  * Before its first Playing event an on-demand item is at (or headed to) its
  * pending start — the stopped/opening player's own time is 0 and must not be
- * persisted or synced as the position (B-1).
+ * persisted or synced as the position (B-1). After an end it can be 0 or -1 too.
  */
 fun reportedPositionMs(source: PlaybackSource?, hasReceivedPlayingEvent: Boolean, playerTimeMs: Long, pendingStartMs: Long) =
-    if (isOnDemand(source) && !hasReceivedPlayingEvent) pendingStartMs else playerTimeMs.coerceAtLeast(0L)
+    if (isOnDemand(source) && (!hasReceivedPlayingEvent || playerTimeMs <= 0)) pendingStartMs else playerTimeMs.coerceAtLeast(0L)
 
 /**
  * Paused before ever playing = an opening capture stopped the player and a

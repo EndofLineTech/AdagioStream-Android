@@ -85,6 +85,9 @@ object AudiobookshelfModule {
             persistenceService = persistenceService,
             playerState = wrapper.playbackState,
             playbackSource = wrapper.playbackSource,
+            listenerChoices = { wrapper.listenerChoices },
+            listenerPause = { wrapper.listenerPause },
+            currentAccount = { chosen -> accountManager.get().accounts.value.find { it.id == chosen.id } ?: chosen },
             onTokensRotated = { account, tokens ->
                 val abs = account.type as? AccountType.Audiobookshelf
                 if (abs != null) {
@@ -96,7 +99,11 @@ object AudiobookshelfModule {
                 }
             },
             offlineBooks = offlineBooks,
-        )
+        ).also {
+            wrapper.onListenerPlay = it::onListenerPlay
+            wrapper.freshAudiobookUrl = it::freshFileUrl
+            wrapper.isChoiceOpening = it::isChoiceOpening
+        }
     }
 
     /**

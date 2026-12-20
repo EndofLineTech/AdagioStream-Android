@@ -1,21 +1,24 @@
 package com.adagiostream.android.service.navidrome
 
+import com.adagiostream.android.service.account.channelLoadErrorMessage
+
 /**
  * Typed errors from [NavidromeApi], mirroring the iOS `APIError` enum.
  *
  * Each case maps to a distinct failure mode in the Subsonic REST protocol so
- * the UI layer can show precise error copy without matching on raw codes.
+ * the UI layer can show precise error copy without matching on raw codes. Messages are shown as they are,
+ * so none holds an address.
  */
 sealed class NavidromeApiException(message: String, cause: Throwable? = null) :
     Exception(message, cause) {
 
     /** The constructed request URL was invalid. */
-    class InvalidUrl(url: String) :
-        NavidromeApiException("Invalid server URL: $url")
+    class InvalidUrl(val url: String) :
+        NavidromeApiException("Invalid server URL")
 
     /** Cannot reach the server (DNS failure / connection refused / no network). */
     class Unreachable(cause: Throwable) :
-        NavidromeApiException("Cannot reach the server: ${cause.message}", cause)
+        NavidromeApiException(channelLoadErrorMessage(cause), cause)
 
     /** The request exceeded the timeout threshold. */
     object TimedOut :
@@ -50,5 +53,5 @@ sealed class NavidromeApiException(message: String, cause: Throwable? = null) :
 
     /** Successfully received a Subsonic envelope but the inner payload did not decode. */
     class DecodingError(cause: Throwable) :
-        NavidromeApiException("Data error: ${cause.message}", cause)
+        NavidromeApiException("Data error: The server sent an unexpected response.", cause)
 }
