@@ -7,14 +7,17 @@ import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.EPGEntry
 import com.adagiostream.android.model.PlaybackState
+import com.adagiostream.android.model.TrackMetadata
 import com.adagiostream.android.model.epgKey
 import com.adagiostream.android.service.account.AccountManager
+import com.adagiostream.android.testutil.TestFixtures
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -226,5 +229,45 @@ class VLCSessionPlayerTest {
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals("Late Night Jazz", player.mediaMetadata.title.toString())
         assertEquals("Jazz FM", player.mediaMetadata.artist.toString())
+    }
+
+    /** beads_adagio-b1va: the system logs the session's cover address, and every controller gets it. */
+    @Test
+    fun `no cover address in the session has a login`() {
+        val logo = "http://h/live/user/secret/1.png"
+        val channel = Channel(id = "a", name = "Jazz FM", streamURL = "http://a", group = "Jazz", logoURL = logo)
+        val album = mapOf(channel.name to TrackMetadata(title = "T", artist = "A", albumArtURL = "http://h/cover?token=secret"))
+        val music = mockk<MusicPlaybackCoordinator>(relaxed = true) {
+            every { nowPlayingArtworkUrl } returns MutableStateFlow("http://h/rest/getCoverArt.view?u=me&t=secret&s=salt&id=1")
+            every { nowPlayingAlbumTitle } returns MutableStateFlow(null)
+        }
+        fun cover(source: PlaybackSource, channel: Channel?, tracks: Map<String, TrackMetadata> = emptyMap()): String {
+            val accounts = mockk<AccountManager>(relaxed = true) {
+                every { epgEntries } returns MutableStateFlow(emptyMap())
+                every { trackMetadata } returns MutableStateFlow(tracks)
+                every { appSettings } returns MutableStateFlow(AppSettings())
+            }
+            val wrapper = mockk<VLCPlayerWrapper>(relaxed = true) {
+                every { playbackSource } returns MutableStateFlow(source)
+                every { playbackState } returns MutableStateFlow<PlaybackState>(PlaybackState.Playing)
+                every { timeShiftStatus } returns MutableStateFlow<TimeShiftStatus?>(null)
+                every { currentChannel } returns MutableStateFlow(channel)
+                every { channelList } returns MutableStateFlow(listOfNotNull(channel))
+            }
+            val player = VLCSessionPlayer(wrapper, music, accounts)
+            shadowOf(Looper.getMainLooper()).idle()
+            return player.mediaMetadata.artworkUri.toString()
+        }
+        val book = PlaybackSource.Audiobook("b", "Book", null, null, 60.0, "http://h/api/items/b/cover?token=secret")
+        val covers = listOf(
+            cover(book, null),
+            cover(PlaybackSource.Library(TestFixtures.makeTracks(1), 0), null),
+            cover(PlaybackSource.Radio(channel), channel),
+            cover(PlaybackSource.Radio(channel), channel, album),
+        )
+        covers.forEach { assertTrue(it, it.startsWith("content://")) }
+        assertEquals(4, covers.toSet().size)
+        // A downloaded book's cover is a file of the app.
+        assertEquals("file:/data/c.jpg", cover(book.copy(coverUrl = "file:/data/c.jpg"), null))
     }
 }

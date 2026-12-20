@@ -28,6 +28,7 @@ import com.adagiostream.android.service.persistence.AccountStorageException
 import com.adagiostream.android.service.persistence.AccountsUnreadableException
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.SettingsLoadResult
+import com.adagiostream.android.service.player.CoverProvider
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
 import com.adagiostream.android.util.DebugLogger
 import com.adagiostream.android.util.UrlSanitizer
@@ -51,6 +52,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
@@ -346,6 +348,7 @@ class AccountManager @Inject constructor(
         _sxmChannelGroups.value = emptySet()
         _rawChannelGroupInventory.value = RawChannelGroupInventory.NoAccounts
         invalidateSxmRuntime(keepCurrentChannel = false)
+        CoverProvider.forget()
     }
 
     private var hasSxmChannels = false
@@ -644,13 +647,37 @@ class AccountManager @Inject constructor(
 
     /** An account whose removal can't be stored stays; see [accountsError]. */
     suspend fun deleteAccount(accountId: String) {
+        var deleted: Account? = null
         val saved = tryChangeAccounts(onSaved = { notifyAccountEdited(accountId) }) { accounts ->
+            deleted = accounts.find { it.id == accountId }
             accounts.filter { it.id != accountId }
         }
         if (!saved) return
+        val logos = _channels.value.filter { it.accountId == accountId }.mapNotNullTo(mutableSetOf()) { it.logoURL }
         onChannelsGone(accountId)
-        audiobookDownloads.deleteAllForAccount(accountId) // beads_adagio-295
-        loadAllChannels()
+        try {
+            audiobookDownloads.deleteAllForAccount(accountId) // beads_adagio-295
+            loadAllChannels()
+        } finally {
+            // Last: until the reload the car can still list the old channels, which gives their logos an address.
+            deleted?.let { forgetCovers(it, logos) }
+        }
+    }
+
+    /**
+     * Ends the cover addresses of a [deleted] account: its channels' [logos] and all else on its server. The
+     * logos of the channels that remain stay, so that what is playing or listed in the car keeps its cover.
+     */
+    private fun forgetCovers(deleted: Account, logos: Set<String>) {
+        val server = when (val type = deleted.type) {
+            is AccountType.M3U -> type.url.toHttpUrlOrNull()?.resolve("/")
+            is AccountType.XtreamCodes -> type.host.toHttpUrlOrNull()
+            is AccountType.Subsonic -> type.host.toHttpUrlOrNull()
+            is AccountType.Audiobookshelf -> type.host.toHttpUrlOrNull()
+        }?.let { it.toString().trimEnd('/') + "/" } // with its path: another server can be beside it on that host
+        fun isOnServer(url: String) = server != null && url.toHttpUrlOrNull()?.toString()?.startsWith(server) == true
+        val remaining = (_channels.value + customChannels()).mapNotNullTo(mutableSetOf()) { it.logoURL }
+        CoverProvider.forget { it !in remaining && (it in logos || isOnServer(it)) }
     }
 
     /**
@@ -860,20 +887,34 @@ class AccountManager @Inject constructor(
         return groupName in favoriteGroupOrder
     }
 
+    // Group changes wait for the read at launch, which replaces the choices in memory (parity-t68.69).
+
     suspend fun toggleGroupEnabled(groupName: String) {
-        if (enabledGroups == null) {
+        val hide = isGroupEnabled(groupName) // as shown when tapped: the read can't turn it around
+        storedStateRead.await()
+        if (hide && enabledGroups == null) {
+            if (refuseWhileAccountsUnreadable()) return
             // First toggle: enable all groups except this one
             enabledGroups = everyGroupExcept(setOf(groupName)).toMutableSet()
-        } else if (groupName in enabledGroups!!) {
+        } else if (hide) {
             enabledGroups!!.remove(groupName)
             if (enabledGroups!!.any { it.startsWith(ALL_SHOWN_MARKER) }) enabledGroups!!.add(HIDDEN_MARKER + groupName)
-        } else {
+        } else if (enabledGroups != null) {
             enabledGroups!!.add(groupName)
             enabledGroups!!.remove(HIDDEN_MARKER + groupName)
         }
         _enabledGroupNames.value = enabledGroups?.toSet()
         saveGroupSettings()
         rebuildGroups()
+    }
+
+    /**
+     * For a change that would hide every group not known now: those of accounts that can't be read are not even
+     * known by account, so nothing could bring them back (beads_adagio-c0g).
+     */
+    private fun refuseWhileAccountsUnreadable(): Boolean {
+        _error.value = (accountsUnreadable ?: return false).message
+        return true
     }
 
     /** "All groups shown" without [hidden], as a list for [enabledGroups]. */
@@ -912,17 +953,16 @@ class AccountManager @Inject constructor(
     }
 
     suspend fun toggleGroupFavorite(groupName: String) {
-        if (groupName in favoriteGroupOrder) {
-            favoriteGroupOrder.remove(groupName)
-        } else {
-            favoriteGroupOrder.add(groupName)
-        }
+        val remove = isGroupFavorite(groupName)
+        storedStateRead.await()
+        if (remove) favoriteGroupOrder.remove(groupName) else if (groupName !in favoriteGroupOrder) favoriteGroupOrder.add(groupName)
         _favoriteGroupNames.value = favoriteGroupOrder.toList()
         saveGroupSettings()
         rebuildGroups()
     }
 
     suspend fun updateFavoriteGroupOrder(order: List<String>) {
+        storedStateRead.await()
         favoriteGroupOrder = order.toMutableList()
         _favoriteGroupNames.value = favoriteGroupOrder.toList()
         saveGroupSettings()
@@ -930,6 +970,8 @@ class AccountManager @Inject constructor(
     }
 
     suspend fun setAllGroupsEnabled(enabled: Boolean) {
+        storedStateRead.await()
+        if (!enabled && refuseWhileAccountsUnreadable()) return
         enabledGroups = if (enabled) null else mutableSetOf()
         _enabledGroupNames.value = enabledGroups?.toSet()
         saveGroupSettings()

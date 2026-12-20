@@ -3,7 +3,9 @@ package com.adagiostream.android.service.account
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AppSettings
+import com.adagiostream.android.model.Channel
 import com.adagiostream.android.service.metadata.ESPNScoreService
+import com.adagiostream.android.service.persistence.AccountsUnreadableException
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.SettingsLoadResult
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
@@ -12,7 +14,9 @@ import com.adagiostream.android.testutil.testHttpClient
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import mockwebserver3.Dispatcher
@@ -21,6 +25,7 @@ import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -77,10 +82,11 @@ class HiddenGroupsMissingAccountTest {
         Account(id, id, AccountType.M3U(url = server.url("/$id.m3u").toString()), enabled)
 
     /** A new one is an app launch: it starts from what the last one stored. */
-    private suspend fun launchApp(): AccountManager {
+    private suspend fun launchApp() = newManager().also { withTimeout(10_000) { it.awaitInitialLoad() } }
+
+    private fun newManager(): AccountManager {
         val espn = mockk<ESPNScoreService>(relaxed = true) { every { gamesByChannel } returns MutableStateFlow(emptyMap()) }
         return AccountManager(persistence, testHttpClient(), mockk(relaxed = true), espn, custom, mockk(relaxed = true))
-            .also { withTimeout(10_000) { it.awaitInitialLoad() } }
     }
 
     private fun AccountManager.shown() = groups.value.map { it.name }.sorted()
@@ -194,5 +200,94 @@ class HiddenGroupsMissingAccountTest {
         manager.deleteAccount("b")
         assertEquals(setOf("A2"), storedSettings.enabledGroups)
         assertEquals(listOf("A2"), manager.shown())
+    }
+
+    /** beads_adagio-c0g: which groups the unreadable accounts have is not known, so "all but this one" can't be stored. */
+    @Test
+    fun `while accounts can't be read no group can be hidden, and all show once they can`() = runBlocking {
+        groupsOf += mapOf("a" to listOf("A1", "A2"))
+        val unreadable = AccountsUnreadableException()
+        coEvery { persistence.loadAccounts() } throws unreadable
+        coEvery { persistence.saveFavoriteIds(any()) } throws java.io.IOException()
+        val x = Channel(id = "x", name = "X", streamURL = "https://s.example/x", group = "Mine")
+        val manager = launchApp()
+
+        val hiding = listOf<suspend () -> Unit>({ manager.toggleGroupEnabled("Mine") }, { manager.setAllGroupsEnabled(false) })
+        for (hide in hiding) {
+            manager.toggleFavorite(x) // fails, so another message shows
+            hide()
+            assertEquals(unreadable.message, manager.error.value)
+            assertNull(manager.enabledGroupNames.value)
+            assertNull(storedSettings.enabledGroups)
+        }
+        // These lose nothing.
+        manager.toggleGroupFavorite("Mine")
+        assertEquals(listOf("Mine"), storedSettings.favoriteGroupOrder)
+
+        accounts = listOf(account("a"))
+        coEvery { persistence.loadAccounts() } answers { accounts }
+        manager.loadAllChannels()
+        assertEquals(listOf("A1", "A2"), manager.shown())
+    }
+
+    @Test
+    fun `with a stored choice groups can be hidden and shown while accounts can't be read`() = runBlocking {
+        storedSettings = AppSettings(enabledGroups = setOf("A1", "A2"))
+        coEvery { persistence.loadAccounts() } throws AccountsUnreadableException()
+        val manager = launchApp()
+        manager.toggleGroupEnabled("A1")
+        assertEquals(setOf("A2"), storedSettings.enabledGroups)
+        manager.toggleGroupEnabled("A1")
+        assertEquals(setOf("A1", "A2"), storedSettings.enabledGroups)
+        manager.setAllGroupsEnabled(true)
+        assertNull(storedSettings.enabledGroups)
+    }
+
+    /** parity-t68.69: custom groups are listed before the read at launch is over. */
+    @Test
+    fun `group changes made while the settings are being read are made on the stored ones`() = runBlocking {
+        val stored = AppSettings(enabledGroups = setOf("A1", "A2"), favoriteGroupOrder = listOf("A1", "A2"))
+        val changes = mapOf<String, Pair<suspend (AccountManager) -> Unit, AppSettings>>(
+            "hide" to Pair({ it.toggleGroupEnabled("A1") }, stored.copy(enabledGroups = setOf("A2"))),
+            "hide one that is hidden" to Pair({ it.toggleGroupEnabled("B1") }, stored),
+            "favorite" to Pair({ it.toggleGroupFavorite("B1") }, stored.copy(favoriteGroupOrder = listOf("A1", "A2", "B1"))),
+            "favorite one that is" to Pair({ it.toggleGroupFavorite("A1") }, stored),
+            "order" to Pair({ it.updateFavoriteGroupOrder(listOf("A2", "A1")) }, stored.copy(favoriteGroupOrder = listOf("A2", "A1"))),
+            "hide all" to Pair({ it.setAllGroupsEnabled(false) }, stored.copy(enabledGroups = emptySet())),
+            "show all" to Pair({ it.setAllGroupsEnabled(true) }, stored.copy(enabledGroups = null)),
+        )
+        for ((name, case) in changes) {
+            storedSettings = stored
+            val read = CompletableDeferred<Unit>()
+            coEvery { persistence.loadSettingsResult() } coAnswers {
+                val found = storedSettings
+                read.await()
+                SettingsLoadResult.Loaded(found)
+            }
+            val manager = newManager()
+            // Main is unconfined: the change has gone as far as it can when launch returns.
+            val change = launch(mainDispatcherRule.dispatcher) { case.first(manager) }
+            read.complete(Unit)
+            change.join()
+            withTimeout(10_000) { manager.awaitInitialLoad() }
+            assertEquals(name, case.second, storedSettings)
+            assertEquals(name, case.second.enabledGroups, manager.enabledGroupNames.value)
+            assertEquals(name, case.second.favoriteGroupOrder, manager.favoriteGroupNames.value)
+        }
+    }
+
+    @Test
+    fun `hiding a group while the accounts are being read keeps their other groups`() = runBlocking {
+        groupsOf += mapOf("a" to listOf("A1", "A2"))
+        accounts = listOf(account("a"))
+        val read = CompletableDeferred<Unit>()
+        coEvery { persistence.loadAccounts() } coAnswers { read.await(); accounts }
+        val manager = newManager()
+        val change = launch(mainDispatcherRule.dispatcher) { manager.toggleGroupEnabled("A1") }
+        read.complete(Unit)
+        change.join()
+        withTimeout(10_000) { manager.awaitInitialLoad() }
+        assertEquals(listOf("A2"), manager.shown())
+        assertEquals(setOf("A2"), storedSettings.enabledGroups)
     }
 }

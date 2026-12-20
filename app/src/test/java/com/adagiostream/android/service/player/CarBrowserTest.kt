@@ -11,11 +11,19 @@ import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.ChannelGroup
+import com.adagiostream.android.model.LovedTrack
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.model.TrackMetadata
+import com.adagiostream.android.service.audiobookshelf.AbsEpisode
+import com.adagiostream.android.service.audiobookshelf.AbsLibrary
+import com.adagiostream.android.service.audiobookshelf.AbsLibraryItem
+import com.adagiostream.android.service.audiobookshelf.AbsMedia
+import com.adagiostream.android.service.audiobookshelf.AbsMetadata
+import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApi
 import com.adagiostream.android.service.navidrome.NavidromeApi
 import com.adagiostream.android.service.navidrome.Track
 import com.adagiostream.android.testutil.TestFixtures
+import com.adagiostream.android.testutil.testHttpClient
 import com.google.common.util.concurrent.ListenableFuture
 import io.mockk.coEvery
 import io.mockk.every
@@ -23,8 +31,11 @@ import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -225,5 +236,41 @@ class CarBrowserTest {
         assertEquals(listOf("Track 2"), car.songTitles())
         late.complete(songs.take(2))
         assertEquals(listOf("Track 2"), car.songTitles())
+    }
+
+    /** beads_adagio-b1va: what a browser gets leaves the app, so no address in it may have a login. */
+    @Test
+    fun `no address in the car's lists has a login`() {
+        val secretLogo = jazz.copy(logoURL = "http://h/live/me/secret/1.png", streamURL = "http://h/live/me/secret/1.ts")
+        every { service.accountManager.channels } returns MutableStateFlow(listOf(secretLogo))
+        every { service.accountManager.groups } returns MutableStateFlow(listOf(ChannelGroup("Account A", listOf(secretLogo))))
+        every { service.accountManager.lovedTracks } returns
+            MutableStateFlow(listOf(LovedTrack("A", "T", albumArtURL = "http://h/a.png?token=secret", channelName = "C")))
+        coEvery { service.musicLibraryRepository.cachedTracksForAlbum("al") } returns songs.map { it.copy(coverArt = it.id) }
+        every { service.navidromeApiFactory.create(any(), any(), any()) } returns NavidromeApi(testHttpClient(), "http://h", "me", "secret")
+        val abs = mockk<AudiobookshelfApi>(relaxed = true) {
+            every { coverUrl(any(), any(), any()) } answers { "http://h/api/items/${firstArg<String>()}/cover?token=secret".toHttpUrl() }
+            coEvery { getLibraries() } returns listOf(AbsLibrary("bl", "Books", "book"), AbsLibrary("pl", "Podcasts", "podcast"))
+            coEvery { getLibraryItems(any()) } returns listOf(AbsLibraryItem("item", media = AbsMedia(metadata = AbsMetadata(title = "Item"))))
+            coEvery { getItem(any()) } returns AbsLibraryItem("item", media = AbsMedia(episodes = listOf(AbsEpisode("ep", "Episode"))))
+        }
+        service.audiobookshelfApiProvider = mockk { every { apiFrom(any()) } returns abs }
+
+        val car = browser()
+        car.tap(car.open("music_album_al"), songs[1].title) // signs in to the music server
+        val lists = listOf(
+            FAVORITES_ID, "Account A", "loved_songs", "music_album_al", "audiobooks_library_bl", "podcasts_library_pl", "podcasts_show_item",
+        )
+        for (id in lists) {
+            car.open(id) // the first time some lists are still being fetched
+            settle()
+            val items = car.getChildren(id, 0, 1000, null).await().value!!
+            assertTrue(id, items.isNotEmpty())
+            items.forEach {
+                assertTrue("$id: ${it.mediaMetadata.artworkUri}", it.mediaMetadata.artworkUri.toString().startsWith("content://"))
+                assertNull(id, it.localConfiguration)
+                assertNull(id, it.requestMetadata.mediaUri)
+            }
+        }
     }
 }

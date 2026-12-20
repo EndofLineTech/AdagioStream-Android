@@ -28,6 +28,9 @@ class GroupManagementViewModel @Inject constructor(
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
+    /** Why groups can't be hidden, while the stored accounts can't be read. */
+    val accountsError: StateFlow<String?> = accountManager.accountsError
+
     val groupItems: StateFlow<List<GroupItem>> = combine(
         accountManager.allGroupNames,
         accountManager.groupChannelCounts,
