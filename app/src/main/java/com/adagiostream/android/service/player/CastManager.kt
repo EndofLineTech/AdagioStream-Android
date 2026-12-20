@@ -128,10 +128,7 @@ class CastManager(private val context: Context) {
             val metadata = MediaMetadata(MediaMetadata.MEDIA_TYPE_MUSIC_TRACK).apply {
                 putString(MediaMetadata.KEY_TITLE, trackMetadata?.title ?: channel.name)
                 putString(MediaMetadata.KEY_ARTIST, trackMetadata?.artist ?: channel.group)
-                val artworkUrl = trackMetadata?.albumArtURL ?: channel.logoURL
-                if (artworkUrl != null) {
-                    addImage(WebImage(android.net.Uri.parse(artworkUrl)))
-                }
+                castImageUrl(channel, trackMetadata)?.let { addImage(WebImage(android.net.Uri.parse(it))) }
             }
 
             val mediaInfo = MediaInfo.Builder(streamUrl)
@@ -194,10 +191,7 @@ class CastManager(private val context: Context) {
             val metadata = MediaMetadata(MediaMetadata.MEDIA_TYPE_MUSIC_TRACK).apply {
                 putString(MediaMetadata.KEY_TITLE, trackMetadata?.title ?: channel.name)
                 putString(MediaMetadata.KEY_ARTIST, trackMetadata?.artist ?: channel.group)
-                val artworkUrl = trackMetadata?.albumArtURL ?: channel.logoURL
-                if (artworkUrl != null) {
-                    addImage(WebImage(android.net.Uri.parse(artworkUrl)))
-                }
+                castImageUrl(channel, trackMetadata)?.let { addImage(WebImage(android.net.Uri.parse(it))) }
             }
 
             val updatedMediaInfo = MediaInfo.Builder(channel.streamURL)
@@ -217,6 +211,13 @@ class CastManager(private val context: Context) {
         }
     }
 }
+
+/**
+ * The receiver loads the picture itself, and this phone's system and other Cast senders see its address. So never
+ * one with a login: then the next one, or none (beads_adagio-b1va).
+ */
+internal fun castImageUrl(channel: Channel, trackMetadata: TrackMetadata?): String? =
+    listOfNotNull(trackMetadata?.albumArtURL, channel.logoURL).firstOrNull { UrlSanitizer.redact(it) == it }
 
 /** User-visible Cast load error. The exception text can embed the credentialed stream URL. */
 internal fun castErrorMessage(e: Throwable): String = "Cast error: ${UrlSanitizer.redact(e.message ?: e.javaClass.simpleName)}"

@@ -139,29 +139,29 @@ class VLCSessionPlayer(
                     if (announcingChannelId == channel.id) {
                         displayTitle = channel.name
                         displayArtist = channel.group
-                        artworkUri = channel.logoURL?.let { android.net.Uri.parse(it) }
+                        artworkUri = channel.logoURL?.let(CoverProvider::uriFor)
                     } else {
                         val epgEntry = accountManager?.epgEntries?.value?.epgFor(channel)?.firstOrNull { it.isCurrentlyAiring }
                         when {
                             trackMeta != null && !liveGameWins -> {
                                 displayTitle = trackMeta.title
                                 displayArtist = trackMeta.artist
-                                artworkUri = (trackMeta.albumArtURL ?: channel.logoURL)?.let { android.net.Uri.parse(it) }
+                                artworkUri = (trackMeta.albumArtURL ?: channel.logoURL)?.let(CoverProvider::uriFor)
                             }
                             espnGame != null -> {
                                 displayTitle = espnGame.nowPlayingTitle
                                 displayArtist = espnGame.nowPlayingSubtitle
-                                artworkUri = channel.logoURL?.let { android.net.Uri.parse(it) }
+                                artworkUri = channel.logoURL?.let(CoverProvider::uriFor)
                             }
                             epgEntry != null -> {
                                 displayTitle = epgEntry.title
                                 displayArtist = channel.name
-                                artworkUri = channel.logoURL?.let { android.net.Uri.parse(it) }
+                                artworkUri = channel.logoURL?.let(CoverProvider::uriFor)
                             }
                             else -> {
                                 displayTitle = channel.name
                                 displayArtist = channel.group
-                                artworkUri = channel.logoURL?.let { android.net.Uri.parse(it) }
+                                artworkUri = channel.logoURL?.let(CoverProvider::uriFor)
                             }
                         }
                     }
@@ -273,7 +273,7 @@ class VLCSessionPlayer(
      * timeline position from the coordinator, plus the active playback speed.
      */
     private fun buildAudiobookState(builder: State.Builder, source: PlaybackSource.Audiobook): Boolean {
-        val artworkUri = source.coverUrl?.let { android.net.Uri.parse(it) }
+        val artworkUri = source.coverUrl?.let(CoverProvider::uriFor)
         val metadata = MediaMetadata.Builder()
             .setTitle(source.bookTitle)
             .setArtist(source.chapterTitle ?: source.author)
@@ -318,7 +318,7 @@ class VLCSessionPlayer(
         val tracks = source.queue
         if (tracks.isEmpty()) return false
         val currentIndex = source.index.coerceIn(0, tracks.lastIndex)
-        val artworkUri = coordinator?.nowPlayingArtworkUrl?.value?.let { android.net.Uri.parse(it) }
+        val artworkUri = coordinator?.nowPlayingArtworkUrl?.value?.let(CoverProvider::uriFor)
         val albumTitle = coordinator?.nowPlayingAlbumTitle?.value
 
         val playlistItems = tracks.mapIndexed { index, track ->
@@ -381,7 +381,7 @@ class VLCSessionPlayer(
                             .setArtist(currentChannel.group)
                             .setMediaType(MediaMetadata.MEDIA_TYPE_RADIO_STATION)
                             .setIsPlayable(true)
-                            .apply { currentChannel.logoURL?.let { setArtworkUri(android.net.Uri.parse(it)) } }
+                            .apply { currentChannel.logoURL?.let { setArtworkUri(CoverProvider.uriFor(it)) } }
                             .build()
                     )
                     .build()

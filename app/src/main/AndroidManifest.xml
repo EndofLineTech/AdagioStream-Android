@@ -94,6 +94,13 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- Covers for the media session, the notification and the car, without the server's address. -->
+        <provider
+            android:name=".service.player.CoverProvider"
+            android:authorities="${applicationId}.covers"
+            android:exported="true"
+            tools:ignore="ExportedContentProvider" />
+
         <meta-data
             android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
             android:value="com.adagiostream.android.service.player.CastOptionsProvider" />

@@ -930,7 +930,7 @@ class AudioPlaybackService : MediaLibraryService() {
                                     .setSubtitle(subtitle)
                                     .setMediaType(MediaMetadata.MEDIA_TYPE_RADIO_STATION)
                                     .setIsPlayable(true)
-                                    .apply { channel.logoURL?.let { setArtworkUri(Uri.parse(it)) } }
+                                    .apply { channel.logoURL?.let { setArtworkUri(CoverProvider.uriFor(it)) } }
                                     .build()
                             )
                             .build()
@@ -1125,7 +1125,7 @@ class AudioPlaybackService : MediaLibraryService() {
                                     .setIsPlayable(false)
                                     .setIsBrowsable(false)
                                     .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
-                                    .apply { track.albumArtURL?.let { setArtworkUri(Uri.parse(it)) } }
+                                    .apply { track.albumArtURL?.let { setArtworkUri(CoverProvider.uriFor(it)) } }
                                     .build()
                             )
                             .build()
@@ -1655,13 +1655,9 @@ class AudioPlaybackService : MediaLibraryService() {
     private fun resolveAbsApiNow(): AudiobookshelfApi? =
         absApi ?: audiobookshelfApiProvider.apiFrom(accountManager.accounts.value)?.also { absApi = it }
 
-    /**
-     * Tokened cover-art [Uri] for an ABS library item (`?token=` in the query,
-     * like the Subsonic [coverArtUri] — Auto's image loader can't set headers).
-     * NEVER log this URI.
-     */
+    /** Cover [Uri] for an ABS library item, without the access token; see [CoverProvider]. */
     private fun absCoverArtUri(itemId: String): Uri? =
-        absApi?.coverUrl(itemId)?.let { Uri.parse(it.toString()) }
+        absApi?.coverUrl(itemId)?.let { CoverProvider.uriFor(it.toString()) }
 
     /**
      * Persists [source]'s queue/index/current position as the last-played
@@ -1680,14 +1676,13 @@ class AudioPlaybackService : MediaLibraryService() {
     }
 
     /**
-     * Resolves a Subsonic cover-art ID to an authenticated artwork [Uri] for the
+     * Resolves a Subsonic cover-art ID to an artwork [Uri] for the
      * currently-configured account, or null when no Subsonic account is active
-     * (baw.7.1 — cover art thumbnails on browse items). The Subsonic auth token
-     * is embedded in the URL's query string, so no special HTTP headers are
-     * needed for Auto's image loader to fetch it.
+     * (baw.7.1 — cover art thumbnails on browse items). Without the Subsonic
+     * login; see [CoverProvider].
      */
     private fun coverArtUri(coverArtId: String): Uri? =
-        subsonicApi?.getCoverArtUrl(coverArtId)?.let { Uri.parse(it.toString()) }
+        subsonicApi?.getCoverArtUrl(coverArtId)?.let { CoverProvider.uriFor(it.toString()) }
 
     /**
      * Resolves a [NavidromeApi] for the currently-configured Subsonic account
@@ -1753,7 +1748,7 @@ class AudioPlaybackService : MediaLibraryService() {
             .setMediaType(MediaMetadata.MEDIA_TYPE_RADIO_STATION)
 
         channel.logoURL?.let { url ->
-            metadataBuilder.setArtworkUri(Uri.parse(url))
+            metadataBuilder.setArtworkUri(CoverProvider.uriFor(url))
         }
 
         return MediaItem.Builder()
