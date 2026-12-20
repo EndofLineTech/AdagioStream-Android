@@ -842,15 +842,19 @@ class AccountManager @Inject constructor(
         return groupName in favoriteGroupOrder
     }
 
+    // Group changes wait for the read at launch, which replaces the choices in memory (parity-t68.69).
+
     suspend fun toggleGroupEnabled(groupName: String) {
-        if (enabledGroups == null) {
+        val hide = isGroupEnabled(groupName) // as shown when tapped: the read can't turn it around
+        storedStateRead.await()
+        if (hide && enabledGroups == null) {
             if (refuseWhileAccountsUnreadable()) return
             // First toggle: enable all groups except this one
             enabledGroups = everyGroupExcept(setOf(groupName)).toMutableSet()
-        } else if (groupName in enabledGroups!!) {
+        } else if (hide) {
             enabledGroups!!.remove(groupName)
             if (enabledGroups!!.any { it.startsWith(ALL_SHOWN_MARKER) }) enabledGroups!!.add(HIDDEN_MARKER + groupName)
-        } else {
+        } else if (enabledGroups != null) {
             enabledGroups!!.add(groupName)
             enabledGroups!!.remove(HIDDEN_MARKER + groupName)
         }
@@ -904,17 +908,16 @@ class AccountManager @Inject constructor(
     }
 
     suspend fun toggleGroupFavorite(groupName: String) {
-        if (groupName in favoriteGroupOrder) {
-            favoriteGroupOrder.remove(groupName)
-        } else {
-            favoriteGroupOrder.add(groupName)
-        }
+        val remove = isGroupFavorite(groupName)
+        storedStateRead.await()
+        if (remove) favoriteGroupOrder.remove(groupName) else if (groupName !in favoriteGroupOrder) favoriteGroupOrder.add(groupName)
         _favoriteGroupNames.value = favoriteGroupOrder.toList()
         saveGroupSettings()
         rebuildGroups()
     }
 
     suspend fun updateFavoriteGroupOrder(order: List<String>) {
+        storedStateRead.await()
         favoriteGroupOrder = order.toMutableList()
         _favoriteGroupNames.value = favoriteGroupOrder.toList()
         saveGroupSettings()
@@ -922,6 +925,7 @@ class AccountManager @Inject constructor(
     }
 
     suspend fun setAllGroupsEnabled(enabled: Boolean) {
+        storedStateRead.await()
         if (!enabled && refuseWhileAccountsUnreadable()) return
         enabledGroups = if (enabled) null else mutableSetOf()
         _enabledGroupNames.value = enabledGroups?.toSet()

@@ -14,7 +14,9 @@ import com.adagiostream.android.testutil.testHttpClient
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import mockwebserver3.Dispatcher
@@ -239,5 +241,53 @@ class HiddenGroupsMissingAccountTest {
         assertEquals(setOf("A1", "A2"), storedSettings.enabledGroups)
         manager.setAllGroupsEnabled(true)
         assertNull(storedSettings.enabledGroups)
+    }
+
+    /** parity-t68.69: custom groups are listed before the read at launch is over. */
+    @Test
+    fun `group changes made while the settings are being read are made on the stored ones`() = runBlocking {
+        val stored = AppSettings(enabledGroups = setOf("A1", "A2"), favoriteGroupOrder = listOf("A1", "A2"))
+        val changes = mapOf<String, Pair<suspend (AccountManager) -> Unit, AppSettings>>(
+            "hide" to Pair({ it.toggleGroupEnabled("A1") }, stored.copy(enabledGroups = setOf("A2"))),
+            "hide one that is hidden" to Pair({ it.toggleGroupEnabled("B1") }, stored),
+            "favorite" to Pair({ it.toggleGroupFavorite("B1") }, stored.copy(favoriteGroupOrder = listOf("A1", "A2", "B1"))),
+            "favorite one that is" to Pair({ it.toggleGroupFavorite("A1") }, stored),
+            "order" to Pair({ it.updateFavoriteGroupOrder(listOf("A2", "A1")) }, stored.copy(favoriteGroupOrder = listOf("A2", "A1"))),
+            "hide all" to Pair({ it.setAllGroupsEnabled(false) }, stored.copy(enabledGroups = emptySet())),
+            "show all" to Pair({ it.setAllGroupsEnabled(true) }, stored.copy(enabledGroups = null)),
+        )
+        for ((name, case) in changes) {
+            storedSettings = stored
+            val read = CompletableDeferred<Unit>()
+            coEvery { persistence.loadSettingsResult() } coAnswers {
+                val found = storedSettings
+                read.await()
+                SettingsLoadResult.Loaded(found)
+            }
+            val manager = newManager()
+            // Main is unconfined: the change has gone as far as it can when launch returns.
+            val change = launch(mainDispatcherRule.dispatcher) { case.first(manager) }
+            read.complete(Unit)
+            change.join()
+            withTimeout(10_000) { manager.awaitInitialLoad() }
+            assertEquals(name, case.second, storedSettings)
+            assertEquals(name, case.second.enabledGroups, manager.enabledGroupNames.value)
+            assertEquals(name, case.second.favoriteGroupOrder, manager.favoriteGroupNames.value)
+        }
+    }
+
+    @Test
+    fun `hiding a group while the accounts are being read keeps their other groups`() = runBlocking {
+        groupsOf += mapOf("a" to listOf("A1", "A2"))
+        accounts = listOf(account("a"))
+        val read = CompletableDeferred<Unit>()
+        coEvery { persistence.loadAccounts() } coAnswers { read.await(); accounts }
+        val manager = newManager()
+        val change = launch(mainDispatcherRule.dispatcher) { manager.toggleGroupEnabled("A1") }
+        read.complete(Unit)
+        change.join()
+        withTimeout(10_000) { manager.awaitInitialLoad() }
+        assertEquals(listOf("A2"), manager.shown())
+        assertEquals(setOf("A2"), storedSettings.enabledGroups)
     }
 }
