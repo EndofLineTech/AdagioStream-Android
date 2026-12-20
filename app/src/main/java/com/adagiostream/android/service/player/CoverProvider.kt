@@ -45,13 +45,17 @@ class CoverProvider : ContentProvider() {
             urls.values.removeAll(isGone)
         }
 
-        /** The address to hand out for the cover at [url]. One that is not on a server is already fine. */
-        fun uriFor(url: String): Uri {
-            if (!UrlSanitizer.isHttpUrl(url)) return Uri.parse(url)
+        /** The address to hand out for the cover at [url], or null for one that can't be shown. */
+        fun uriFor(url: String): Uri? {
+            if (!UrlSanitizer.isHttpUrl(url)) return Uri.parse(url).takeIf { isOnPhone(it) && UrlSanitizer.redact(url) == url }
             val id = UUID.nameUUIDFromBytes("$salt ${stableKey(url)}".toByteArray()).toString()
             urls[id] = url
             return Uri.Builder().scheme("content").authority(AUTHORITY).appendPath(id).build()
         }
+
+        /** A typed logo address can be anything, and what is handed out is logged (beads_adagio-nimz). */
+        private fun isOnPhone(uri: Uri) = uri.scheme == "content" ||
+            uri.scheme == "file" && uri.authority.isNullOrEmpty() && uri.path?.startsWith("/") == true
 
         /** [url] without the login parts that change while the picture stays the same, so it keeps its address. */
         private fun stableKey(url: String): String {

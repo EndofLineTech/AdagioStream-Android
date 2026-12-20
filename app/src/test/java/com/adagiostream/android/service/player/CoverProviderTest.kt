@@ -96,6 +96,8 @@ class CoverProviderTest {
         e.toString()
     }
 
+    private fun uriFor(url: String): Uri = CoverProvider.uriFor(url)!!
+
     private fun open(uri: Uri) = context.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
 
     @Before
@@ -119,7 +121,7 @@ class CoverProviderTest {
 
     @Test
     fun `the picture loads with the login, which the address does not have`() {
-        val uri = CoverProvider.uriFor(server.url("/api/items/b/cover?width=400&token=secret").toString())
+        val uri = uriFor(server.url("/api/items/b/cover?width=400&token=secret").toString())
         assertEquals("content", uri.scheme)
         assertFalse(uri.toString(), "secret" in uri.toString())
         assertFalse(uri.toString(), server.hostName in uri.toString())
@@ -131,7 +133,7 @@ class CoverProviderTest {
     @Test
     fun `an address the app did not give out and a cover the server refuses load nothing`() {
         val unknown = Uri.parse("content://${CoverProvider.AUTHORITY}/${server.url("/x?token=secret")}")
-        val refused = CoverProvider.uriFor(server.url("/refused").toString())
+        val refused = uriFor(server.url("/refused").toString())
         for (uri in listOf(unknown, refused)) assertThrows(FileNotFoundException::class.java) { open(uri) }
         assertThrows(SecurityException::class.java) { context.contentResolver.openOutputStream(refused) }
     }
@@ -141,7 +143,7 @@ class CoverProviderTest {
         val pool = Executors.newFixedThreadPool(2)
         try {
             repeat(ROUNDS) { round ->
-                val uri = CoverProvider.uriFor(slowServer.url("/both/$round").toString())
+                val uri = uriFor(slowServer.url("/both/$round").toString())
                 val results = List(2) { pool.submit<String> { outcome(uri) } }.map { it.get(30, TimeUnit.SECONDS) }
                 assertEquals("round $round", listOf("picture", "picture"), results)
             }
@@ -159,7 +161,7 @@ class CoverProviderTest {
             }
             slowServer.takeRequest()
             if (round % 2 == 1) screen.cancel()
-            assertEquals("round $round", "picture", outcome(CoverProvider.uriFor(url)))
+            assertEquals("round $round", "picture", outcome(uriFor(url)))
             if (round % 2 == 0) runBlocking { screen.await() }
             while (slowServer.takeRequest(0, TimeUnit.MILLISECONDS) != null) Unit
         }
@@ -181,13 +183,42 @@ class CoverProviderTest {
             for (path in listOf("/silent", "/trickle")) {
                 val start = System.nanoTime()
                 assertThrows(path, FileNotFoundException::class.java) {
-                    open(CoverProvider.uriFor(stalled.url(path).toString()))
+                    open(uriFor(stalled.url(path).toString()))
                 }
                 val tookMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
                 assertTrue("$path took $tookMs ms", tookMs in 300..5_000)
             }
         } finally {
             stalled.close()
+        }
+    }
+
+    @Test
+    fun `what is neither on a server nor on the phone gets no address`() {
+        val login = "me:secret@h/logo.png?token=secret"
+        val typed = listOf(
+            " http://$login", "\nhttps://$login", "http:\t//$login", "http:/$login", "http:$login", "http:///$login",
+            "ftp://$login", "RTSP://$login", "//$login", login, "javascript:$login", "", " ",
+            " content://$login", "content://$login", "file://$login", "FILE://$login", "file:http://$login",
+            "file:///sdcard/a.png?token=secret", "file:%68ttp://$login",
+        )
+        typed.forEachIndexed { i, url -> assertNull("number $i", CoverProvider.uriFor(url)) }
+    }
+
+    @Test
+    fun `a server's address in capitals or with a user name is hidden`() {
+        for (url in listOf("HTTP://me:secret@h/a.png", "hTTps://h/a.png?TOKEN=secret", "http://secret@h/a.png")) {
+            val uri = uriFor(url)
+            assertEquals(CoverProvider.AUTHORITY, uri.authority)
+            assertFalse("secret" in uri.toString())
+        }
+    }
+
+    @Test
+    fun `a picture on the phone keeps its address`() {
+        val cover = java.io.File(context.filesDir, "audiobooks/a b/cover.jpg").toURI().toString()
+        for (url in listOf(cover, "file:///sdcard/logo.png", "content://media/external/images/1")) {
+            assertEquals(Uri.parse(url), CoverProvider.uriFor(url))
         }
     }
 
@@ -201,15 +232,15 @@ class CoverProviderTest {
     @Test
     fun `a cover keeps its address when only the login changes`() {
         fun subsonic(id: String, t: String, s: String) =
-            CoverProvider.uriFor("http://h/rest/getCoverArt.view?u=me&t=$t&s=$s&id=$id")
+            uriFor("http://h/rest/getCoverArt.view?u=me&t=$t&s=$s&id=$id")
         assertEquals(subsonic("1", "a", "b"), subsonic("1", "c", "d"))
         assertNotEquals(subsonic("1", "a", "b"), subsonic("2", "a", "b"))
         assertEquals(
-            CoverProvider.uriFor("http://h/api/items/b/cover?width=400&token=old"),
-            CoverProvider.uriFor("http://h/api/items/b/cover?width=400&token=new"),
+            uriFor("http://h/api/items/b/cover?width=400&token=old"),
+            uriFor("http://h/api/items/b/cover?width=400&token=new"),
         )
         // Elsewhere the same names can choose the picture.
-        assertNotEquals(CoverProvider.uriFor("http://h/logo?s=cnn"), CoverProvider.uriFor("http://h/logo?s=bbc"))
+        assertNotEquals(uriFor("http://h/logo?s=cnn"), uriFor("http://h/logo?s=bbc"))
     }
 
     @Test

@@ -38,8 +38,8 @@ class PlaylistDetailViewModel @Inject constructor(
     fun addManualEntry(name: String, url: String, logoUrl: String?, groupId: String) {
         val entry = CustomPlaylistEntry(
             name = name,
-            streamURL = url,
-            logoURL = logoUrl?.ifBlank { null },
+            streamURL = url.trim(),
+            logoURL = logoUrl?.trim()?.ifEmpty { null },
         )
         playlistManager.addEntry(entry, groupId, playlistId)
     }
