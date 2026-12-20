@@ -57,8 +57,13 @@ object AudiobookshelfModule {
     /** Disk-persisted offline progress queue (beads_adagio-59p.1.5). */
     @Provides
     @Singleton
-    fun provideAbsProgressSyncQueue(@ApplicationContext context: Context): ABSProgressSyncQueue =
-        ABSProgressSyncQueue(File(context.filesDir, "abs_progress_queue.json"))
+    fun provideAbsProgressSyncQueue(
+        @ApplicationContext context: Context,
+        accountManager: Lazy<AccountManager>,
+    ): ABSProgressSyncQueue = ABSProgressSyncQueue(
+        File(context.filesDir, "abs_progress_queue.json"),
+        accounts = { accountManager.get().accounts.value },
+    )
 
     /**
      * The audiobook playback engine (beads_adagio-59p.1.5). Driven through the

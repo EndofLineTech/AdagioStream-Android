@@ -155,7 +155,7 @@ class AudiobookPlaybackCoordinator(
     private var activeAccount: Account? = null
 
     /** Also for a download, which has no [activeAccount]. */
-    private var accountId: String? = null
+    private var account: Account? = null
 
     /** Whether an audiobook session is active (drives every guard below). */
     @Volatile
@@ -467,8 +467,8 @@ class AudiobookPlaybackCoordinator(
 
         // Offline-first (iOS ymf.6): push queued progress BEFORE asking the
         // server for a resume position, so reconnecting never rewinds.
-        if (!offlineMode()) runCatching { queue.flush(api) }
-        val pendingPosition = queue.pendingPosition(libraryItemId, episodeId)
+        if (!offlineMode()) runCatching { queue.flush(api, account) }
+        val pendingPosition = queue.pendingPosition(account, libraryItemId, episodeId)
 
         // Shelf/recent taps have no episode list in hand — fetch the show once
         // here so auto-play-next works from every entry point. Best-effort: a
@@ -558,7 +558,7 @@ class AudiobookPlaybackCoordinator(
         this.episodeId = episodeId
         this.podcastContext = if (episodeId != null) ctx else null
         this.activeAccount = account
-        this.accountId = account.id
+        this.account = account
         this.sessionId = session.id.takeIf { it.isNotEmpty() }
         if (episodeId != null) {
             // Media3 metadata: title = episode title, artist = show title,
@@ -613,7 +613,7 @@ class AudiobookPlaybackCoordinator(
         this.libraryItemId = offline.libraryItemId
         this.episodeId = episodeId
         this.podcastContext = if (episodeId != null) ctx else null
-        this.accountId = account.id
+        this.account = account
         this.sessionId = null // syncs go to the queue only
         this.bookTitle = offline.title
         this.author = offline.author
@@ -820,9 +820,10 @@ class AudiobookPlaybackCoordinator(
      */
     fun onAppBackground() {
         val api = this.api
+        val account = this.account
         scope.launch {
             if (active) syncNow() // first: it takes older places out of the queue
-            if (api != null) runCatching { queue.flush(api) }
+            if (api != null && account != null) runCatching { queue.flush(api, account) }
         }
     }
 
@@ -966,7 +967,7 @@ class AudiobookPlaybackCoordinator(
             episodeId = episodeId,
             fileStartSeconds = currentFile?.startOffset ?: 0.0,
             fileEndSeconds = currentFile?.let { it.startOffset + it.duration } ?: totalDuration,
-            accountId = accountId,
+            accountId = account?.id,
         )
 
     private fun publishSource(globalSeconds: Double) {
@@ -1034,6 +1035,7 @@ class AudiobookPlaybackCoordinator(
     /** One item's facts, captured so that a sync can run after the state is cleared or another item's. */
     private data class FinalState(
         val api: AudiobookshelfApi,
+        val account: Account,
         val sessionId: String?,
         val libraryItemId: String,
         val episodeId: String?,
@@ -1059,13 +1061,14 @@ class AudiobookPlaybackCoordinator(
 
     private suspend fun FinalState.sync(session: String) {
         api.syncSession(session, currentTime = global, timeListened = timeListened, duration = duration)
-        queue.synced(update())
+        queue.synced(update(), account)
     }
 
     private fun finalState(): FinalState? {
         if (!active) return null
         return FinalState(
             api = api ?: return null,
+            account = account ?: return null,
             sessionId = sessionId,
             libraryItemId = libraryItemId ?: return null,
             episodeId = episodeId,
@@ -1116,7 +1119,7 @@ class AudiobookPlaybackCoordinator(
         f.sessionId?.let { f.api.closeSession(it) } // best-effort by contract
     }
 
-    private fun enqueueFinal(f: FinalState) = queue.enqueue(f.update())
+    private fun enqueueFinal(f: FinalState) = queue.enqueue(f.update(), f.account)
 
     /** Auto-delete of the active episode, which has [ended]. Not before it is left: until then a seek goes back into its file. */
     private fun deletePlayed() {
@@ -1162,7 +1165,7 @@ class AudiobookPlaybackCoordinator(
         } else if (reopened || final.global != lastSyncedGlobal) {
             scope.launch {
                 runFinalSync(final)
-                runCatching { queue.flush(final.api) } // a closed session takes no more syncs
+                runCatching { queue.flush(final.api, final.account) } // a closed session takes no more syncs
             }
         }
     }
