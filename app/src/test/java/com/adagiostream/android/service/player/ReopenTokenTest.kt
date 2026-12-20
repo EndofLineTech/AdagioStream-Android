@@ -132,6 +132,7 @@ class ReopenTokenTest : FakeVlcTest() {
                             {"index":1,"startOffset":400,"duration":400,"contentUrl":"/$id/f1"}]}"""
                     }
                     path == "/api/libraries" -> 200 to """{"libraries":[]}"""
+                    path.startsWith("/api/items/") && path.count { it == '/' } == 3 -> 200 to """{"id":"${path.substringAfterLast('/')}"}"""
                     else -> 200 to "{}"
                 }
             }
@@ -283,6 +284,21 @@ class ReopenTokenTest : FakeVlcTest() {
             !server.takes(RecordingMedia.opened.single().getQueryParameter("token"))
         }
         assertEquals("with a token the server refuses", emptySet<String>(), stale.keys)
+    }
+
+    /** parity-t68.14 */
+    @Test
+    fun `a book the car resumes after its token expired overnight uses a new one`() {
+        start()
+        wrapper.stop()
+        await("closed") { server.answered.any { it.endsWith("/close 200") } }
+        server.expire()
+        val choices = wrapper.listenerChoices
+        opens { main.launch { assertTrue(coordinator.resumeUnasked(account, "b", null)) } }
+        assertOpened("in the car", "/b/f0", wrapper.currentPositionMs())
+        assertTrue("stored", server.takes(signIn.accessToken))
+        assertEquals(choices, wrapper.listenerChoices)
+        assertFalse("$state", state is PlaybackState.Error)
     }
 
     @Test

@@ -109,6 +109,22 @@ class AccountManagerAccountSafetyTest {
         }
     }
 
+    /** parity-t68.58 */
+    @Test
+    fun `the player forgets an account's stations only once its deletion is stored`() = runTest {
+        firstRead.complete(Unit)
+        val manager = manager()
+        manager.awaitInitialLoad()
+        val gone = mutableListOf<String?>()
+        manager.onChannelsGone = { gone += it }
+        writable = false
+        manager.deleteAccount("a")
+        assertEquals(emptyList<String?>(), gone)
+        writable = true
+        manager.deleteAccount("a")
+        assertEquals(listOf<String?>("a"), gone)
+    }
+
     @Test
     fun `accounts that can't be read are never saved over, and are read again at the next try`() = runTest {
         firstRead.complete(Unit)

@@ -141,6 +141,8 @@ sealed interface PlaybackSource {
         /** Where the loaded file sits on the global timeline. */
         val fileStartSeconds: Double = 0.0,
         val fileEndSeconds: Double = totalDurationSeconds,
+        /** The Audiobookshelf account it plays through: the same ids can exist on two servers. */
+        val accountId: String? = null,
     ) : PlaybackSource {
         override val currentItem: NowPlayingItem get() = AudiobookNowPlayingItem(this)
 

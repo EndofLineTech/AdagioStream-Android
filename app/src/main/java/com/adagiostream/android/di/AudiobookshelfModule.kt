@@ -100,6 +100,7 @@ object AudiobookshelfModule {
             },
             offlineBooks = offlineBooks,
         ).also {
+            wrapper.isOpeningBook = { it.isOpening }
             wrapper.onListenerPlay = it::onListenerPlay
             wrapper.freshAudiobookUrl = it::freshFileUrl
             wrapper.isChoiceOpening = it::isChoiceOpening

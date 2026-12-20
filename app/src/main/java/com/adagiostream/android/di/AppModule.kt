@@ -9,6 +9,7 @@ import com.adagiostream.android.service.metadata.XMPlaylistApi
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.player.CastManager
 import com.adagiostream.android.service.player.LibraryTrackPlayer
+import com.adagiostream.android.service.account.AccountManager
 import com.adagiostream.android.service.player.VLCPlayerWrapper
 import coil3.ImageLoader
 import coil3.disk.DiskCache
@@ -60,10 +61,14 @@ object AppModule {
         @ApplicationContext context: Context,
         persistenceService: PersistenceService,
         castManager: CastManager,
+        accountManager: AccountManager,
     ): VLCPlayerWrapper {
         val settings = persistenceService.loadSettingsSync()
         return VLCPlayerWrapper(context, settings.bufferDurationSeconds.coerceIn(5, 15), castManager)
-            .apply { saveAudioWhenPaused = settings.saveAudioWhenPaused }
+            .apply {
+                saveAudioWhenPaused = settings.saveAudioWhenPaused
+                accountManager.onChannelsGone = ::forgetChannels
+            }
     }
 
     /**

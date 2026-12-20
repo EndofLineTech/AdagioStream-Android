@@ -133,4 +133,51 @@ class PersistenceServiceTest {
         assertEquals(1, loaded.index)
         assertEquals(9_000L, loaded.positionMs)
     }
+
+    /** parity-t68.14 */
+    @Test
+    fun `a book and an episode round-trip, with nothing but their ids on disk`() = runTest {
+        val file = java.io.File(RuntimeEnvironment.getApplication().filesDir, "last_played.txt")
+        service.saveLastPlayed(LastPlayed.Audiobook("book", "account"))
+        assertEquals(LastPlayed.Audiobook("book", "account"), service.loadLastPlayed())
+        assertEquals("""{"type":"audiobook","itemId":"book","accountId":"account"}""", file.readText())
+
+        service.saveLastPlayed(LastPlayed.PodcastEpisode("show", "e1", "account"))
+        assertEquals(LastPlayed.PodcastEpisode("show", "e1", "account"), service.loadLastPlayed())
+        assertEquals("""{"type":"podcast_episode","showId":"show","episodeId":"e1","accountId":"account"}""", file.readText())
+    }
+
+    @Test
+    fun `a full disk does not end playback`() = runTest {
+        val files = RuntimeEnvironment.getApplication().filesDir
+        listOf("last_played.txt", "last_played_pos.txt").forEach { java.io.File(files, it).mkdirs() } // can't be written
+        service.saveLastPlayed(LastPlayed.Channel("chan-1"))
+        service.saveLastPlayedPosition(0, 5)
+    }
+
+    @Test
+    fun `a queue that could not be saved leaves the one before it at its own place`() = runTest {
+        val tracks = com.adagiostream.android.testutil.TestFixtures.makeTracks(3)
+        service.saveLastPlayed(LastPlayed.LibraryTrack(tracks, 0, 1_000))
+        val blocked = java.io.File(RuntimeEnvironment.getApplication().noBackupFilesDir, "last_played.txt.tmp").apply { mkdirs() }
+        service.saveLastPlayed(LastPlayed.LibraryTrack(tracks.reversed(), 1, 2_000))
+        service.saveLastPlayedPosition(2, 99_000)
+        assertEquals(LastPlayed.LibraryTrack(tracks, 0, 1_000), service.loadLastPlayed())
+
+        blocked.delete()
+        service.saveLastPlayed(LastPlayed.LibraryTrack(tracks.reversed(), 1, 2_000))
+        service.saveLastPlayedPosition(2, 99_000)
+        assertEquals(LastPlayed.LibraryTrack(tracks.reversed(), 2, 99_000), service.loadLastPlayed())
+    }
+
+    @Test
+    fun `records written before books were recorded still load`() = runTest {
+        val file = java.io.File(RuntimeEnvironment.getApplication().filesDir, "last_played.txt")
+        file.writeText("""{"type":"channel","channelId":"chan-1"}""")
+        assertEquals(LastPlayed.Channel("chan-1"), service.loadLastPlayed())
+        file.writeText("""{"type":"audiobook","itemId":"book"}""") // from before accounts were
+        assertEquals(LastPlayed.Audiobook("book"), service.loadLastPlayed())
+        file.writeText("""{"type":"library_track","queue":[{"id":"t","albumId":"al","artistId":"ar","title":"T","updatedAt":1}],"index":0,"positionMs":5}""")
+        assertEquals(5L, (service.loadLastPlayed() as LastPlayed.LibraryTrack).positionMs)
+    }
 }

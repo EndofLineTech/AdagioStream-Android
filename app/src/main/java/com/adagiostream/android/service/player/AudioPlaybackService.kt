@@ -4,15 +4,16 @@ package com.adagiostream.android.service.player
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.media.AudioManager
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.annotation.VisibleForTesting
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -31,6 +32,8 @@ import androidx.media3.session.CommandButton
 import com.adagiostream.android.R
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AutoSourceOrder
+import com.adagiostream.android.model.AppSettings
+import com.adagiostream.android.model.CarResume
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.epgFor
 import com.adagiostream.android.model.ESPNGameInfo
@@ -66,17 +69,23 @@ import com.google.common.util.concurrent.SettableFuture
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -94,10 +103,12 @@ class AudioPlaybackService : MediaLibraryService() {
     @Inject lateinit var audiobookshelfApiProvider: AudiobookshelfApiProvider
     @Inject lateinit var audiobookPlaybackLauncher: AudiobookPlaybackLauncher
     @Inject lateinit var podcastPlaybackLauncher: PodcastPlaybackLauncher
+    @Inject lateinit var carConnection: CarConnection
 
     private var mediaLibrarySession: MediaLibrarySession? = null
+    @VisibleForTesting internal var sessionPlayer: VLCSessionPlayer? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private var customButtonJob: kotlinx.coroutines.Job? = null
+    private var customButtonJob: Job? = null
 
     // ---- Navidrome / music browse state (baw.7.1) -------------------------
 
@@ -179,15 +190,14 @@ class AudioPlaybackService : MediaLibraryService() {
         private const val NOTIFICATION_CHANNEL_ID = "playback"
         private const val NOTIFICATION_ID = 1001
         private const val LOVED_SONGS_ID = "loved_songs"
+        /** Long enough for a channel list on a slow connection, short enough that the listener still expects it. */
+        private const val PLAY_REQUEST_LIMIT_MS = 20_000L
         private val TOGGLE_FAVORITE_COMMAND = SessionCommand("TOGGLE_FAVORITE", Bundle.EMPTY)
         private val SEEK_TO_LIVE_COMMAND = SessionCommand("SEEK_TO_LIVE", Bundle.EMPTY)
         private val TOGGLE_LOVED_TRACK_COMMAND = SessionCommand("TOGGLE_LOVED_TRACK", Bundle.EMPTY)
         private val TOGGLE_SHUFFLE_COMMAND = SessionCommand("TOGGLE_SHUFFLE", Bundle.EMPTY)
         private val CYCLE_REPEAT_COMMAND = SessionCommand("CYCLE_REPEAT", Bundle.EMPTY)
         private val CYCLE_SPEED_COMMAND = SessionCommand("CYCLE_SPEED", Bundle.EMPTY)
-        private const val CAR_CONNECTION_UPDATED = "androidx.car.app.connection.action.CAR_CONNECTION_UPDATED"
-        private const val CAR_CONNECTION_STATE = "CarConnectionState"
-        private val CAR_CONNECTION_URI = Uri.parse("content://androidx.car.app.connection")
     }
 
     @OptIn(UnstableApi::class)
@@ -280,25 +290,7 @@ class AudioPlaybackService : MediaLibraryService() {
         // on source identity + state class — never full Track-list equality —
         // and the writes themselves run on Dispatchers.IO inside
         // PersistenceService, off this Main-dispatcher scope.
-        serviceScope.launch {
-            var fullySavedQueue: List<Track>? = null
-            combine(
-                vlcPlayerWrapper.playbackSource,
-                vlcPlayerWrapper.playbackState,
-            ) { source, state -> source to state }
-                .distinctUntilChanged { (oldSource, oldState), (newSource, newState) ->
-                    oldSource === newSource && oldState::class == newState::class
-                }
-                .collect { (source, _) ->
-                    if (source !is PlaybackSource.Library) return@collect
-                    if (source.queue !== fullySavedQueue) {
-                        fullySavedQueue = source.queue
-                        saveLibraryLastPlayed(source)
-                    } else {
-                        persistenceService.saveLastPlayedPosition(source.index, vlcPlayerWrapper.currentPositionMs())
-                    }
-                }
-        }
+        serviceScope.launch { recordOnDemand() }
         serviceScope.launch {
             while (true) {
                 delay(10_000L)
@@ -398,8 +390,8 @@ class AudioPlaybackService : MediaLibraryService() {
             }
         }
 
-        ContextCompat.registerReceiver(this, carReceiver, IntentFilter(CAR_CONNECTION_UPDATED), ContextCompat.RECEIVER_EXPORTED)
-        checkCarConnection()
+        vlcPlayerWrapper.onHalt = ::onPlayerHalted
+        carConnection.attach(::onCarChecked)
     }
 
     /**
@@ -410,30 +402,221 @@ class AudioPlaybackService : MediaLibraryService() {
     override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) =
         super.onUpdateNotification(session, startInForegroundRequired || vlcPlayerWrapper.needsForegroundWhilePaused)
 
-    // Android Auto connection, read through the public protocol behind androidx.car.app's CarConnection.
-    // Session disconnects can't be used: Media3 also times out idle controllers that are still there.
-    private val carReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = checkCarConnection()
-    }
-    private var isCarConnected = false
-
-    /** Leaving the car while radio is buffered or behind live stops it, so reconnecting plays live (spec E14). */
-    private fun checkCarConnection() {
-        serviceScope.launch {
-            val connected = withContext(Dispatchers.IO) {
-                runCatching {
-                    contentResolver.query(CAR_CONNECTION_URI, arrayOf(CAR_CONNECTION_STATE), null, null, null)?.use {
-                        it.moveToFirst() && it.getInt(0) != 0
-                    }
-                }.getOrNull() ?: false
+    /** The last-played record for everything but radio. A book or episode is in it once it is heard (parity-t68.14). */
+    internal suspend fun recordOnDemand() {
+        var recorded: Any? = null // the queue, or the book's record: whatever else played since replaced it
+        combine(
+            vlcPlayerWrapper.playbackSource,
+            vlcPlayerWrapper.playbackState,
+        ) { source, state -> source to state }
+            .distinctUntilChanged { (oldSource, oldState), (newSource, newState) ->
+                oldSource === newSource && oldState::class == newState::class
             }
-            val left = isCarConnected && !connected
-            isCarConnected = connected
-            if (left && (vlcPlayerWrapper.timeShiftStatus.value != null || vlcPlayerWrapper.needsForegroundWhilePaused)) {
-                DebugLogger.log("Android Auto disconnected while time-shifted, stopping", AUTO)
-                vlcPlayerWrapper.stop()
+            .collect { (source, _) ->
+                when (source) {
+                    is PlaybackSource.Library -> if (source.queue !== recorded) {
+                        recorded = source.queue
+                        saveLibraryLastPlayed(source)
+                    } else {
+                        persistenceService.saveLastPlayedPosition(source.index, vlcPlayerWrapper.currentPositionMs())
+                    }
+                    is PlaybackSource.Audiobook -> {
+                        val entry = source.episodeId?.let { LastPlayed.PodcastEpisode(source.libraryItemId, it, source.accountId) }
+                            ?: LastPlayed.Audiobook(source.libraryItemId, source.accountId)
+                        if (entry != recorded && vlcPlayerWrapper.playbackState.value is PlaybackState.Playing) {
+                            recorded = entry
+                            persistenceService.saveLastPlayed(entry)
+                        }
+                    }
+                    else -> recorded = null
+                }
+            }
+    }
+
+    /** Android Auto has opened this app since it connected. Being in a car isn't enough: another app may play there. */
+    private var isOpenInCar = false
+    private var carResumeJob: Job? = null
+
+    /** Play requests that haven't started anything yet, with who asked. Cancelling one answers it with nothing. */
+    private val playRequests = mutableMapOf<Job, MediaSession.ControllerInfo>()
+
+    private fun giveUpPlayRequests(isFrom: (MediaSession.ControllerInfo) -> Boolean = { true }) =
+        playRequests.filterValues(isFrom).keys.forEach { it.cancel() }
+
+    private val isInCar get() = carConnection.isConnected || isOpenInCar
+
+    /**
+     * Plays what the On Reconnect setting says, once per connection (parity-t68.14). Off by default: not
+     * resuming by itself is a driver-safety decision (iOS ADR 0003).
+     */
+    private fun resumeInCar() {
+        if (!isOpenInCar || !carConnection.tryResume()) return
+        carResumeJob = serviceScope.launch {
+            try {
+                val settings = persistenceService.loadSettings()
+                if (settings.carResume == CarResume.OFF) return@launch
+                accountManager.channels.awaitLoaded()
+                val target = carTarget(settings)
+                val isInCall = getSystemService(AudioManager::class.java).mode != AudioManager.MODE_NORMAL
+                val plays = shouldResumeInCar(
+                    settings.carResume,
+                    targetExists = target.plan != ResumptionPolicy.Plan.NothingToResume,
+                    somethingLoaded = isSomethingLoaded(),
+                    isInCall = isInCall,
+                    alreadyTried = false, // checked above: this is the one attempt
+                )
+                DebugLogger.log("Car resume (${settings.carResume}): plays=$plays, ${target.plan::class.simpleName}, inCall=$isInCall", AUTO)
+                if (plays) start(target)
+            } catch (e: Exception) {
+                DebugLogger.log("Car resume failed: ${e::class.simpleName}", AUTO)
             }
         }
+    }
+
+    /** What to start, and how: see [start]. */
+    private class Target(val plan: ResumptionPolicy.Plan, val isStartup: Boolean = false, val keepsList: Boolean = true)
+
+    /**
+     * What plays in the car, by itself or when the driver presses Play: the startup station, then what the setting
+     * says. A missing or hidden station is no target (parity-t68.14).
+     */
+    private suspend fun carTarget(settings: AppSettings): Target {
+        settings.startupStreamID?.let { id ->
+            accountManager.channels.awaitLoaded()
+            accountManager.channels.value.find { it.id == id }?.let {
+                return Target(ResumptionPolicy.Plan.ResumeChannel(it), isStartup = true)
+            }
+        }
+        return when (settings.carResume) {
+            CarResume.OFF -> Target(ResumptionPolicy.Plan.NothingToResume)
+            CarResume.LAST_PLAYED -> lastPlayedTarget(hiddenToo = false)
+            CarResume.SPECIFIC_STATION -> {
+                accountManager.channels.awaitLoaded()
+                val station = settings.carResumeStation?.let { LastPlayed.Channel(it.id) }
+                Target(resumptionPlan(station, accountManager.visibleChannels), keepsList = false)
+            }
+        }
+    }
+
+    /** The process may have started just now (beads_adagio-qz9), so this waits for what the record needs. */
+    private suspend fun lastPlayedTarget(hiddenToo: Boolean): Target {
+        val lastPlayed = persistenceService.loadLastPlayed()
+        fun find() = resumptionPlan(lastPlayed, if (hiddenToo) accountManager.allChannels else accountManager.visibleChannels)
+        if (lastPlayed is LastPlayed.Channel) {
+            customPlaylistManager.isLoaded.first { it }
+            if (find() == ResumptionPolicy.Plan.NothingToResume) accountManager.channels.awaitLoaded()
+        } else if (lastPlayed != null) {
+            accountManager.accounts.awaitLoaded()
+        }
+        return Target(find())
+    }
+
+    /**
+     * Starts what nobody tapped, so maybe with the app in the background, where Android can refuse the foreground
+     * service. Without it there is no notification, so only the car has controls; and Android 15 refuses audio
+     * focus too. Either way nothing may be left loaded: it would be silent, and in the way of the next play.
+     */
+    private suspend fun start(target: Target): List<MediaItem> {
+        if (target.plan == ResumptionPolicy.Plan.NothingToResume) return emptyList()
+        try {
+            val hasNotification = startInForeground()
+            if (!hasNotification && !isInCar || !vlcPlayerWrapper.requestFocus()) {
+                DebugLogger.log("Not starting: notification=$hasNotification, car=$isInCar", AUTO)
+                return emptyList()
+            }
+            val startup = (target.plan as? ResumptionPolicy.Plan.ResumeChannel)?.channel?.takeIf { target.isStartup }
+                ?: return resume(target.plan, target.keepsList)
+            vlcPlayerWrapper.playStartupStation(startup, accountManager.listWithoutTap(startup))
+            return listOf(buildPlayableItem(startup))
+        } finally {
+            if (vlcPlayerWrapper.playbackSource.value == null) {
+                vlcPlayerWrapper.abandonFocus()
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            }
+        }
+    }
+
+    /** Or still to come: a book takes a while to open, and can wait for the listener's play. */
+    private fun isSomethingLoaded() = vlcPlayerWrapper.playbackSource.value != null ||
+        vlcPlayerWrapper.currentChannel.value != null || audiobookPlaybackCoordinator.isOpening
+
+    /** Waits until there is something in it, or the first load, which goes on to the guide, is over without. */
+    private suspend fun StateFlow<List<*>>.awaitLoaded() {
+        merge(filter { it.isNotEmpty() }.map { }, flow { emit(accountManager.awaitInitialLoad()) }).first()
+    }
+
+    private fun audiobookshelfAccounts() =
+        accountManager.accounts.value.filter { it.isEnabled && it.type is AccountType.Audiobookshelf }
+
+    private fun resumptionPlan(lastPlayed: LastPlayed?, channels: List<Channel>) = ResumptionPolicy.resolve(
+        lastPlayed = lastPlayed,
+        channels = channels,
+        hasSubsonicApi = resolveSubsonicApiNow() != null,
+        audiobookshelfIds = audiobookshelfAccounts().map { it.id },
+    )
+
+    /**
+     * Starts [plan]. Returns the item for the session, or nothing if it didn't start. [keepsList]: the station
+     * is the last one, so next and previous keep the list it was tapped in, if this process still has it.
+     */
+    private suspend fun resume(plan: ResumptionPolicy.Plan, keepsList: Boolean = true): List<MediaItem> = when (plan) {
+        is ResumptionPolicy.Plan.ResumeChannel -> {
+            DebugLogger.log("Resuming channel: ${plan.channel.name}", AUTO)
+            if (!keepsList || vlcPlayerWrapper.channelList.value.none { it.id == plan.channel.id }) {
+                vlcPlayerWrapper.setChannelList(accountManager.listWithoutTap(plan.channel))
+            }
+            vlcPlayerWrapper.notChosen { vlcPlayerWrapper.play(plan.channel) }
+            listOf(buildPlayableItem(plan.channel))
+        }
+        is ResumptionPolicy.Plan.ResumeLibraryTrack -> {
+            val track = plan.queue[plan.index]
+            DebugLogger.log("Resuming library track: ${track.title} at ${plan.positionMs}ms", AUTO)
+            vlcPlayerWrapper.notChosen {
+                musicPlaybackCoordinator.playAlbum(
+                    tracks = plan.queue,
+                    startIndex = plan.index,
+                    api = resolveSubsonicApiNow()!!, // the policy makes this plan only with one
+                    albumTitle = plan.albumTitle,
+                    startPositionMs = plan.positionMs,
+                )
+            }
+            listOf(buildLibraryPlayableItem(track, plan.albumTitle))
+        }
+        is ResumptionPolicy.Plan.ResumeAudiobook -> {
+            val account = audiobookshelfAccounts().first { it.id == plan.accountId }
+            DebugLogger.log("Resuming ${if (plan.episodeId == null) "book" else "episode"} ${plan.itemId}", AUTO)
+            // Not the launchers: those are for what the listener taps.
+            if (audiobookPlaybackCoordinator.resumeUnasked(account, plan.itemId, plan.episodeId)) {
+                listOf(MediaItem.Builder().setMediaId(plan.itemId).build())
+            } else {
+                emptyList()
+            }
+        }
+        ResumptionPolicy.Plan.NothingToResume -> {
+            DebugLogger.log("Nothing to resume", AUTO)
+            emptyList()
+        }
+    }
+
+    /** Leaving the car while radio is buffered or behind live stops it, so reconnecting plays live (spec E14). */
+    internal fun onCarChecked(left: Boolean) {
+        if (left) {
+            isOpenInCar = false // until Android Auto opens it again: another app may play there next time
+            carResumeJob?.cancel()
+            giveUpPlayRequests()
+        }
+        resumeInCar()
+        if (left && (vlcPlayerWrapper.timeShiftStatus.value != null || vlcPlayerWrapper.needsForegroundWhilePaused)) {
+            DebugLogger.log("Android Auto disconnected while time-shifted, stopping", AUTO)
+            vlcPlayerWrapper.stop()
+        }
+    }
+
+    /** Paused or stopped: the listener doesn't want what still waits to start. */
+    internal fun onPlayerHalted(outputGone: Boolean) {
+        if (outputGone && isInCar) return // Bluetooth giving way to Android Auto
+        carResumeJob?.cancel()
+        giveUpPlayRequests()
     }
 
     @OptIn(UnstableApi::class)
@@ -447,6 +630,7 @@ class AudioPlaybackService : MediaLibraryService() {
             audiobookPlaybackCoordinator,
         )
 
+        this.sessionPlayer = sessionPlayer
         mediaLibrarySession?.release()
         mediaLibrarySession = MediaLibrarySession.Builder(this, sessionPlayer, LibraryCallback())
             .build()
@@ -591,7 +775,12 @@ class AudioPlaybackService : MediaLibraryService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         DebugLogger.log("onStartCommand() - intent=${intent?.action}, flags=$flags, startId=$startId", AUTO)
         super.onStartCommand(intent, flags, startId)
+        startInForeground() // refused if Android started it again by itself, from the background
+        return START_STICKY
+    }
 
+    /** Puts up the notification. Returns false if Android refuses, from the background. */
+    private fun startInForeground(): Boolean {
         val notificationBuilder = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
             .setContentTitle("AdagioStream")
             .setSmallIcon(R.mipmap.ic_launcher_foreground)
@@ -601,12 +790,17 @@ class AudioPlaybackService : MediaLibraryService() {
         mediaLibrarySession?.let { session ->
             notificationBuilder.setStyle(MediaStyleNotificationHelper.MediaStyle(session))
         }
-        ServiceCompat.startForeground(
-            this, NOTIFICATION_ID, notificationBuilder.build(),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-        )
-        DebugLogger.log("onStartCommand() - foreground service started", AUTO)
-        return START_STICKY
+        return try {
+            ServiceCompat.startForeground(
+                this, NOTIFICATION_ID, notificationBuilder.build(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+            )
+            DebugLogger.log("Foreground service started", AUTO)
+            true
+        } catch (e: IllegalStateException) {
+            DebugLogger.log("Foreground refused: ${e.message}", AUTO)
+            false
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
@@ -622,7 +816,7 @@ class AudioPlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         DebugLogger.log("onDestroy() - releasing session and cancelling scope", AUTO)
-        unregisterReceiver(carReceiver)
+        carConnection.detach()
         serviceScope.cancel()
         mediaLibrarySession?.run {
             player.release()
@@ -693,6 +887,11 @@ class AudioPlaybackService : MediaLibraryService() {
         ): MediaSession.ConnectionResult {
             DebugLogger.log("onConnect() - controller: pkg=${controller.packageName}, uid=${controller.uid}, pid=${controller.controllerVersion}", AUTO)
 
+            if (session.isAutoCompanionController(controller)) {
+                isOpenInCar = true
+                resumeInCar()
+            }
+
             // Auto-play startup stream on Android Auto connect if nothing is playing
             if (vlcPlayerWrapper.playbackSource.value == null) {
                 serviceScope.launch {
@@ -701,9 +900,9 @@ class AudioPlaybackService : MediaLibraryService() {
                     val startupId = settings.startupStreamID
                     if (startupId != null) {
                         val channel = accountManager.channels.value.find { it.id == startupId }
-                        if (channel != null) {
+                        if (channel != null && !isSomethingLoaded()) {
                             DebugLogger.log("onConnect() - auto-playing startup channel: ${channel.name}", AUTO)
-                            vlcPlayerWrapper.playStartupStation(channel, channelListForContext(channel))
+                            start(Target(ResumptionPolicy.Plan.ResumeChannel(channel), isStartup = true))
                         }
                     }
                 }
@@ -743,6 +942,7 @@ class AudioPlaybackService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
         ) {
             DebugLogger.log("onDisconnected() - controller: pkg=${controller.packageName}, uid=${controller.uid}", AUTO)
+            giveUpPlayRequests { it == controller }
             super.onDisconnected(session, controller)
         }
 
@@ -951,54 +1151,37 @@ class AudioPlaybackService : MediaLibraryService() {
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
             DebugLogger.log("onPlaybackResumption() - from ${controller.packageName}", AUTO)
             val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
-            serviceScope.launch {
-                // baw.14: an unset SettableFuture hangs the requesting controller
-                // (lock screen / BT / Auto) forever — ANY throw in here must
-                // still resolve the future, degrading to "nothing to resume".
+            val askedAtMs = SystemClock.elapsedRealtime()
+            var answer = MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0L)
+            val job = serviceScope.launch {
                 try {
-                    val lastPlayed = persistenceService.loadLastPlayed()
-                    DebugLogger.log("onPlaybackResumption() - lastPlayed=$lastPlayed", AUTO)
-                    // baw.10: route on WHAT was last playing, not channels only — a
-                    // paused library track must resume itself, not the last radio
-                    // station. resolveSubsonicApiNow() (not the reactive `subsonicApi`
-                    // field) so a cold process resuming before that flow's first
-                    // emission still resolves the account.
-                    val api = resolveSubsonicApiNow()
-                    val plan = ResumptionPolicy.resolve(
-                        lastPlayed = lastPlayed,
-                        channels = accountManager.channels.value,
-                        hasSubsonicApi = api != null,
-                    )
-                    val items = when (plan) {
-                        is ResumptionPolicy.Plan.ResumeChannel -> {
-                            DebugLogger.log("onPlaybackResumption() - resuming channel: ${plan.channel.name}", AUTO)
-                            vlcPlayerWrapper.setChannelList(channelListForContext(plan.channel))
-                            vlcPlayerWrapper.play(plan.channel)
-                            listOf(buildPlayableItem(plan.channel))
-                        }
-                        is ResumptionPolicy.Plan.ResumeLibraryTrack -> {
-                            val track = plan.queue[plan.index]
-                            DebugLogger.log("onPlaybackResumption() - resuming library track: ${track.title} at ${plan.positionMs}ms", AUTO)
-                            musicPlaybackCoordinator.playAlbum(
-                                tracks = plan.queue,
-                                startIndex = plan.index,
-                                api = api!!, // hasSubsonicApi=true guarantees this in the policy
-                                albumTitle = plan.albumTitle,
-                                startPositionMs = plan.positionMs,
-                            )
-                            listOf(buildLibraryPlayableItem(track, plan.albumTitle))
-                        }
-                        ResumptionPolicy.Plan.NothingToResume -> {
-                            DebugLogger.log("onPlaybackResumption() - nothing to resume", AUTO)
-                            emptyList()
-                        }
+                    withTimeout(PLAY_REQUEST_LIMIT_MS) {
+                        if (audiobookPlaybackCoordinator.isHolding) return@withTimeout vlcPlayerWrapper.resume() // opens the held book
+                        // baw.10: route on WHAT was last playing, not channels only — a
+                        // paused library track must resume itself, not the last radio station.
+                        val target = if (session.isAutoCompanionController(controller)) {
+                            carTarget(persistenceService.loadSettings()).takeIf { it.plan != ResumptionPolicy.Plan.NothingToResume }
+                        } else {
+                            null
+                        } ?: lastPlayedTarget(hiddenToo = true)
+                        // By the car resume, or by the user while this waited. The timeout's clock stops in deep sleep.
+                        if (isSomethingLoaded() || SystemClock.elapsedRealtime() - askedAtMs >= PLAY_REQUEST_LIMIT_MS) return@withTimeout
+                        val items = start(target)
+                        val startPositionMs = (target.plan as? ResumptionPolicy.Plan.ResumeLibraryTrack)?.positionMs ?: 0L
+                        answer = MediaSession.MediaItemsWithStartPosition(items, 0, startPositionMs)
                     }
-                    val startPositionMs = (plan as? ResumptionPolicy.Plan.ResumeLibraryTrack)?.positionMs ?: 0L
-                    future.set(MediaSession.MediaItemsWithStartPosition(items, 0, startPositionMs))
                 } catch (e: Exception) {
-                    DebugLogger.log("onPlaybackResumption() - FAILED: ${e.message}", AUTO)
-                    future.set(MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0L))
+                    DebugLogger.log("onPlaybackResumption() - nothing started: ${e::class.simpleName}", AUTO)
                 }
+            }
+            playRequests[job] = controller
+            // baw.14: an unset SettableFuture hangs the requesting controller
+            // (lock screen / BT / Auto) forever — however this ends, it is answered.
+            job.invokeOnCompletion {
+                playRequests -= job
+                sessionPlayer?.ignoresPlay = answer.mediaItems.isEmpty()
+                future.set(answer) // Media3 plays inside this call
+                sessionPlayer?.ignoresPlay = false
             }
             return future
         }

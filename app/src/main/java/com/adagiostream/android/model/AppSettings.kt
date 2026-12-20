@@ -28,6 +28,10 @@ data class AppSettings(
     val sortPrefixes: List<String> = listOf("Radio: ", "TV: "),
     val debugLoggingEnabled: Boolean = false,
     val startupStreamID: String? = null,
+    /** What plays when Android Auto reconnects (parity-t68.14, iOS: `carPlayReconnectResume`). */
+    val carResume: CarResume = CarResume.OFF,
+    /** The channel for [CarResume.SPECIFIC_STATION]. Kept when it goes away or another option is chosen. */
+    val carResumeStation: CarResumeStation? = null,
     val enabledGroups: Set<String>? = null,
     val favoriteGroupOrder: List<String> = emptyList(),
     val artworkDisplayMode: ArtworkDisplayMode = ArtworkDisplayMode.COVER_ART,
@@ -225,6 +229,18 @@ enum class AutoSourceOrder(val displayName: String) {
     STREAMING_FIRST("Streaming First"),
     MUSIC_FIRST("Music First"),
 }
+
+/** Android Auto's On Reconnect setting. */
+@Serializable
+enum class CarResume(val displayName: String) {
+    OFF("Off"),
+    LAST_PLAYED("Last Played"),
+    SPECIFIC_STATION("Specific Station"),
+}
+
+/** [name] is what the setting shows while the channel isn't loaded, or is gone. */
+@Serializable
+data class CarResumeStation(val id: String, val name: String)
 
 @Serializable
 enum class TextSizeMode(val scaleFactor: Float, val displayName: String) {
