@@ -4,6 +4,7 @@ import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.Channel
+import com.adagiostream.android.model.EPGEntry
 import com.adagiostream.android.model.epgFor
 import com.adagiostream.android.service.download.AudiobookDownloadActions
 import com.adagiostream.android.service.metadata.ESPNScoreService
@@ -15,9 +16,11 @@ import com.adagiostream.android.testutil.MainDispatcherRule
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -28,6 +31,7 @@ import mockwebserver3.RecordedRequest
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -137,6 +141,7 @@ class AccountManagerXtreamShortEpgTest {
             audiobookDownloads = mockk<AudiobookDownloadActions>(relaxed = true),
         ).also {
             it.clock = ::now
+            it.epgDispatcher = mainDispatcherRule.dispatcher // so advancing time also runs the rebuilds
         }
     }
 
@@ -468,5 +473,250 @@ class AccountManagerXtreamShortEpgTest {
         pending.join()
 
         assertEquals(null, manager.epgEntries.value.epgFor(ch))
+    }
+
+    // beads_adagio-nf54: the short guide is merged into the schedule (iOS mergeShortGuide / overlayShortGuides).
+
+    /** Minutes from [start]; [end] too. */
+    private fun p(title: String, from: Long, to: Long) =
+        EPGEntry("ch", title, start = start + from * 60_000, end = start + to * 60_000)
+
+    private fun merged(full: List<EPGEntry>, short: List<EPGEntry>) =
+        AccountManager.mergeShortGuide(full, short).map { it.title }
+
+    @Test
+    fun `merge keeps what the short guide does not touch and lets it win overlaps`() {
+        val full = listOf(p("old1", 0, 100), p("old2", 100, 200), p("old3", 200, 300), p("old4", 300, 400))
+        assertEquals(listOf("old1", "new2", "old4"), merged(full, listOf(p("new2", 120, 220))))
+    }
+
+    @Test
+    fun `merge treats a changed start as overlap and touching as not`() {
+        assertEquals(listOf("a2", "b"), merged(listOf(p("a", 0, 100), p("b", 100, 200)), listOf(p("a2", 10, 100))))
+    }
+
+    @Test
+    fun `merge sorts by start and handles empty sides`() {
+        assertEquals(listOf("s1", "s2"), merged(emptyList(), listOf(p("s2", 50, 60), p("s1", 0, 50))))
+        assertEquals(listOf("f"), merged(listOf(p("f", 0, 1)), emptyList()))
+    }
+
+    /** What one account's server answers now, minutes from [start]. */
+    private class Guides(var full: List<EPGEntry> = emptyList(), var short: List<EPGEntry> = emptyList()) {
+        var shortFails = false
+    }
+
+    private val one = Guides()
+    private val two = Guides()
+    private var minutes = 0L
+
+    /** runTest waits for all pending delays at the end, so the standing clock must then pass every programme. */
+    private fun guideTest(body: suspend TestScope.() -> Unit) = runTest {
+        try {
+            body()
+        } finally {
+            minutes = LONG
+        }
+    }
+
+    /** Two Xtream accounts with the guides in [one] and [two]; the clock stands at [minutes]. */
+    private suspend fun guideManager(order: List<String> = listOf("one", "two")): AccountManager {
+        fun serve(server: MockWebServer, guides: Guides, sink: MutableList<RecordedRequest>) {
+            val other = recordingDispatcher(sink)
+            val format = java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHHmmss +0000").withZone(java.time.ZoneOffset.UTC)
+            fun time(ms: Long) = format.format(java.time.Instant.ofEpochMilli(ms))
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val body = when {
+                        request.url.encodedPath == "/xmltv.php" -> guides.full.joinToString("", "<tv>", "</tv>") {
+                            """<programme channel="ch" start="${time(it.start)}" stop="${time(it.end)}"><title>${it.title}</title></programme>"""
+                        }
+                        request.url.queryParameter("action") == "get_short_epg" -> {
+                            if (guides.shortFails) return MockResponse.Builder().code(500).build()
+                            guides.short.joinToString(",", """{"epg_listings":[""", "]}") {
+                                """{"title":"${it.title}","epg_id":"ch","start_timestamp":${it.start / 1000},"stop_timestamp":${it.end / 1000}}"""
+                            }
+                        }
+                        else -> return other.dispatch(request)
+                    }
+                    return MockResponse.Builder().code(200).body(body).build()
+                }
+            }
+        }
+        serve(server1, one, shortEpg1)
+        serve(server2, two, shortEpg2)
+        val all = mapOf("one" to xtream("one", server1, "user1"), "two" to xtream("two", server2, "user2"))
+        return manager(order.map(all::getValue)).also {
+            it.clock = { start + minutes * 60_000 }
+            it.awaitInitialLoad()
+        }
+    }
+
+    private suspend fun AccountManager.tune(accountId: String) = loadXtreamEPGForChannel(liveChannel(this, accountId))
+
+    /** What a channel of [accountId] with guide id "ch" shows; "m3u" has no guide of its own. */
+    private fun AccountManager.titles(accountId: String) = epgEntries.value.epgFor(channel(accountId))?.map { it.title }
+
+    private val bothOrders = listOf(listOf("one", "two"), listOf("two", "one"))
+
+    @Test
+    fun `tuning keeps the rest of the day`() = guideTest {
+        one.full = listOf(p("old1", -50, 100), p("old2", 100, 200), p("old3", 200, 300))
+        one.short = listOf(p("new2", 110, 200))
+        val manager = guideManager()
+
+        manager.tune("one")
+
+        assertEquals(listOf("old1", "new2", "old3"), manager.titles("one"))
+        assertEquals(listOf("old1", "new2", "old3"), manager.titles("m3u")) // the owner updates the shared entry
+    }
+
+    @Test
+    fun `a short guide never changes another account's full day, in either order`() = guideTest {
+        for (order in bothOrders) {
+            one.short = listOf(p("A1", -50, 100))
+            two.full = listOf(p("B1", -50, 100), p("B2", 100, 200), p("B3", 200, 300))
+            two.short = listOf(p("B2 short", 100, 200))
+            val manager = guideManager(order)
+
+            manager.tune("one")
+            assertEquals(listOf("A1", "B2", "B3"), manager.titles("one"))
+            assertEquals(listOf("B1", "B2", "B3"), manager.titles("two"))
+            assertEquals(listOf("B1", "B2", "B3"), manager.titles("m3u"))
+
+            manager.tune("two")
+            assertEquals(listOf("B1", "B2 short", "B3"), manager.titles("m3u"))
+            assertEquals(listOf("A1", "B2 short", "B3"), manager.titles("one"))
+        }
+    }
+
+    @Test
+    fun `with no full guide the first account in the list supplies the shared entry, whoever was tuned first`() = guideTest {
+        for (order in bothOrders) {
+            one.short = listOf(p("A1", -50, 100))
+            two.short = listOf(p("B1", -50, 100), p("B2", 100, 200))
+            val manager = guideManager(order)
+
+            manager.tune("two")
+            assertEquals(listOf("B1", "B2"), manager.titles("m3u"))
+            assertEquals(listOf("B1", "B2"), manager.titles("one"))
+
+            manager.tune("one")
+            val shared = if (order.first() == "one") listOf("A1") else listOf("B1", "B2")
+            assertEquals(shared, manager.titles("m3u"))
+            assertEquals(if (order.first() == "one") listOf("A1") else listOf("A1", "B2"), manager.titles("one"))
+            assertEquals(listOf("B1", "B2"), manager.titles("two"))
+        }
+    }
+
+    @Test
+    fun `a full guide that arrives later takes over the shared entry`() = guideTest {
+        for (order in bothOrders) {
+            one.short = listOf(p("A1", -50, 100))
+            two.full = emptyList()
+            val manager = guideManager(order)
+            manager.tune("one")
+            assertEquals(listOf("A1"), manager.titles("m3u"))
+
+            two.full = listOf(p("B1", -50, 100), p("B2", 100, 200))
+            manager.loadAllChannels()
+
+            assertEquals(listOf("B1", "B2"), manager.titles("m3u"))
+            assertEquals(listOf("A1", "B2"), manager.titles("one"))
+        }
+    }
+
+    @Test
+    fun `the account's own later full guide replaces its short guide`() = guideTest {
+        one.full = listOf(p("old1", -50, 100), p("old2", 100, 200))
+        one.short = listOf(p("short1", -50, 100))
+        val manager = guideManager()
+        manager.tune("one")
+        assertEquals(listOf("short1", "old2"), manager.titles("one"))
+
+        one.full = listOf(p("fresh1", -50, 100), p("fresh2", 100, 200))
+        manager.loadAllChannels()
+
+        assertEquals(listOf("fresh1", "fresh2"), manager.titles("one"))
+    }
+
+    @Test
+    fun `an empty or failed short guide keeps the merged schedule`() = guideTest {
+        one.full = listOf(p("old1", -50, 100), p("old2", 100, 200))
+        one.short = listOf(p("short1", -50, 100))
+        val manager = guideManager()
+        manager.tune("one")
+
+        one.short = emptyList()
+        manager.tune("one")
+        assertEquals(listOf("short1", "old2"), manager.titles("one"))
+
+        one.shortFails = true
+        manager.tune("one")
+        assertEquals(listOf("short1", "old2"), manager.titles("one"))
+    }
+
+    @Test
+    fun `ended short programmes stop hiding other listings`() = guideTest {
+        for (order in bothOrders) {
+            minutes = 0
+            // A2 overlaps the start of B2, then ends while B2 is still on.
+            one.short = listOf(p("A1", -50, 100), p("A2", 100, 150))
+            two.full = listOf(p("B1", -50, 100), p("B2", 100, 400))
+            val manager = guideManager(order)
+            manager.tune("one")
+            assertEquals(listOf("A1", "A2"), manager.titles("one"))
+
+            minutes = 100
+            advanceTimeBy(60_001)
+            assertEquals(listOf("B1", "A2"), manager.titles("one"))
+
+            minutes = 150
+            advanceTimeBy(60_001)
+            assertEquals(listOf("B1", "B2"), manager.titles("one"))
+            assertEquals(null, manager.epgEntries.value["one:ch"])
+            assertEquals(listOf("B1", "B2"), manager.titles("m3u"))
+        }
+    }
+
+    // iOS parseShortEPG skips these; merged, one without a length would show twice.
+    @Test
+    fun `a short programme that does not end after it starts is ignored`() = guideTest {
+        one.short = listOf(p("none", 30, 30), p("backwards", 60, 40), p("ok", 100, 200))
+        val manager = guideManager()
+
+        manager.tune("one")
+
+        assertEquals(listOf("ok"), manager.titles("one"))
+    }
+
+    @Test
+    fun `tuning rebuilds the guide off the main thread and leaves other schedules alone`() = guideTest {
+        one.full = listOf(p("old1", -50, 100), p("old2", 100, 200))
+        two.full = listOf(p("B1", -50, 100))
+        one.short = listOf(p("short1", -50, 100))
+        val manager = guideManager()
+        val before = manager.epgEntries.value
+        val held = mutableListOf<Runnable>()
+        manager.epgDispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                synchronized(held) { held.add(block) }
+            }
+        }
+
+        val tuning = launch { manager.tune("one") }
+        val deadline = System.nanoTime() + 10_000_000_000
+        while (synchronized(held) { held.isEmpty() } && System.nanoTime() < deadline) {
+            testScheduler.runCurrent()
+            Thread.sleep(5)
+        }
+        assertEquals(1, held.size)
+        assertSame("nothing changes until the background work ran", before, manager.epgEntries.value)
+
+        // A tune left meanwhile must not lose the result.
+        tuning.cancel()
+        held.single().run()
+        assertEquals(listOf("short1", "old2"), manager.titles("one"))
+        assertSame(before["two:ch"], manager.epgEntries.value["two:ch"])
     }
 }
