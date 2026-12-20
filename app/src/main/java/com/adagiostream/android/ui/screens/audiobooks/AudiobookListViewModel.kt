@@ -3,6 +3,7 @@ package com.adagiostream.android.ui.screens.audiobooks
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.adagiostream.android.network.loadErrorMessage
 import com.adagiostream.android.service.account.AccountRepository
 import com.adagiostream.android.service.audiobookshelf.AbsLibraryItem
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApi
@@ -72,7 +73,7 @@ class AudiobookListViewModel @Inject constructor(
             } catch (e: AudiobookshelfApiException) {
                 _booksState.value = AbsLoadState.Error(e.userMessage)
             } catch (e: Exception) {
-                _booksState.value = AbsLoadState.Error(e.message ?: "Unknown error")
+                _booksState.value = AbsLoadState.Error(loadErrorMessage(e))
             }
         }
         // The shelf is intentionally SERVER-WIDE (items-in-progress spans all

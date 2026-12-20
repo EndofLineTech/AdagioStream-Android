@@ -29,11 +29,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.adagiostream.android.service.navidrome.Track
+import com.adagiostream.android.ui.components.A11yLabels
+import com.adagiostream.android.ui.components.reorderActions
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 
@@ -85,10 +91,11 @@ fun UpNextSheet(
     var localQueue by remember(queue) { mutableStateOf(queue.toEntries()) }
 
     val lazyListState = rememberLazyListState()
-    val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
-        localQueue = localQueue.toMutableList().apply { add(to.index, removeAt(from.index)) }
-        viewModel.moveQueueItem(from.index, to.index)
+    val move = { from: Int, to: Int ->
+        localQueue = localQueue.toMutableList().apply { add(to, removeAt(from)) }
+        viewModel.moveQueueItem(from, to)
     }
+    val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to -> move(from.index, to.index) }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -99,7 +106,7 @@ fun UpNextSheet(
         Text(
             text = "Up Next",
             style = MaterialTheme.typography.headlineSmall,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp).semantics { heading() },
         )
 
         LazyColumn(
@@ -113,13 +120,17 @@ fun UpNextSheet(
                     UpNextRow(
                         track = entry.track,
                         isPlaying = index == currentIndex,
+                        modifier = Modifier
+                            .semantics { contentDescription = A11yLabels.upNext(entry.track.title, index, index == currentIndex) }
+                            .then(if (isShuffleEnabled) Modifier else Modifier.reorderActions(index, localQueue.lastIndex, move)),
                         onClick = { viewModel.playQueueIndex(index) },
                         // Reorder is canonical-domain only; hidden under shuffle (baw.16).
                         dragHandle = if (isShuffleEnabled) null else {
                             {
                                 IconButton(
                                     onClick = {},
-                                    modifier = Modifier.draggableHandle(),
+                                    // Hidden from TalkBack; the row offers Move Up / Move Down instead.
+                                    modifier = Modifier.draggableHandle().clearAndSetSemantics {},
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.DragHandle,
@@ -144,14 +155,15 @@ private fun UpNextRow(
     isPlaying: Boolean,
     onClick: () -> Unit,
     dragHandle: (@Composable () -> Unit)?,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .background(
                 if (isPlaying) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surface,
             )
-            .clickable(onClick = onClick)
+            .clickable(onClickLabel = if (isPlaying) null else "jump to this track", onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -164,14 +176,14 @@ private fun UpNextRow(
         if (isPlaying) {
             Icon(
                 imageVector = Icons.Default.Equalizer,
-                contentDescription = "Now playing",
+                contentDescription = null, // the row says it
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.width(20.dp),
             )
             Spacer(modifier = Modifier.width(8.dp))
         }
 
-        Column(modifier = Modifier.weight(1f)) {
+        Column(modifier = Modifier.weight(1f).clearAndSetSemantics {}) { // the row says it
             Text(
                 text = track.title,
                 style = MaterialTheme.typography.bodyMedium,

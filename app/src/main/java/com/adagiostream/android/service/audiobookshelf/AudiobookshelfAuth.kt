@@ -2,9 +2,11 @@ package com.adagiostream.android.service.audiobookshelf
 
 import com.adagiostream.android.util.DebugLogger
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -13,6 +15,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Audiobookshelf JWT auth: login, refresh with token ROTATION, and a
@@ -57,8 +60,15 @@ class AudiobookshelfAuth(
         val mediaProgress: List<AbsMediaProgress>,
     )
 
+    /** The newest pair stored for this sign-in: another session may have refreshed the one held here, which ends it. */
+    @Volatile
+    var storedTokens: (() -> Tokens?)? = null
+
     @Volatile
     private var tokens: Tokens? = initialTokens
+
+    /** Every pair held so far, also refused ones: [storedTokens] must bring another one. */
+    private val heldTokens = ConcurrentHashMap.newKeySet<Tokens>().apply { initialTokens?.let(::add) }
 
     private val refreshMutex = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
@@ -128,30 +138,35 @@ class AudiobookshelfAuth(
 
     /**
      * Executes [request] with `Authorization: Bearer` injected. On a 401 it
-     * refreshes once (rotating the refresh token, coalesced across concurrent
-     * callers), retries with the new token, and returns the retried response.
-     * If no tokens are present it logs in first.
+     * refreshes at most once (rotating the refresh token, coalesced across concurrent
+     * callers), retries with each newer token, and returns the last response.
+     * If no tokens are present it takes newer [storedTokens], or logs in first.
      *
-     * The caller owns closing the returned [Response].
+     * The caller owns closing the returned [Response], and must not read or close it on Main: use [fetch].
      */
     suspend fun execute(request: Request): Response = withContext(Dispatchers.IO) {
         if (tokens == null) {
             // Coalesce concurrent first-time logins the same way 401-driven
             // refreshes are — N tokenless callers must produce ONE POST /login.
             refreshMutex.withLock {
-                if (tokens == null) login()
+                if (tokens == null && !takeStored()) login()
             }
         }
-        val access = tokens?.accessToken ?: throw AudiobookshelfApiException.ReauthRequired
-
-        val response = perform(withBearer(request, access))
-        if (response.code != 401) return@withContext response
-        response.close()
-
-        refreshIfNeeded(staleAccessToken = access)
-        val newAccess = tokens?.accessToken ?: throw AudiobookshelfApiException.ReauthRequired
-        perform(withBearer(request, newAccess))
+        var access = tokens?.accessToken ?: throw AudiobookshelfApiException.ReauthRequired
+        var response = perform(withBearer(request, access))
+        var mayRenew = true
+        while (response.code == 401 && mayRenew) {
+            response.close()
+            mayRenew = refreshIfNeeded(staleAccessToken = access) // a stored token may have expired as well
+            access = tokens?.accessToken ?: throw AudiobookshelfApiException.ReauthRequired
+            response = perform(withBearer(request, access))
+        }
+        response
     }
+
+    /** [execute], with the reply [read] and closed off the caller's thread: its body may still be arriving. */
+    suspend fun <T> fetch(request: Request, read: (Response) -> T): T =
+        withContext(Dispatchers.IO) { execute(request).use(read) }
 
     // -------------------------------------------------------------------------
     // Refresh (rotates the refresh token)
@@ -160,14 +175,28 @@ class AudiobookshelfAuth(
     /**
      * Refreshes at most once for a wave of concurrent 401s. If someone already
      * rotated the pair since this caller's 401 (its access token changed), the
-     * caller skips the refresh and just retries with the new token.
+     * caller skips the refresh and just retries with the new token. Another session's newer pair is
+     * taken instead of a refresh. Returns whether the caller may come again: those tokens can have expired
+     * too. Never after its own refresh, so a server that refuses everything gets one from each request at most.
      */
-    private suspend fun refreshIfNeeded(staleAccessToken: String) {
-        refreshMutex.withLock {
-            val current = tokens?.accessToken
-            if (current != null && current != staleAccessToken) return // already rotated
-            refresh()
-        }
+    private suspend fun refreshIfNeeded(staleAccessToken: String): Boolean = refreshMutex.withLock {
+        val current = tokens?.accessToken
+        if (current != null && current != staleAccessToken) return true // already rotated
+        if (takeStored()) return true
+        refresh()
+        false
+    }
+
+    private fun takeStored(): Boolean {
+        val stored = storedTokens?.invoke()?.takeIf { heldTokens.add(it) } ?: return false
+        tokens = stored
+        return true
+    }
+
+    /** [takeStored], also if another session refreshed at this very moment and its pair is still being stored. */
+    private suspend fun awaitStored(): Boolean {
+        if (storedTokens == null) return false
+        return withTimeoutOrNull(STORING_MS) { while (!takeStored()) delay(50) } != null
     }
 
     /**
@@ -175,8 +204,8 @@ class AudiobookshelfAuth(
      * success.
      *
      * Failure policy: tokens are cleared (→ [AudiobookshelfApiException.ReauthRequired])
-     * ONLY on a definitive 4xx rejection from the server. Transport errors
-     * (timeout/unreachable), 5xx, and malformed 2xx bodies KEEP the stored pair
+     * ONLY on a definitive rejection from the server (400, 401, 403). Transport errors
+     * (timeout/unreachable), any other status, and malformed 2xx bodies KEEP the stored pair
      * and surface the matching typed error — a network blip must not force a
      * re-login. If the server really rotated and this response was lost, the
      * next refresh 401s and clears cleanly.
@@ -199,7 +228,8 @@ class AudiobookshelfAuth(
         val response = perform(request)
         response.use { resp ->
             when {
-                resp.code in 400..499 -> {
+                resp.code in REFUSED -> {
+                    if (awaitStored()) return@withContext
                     // Definitive rejection — the pair is dead.
                     forgetTokens()
                     throw AudiobookshelfApiException.ReauthRequired
@@ -229,6 +259,7 @@ class AudiobookshelfAuth(
 
     private fun persist(pair: Tokens) {
         tokens = pair
+        heldTokens += pair
         notifyTokensChanged(pair)
     }
 
@@ -280,6 +311,12 @@ class AudiobookshelfAuth(
     private data class LoginRequest(val username: String, val password: String)
 
     companion object {
+        /** Replies to a refresh that mean the pair is dead. Others, such as 408 and 429, may pass. */
+        private val REFUSED = setOf(400, 401, 403)
+
+        /** How long another session may take to store the tokens it got. */
+        private const val STORING_MS = 2_000L
+
         internal val JSON_MEDIA_TYPE = "application/json".toMediaType()
     }
 }

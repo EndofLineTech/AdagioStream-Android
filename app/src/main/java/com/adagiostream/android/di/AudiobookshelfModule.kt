@@ -85,25 +85,26 @@ object AudiobookshelfModule {
             persistenceService = persistenceService,
             playerState = wrapper.playbackState,
             playbackSource = wrapper.playbackSource,
+            listenerChoices = { wrapper.listenerChoices },
+            listenerPause = { wrapper.listenerPause },
+            currentAccount = { chosen -> accountManager.get().accounts.value.find { it.id == chosen.id } ?: chosen },
             onTokensRotated = { account, tokens ->
                 val abs = account.type as? AccountType.Audiobookshelf
                 if (abs != null) {
                     tokenPersistScope.launch {
                         // Persist-only: a token rotation must not re-fetch every
                         // channel list (review M2).
-                        accountManager.get().updateAccountCredentials(
-                            account.copy(
-                                type = abs.copy(
-                                    accessToken = tokens?.accessToken,
-                                    refreshToken = tokens?.refreshToken,
-                                ),
-                            ),
-                        )
+                        accountManager.get().updateAccountTokens(account.id, abs, tokens)
                     }
                 }
             },
             offlineBooks = offlineBooks,
-        ).also { wrapper.isOpeningBook = { it.isOpening } }
+        ).also {
+            wrapper.isOpeningBook = { it.isOpening }
+            wrapper.onListenerPlay = it::onListenerPlay
+            wrapper.freshAudiobookUrl = it::freshFileUrl
+            wrapper.isChoiceOpening = it::isChoiceOpening
+        }
     }
 
     /**

@@ -1,8 +1,9 @@
 package com.adagiostream.android.service.player
 
 import android.app.Application
-import android.media.AudioFocusRequest
+import android.content.Intent
 import android.media.AudioManager
+import android.net.ConnectivityManager
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.PlaybackState
@@ -102,13 +103,6 @@ class OpeningPositionTest : FakeVlcTest() {
         vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
         assertEquals(PlaybackState.Playing, state)
         return coordinator
-    }
-
-    private fun focus(change: Int) {
-        val request: AudioFocusRequest = shadowOf(context.getSystemService(AudioManager::class.java)).lastAudioFocusRequest.audioFocusRequest
-        val listener = AudioFocusRequest::class.java.getMethod("getOnAudioFocusChangeListener").invoke(request)
-        (listener as AudioManager.OnAudioFocusChangeListener).onAudioFocusChange(change)
-        advance(0)
     }
 
     /** Does [action] in the window, for every kind of item, and checks every place written anywhere. */
@@ -268,5 +262,602 @@ class OpeningPositionTest : FakeVlcTest() {
         assertEquals(2, lookups)
         wrapper.pause()
         assertEquals("again", PlaybackState.Paused, state)
+    }
+
+    @Test
+    fun `only playing something else or stopping counts as a choice, and only the listener's pause holds`() {
+        fun choices(what: String, expected: Int, action: () -> Unit) {
+            val before = wrapper.listenerChoices
+            action()
+            assertEquals(what, expected, wrapper.listenerChoices - before)
+        }
+        val tracks = TestFixtures.makeTracks(2)
+        fun play(index: Int) = wrapper.playLibraryTrack("http://127.0.0.1/t", PlaybackSource.Library(tracks, index), 0)
+        choices("a track", 1) { opens { play(0) } }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 100
+        choices("a call", 0) {
+            focus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+            assertEquals("a call", 0, wrapper.listenerPause)
+            focus(AudioManager.AUDIOFOCUS_GAIN)
+        }
+        wrapper.onLibraryTrackEnded = { play(1) }
+        vlc(MediaPlayer.Event.Playing)
+        choices("the next track by itself", 0) { opens { vlc(MediaPlayer.Event.EndReached) } }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        wrapper.onLibraryTrackEnded = { wrapper.stop() }
+        choices("the end of the queue", 0) { vlc(MediaPlayer.Event.EndReached) }
+        choices("a station, however late it starts", 1) { wrapper.play(station); advance(2_000) }
+        assertEquals(0, wrapper.listenerPause)
+        choices("pause", 0) { wrapper.pause() }
+        val pause = wrapper.listenerPause
+        assertTrue(pause != 0)
+        wrapper.pause()
+        assertTrue("another one", wrapper.listenerPause !in listOf(0, pause))
+        choices("play", 0) { wrapper.resume() }
+        assertEquals(0, wrapper.listenerPause)
+        choices("stop", 1) { wrapper.stop() }
+    }
+
+    @Test
+    fun `once landed, the place never jumps back to the target`() {
+        val c = open(Kind.OneFile)
+        played = 10
+        time = 18_009_000
+        assertEquals(deep + 9, c.globalPositionSeconds(), 0.0)
+        played = 12 // few, very long buffers
+        time = 18_011_000
+        assertEquals(deep + 11, c.globalPositionSeconds(), 0.0)
+        wrapper.seekToPositionMs(100_000)
+        await("sought") { time == 100_000L }
+        time = 18_011_000
+        assertEquals("seeking", 100.0, c.globalPositionSeconds(), 0.0)
+        main.cancel()
+    }
+
+    @Test
+    fun `an item that is still opening shows pause, and pausing it keeps it from starting`() {
+        val track = PlaybackSource.Library(TestFixtures.makeTracks(1), 0)
+        val book = PlaybackSource.Audiobook("b", "B", null, null, 400.0, null, fileEndSeconds = 400.0)
+        for (source in listOf(track, book)) {
+            opens {
+                if (source === track) wrapper.playLibraryTrack("http://127.0.0.1/t", track, 30_000)
+                else wrapper.playAudiobookFile("http://127.0.0.1/b", book, 30_000, 1f)
+            }
+            assertEquals(ToggleAction.Pause, PlaybackContract.toggleAction(state, source))
+            val before = stops.get()
+            wrapper.togglePlayPause()
+            assertEquals(PlaybackState.Paused, state)
+            await("stopped") { stops.get() > before }
+            assertEquals(30_000, wrapper.currentPositionMs())
+            opens { wrapper.togglePlayPause() }
+            assertEquals(30_000, wrapper.currentPositionMs())
+        }
+    }
+
+    @Test
+    fun `the next episode can only be looked up again by play`() {
+        var lookups = 0
+        wrapper.onAudiobookFileEnded = { lookups++ }
+        val episode = PlaybackSource.Audiobook("b", "E", null, null, 400.0, null, fileEndSeconds = 400.0, episodeId = "e")
+        opens { wrapper.playAudiobookFile("http://127.0.0.1/e", episode, 0, 1f) }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 100
+        time = 400_000
+        vlc(MediaPlayer.Event.EndReached)
+        assertEquals(1, lookups)
+        val before = plays.get()
+        wrapper.resume()
+        assertEquals("play", 2, lookups)
+        wrapper.giveUpNext("No")
+        assertEquals(PlaybackState.Error("No"), state)
+        assertEquals(400_000, wrapper.currentPositionMs())
+        networkIsBack()
+        assertEquals("given up", 2, lookups)
+        wrapper.togglePlayPause()
+        assertEquals("retry", 3, lookups)
+        wrapper.pause()
+        networkIsBack()
+        assertEquals("paused", 3, lookups)
+        assertEquals("the ended episode is never started over", before, plays.get())
+    }
+
+    @Test
+    fun `an item paused for hours is opened again where it was, not skipped`() {
+        val track = PlaybackSource.Library(TestFixtures.makeTracks(1), 0)
+        var ended = 0
+        wrapper.onLibraryTrackEnded = { ended++ }
+        fun pauseAt90(url: String) {
+            opens { wrapper.playLibraryTrack(url, track, 0) }
+            vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+            played = 100
+            time = 90_000
+            wrapper.pause()
+            await("paused") { !vlcPlaying }
+            vlc(MediaPlayer.Event.Paused)
+        }
+        pauseAt90("http://127.0.0.1/t")
+        advance(3_600_000)
+        val before = stops.get()
+        opens { wrapper.resume() }
+        assertTrue("re-opened", stops.get() > before)
+        assertEquals(90_000, wrapper.currentPositionMs())
+
+        pauseAt90("http://127.0.0.1/t") // the server closes the stream meanwhile
+        time = 0
+        vlc(MediaPlayer.Event.EndReached)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals("not skipped", 0, ended)
+        assertEquals(90_000, wrapper.currentPositionMs())
+        opens { wrapper.resume() }
+        assertEquals(90_000, wrapper.currentPositionMs())
+
+        for ((url, pauseMs) in listOf("http://127.0.0.1/t" to 20_000L, "file:///t.mp3" to 3_600_000L)) {
+            pauseAt90(url)
+            advance(pauseMs)
+            val stopped = stops.get()
+            opens { wrapper.resume() }
+            assertEquals("$url goes on in place", stopped, stops.get())
+        }
+    }
+
+    @Test
+    fun `a stream cut in the middle keeps its place, and play or the network opens it there`() {
+        var ended = 0
+        wrapper.onAudiobookFileEnded = { ended++ }
+        val episode = PlaybackSource.Audiobook("b", "E", null, null, 400.0, null, fileEndSeconds = 400.0, episodeId = "e")
+        fun cutAt(ms: Long) {
+            wrapper.stop() // forgets the cut before
+            opens { wrapper.playAudiobookFile("http://127.0.0.1/e", episode, 0, 1f) }
+            vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+            played = 100
+            time = ms
+            vlc(MediaPlayer.Event.EndReached)
+        }
+        fun assertCut() {
+            assertTrue("$state", state is PlaybackState.Error)
+            assertEquals(200_000, wrapper.currentPositionMs())
+            assertEquals("not ended", 0, ended)
+        }
+        cutAt(200_000)
+        assertCut()
+        opens { wrapper.togglePlayPause() }
+        assertEquals("play", 200_000, wrapper.currentPositionMs())
+
+        cutAt(200_000)
+        opens { networkIsBack() }
+        assertEquals("network", 200_000, wrapper.currentPositionMs())
+
+        cutAt(200_000)
+        advance(5 * 60_000 + 1_000L)
+        var before = plays.get()
+        networkIsBack()
+        assertCut()
+        assertEquals("too late to start by itself", before, plays.get())
+        opens { wrapper.resume() }
+
+        advance(60_000)
+        cutAt(200_000)
+        context.sendBroadcast(Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        advance(0)
+        before = plays.get()
+        networkIsBack()
+        assertEquals("not on the speaker", before, plays.get())
+        opens { wrapper.resume() }
+        assertEquals(200_000, wrapper.currentPositionMs())
+
+        advance(60_000)
+        cutAt(391_000)
+        assertEquals("the real end", 1, ended)
+    }
+
+    @Test
+    fun `cut just after the network changed, the stream is opened again at once`() {
+        val book = PlaybackSource.Audiobook("b", "B", null, null, 400.0, null, fileEndSeconds = 400.0)
+        opens { wrapper.playAudiobookFile("http://127.0.0.1/b", book, 0, 1f) }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 100
+        time = 200_000
+        networkIsBack() // mobile data took over; the buffer still plays
+        advance(5_000)
+        opens { vlc(MediaPlayer.Event.EndReached) }
+        assertEquals(200_000, wrapper.currentPositionMs())
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 100
+        time = 230_000
+        vlc(MediaPlayer.Event.EndReached)
+        assertTrue("only once", state is PlaybackState.Error)
+    }
+
+    @Test
+    fun `unplugged while the next episode is looked for, it counts as a pause`() {
+        wrapper.onAudiobookFileEnded = {}
+        val episode = PlaybackSource.Audiobook("b", "E", null, null, 400.0, null, fileEndSeconds = 400.0, episodeId = "e")
+        opens { wrapper.playAudiobookFile("http://127.0.0.1/e", episode, 0, 1f) }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 100
+        time = 400_000
+        vlc(MediaPlayer.Event.EndReached)
+        context.sendBroadcast(Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        advance(0)
+        assertEquals(PlaybackState.Paused, state)
+        assertTrue(wrapper.listenerPause != 0)
+    }
+
+    @Test
+    fun `play with nothing loaded, as Media3 sends it, and the startup station are nobody's choice`() {
+        wrapper.resume()
+        assertEquals(0, wrapper.listenerChoices)
+        wrapper.playStartupStation(station, listOf(station))
+        assertEquals(0, wrapper.listenerChoices)
+    }
+
+    private val episode = PlaybackSource.Audiobook("b", "E", null, null, 1_850.0, null, fileEndSeconds = 1_850.0, episodeId = "e")
+
+    private fun playTo(ms: Long, url: String = "http://127.0.0.1/e", startMs: Long = 0) {
+        opens { wrapper.playAudiobookFile(url, episode, startMs, 1f) }
+        heardTo(ms)
+    }
+
+    private fun heardTo(ms: Long) {
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 100
+        time = ms
+    }
+
+    @Test
+    fun `a file shorter than the server says ends at its own end`() {
+        var ended = 0
+        wrapper.onAudiobookFileEnded = { ended++ }
+        playTo(1_790_000, url = "file:///e.mp3")
+        vlc(MediaPlayer.Event.EndReached)
+        assertEquals("a download is never cut off", 1, ended)
+
+        playTo(1_790_000)
+        length = 1_790_500
+        vlc(MediaPlayer.Event.EndReached)
+        assertEquals("the player knows the length", 2, ended)
+        length = 0
+
+        playTo(1_790_000)
+        vlc(MediaPlayer.Event.EndReached)
+        assertTrue("$state", state is PlaybackState.Error)
+        assertEquals("could be a cut", 2, ended)
+        opens { wrapper.resume() }
+        heardTo(1_790_400)
+        vlc(MediaPlayer.Event.EndReached)
+        assertEquals("the same place again", 3, ended)
+
+        playTo(1_790_000)
+        vlc(MediaPlayer.Event.EndReached)
+        assertEquals("known by now, also when it is chosen again", 4, ended)
+
+        val other = PlaybackSource.Audiobook("b2", "E", null, null, 1_850.0, null, fileEndSeconds = 1_850.0)
+        fun playOther() {
+            opens { wrapper.playAudiobookFile("http://127.0.0.1/e", other, 0, 1f) }
+            heardTo(1_790_000)
+            vlc(MediaPlayer.Event.EndReached)
+        }
+        playOther()
+        assertEquals("not for another one", 4, ended)
+        playOther() // Play in the book's page opens a new session
+        assertEquals(5, ended)
+
+        playTo(900_000)
+        vlc(MediaPlayer.Event.EndReached)
+        opens { wrapper.resume() }
+        heardTo(1_200_000)
+        vlc(MediaPlayer.Event.EndReached)
+        assertEquals("cut off somewhere else", 5, ended)
+
+        for (bytes in listOf(0, 5_000)) {
+            wrapper.stop()
+            playTo(1_780_000)
+            vlc(MediaPlayer.Event.EndReached)
+            opens { wrapper.resume() }
+            time = 0
+            read = bytes
+            vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.EndReached) // not a sound
+        }
+        assertEquals("nothing left to play there, if the server answered", 6, ended)
+    }
+
+    @Test
+    fun `a start refused during a call keeps the book, its place and its syncs`() {
+        val audio = shadowOf(context.getSystemService(AudioManager::class.java))
+        val c = open(Kind.OneFile)
+        played = 100
+        time = 18_100_000
+        advance(2_000)
+        vlc(MediaPlayer.Event.EndReached)
+        assertTrue("$state", state is PlaybackState.Error)
+        audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        networkIsBack()
+        assertTrue("$state", state is PlaybackState.Paused || state is PlaybackState.Error)
+        advance(2_000)
+        assertEquals(18_100.0, c.globalPositionSeconds(), 0.0)
+        c.seekTo(18_500.0)
+        assertEquals(18_500.0, c.globalPositionSeconds(), 0.0)
+
+        audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        opens { wrapper.resume() }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 100
+        time = 18_560_000
+        nowMs += 60_000
+        advance(2_000)
+        assertTrue("$synced", 18_560.0 in synced)
+        main.cancel()
+    }
+
+    @Test
+    fun `after a cut off book a failed station reconnects, and music is left alone`() {
+        playTo(900_000)
+        vlc(MediaPlayer.Event.EndReached)
+        wrapper.play(station)
+        advance(2_000)
+        val channelRetries = 4
+        repeat(channelRetries) {
+            vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.EncounteredError)
+            advance(6_000)
+        }
+        await("failed") { state is PlaybackState.Error || run { vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.EncounteredError); advance(6_000); false } }
+        networkIsBack()
+        assertEquals("the station", PlaybackState.Buffering, state)
+        assertEquals(station, wrapper.currentChannel.value)
+
+        playTo(900_000)
+        vlc(MediaPlayer.Event.EndReached)
+        opens { wrapper.playLibraryTrack("http://127.0.0.1/t", PlaybackSource.Library(TestFixtures.makeTracks(1), 0), 0) }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.EncounteredError)
+        assertTrue(state is PlaybackState.Error)
+        val before = plays.get()
+        networkIsBack()
+        Thread.sleep(100)
+        assertEquals(before, plays.get())
+    }
+
+    @Test
+    fun `the network opens a cut off book again for five minutes, also after a try that failed`() {
+        playTo(900_000)
+        vlc(MediaPlayer.Event.EndReached)
+        repeat(2) {
+            opens { networkIsBack() }
+            vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.EncounteredError)
+            assertTrue(state is PlaybackState.Error)
+            assertEquals(900_000, wrapper.currentPositionMs())
+        }
+        advance(4 * 60_000)
+        opens { wrapper.resume() } // still offline
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.EncounteredError)
+        advance(4 * 60_000)
+        opens { networkIsBack() }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.EncounteredError)
+        advance(61_000)
+        val before = plays.get()
+        networkIsBack()
+        Thread.sleep(100)
+        assertEquals("five minutes after play", before, plays.get())
+    }
+
+    @Test
+    fun `seeking back while the next item is looked for plays from there`() {
+        playTo(1_850_000)
+        vlc(MediaPlayer.Event.EndReached)
+        assertEquals(PlaybackState.Buffering, state)
+        opens { wrapper.seekToPositionMs(600_000) }
+        assertEquals(600_000, wrapper.currentPositionMs())
+
+        playTo(1_850_000)
+        vlc(MediaPlayer.Event.EndReached)
+        wrapper.giveUpNext("No")
+        wrapper.seekToPositionMs(600_000)
+        assertEquals(PlaybackState.Error("No"), state)
+        opens { wrapper.resume() }
+        assertEquals(600_000, wrapper.currentPositionMs())
+    }
+
+    @Test
+    fun `while the next item is looked for the place is the end, whatever the player says`() {
+        playTo(1_849_000)
+        vlc(MediaPlayer.Event.EndReached)
+        for (says in listOf(1_790_000L, 0L, -1L)) {
+            time = says
+            assertEquals("player says $says", 1_850_000, wrapper.currentPositionMs())
+        }
+    }
+
+    @Test
+    fun `a cut stream keeps the last place heard if the player forgets it`() {
+        for (says in listOf(0L, -1L)) {
+            wrapper.stop()
+            playTo(900_000, startMs = 600_000)
+            assertEquals(900_000, wrapper.currentPositionMs()) // the ticks read it
+            time = says
+            vlc(MediaPlayer.Event.EndReached)
+            assertTrue("$state", state is PlaybackState.Error)
+            assertEquals("player says $says", 900_000, wrapper.currentPositionMs())
+        }
+    }
+
+    @Test
+    fun `paused for long and without a network, what is buffered plays on`() {
+        val track = PlaybackSource.Library(TestFixtures.makeTracks(1), 0)
+        opens { wrapper.playLibraryTrack("http://127.0.0.1/t", track, 0) }
+        heardTo(90_000)
+        wrapper.pause()
+        await("paused") { !vlcPlaying }
+        vlc(MediaPlayer.Event.Paused)
+        advance(120_000)
+        shadowOf(context.getSystemService(ConnectivityManager::class.java)).setActiveNetworkInfo(null)
+        val before = stops.get()
+        opens { wrapper.resume() }
+        assertEquals("in place", before, stops.get())
+
+        var next = 0
+        wrapper.onLibraryTrackEnded = { next++ }
+        vlc(MediaPlayer.Event.Playing)
+        length = 240_000
+        time = 100_000
+        vlc(MediaPlayer.Event.EndReached)
+        assertEquals("the buffer is empty, the track has not ended", 0, next)
+        assertTrue("$state", state is PlaybackState.Error)
+        assertEquals(100_000, wrapper.currentPositionMs())
+    }
+
+    @Test
+    fun `a next file refused during a call waits at its start for play`() {
+        val audio = shadowOf(context.getSystemService(AudioManager::class.java))
+        playTo(1_850_000)
+        wrapper.onAudiobookFileEnded = {
+            audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+            wrapper.playAudiobookFile("http://127.0.0.1/e2", episode.copy(episodeId = "e2"), 42_000, 1f)
+        }
+        vlc(MediaPlayer.Event.EndReached)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals(42_000, wrapper.currentPositionMs())
+        audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        opens { wrapper.resume() }
+        assertEquals(42_000, wrapper.currentPositionMs())
+    }
+
+    @Test
+    fun `a stream that stops too early is never the end, however often it stops there`() {
+        var ended = 0
+        wrapper.onAudiobookFileEnded = { ended++ }
+        val book = PlaybackSource.Audiobook("long", "B", null, null, 36_000.0, null, fileEndSeconds = 36_000.0)
+        fun stopsAt(ms: Long, playerLengthMs: Long, source: PlaybackSource.Audiobook = book, times: Int = 3) {
+            wrapper.stop()
+            opens { wrapper.playAudiobookFile("http://127.0.0.1/b", source, 0, 1f) }
+            repeat(times) {
+                heardTo(ms)
+                length = playerLengthMs
+                vlc(MediaPlayer.Event.EndReached)
+                assertEquals("$ms of $playerLengthMs, time ${it + 1}", 0, ended)
+                assertTrue("$state", state is PlaybackState.Error)
+                assertEquals(ms, wrapper.currentPositionMs())
+                opens { wrapper.resume() }
+            }
+        }
+        stopsAt(18_000_000, 0) // a tunnel
+        stopsAt(18_000_000, 36_000_000)
+        stopsAt(18_000_000, 18_000_500) // the player's length is far too short
+        stopsAt(35_000_000, 36_000_000) // little is missing, but the player knows there is more
+        stopsAt(925_000, 925_000, episode) // half a file
+        stopsAt(925_000, 0, episode)
+        length = 0
+
+        wrapper.stop()
+        opens { wrapper.playAudiobookFile("http://127.0.0.1/b", book, 0, 1f) }
+        heardTo(18_000_000)
+        vlc(MediaPlayer.Event.EndReached)
+        opens { wrapper.resume() }
+        time = 0
+        read = 5_000
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.EndReached) // data, but not a sound
+        assertEquals(0, ended)
+        assertTrue("$state", state is PlaybackState.Error)
+        assertEquals(18_000_000, wrapper.currentPositionMs())
+    }
+
+    @Test
+    fun `a second stop at a place counts only if the network was the same all along`() {
+        var ended = 0
+        wrapper.onAudiobookFileEnded = { ended++ }
+        fun stopAgain() {
+            heardTo(1_790_000)
+            vlc(MediaPlayer.Event.EndReached)
+        }
+        playTo(1_790_000)
+        vlc(MediaPlayer.Event.EndReached)
+        opens { networkIsBack() } // opens it again
+        stopAgain()
+        assertEquals("it changed after the stop", 0, ended)
+
+        opens { wrapper.resume() }
+        networkIsBack() // while it opens
+        opens { stopAgain() } // and once more at once
+        assertEquals("it changed while playing", 0, ended)
+
+        val network = shadowOf(context.getSystemService(ConnectivityManager::class.java))
+        @Suppress("DEPRECATION") val info = context.getSystemService(ConnectivityManager::class.java).activeNetworkInfo
+        network.setActiveNetworkInfo(null)
+        stopAgain()
+        assertEquals("it is gone", 0, ended)
+
+        network.setActiveNetworkInfo(info)
+        opens { wrapper.resume() }
+        stopAgain()
+        assertEquals("the same network", 1, ended)
+    }
+
+    @Test
+    fun `without the server's length the player's decides, and without both it is the end`() {
+        var ended = 0
+        wrapper.onAudiobookFileEnded = { ended++ }
+        val unknown = PlaybackSource.Audiobook("u", "U", null, null, 0.0, null)
+        for ((playerLengthMs, isEnd) in listOf(1_000_000L to false, 605_000L to true, 0L to true)) {
+            wrapper.stop()
+            ended = 0
+            opens { wrapper.playAudiobookFile("http://127.0.0.1/u", unknown, 0, 1f) }
+            heardTo(600_000)
+            length = playerLengthMs
+            vlc(MediaPlayer.Event.EndReached)
+            assertEquals("$playerLengthMs", if (isEnd) 1 else 0, ended)
+        }
+    }
+
+    @Test
+    fun `the button shows what a tap does in every state a book can stop in`() {
+        var lookups = 0
+        wrapper.onAudiobookFileEnded = { lookups++ }
+        fun tapPauses(what: String) {
+            assertTrue("$what: $state", PlaybackContract.buttonPauses(state))
+            wrapper.togglePlayPause()
+            assertEquals(what, PlaybackState.Paused, state)
+        }
+        fun tapOpens(what: String) {
+            assertTrue("$what: $state", !PlaybackContract.buttonPauses(state))
+            opens { wrapper.togglePlayPause() }
+            assertEquals(what, PlaybackState.Buffering, state)
+        }
+        val audio = shadowOf(context.getSystemService(AudioManager::class.java))
+        audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        wrapper.playAudiobookFile("http://127.0.0.1/e", episode, 0, 1f)
+        audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        tapOpens("refused start")
+        heardTo(900_000)
+        vlc(MediaPlayer.Event.EndReached)
+        tapOpens("cut off")
+        tapPauses("opening again")
+        tapOpens("paused while opening again")
+
+        heardTo(1_850_000)
+        vlc(MediaPlayer.Event.EndReached)
+        tapPauses("looking for the next item")
+        for (what in listOf("held at the end", "given up")) {
+            val before = lookups
+            assertTrue("$what: $state", !PlaybackContract.buttonPauses(state))
+            wrapper.togglePlayPause()
+            assertEquals("$what: looks again", before + 1, lookups)
+            assertEquals(PlaybackState.Buffering, state)
+            wrapper.giveUpNext("No")
+        }
+    }
+
+    @Test
+    fun `a tap on a station that was refused ends a pause too`() {
+        var plays = 0
+        wrapper.onListenerPlay = { plays++ }
+        val audio = shadowOf(context.getSystemService(AudioManager::class.java))
+        audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        wrapper.play(station)
+        wrapper.pause() // from a headset
+        assertTrue("$state", !PlaybackContract.buttonPauses(state))
+        audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        wrapper.togglePlayPause()
+        assertEquals(PlaybackState.Buffering, state)
+        assertEquals(0, wrapper.listenerPause)
+        assertEquals("a held book may start", 1, plays)
     }
 }

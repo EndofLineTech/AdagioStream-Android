@@ -14,9 +14,10 @@ import java.io.File
  * background, or before opening a new playback session).
  *
  * Semantics:
- *  - ONE entry per `(libraryItemId, episodeId)` pair — last-writer-wins by
- *    [AbsProgressUpdate.lastUpdate], so a late-arriving stale update can never
- *    rewind a newer queued position.
+ *  - ONE entry per `(libraryItemId, episodeId)` pair — the place read last wins,
+ *    by [AbsProgressUpdate.readOrder] and only then by `lastUpdate`, so neither a
+ *    late stale update nor a clock set back can rewind a newer position, queued
+ *    or already on the server ([synced]).
  *  - [flush] clears ONLY the exact snapshot it sent: entries enqueued while
  *    the batch request is in flight survive for the next flush.
  *  - [pendingPosition] seeds resume so reconnecting never rewinds behind a
@@ -31,6 +32,12 @@ class ABSProgressSyncQueue(private val file: File) {
     private val json = Json { ignoreUnknownKeys = true }
     private val lock = Any()
     private var pending: List<AbsProgressUpdate> = load()
+
+    /** The newest place the server has, by item and episode. */
+    private val sent = mutableMapOf<Pair<String, String?>, AbsProgressUpdate>()
+
+    private fun noteSent(update: AbsProgressUpdate) =
+        sent.merge(update.libraryItemId to update.episodeId, update, ::maxOf)
 
     private fun load(): List<AbsProgressUpdate> = try {
         if (file.exists()) json.decodeFromString(file.readText()) else emptyList()
@@ -64,14 +71,26 @@ class ABSProgressSyncQueue(private val file: File) {
 
     /**
      * Adds [update], deduping to one entry per `(libraryItemId, episodeId)`
-     * and keeping the entry with the newest [AbsProgressUpdate.lastUpdate]
+     * and keeping the newest entry
      * (a stale update never replaces a newer queued one).
      */
     fun enqueue(update: AbsProgressUpdate) {
         synchronized(lock) {
+            sent[update.libraryItemId to update.episodeId]?.let { if (update < it) return }
             val existing = pending.firstOrNull { it.sameItemAs(update) }
-            if (existing != null && existing.lastUpdate >= update.lastUpdate) return
+            if (existing != null && existing >= update) return
             pending = pending.filterNot { it.sameItemAs(update) } + update
+            persist()
+        }
+    }
+
+    /** The server has [update]: an older one, queued or still to come, must not rewind it. */
+    fun synced(update: AbsProgressUpdate) {
+        synchronized(lock) {
+            noteSent(update)
+            val left = pending.filterNot { it.sameItemAs(update) && it <= update }
+            if (left.size == pending.size) return
+            pending = left
             persist()
         }
     }
@@ -103,6 +122,7 @@ class ABSProgressSyncQueue(private val file: File) {
         return try {
             api.batchUpdateProgress(batch)
             synchronized(lock) {
+                batch.forEach(::noteSent)
                 pending = pending.filterNot { it in batch }
                 persist()
             }

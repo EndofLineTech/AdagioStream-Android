@@ -59,6 +59,7 @@ class NowPlayingWidgetProvider : AppWidgetProvider() {
                 R.id.widget_play_pause,
                 if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
             )
+            views.setContentDescription(R.id.widget_play_pause, if (isPlaying) "Pause" else "Play")
 
             // Tap widget body -> open app
             val openIntent = Intent(context, MainActivity::class.java)

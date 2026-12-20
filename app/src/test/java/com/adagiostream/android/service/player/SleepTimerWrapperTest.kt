@@ -2,7 +2,6 @@ package com.adagiostream.android.service.player
 
 import android.app.Application
 import android.content.Intent
-import android.media.AudioFocusRequest
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import com.adagiostream.android.model.PlaybackState
@@ -88,13 +87,6 @@ class SleepTimerWrapperTest : FakeVlcTest() {
 
     private fun assertVolume(what: String, expected: Int, tolerance: Int = 0) =
         await("$what: $expected, is $volume") { volume in expected - tolerance..expected + tolerance }
-
-    private fun focus(change: Int) {
-        val request: AudioFocusRequest = shadowOf(context.getSystemService(AudioManager::class.java)).lastAudioFocusRequest.audioFocusRequest
-        val listener = AudioFocusRequest::class.java.getMethod("getOnAudioFocusChangeListener").invoke(request)
-        (listener as AudioManager.OnAudioFocusChangeListener).onAudioFocusChange(change)
-        advance(0)
-    }
 
     // ---- firing --------------------------------------------------------------
 
@@ -221,8 +213,7 @@ class SleepTimerWrapperTest : FakeVlcTest() {
         vlc(MediaPlayer.Event.Paused)
         advance(60_000)
         assertEquals(200_000.0, left(), 1_500.0)
-        wrapper.resume()
-        vlcPlaying = true
+        opens { wrapper.resume() }
         vlc(MediaPlayer.Event.Playing)
         hear(10_000)
         assertEquals(190_000.0, left(), 2_500.0)
@@ -231,7 +222,7 @@ class SleepTimerWrapperTest : FakeVlcTest() {
         vlc(MediaPlayer.Event.Paused)
         advance(60_000)
         assertEquals(190_000.0, left(), 3_500.0)
-        focus(AudioManager.AUDIOFOCUS_GAIN)
+        opens { focus(AudioManager.AUDIOFOCUS_GAIN) }
         vlc(MediaPlayer.Event.Playing)
         hear(10_000)
         assertEquals(180_000.0, left(), 4_500.0)
@@ -249,7 +240,7 @@ class SleepTimerWrapperTest : FakeVlcTest() {
         vlc(MediaPlayer.Event.Paused)
         advance(5_000)
         ShadowSystemClock.simulateDeepSleep(Duration.ofHours(1))
-        wrapper.resume()
+        opens { wrapper.resume() }
         vlc(MediaPlayer.Event.Playing)
         hear(1_000) // the tick that was due all along
         assertEquals(200_000.0, (timer as Countdown).remainingMs.toDouble(), 3_000.0)
@@ -518,6 +509,7 @@ class SleepTimerWrapperTest : FakeVlcTest() {
             ended = 0
             playItem(source)
             wrapper.setSleepTimer(option)
+            time = endMs
             vlc(MediaPlayer.Event.EndReached)
             assertEquals(PlaybackState.Paused, state)
             assertEquals(Off, timer)
@@ -631,6 +623,7 @@ class SleepTimerWrapperTest : FakeVlcTest() {
     fun `end of chapter at the end of a file does not open the next file`() {
         playItem(book)
         wrapper.setSleepTimer(EndOfChapter(250.0))
+        time = 150_000
         vlc(MediaPlayer.Event.EndReached)
         assertEquals(PlaybackState.Paused, state)
         assertEquals(150_000L, wrapper.currentPositionMs())
@@ -638,6 +631,7 @@ class SleepTimerWrapperTest : FakeVlcTest() {
 
         playItem(book)
         wrapper.setSleepTimer(EndOfChapter(300.0))
+        time = 150_000
         vlc(MediaPlayer.Event.EndReached)
         assertEquals("the chapter goes on in the next file", 1, ended)
         assertEquals(EndOfChapter(300.0), timer)
@@ -742,5 +736,27 @@ class SleepTimerWrapperTest : FakeVlcTest() {
         verify(exactly = 1) { cast.loadMedia(any(), any(), any()) } // only castRadio's
         wrapper.resume()
         verify(exactly = 2) { cast.loadMedia(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a Cast session that ends while paused leaves the phone paused, one that ends while playing does not`() {
+        castRadio()
+        wrapper.pause()
+        advance(0)
+        remote.value = PlaybackState.Idle // the receiver closes before the session does
+        advance(0)
+        casting.value = false
+        cast.onCastSessionEnded!!()
+        advance(5_000)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals("not on the phone", 0, live.sockets.size)
+        wrapper.resume()
+        await("play starts it on the phone") { live.sockets.size == 1 }
+
+        wrapper.stop()
+        castRadio()
+        casting.value = false
+        cast.onCastSessionEnded!!()
+        await("goes on on the phone") { live.sockets.size >= 2 }
     }
 }

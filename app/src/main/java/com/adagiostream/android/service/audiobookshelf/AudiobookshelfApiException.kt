@@ -1,22 +1,24 @@
 package com.adagiostream.android.service.audiobookshelf
 
+import com.adagiostream.android.service.account.channelLoadErrorMessage
+
 /**
  * Typed errors from [AudiobookshelfApi] / [AudiobookshelfAuth], mirroring the
  * iOS `AudiobookshelfAPI.APIError` + `AudiobookshelfAuth.AuthError` cases.
  *
  * Each case maps to a distinct failure mode so the UI layer can show precise
- * error copy without matching on raw HTTP codes.
+ * error copy without matching on raw HTTP codes. Messages are shown as they are, so none holds an address.
  */
 sealed class AudiobookshelfApiException(message: String, cause: Throwable? = null) :
     Exception(message, cause) {
 
     /** The constructed request URL was invalid. */
-    class InvalidUrl(url: String) :
-        AudiobookshelfApiException("Invalid server URL: $url")
+    class InvalidUrl(val url: String) :
+        AudiobookshelfApiException("Invalid server URL")
 
     /** Cannot reach the server (DNS failure / connection refused / no network). */
     class Unreachable(cause: Throwable) :
-        AudiobookshelfApiException("Cannot reach the server: ${cause.message}", cause)
+        AudiobookshelfApiException(channelLoadErrorMessage(cause), cause)
 
     /** The request exceeded the timeout threshold. */
     object TimedOut :
@@ -48,7 +50,7 @@ sealed class AudiobookshelfApiException(message: String, cause: Throwable? = nul
 
     /** HTTP 2xx but the body did not decode as the expected shape. */
     class DecodingError(cause: Throwable) :
-        AudiobookshelfApiException("Data error: ${cause.message}", cause)
+        AudiobookshelfApiException("Data error: The server sent an unexpected response.", cause)
 
     /**
      * An OIDC/SSO request failed. [step] names which request ("sign-in start",

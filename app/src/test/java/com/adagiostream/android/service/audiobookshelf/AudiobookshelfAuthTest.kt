@@ -1,9 +1,11 @@
 package com.adagiostream.android.service.audiobookshelf
 
 import com.adagiostream.android.testutil.testHttpClient
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -18,6 +20,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -212,6 +215,29 @@ class AudiobookshelfAuthTest {
     }
 
     @Test
+    fun `only 400, 401 and 403 from refresh mean signed out, anything else can be tried again`() = runTest {
+        for (code in listOf(400, 401, 403, 404, 408, 409, 429, 500)) {
+            tokenChanges.clear()
+            // A 408 is asked again by OkHttp, once and only if there is no Retry-After.
+            server.enqueue(MockResponse.Builder().code(code).setHeader("Retry-After", "9").body("{}").build())
+            val a = auth(initialTokens = AudiobookshelfAuth.Tokens("acc-1", "ref-1"))
+
+            val error = runCatching { a.refresh() }.exceptionOrNull()
+
+            if (code in listOf(400, 401, 403)) {
+                assertEquals("$code", AudiobookshelfApiException.ReauthRequired, error)
+                assertNull("$code", a.currentAccessToken())
+                continue
+            }
+            assertEquals("$code", code, (error as? AudiobookshelfApiException.ServerError)?.statusCode)
+            assertTrue("$code: kept", a.currentAccessToken() == "acc-1" && tokenChanges.isEmpty())
+            server.enqueue(mockJson(200, """{"accessToken":"acc-2","refreshToken":"ref-2"}"""))
+            a.refresh()
+            assertEquals("$code: tried again", "acc-2", a.currentAccessToken())
+        }
+    }
+
+    @Test
     fun `503 during refresh preserves tokens and throws ServerError`() = runTest {
         server.enqueue(mockJson(503, """{"error":"maintenance"}"""))
         val a = auth(initialTokens = AudiobookshelfAuth.Tokens("acc-1", "ref-1"))
@@ -392,6 +418,37 @@ class AudiobookshelfAuthTest {
         response.use { assertEquals(401, it.code) }
         assertEquals(1, refreshCalls.get())
         assertEquals(2, probeCalls.get()) // original + single retry, no loop
+    }
+
+    @Test
+    fun `parallel requests end when the server refuses everything, whether or not it still refreshes`() {
+        for (refreshes in listOf(true, false)) {
+            val refreshCalls = AtomicInteger(0)
+            val probeCalls = AtomicInteger(0)
+            val together = CountDownLatch(4)
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.url.encodedPath == "/auth/refresh") {
+                        val n = refreshCalls.incrementAndGet()
+                        return if (refreshes) mockJson(200, """{"accessToken":"new-$n","refreshToken":"r-$n"}""") else mockJson(401, "{}")
+                    }
+                    together.countDown()
+                    together.await(5, TimeUnit.SECONDS)
+                    return mockJson(if (probeCalls.incrementAndGet() > 200) 200 else 401, "{}") // 200 ends an endless loop
+                }
+            }
+            val a = auth(initialTokens = AudiobookshelfAuth.Tokens("held", "r-held"))
+            a.storedTokens = { AudiobookshelfAuth.Tokens("stored", "r-stored") }
+
+            val results = runBlocking(Dispatchers.IO) {
+                List(4) { async { runCatching { a.execute(probeRequest()).use { it.code } } } }.awaitAll()
+            }
+
+            if (refreshes) assertEquals(List(4) { 401 }, results.map { it.getOrThrow() })
+            else assertTrue(results.all { it.exceptionOrNull() == AudiobookshelfApiException.ReauthRequired })
+            assertTrue("refreshes: $refreshCalls", refreshCalls.get() <= 4) // one each at most
+            assertTrue("requests: $probeCalls", probeCalls.get() <= 4 * (2 + 4)) // held, stored, and each refreshed one
+        }
     }
 
     @Test

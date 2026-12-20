@@ -3,6 +3,7 @@ package com.adagiostream.android.ui.screens.music
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.model.AccountType
+import com.adagiostream.android.network.loadErrorMessage
 import com.adagiostream.android.service.account.AccountRepository
 import com.adagiostream.android.service.library.MusicLibraryRepository
 import com.adagiostream.android.service.library.starScope
@@ -170,7 +171,7 @@ class NavidromeSearchViewModel @Inject constructor(
             } catch (e: NavidromeApiException) {
                 _searchState.value = SearchState.Error(e.searchUserMessage)
             } catch (e: Exception) {
-                _searchState.value = SearchState.Error(e.message ?: "Unknown error")
+                _searchState.value = SearchState.Error(loadErrorMessage(e))
             }
         }
     }

@@ -1,7 +1,10 @@
 package com.adagiostream.android.widget
 
+import android.appwidget.AppWidgetManager
 import android.content.Intent
 import android.view.KeyEvent
+import android.view.View
+import com.adagiostream.android.R
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.service.player.AudioPlaybackService
 import com.adagiostream.android.service.player.PlaybackSource
@@ -11,6 +14,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 
 /**
  * beads_adagio-2np: the widget's play/pause tap must reach the media session even
@@ -39,6 +43,20 @@ class NowPlayingWidgetProviderTest {
         val keyEvent = intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
         assertEquals(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, keyEvent?.keyCode)
         assertEquals(KeyEvent.ACTION_DOWN, keyEvent?.action)
+    }
+
+    // beads_adagio-ayw
+    @Test
+    fun `the widget button says what it does`() {
+        val context = RuntimeEnvironment.getApplication()
+        val manager = AppWidgetManager.getInstance(context)
+        val id = shadowOf(manager).createWidget(NowPlayingWidgetProvider::class.java, R.layout.widget_now_playing)
+        fun button() = shadowOf(manager).getViewFor(id).findViewById<View>(R.id.widget_play_pause)
+
+        NowPlayingWidgetProvider.updateWidget(context, "Jazz FM", "Playing", isPlaying = true)
+        assertEquals("Pause", button().contentDescription)
+        NowPlayingWidgetProvider.updateWidget(context, "Jazz FM", "Paused", isPlaying = false)
+        assertEquals("Play", button().contentDescription)
     }
 
     // parity-t68.33; iOS widget spec section 2: track, chapter or episode title in place of the channel name.

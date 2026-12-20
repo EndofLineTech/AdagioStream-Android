@@ -38,6 +38,8 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -50,6 +52,7 @@ fun AccountsScreen(
     viewModel: AccountsViewModel = hiltViewModel(),
 ) {
     val accounts by viewModel.accounts.collectAsStateWithLifecycle()
+    val accountsError by viewModel.accountsError.collectAsStateWithLifecycle()
     val pendingDelete by viewModel.pendingDelete.collectAsStateWithLifecycle()
 
     pendingDelete?.let { account ->
@@ -104,7 +107,10 @@ fun AccountsScreen(
                 }
             }
 
-            if (accounts.isEmpty()) {
+            accountsError?.let { AccountsErrorText(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
+
+            // With an error above, an empty list does not mean there are no accounts.
+            if (accounts.isEmpty() && accountsError == null) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
@@ -133,7 +139,7 @@ fun AccountsScreen(
                             onToggleEnabled = { viewModel.toggleAccountEnabled(account.id) },
                         )
                     }
-                    item {
+                    if (accounts.isNotEmpty()) item {
                         Text(
                             text = "Tap the pencil icon to edit an account. Tap the trash icon to delete.",
                             style = MaterialTheme.typography.bodySmall,
@@ -145,6 +151,16 @@ fun AccountsScreen(
             }
         }
     }
+}
+
+@Composable
+internal fun AccountsErrorText(message: String, modifier: Modifier = Modifier) {
+    Text(
+        text = message,
+        color = MaterialTheme.colorScheme.error,
+        style = MaterialTheme.typography.bodySmall,
+        modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite },
+    )
 }
 
 /** Deleting an ABS account also removes its downloads (beads_adagio-295 PO decision), so say so. */

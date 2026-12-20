@@ -37,6 +37,8 @@ class ChannelsViewModelTest {
     val mainDispatcherRule = MainDispatcherRule()
 
     private val savedSettings = mutableListOf<AppSettings>()
+    private var stored = AppSettings()
+    private var readable = true
 
     private fun buildViewModel(
         player: VLCPlayerWrapper = mockk(relaxed = true),
@@ -62,9 +64,11 @@ class ChannelsViewModelTest {
             every { playlists } returns MutableStateFlow(emptyList())
         }
         val persistenceService = mockk<PersistenceService> {
-            coEvery { loadSettings() } returns AppSettings()
+            // As the real one: defaults when the stored settings can't be read.
+            coEvery { loadSettings() } answers { if (readable) stored else AppSettings() }
             coEvery { updateSettings(any()) } coAnswers {
-                firstArg<(AppSettings) -> AppSettings>().invoke(AppSettings()).also(savedSettings::add)
+                if (!readable) throw java.io.IOException("busy")
+                firstArg<(AppSettings) -> AppSettings>().invoke(stored).also { stored = it; savedSettings += it }
             }
         }
         return ChannelsViewModel(
@@ -147,5 +151,23 @@ class ChannelsViewModelTest {
 
         verify { player.setChannelList(tapped) }
         verify { player.play(b) }
+    }
+
+    /** beads_adagio-8c9 */
+    @Test
+    fun `expanding a group after a failed settings read keeps the stored ones`() = runTest {
+        stored = AppSettings(expandedGroups = setOf("Rock", "Blues"))
+        readable = false
+        val viewModel = buildViewModel()
+        advanceUntilIdle()
+        viewModel.toggleGroupExpanded("Jazz") // can't be stored, but opens
+        advanceUntilIdle()
+        assertEquals(setOf("Jazz"), viewModel.expandedGroups.value)
+
+        readable = true
+        viewModel.toggleGroupExpanded("Rock") // shown closed, so this opens it
+        advanceUntilIdle()
+        assertEquals(setOf("Rock", "Blues"), stored.expandedGroups)
+        assertEquals(stored.expandedGroups, viewModel.expandedGroups.value)
     }
 }

@@ -4,6 +4,7 @@ import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.Channel
+import com.adagiostream.android.model.epgFor
 import com.adagiostream.android.model.epgKey
 import com.adagiostream.android.model.sharedGuideId
 import com.adagiostream.android.model.ChannelGroup
@@ -22,6 +23,9 @@ import com.adagiostream.android.service.metadata.SxmAdHold
 import com.adagiostream.android.service.parsing.EPGParser
 import com.adagiostream.android.service.parsing.M3UParser
 import com.adagiostream.android.service.parsing.XtreamCodesApi
+import com.adagiostream.android.service.audiobookshelf.AudiobookshelfAuth
+import com.adagiostream.android.service.persistence.AccountStorageException
+import com.adagiostream.android.service.persistence.AccountsUnreadableException
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.SettingsLoadResult
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
@@ -29,6 +33,7 @@ import com.adagiostream.android.util.DebugLogger
 import com.adagiostream.android.util.UrlSanitizer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -62,6 +67,41 @@ class AccountManager @Inject constructor(
     private val audiobookDownloads: AudiobookDownloadActions,
 ) : AccountRepository {
     companion object {
+        /** [short] wins over every programme it overlaps (a changed start counts); the rest of [full] stays. */
+        internal fun mergeShortGuide(full: List<EPGEntry>, short: List<EPGEntry>): List<EPGEntry> =
+            (full.filter { old -> short.none { it.start < old.end && old.start < it.end } } + short).sortedBy { it.start }
+
+        /**
+         * [full] with the short guides on top, as iOS overlayShortGuides. [shorts] come in account list order.
+         * 1. Shared entries: only the [owners] account (the first with a full guide for the id) updates one; where no
+         *    full guide has the id, the first short guide creates it.
+         * 2. Each account's own entry: its short guide over its full guide, or over the shared entry if it has none.
+         */
+        private fun overlayShortGuides(
+            full: Map<String, List<EPGEntry>>,
+            owners: Map<String, String>,
+            shorts: List<ShortGuide>,
+        ): Map<String, List<EPGEntry>> {
+            val merged = full.toMutableMap()
+            for ((channel, entries) in shorts) {
+                val shared = channel.sharedGuideId ?: continue
+                if (shared !in merged || owners[shared] == channel.accountId) {
+                    merged[shared] = mergeShortGuide(merged[shared].orEmpty(), entries)
+                }
+            }
+            for ((channel, entries) in shorts) {
+                merged[channel.epgKey()] = mergeShortGuide(merged.epgFor(channel).orEmpty(), entries)
+            }
+            return merged
+        }
+
+        // "All groups shown" also covers the groups of an account that isn't loaded, whose names are not
+        // known. When it turns into a list of names, the list gets an entry for each such account, and the
+        // hidden names, until the account is back (as on iOS). The NUL keeps both apart from real group names;
+        // older versions read them as groups that don't exist.
+        private const val ALL_SHOWN_MARKER = "\u0000all-shown:" // + account id
+        private const val HIDDEN_MARKER = "\u0000hidden:" // + group name
+
         /**
          * Whether [title] is just the stream URL's last path component (e.g.
          * "20998.ts") — beads_adagio-59p.3.5. On Android track titles only
@@ -88,6 +128,10 @@ class AccountManager @Inject constructor(
 
     private val _accounts = MutableStateFlow<List<Account>>(emptyList())
     override val accounts: StateFlow<List<Account>> = _accounts.asStateFlow()
+
+    private val _accountsError = MutableStateFlow<String?>(null)
+    /** Why the stored accounts could not be read, or the last toggle or delete not saved; shown with the account lists. */
+    val accountsError: StateFlow<String?> = _accountsError.asStateFlow()
 
     private val _channels = MutableStateFlow<List<Channel>>(emptyList())
     val channels: StateFlow<List<Channel>> = _channels.asStateFlow()
@@ -146,6 +190,7 @@ class AccountManager @Inject constructor(
     // On-demand short guides since the last full load, by epgKey.
     private val shortEpg = linkedMapOf<String, ShortGuide>()
     private var shortEpgExpiry: Job? = null
+    private val epgPublishMutex = Mutex()
     private data class ShortGuide(val channel: Channel, val entries: List<EPGEntry>, val type: AccountType)
     // Last good guide per account with the details it was downloaded for (iOS epgByProvider).
     private val epgByAccount = mutableMapOf<String, Pair<AccountType, Map<String, List<EPGEntry>>>>()
@@ -175,6 +220,8 @@ class AccountManager @Inject constructor(
     private var sxmRuntimeGeneration = 0
     /** Injectable clock for the ad-hold limit (beads_adagio-ir7.5). */
     internal var clock: () -> Long = System::currentTimeMillis
+    /** Where the guide map is rebuilt: copying it for tens of thousands of channels must not block the screen. */
+    internal var epgDispatcher: CoroutineDispatcher = Dispatchers.Default
 
     /**
      * Last time the poll or the feed returned a real track, by app channel ID.
@@ -244,13 +291,31 @@ class AccountManager @Inject constructor(
 
     val espnGames: StateFlow<Map<String, ESPNGameInfo>> = espnScoreService.gamesByChannel
 
-    fun resetAll() {
+    /**
+     * Deletes everything stored and in memory. Waits for the read at launch and for a change being stored, and
+     * holds back later ones: each of them would bring the old accounts back.
+     */
+    suspend fun deleteAllData() = withContext(NonCancellable) {
+        storedStateRead.await()
+        customPlaylistManager.isLoaded.first { it }
+        accountsMutex.withLock {
+            savedListsMutex.withLock {
+                resetAll()
+                persistenceService.deleteAllData()
+            }
+        }
+    }
+
+    private suspend fun resetAll() {
+        // First: from here to the deletion nothing waits, so no playlist change gets in between.
+        customPlaylistManager.resetAll()
         // A load still running must not publish the old channels after the reset.
         channelLoadGeneration.incrementAndGet()
         _isLoading.value = false
-        customPlaylistManager.resetAll()
         onChannelsGone(null)
         _accounts.value = emptyList()
+        accountsUnreadable = null
+        _accountsError.value = null
         _channels.value = emptyList()
         _groups.value = emptyList()
         _groupsWithCustom.value = emptyList()
@@ -262,6 +327,8 @@ class AccountManager @Inject constructor(
         _feedMetadata.value = emptyMap()
         favoriteIds = mutableListOf()
         _favoriteKeys.value = emptySet()
+        favoritesUnread = false
+        lovedTracksUnread = false
         enabledGroups = null
         _enabledGroupNames.value = null
         favoriteGroupOrder = mutableListOf()
@@ -275,6 +342,7 @@ class AccountManager @Inject constructor(
         rawProviderChannels = emptyList()
         providerInventoryLoaded = true
         settingsReadyForMigration = true
+        groupSettingsUnread = false
         _sxmChannelGroups.value = emptySet()
         _rawChannelGroupInventory.value = RawChannelGroupInventory.NoAccounts
         invalidateSxmRuntime(keepCurrentChannel = false)
@@ -286,6 +354,77 @@ class AccountManager @Inject constructor(
 
     /** Suspends until the initial channel load from init has completed. */
     suspend fun awaitInitialLoad() = _initialLoadComplete.await()
+
+    /** Completed once the settings, accounts, favourites and loved songs were read at launch. */
+    private val storedStateRead = CompletableDeferred<Unit>()
+    private val accountsMutex = Mutex()
+    private val savedListsMutex = Mutex()
+    /** The stored favourites or saved songs were not read, so those in memory must not be saved over them. */
+    private var favoritesUnread = true
+    private var lovedTracksUnread = true
+    /** The settings could not be read, so the group choices in memory are defaults. */
+    private var groupSettingsUnread = false
+    /**
+     * Refresh tokens each account's present sign-in has had since launch. Audiobookshelf sessions started with
+     * one of them may store their refreshed tokens; those from before another sign-in may not.
+     */
+    private val signInTokens = mutableMapOf<String, MutableSet<String?>>()
+    /** Accounts are stored but could not be read, so the list in memory must not be saved over them. */
+    @Volatile private var accountsUnreadable: AccountsUnreadableException? = null
+
+    /** Whether accounts are stored that can't be read; waits for the read at launch. */
+    suspend fun storedAccountsUnreadable(): Boolean {
+        storedStateRead.await()
+        return accountsUnreadable != null
+    }
+
+    /** For the app's return to the foreground (as on iOS). */
+    suspend fun retryUnreadableAccounts() {
+        if (storedAccountsUnreadable()) loadAllChannels()
+    }
+
+    /** Call with [accountsMutex] held. */
+    private suspend fun readAccounts() {
+        try {
+            _accounts.value = persistenceService.loadAccounts()
+            accountsUnreadable = null
+            _accountsError.value = null
+        } catch (e: AccountsUnreadableException) {
+            accountsUnreadable = e
+            _accountsError.value = e.message
+        }
+    }
+
+    /**
+     * The only way to change the accounts: one at a time, after the read at launch (which replaces the whole
+     * list), and in memory only once stored. Throws [AccountStorageException], with nothing changed, while
+     * the stored accounts can't be read or when saving fails. [onSaved] runs just before [accounts] re-emits.
+     */
+    internal suspend fun changeAccounts(onSaved: () -> Unit = {}, change: (List<Account>) -> List<Account>) {
+        withContext(NonCancellable) {
+            storedStateRead.await()
+            accountsMutex.withLock {
+                if (accountsUnreadable != null) readAccounts()
+                accountsUnreadable?.let { throw it }
+                val updated = change(_accounts.value)
+                // Nothing to store, for example when the account to change is gone.
+                if (updated != _accounts.value) persistenceService.saveAccounts(updated)
+                onSaved()
+                _accounts.value = updated
+                _accountsError.value = null
+            }
+        }
+    }
+
+    /** [changeAccounts] for a change made in a list: a failure is shown there, through [accountsError]. */
+    private suspend fun tryChangeAccounts(onSaved: () -> Unit = {}, change: (List<Account>) -> List<Account>): Boolean =
+        try {
+            changeAccounts(onSaved, change)
+            true
+        } catch (e: AccountStorageException) {
+            _accountsError.value = e.message
+            false
+        }
 
     init {
         // A matching table landing (possibly minutes after launch thanks to the
@@ -301,6 +440,7 @@ class AccountManager @Inject constructor(
         scope.launch {
             val settingsResult = persistenceService.loadSettingsResult()
             val settings = settingsResult.settings ?: AppSettings(sxmChannelGroups = null)
+            groupSettingsUnread = settingsResult is SettingsLoadResult.Failure
             settingsReadyForMigration = settingsResult !is SettingsLoadResult.Failure
             if (!settingsReadyForMigration) {
                 _sxmSelectionSaveError.value = "Settings could not be loaded. SiriusXM group migration is paused."
@@ -312,14 +452,10 @@ class AccountManager @Inject constructor(
             espnPollingIntervalSeconds = settings.espnPollingIntervalSeconds
             sxmPollIntervalSeconds = settings.sxmPollIntervalSeconds
             _sxmChannelGroups.value = settings.sxmChannelGroups
-            enabledGroups = settings.enabledGroups?.toMutableSet()
-            _enabledGroupNames.value = enabledGroups?.toSet()
-            favoriteGroupOrder = settings.favoriteGroupOrder.toMutableList()
-            _favoriteGroupNames.value = favoriteGroupOrder.toList()
-            _accounts.value = persistenceService.loadAccounts()
-            favoriteIds = persistenceService.loadFavoriteIds().toMutableList()
-            _favoriteKeys.value = favoriteIds.toSet()
-            _lovedTracks.value = persistenceService.loadLovedTracks()
+            useGroupSettings(settings)
+            accountsMutex.withLock { readAccounts() }
+            savedListsMutex.withLock { readSavedLists() }
+            storedStateRead.complete(Unit)
             rebuildGroups() // custom groups show during the first load, with their favourites marked
             loadAllChannels()
             _initialLoadComplete.complete(Unit)
@@ -398,16 +534,18 @@ class AccountManager @Inject constructor(
         }
     }
 
+    /** Throws [AccountStorageException], with nothing changed, when the account can't be stored. */
     suspend fun addAccount(account: Account, enableAllGroups: Boolean = false): AddAccountResult {
         val existingGroups = _allGroupNames.value.toSet()
-        val updated = _accounts.value + account
-        _accounts.value = updated
-        persistenceService.saveAccounts(updated)
+        changeAccounts { it + account }
         loadAllChannels()
 
         // A custom playlist group's name is not new (as on iOS): the account's channels join that group.
         val customNames = customChannels().mapTo(mutableSetOf()) { it.group }
-        val (customGroups, newGroups) = (_allGroupNames.value - existingGroups).partition { it in customNames }
+        val customGroups = (_allGroupNames.value - existingGroups).intersect(customNames)
+        // Only this account's: another one that just came back is not new.
+        val ownGroups = _channels.value.filter { it.accountId == account.id }.mapTo(mutableSetOf()) { it.group }
+        val newGroups = ownGroups - existingGroups - customNames - enabledGroups.orEmpty() - favoriteGroupOrder.toSet()
         // When enableAllGroups is true (first-time setup), ensure all groups are enabled
         if (enableAllGroups) {
             enabledGroups = null
@@ -416,7 +554,7 @@ class AccountManager @Inject constructor(
             rebuildGroups()
         } else if (existingGroups.isNotEmpty() && (newGroups.isNotEmpty() || enabledGroups != null)) {
             // Anything not in enabledGroups is hidden, so new groups only have to be left out.
-            enabledGroups = ((enabledGroups ?: existingGroups) + customGroups).toMutableSet()
+            enabledGroups = ((enabledGroups ?: everyGroupExcept(newGroups, existingGroups)) + customGroups).toMutableSet()
             _enabledGroupNames.value = enabledGroups?.toSet()
             saveGroupSettings()
             rebuildGroups()
@@ -435,7 +573,7 @@ class AccountManager @Inject constructor(
 
     /**
      * Invoked synchronously with the account id on every [updateAccount] /
-     * [deleteAccount] — NOT on [updateAccountCredentials], which is the
+     * [deleteAccount] — NOT on [updateAccountTokens], which is the
      * token-rotation persistence path. Lets AudiobookshelfApiProvider evict
      * its cached API when an account is edited (fresh login mints new tokens)
      * or deleted, while rotation re-emits keep the same live instance.
@@ -451,40 +589,65 @@ class AccountManager @Inject constructor(
         accountEditListeners.forEach { it(accountId) }
     }
 
+    /** Throws [AccountStorageException], with nothing changed, when the change can't be stored. */
     suspend fun updateAccount(account: Account) {
         // Evict caches BEFORE the accounts flow re-emits so collectors never
         // resolve against a stale API instance (beads_adagio-59p.1.4 B1).
-        notifyAccountEdited(account.id)
-        updateAccountCredentials(account)
+        changeAccounts(onSaved = { noteSignIn(account); notifyAccountEdited(account.id) }) { accounts ->
+            accounts.map { if (it.id == account.id) account else it }
+        }
         loadAllChannels()
+    }
+
+    /** An edit with another token is another sign-in. */
+    private fun noteSignIn(account: Account) {
+        val token = (account.type as? AccountType.Audiobookshelf)?.refreshToken
+        if (signInTokens[account.id]?.contains(token) != true) signInTokens[account.id] = mutableSetOf(token)
     }
 
     /**
-     * Persist-only account update (beads_adagio-59p.1.5): swaps [account] into
-     * the store WITHOUT re-fetching channel lists — for credential/token
-     * rotations (e.g. Audiobookshelf JWT refresh) where nothing channel-related
-     * changed.
+     * Stores the [tokens] that a session started with [signIn] got from the server (beads_adagio-59p.1.5). Only
+     * the tokens change, on the account as it is by then, and only while it has that server and sign-in. No
+     * channel reload. A refused refresh stores nothing: another session may have stored a newer pair. Runs in
+     * the background, so a failure is only logged; the old tokens stay stored.
      */
-    suspend fun updateAccountCredentials(account: Account) {
-        val updated = _accounts.value.map { if (it.id == account.id) account else it }
-        _accounts.value = updated
-        persistenceService.saveAccounts(updated)
-    }
-
-    suspend fun toggleAccountEnabled(accountId: String) {
-        val updated = _accounts.value.map {
-            if (it.id == accountId) it.copy(isEnabled = !it.isEnabled) else it
+    suspend fun updateAccountTokens(
+        accountId: String,
+        signIn: AccountType.Audiobookshelf,
+        tokens: AudiobookshelfAuth.Tokens,
+    ) {
+        try {
+            changeAccounts { accounts ->
+                accounts.map { account ->
+                    val type = account.type as? AccountType.Audiobookshelf
+                    if (account.id != accountId || type == null) return@map account
+                    val own = signInTokens.getOrPut(accountId) { mutableSetOf(type.refreshToken) }
+                    if (type.host != signIn.host || type.username != signIn.username || signIn.refreshToken !in own) {
+                        return@map account
+                    }
+                    own += tokens.refreshToken
+                    account.copy(type = type.copy(accessToken = tokens.accessToken, refreshToken = tokens.refreshToken))
+                }
+            }
+        } catch (_: AccountStorageException) {
+            DebugLogger.log("Refreshed sign-in could not be saved", DebugLogger.Category.GENERAL)
         }
-        _accounts.value = updated
-        persistenceService.saveAccounts(updated)
-        loadAllChannels()
     }
 
+    /** A change that can't be stored is not made; see [accountsError]. */
+    suspend fun toggleAccountEnabled(accountId: String) {
+        val saved = tryChangeAccounts { accounts ->
+            accounts.map { if (it.id == accountId) it.copy(isEnabled = !it.isEnabled) else it }
+        }
+        if (saved) loadAllChannels()
+    }
+
+    /** An account whose removal can't be stored stays; see [accountsError]. */
     suspend fun deleteAccount(accountId: String) {
-        notifyAccountEdited(accountId)
-        val updated = _accounts.value.filter { it.id != accountId }
-        _accounts.value = updated
-        persistenceService.saveAccounts(updated)
+        val saved = tryChangeAccounts(onSaved = { notifyAccountEdited(accountId) }) { accounts ->
+            accounts.filter { it.id != accountId }
+        }
+        if (!saved) return
         onChannelsGone(accountId)
         audiobookDownloads.deleteAllForAccount(accountId) // beads_adagio-295
         loadAllChannels()
@@ -498,6 +661,10 @@ class AccountManager @Inject constructor(
      */
     suspend fun loadAllChannels() {
         withContext(NonCancellable) {
+            accountsMutex.withLock {
+                if (accountsUnreadable != null) readAccounts() else _accountsError.value = null
+            }
+            savedListsMutex.withLock { readSavedLists() }
             loadChannelsAndGuide()
             _isLoading.first { !it }
         }
@@ -517,7 +684,7 @@ class AccountManager @Inject constructor(
             val visibleChannels = mutableListOf<Channel>()
             val inventoryChannels = mutableListOf<Channel>()
             val loadErrors = mutableListOf<String>()
-            var enabledError: String? = null
+            var enabledError = accountsUnreadable?.message?.also { loadErrors += it }
             val channelAccounts = _accounts.value.filter {
                 it.type is AccountType.M3U || it.type is AccountType.XtreamCodes
             }
@@ -559,12 +726,14 @@ class AccountManager @Inject constructor(
 
             _channels.value = withFavorites
             rawProviderChannels = inventoryChannels
+            val groupsReturned = showGroupsOfReturnedAccounts()
             rebuildGroups()
             channelAccountCount = channelAccounts.size
             channelLoadErrors = loadErrors.toList()
             _loadError.value = enabledError
             providerInventoryLoaded = true
             refreshRawInventoryAndSxm(generation)
+            if (groupsReturned) saveGroupSettings()
             loadEPG(generation)
             if (generation != channelLoadGeneration.get()) return
             espnScoreService.epgDataProvider = { _epgEntries.value }
@@ -585,39 +754,81 @@ class AccountManager @Inject constructor(
         }
     }
 
-    suspend fun toggleFavorite(channel: Channel) {
-        val key = favoriteKey(channel)
-        if (key in favoriteIds) {
-            favoriteIds.remove(key)
-        } else {
-            favoriteIds.add(key)
+    /** Reads the favourites and saved songs that were not read yet. Call with [savedListsMutex] held. */
+    private suspend fun readSavedLists() {
+        if (favoritesUnread) {
+            runCatching { persistenceService.loadFavoriteIds() }.onSuccess {
+                favoritesUnread = false
+                setFavorites(it)
+            }
         }
-        persistenceService.saveFavoriteIds(favoriteIds.toList())
-        _favoriteKeys.value = favoriteIds.toSet()
+        if (lovedTracksUnread) {
+            runCatching { persistenceService.loadLovedTracks() }.onSuccess {
+                lovedTracksUnread = false
+                _lovedTracks.value = it
+            }
+        }
+    }
 
-        _channels.value = _channels.value.map {
-            if (favoriteKey(it) == key) it.copy(isFavorite = key in favoriteIds) else it
+    /**
+     * Changes the favourites or the saved songs: one change at a time, after the read at launch, which replaces
+     * both. [change] stores first and then sets the memory, so a failed save changes nothing; it is only
+     * reported, without the cause, which can quote an address. While the stored ones are [unread], the change is
+     * refused and they are read again: made on an empty list, it could remove what it was meant to add.
+     */
+    private suspend fun changeSaved(
+        what: String,
+        unread: () -> Boolean,
+        change: suspend () -> Unit,
+    ) = withContext(NonCancellable) {
+        storedStateRead.await()
+        savedListsMutex.withLock {
+            try {
+                val refused = unread()
+                readSavedLists()
+                check(!refused)
+                change()
+            } catch (_: Exception) {
+                DebugLogger.log("Could not save $what", DebugLogger.Category.GENERAL)
+                _error.value = "Could not save your $what."
+            }
+        }
+    }
+
+    private fun setFavorites(ids: List<String>) {
+        favoriteIds = ids.toMutableList()
+        val keys = ids.toSet()
+        _favoriteKeys.value = keys
+        _channels.value = _channels.value.map { channel ->
+            val isFavorite = favoriteKey(channel) in keys
+            if (channel.isFavorite == isFavorite) channel else channel.copy(isFavorite = isFavorite)
         }
         rebuildGroups()
     }
 
+    suspend fun toggleFavorite(channel: Channel) = changeSaved("favorites", ::favoritesUnread) {
+        val key = favoriteKey(channel)
+        val updated = if (key in favoriteIds) favoriteIds - key else favoriteIds + key
+        persistenceService.saveFavoriteIds(updated)
+        setFavorites(updated)
+    }
+
     suspend fun reorderFavorites(fromIndex: Int, toIndex: Int) {
         if (fromIndex == toIndex) return
-        val item = favoriteIds.removeAt(fromIndex)
-        favoriteIds.add(toIndex, item)
-        persistenceService.saveFavoriteIds(favoriteIds.toList())
+        changeSaved("favorites", ::favoritesUnread) {
+            val updated = favoriteIds.toMutableList().apply { add(toIndex, removeAt(fromIndex)) }
+            persistenceService.saveFavoriteIds(updated)
+            favoriteIds = updated
+        }
     }
 
     fun favoriteIndexOf(channel: Channel): Int {
         return favoriteIds.indexOf(favoriteKey(channel))
     }
 
-    suspend fun clearAllFavorites() {
-        favoriteIds.clear()
-        _favoriteKeys.value = emptySet()
+    suspend fun clearAllFavorites() = changeSaved("favorites", ::favoritesUnread) {
         persistenceService.clearAllFavorites()
-        _channels.value = _channels.value.map { it.copy(isFavorite = false) }
-        rebuildGroups()
+        setFavorites(emptyList())
     }
 
     fun updateSortPrefixes(prefixes: List<String>) {
@@ -652,15 +863,52 @@ class AccountManager @Inject constructor(
     suspend fun toggleGroupEnabled(groupName: String) {
         if (enabledGroups == null) {
             // First toggle: enable all groups except this one
-            enabledGroups = _allGroupNames.value.toMutableSet().also { it.remove(groupName) }
+            enabledGroups = everyGroupExcept(setOf(groupName)).toMutableSet()
         } else if (groupName in enabledGroups!!) {
             enabledGroups!!.remove(groupName)
+            if (enabledGroups!!.any { it.startsWith(ALL_SHOWN_MARKER) }) enabledGroups!!.add(HIDDEN_MARKER + groupName)
         } else {
             enabledGroups!!.add(groupName)
+            enabledGroups!!.remove(HIDDEN_MARKER + groupName)
         }
         _enabledGroupNames.value = enabledGroups?.toSet()
         saveGroupSettings()
         rebuildGroups()
+    }
+
+    /** "All groups shown" without [hidden], as a list for [enabledGroups]. */
+    private fun everyGroupExcept(hidden: Set<String>, alsoKnown: Set<String> = emptySet()): Set<String> {
+        val groups = _allGroupNames.value + favoriteGroupOrder + alsoKnown - hidden
+        val missing = missingChannelAccounts().map { ALL_SHOWN_MARKER + it }
+        return if (missing.isEmpty()) groups else groups + missing + hidden.map { HIDDEN_MARKER + it }
+    }
+
+    /** Ids of the accounts with channels that are off, failing or not loaded yet. */
+    private fun missingChannelAccounts(): Set<String> {
+        val loaded = _channels.value.mapTo(mutableSetOf()) { it.accountId }
+        return _accounts.value
+            .filter { (it.type is AccountType.M3U || it.type is AccountType.XtreamCodes) && it.id !in loaded }
+            .mapTo(mutableSetOf()) { it.id }
+    }
+
+    /**
+     * Accounts from [everyGroupExcept] that are loaded now, or deleted: their groups become part of the list, except the
+     * names the user hid. False when there are none.
+     */
+    private fun showGroupsOfReturnedAccounts(): Boolean {
+        val enabled = enabledGroups ?: return false
+        if (accountsUnreadable != null) return false
+        val missing = missingChannelAccounts()
+        // Back, or deleted: then it has no channels below.
+        val returned = enabled.filter { it.startsWith(ALL_SHOWN_MARKER) }.map { it.removePrefix(ALL_SHOWN_MARKER) }
+            .filterTo(mutableSetOf()) { it !in missing }
+        if (returned.isEmpty()) return false
+        enabled.removeAll(returned.mapTo(mutableSetOf()) { ALL_SHOWN_MARKER + it })
+        _channels.value.filter { it.accountId in returned && HIDDEN_MARKER + it.group !in enabled }
+            .forEach { enabled.add(it.group) }
+        if (enabled.none { it.startsWith(ALL_SHOWN_MARKER) }) enabled.removeAll { it.startsWith(HIDDEN_MARKER) }
+        _enabledGroupNames.value = enabled.toSet()
+        return true
     }
 
     suspend fun toggleGroupFavorite(groupName: String) {
@@ -688,7 +936,23 @@ class AccountManager @Inject constructor(
         rebuildGroups()
     }
 
+    private fun useGroupSettings(settings: AppSettings) {
+        enabledGroups = settings.enabledGroups?.toMutableSet()
+        _enabledGroupNames.value = enabledGroups?.toSet()
+        favoriteGroupOrder = settings.favoriteGroupOrder.toMutableList()
+        _favoriteGroupNames.value = favoriteGroupOrder.toList()
+    }
+
     private suspend fun saveGroupSettings() {
+        if (groupSettingsUnread) {
+            // Never save defaults over the stored choices: use those, if they can be read by now.
+            persistenceService.loadSettingsResult().settings?.let {
+                useGroupSettings(it)
+                groupSettingsUnread = false
+            }
+            _error.value = "Could not save channel group settings."
+            return
+        }
         try {
             persistenceService.updateSettings { settings ->
                 settings.copy(
@@ -710,7 +974,7 @@ class AccountManager @Inject constructor(
         val config = account.type as? AccountType.XtreamCodes ?: return
 
         try {
-            val entries = xtreamApi.getShortEPG(streamId, config).filter { it.end > clock() }
+            val entries = xtreamApi.getShortEPG(streamId, config).filter { it.end > maxOf(clock(), it.start) }
             // A late reply must not bring back listings of an account removed, disabled or edited meanwhile.
             val current = _accounts.value.find { it.id == account.id }
             if (entries.isNotEmpty() && current?.isEnabled == true && current.type == account.type) {
@@ -725,25 +989,27 @@ class AccountManager @Inject constructor(
     }
 
     /**
-     * Publishes [fullEpg] with each short guide replacing its channel's entries. Ended programmes are
-     * dropped, and this runs again when the next one ends, so a finished short guide hides nothing.
-     * delay() stands still in deep sleep, so the wait checks the clock at least once a minute.
+     * Publishes [fullEpg] with the short guides merged in. Ended programmes are dropped, and this runs
+     * again when the next one ends, so a finished short guide hides nothing.
+     * Runs in [scope], so a caller cancelled meanwhile (another channel tuned) doesn't lose a stored
+     * guide; one at a time, so an older map never replaces a newer one.
      */
-    private fun publishEpg() {
-        val now = clock()
-        shortEpg.replaceAll { _, short -> short.copy(entries = short.entries.filter { it.end > now }) }
-        shortEpg.values.removeAll { it.entries.isEmpty() }
-        val merged = fullEpg.toMutableMap()
-        val owners = sharedEpgOwner.toMutableMap()
-        for ((key, short) in shortEpg) {
-            val (channel, entries) = short
-            merged[key] = entries
-            // Shared entry: fill a gap, or refresh what this account supplied; never take another's.
-            val shared = channel.sharedGuideId ?: continue
-            if (owners.getOrPut(shared) { channel.accountId.orEmpty() } == channel.accountId) merged[shared] = entries
+    private suspend fun publishEpg() = scope.launch {
+        epgPublishMutex.withLock {
+            val now = clock()
+            shortEpg.replaceAll { _, short -> short.copy(entries = short.entries.filter { it.end > now }) }
+            shortEpg.values.removeAll { it.entries.isEmpty() }
+            val full = fullEpg
+            val owners = sharedEpgOwner
+            val shorts = _accounts.value.flatMap { account -> shortEpg.values.filter { it.channel.accountId == account.id } }
+            // Assigned there too: the flow compares the old and new maps.
+            withContext(epgDispatcher) { _epgEntries.value = overlayShortGuides(full, owners, shorts) }
         }
-        _epgEntries.value = merged
+        scheduleShortEpgExpiry()
+    }.join()
 
+    /** delay() stands still in deep sleep, so the wait checks the clock at least once a minute. */
+    private fun scheduleShortEpgExpiry() {
         shortEpgExpiry?.cancel()
         val nextEnd = shortEpg.values.flatMap { it.entries }.minOfOrNull { it.end } ?: return
         shortEpgExpiry = scope.launch {
@@ -815,12 +1081,19 @@ class AccountManager @Inject constructor(
         return _lovedTracks.value.any { it.artist == artist && it.title == title }
     }
 
-    suspend fun toggleLovedTrack(track: TrackMetadata, channelName: String) {
-        val existing = _lovedTracks.value.find { it.artist == track.artist && it.title == track.title }
-        val updated = if (existing != null) {
-            _lovedTracks.value.filter { it !== existing }
+    private suspend fun changeLovedTracks(change: (List<LovedTrack>) -> List<LovedTrack>) =
+        changeSaved("saved songs", ::lovedTracksUnread) {
+            val updated = change(_lovedTracks.value)
+            persistenceService.saveLovedTracks(updated)
+            _lovedTracks.value = updated
+        }
+
+    suspend fun toggleLovedTrack(track: TrackMetadata, channelName: String) = changeLovedTracks { tracks ->
+        val existing = tracks.find { it.artist == track.artist && it.title == track.title }
+        if (existing != null) {
+            tracks.filter { it !== existing }
         } else {
-            _lovedTracks.value + LovedTrack(
+            tracks + LovedTrack(
                 artist = track.artist,
                 title = track.title,
                 album = track.album,
@@ -828,23 +1101,14 @@ class AccountManager @Inject constructor(
                 channelName = channelName,
             )
         }
-        _lovedTracks.value = updated
-        persistenceService.saveLovedTracks(updated)
     }
 
-    suspend fun removeLovedTrack(index: Int) {
-        val updated = _lovedTracks.value.toMutableList().also { it.removeAt(index) }
-        _lovedTracks.value = updated
-        persistenceService.saveLovedTracks(updated)
-    }
+    suspend fun removeLovedTrack(index: Int) =
+        changeLovedTracks { tracks -> tracks.filterIndexed { i, _ -> i != index } }
 
     suspend fun reorderLovedTracks(fromIndex: Int, toIndex: Int) {
         if (fromIndex == toIndex) return
-        val updated = _lovedTracks.value.toMutableList()
-        val item = updated.removeAt(fromIndex)
-        updated.add(toIndex, item)
-        _lovedTracks.value = updated
-        persistenceService.saveLovedTracks(updated)
+        changeLovedTracks { tracks -> tracks.toMutableList().apply { add(toIndex, removeAt(fromIndex)) } }
     }
 
     fun startTrackMetadataPolling(channel: Channel) {
