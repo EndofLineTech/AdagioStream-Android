@@ -420,10 +420,17 @@ class SettingsViewModelTest {
                 epgUrl = "http://dave:pw4@h/epg.xml",
             ),
         )
+        val types = listOf(
+            com.adagiostream.android.model.AccountType.XtreamCodes("http://erin:pw5@h:8080", "x", "pw6"),
+            com.adagiostream.android.model.AccountType.Subsonic("http://erin:pw5@h", "x", "pw6"),
+            com.adagiostream.android.model.AccountType.Audiobookshelf(host = "http://erin:pw5@h"),
+        )
         every { persistenceService.loadSettingsSync() } returns AppSettings()
         coEvery { persistenceService.loadLovedTracks() } returns emptyList()
         coEvery { persistenceService.loadCustomPlaylists() } returns listOf(playlist)
-        every { accountManager.accounts } returns MutableStateFlow(listOf(account))
+        every { accountManager.accounts } returns MutableStateFlow(
+            listOf(account) + types.mapIndexed { i, type -> account.copy(id = "b$i", type = type) },
+        )
         every { accountManager.channels } returns MutableStateFlow(emptyList())
         val vm = createViewModel()
         advanceUntilIdle()
@@ -432,7 +439,7 @@ class SettingsViewModelTest {
         advanceUntilIdle()
 
         val json = requireNotNull(vm.exportJson.value)
-        for (secret in listOf("alice", "hunter2", "bob", "sesame", "carol", "pw3", "dave", "pw4")) {
+        for (secret in listOf("alice", "hunter2", "bob", "sesame", "carol", "pw3", "dave", "pw4", "erin", "pw5", "pw6")) {
             assertTrue("leaked '$secret' in export", !json.contains(secret))
         }
         assertTrue(json.contains("cam.example/stream"))

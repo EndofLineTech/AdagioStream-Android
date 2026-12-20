@@ -12,10 +12,12 @@ import org.videolan.libvlc.MediaPlayer
  * attack surface of the CVEs fixed in libVLC 3.0.22/3.0.24. The demuxer still
  * parses every track in the container; only decoding is skipped.
  * `--no-sub-autodetect-file` stops libVLC from opening sidecar subtitle files.
+ * `--verbose=-1` turns off libVLC's own lines in Android's log: its errors name the stream's whole address, login
+ * included, in release builds too (beads_adagio-hgd).
  * [VlcFactoryTest] flags (best-effort source scan) direct LibVLC/MediaPlayer construction elsewhere.
  */
 object VlcFactory {
-    val AUDIO_ONLY = listOf("--no-video", "--no-spu", "--no-sub-autodetect-file")
+    val AUDIO_ONLY = listOf("--no-video", "--no-spu", "--no-sub-autodetect-file", "--verbose=-1")
 
     /** Caller options first, audio-only flags last: libVLC lets the last occurrence win. */
     fun options(extra: List<String>): List<String> = extra + AUDIO_ONLY

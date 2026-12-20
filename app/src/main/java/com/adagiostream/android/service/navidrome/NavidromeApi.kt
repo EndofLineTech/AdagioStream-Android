@@ -1,5 +1,6 @@
 package com.adagiostream.android.service.navidrome
 
+import com.adagiostream.android.util.UrlSanitizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.DeserializationStrategy
@@ -676,7 +677,7 @@ class NavidromeApi(
             if (code == 40 || code == 41) {
                 throw NavidromeApiException.AuthFailed
             }
-            throw NavidromeApiException.SubsonicError(code = code, message = message)
+            throw NavidromeApiException.SubsonicError(code = code, message = UrlSanitizer.redact(message))
         }
     }
 

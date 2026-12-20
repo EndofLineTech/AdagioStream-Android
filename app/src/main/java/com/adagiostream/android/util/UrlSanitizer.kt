@@ -17,15 +17,14 @@ object UrlSanitizer {
         RegexOption.IGNORE_CASE,
     )
 
-    /**
-     * Bare Xtream path: http://host:port/<user>/<pass>/<id>[.ext]. Host and stream id are kept.
-     * The id must end the path: any char but a word char, `/` or `-` (date slugs like 15-news), and not `.ext`.
-     * ponytail: any host/a/b/<number> shape matches; accepted over-redaction, same as iOS gnm.3.
-     */
-    private val barePathCredentialPattern = Regex(
-        """(https?://[^/\s]+/)[^/\s?]+/[^/\s?]+/(\d+(?:\.\w+)?)(?![\w/-]|\.\w)""",
-        RegexOption.IGNORE_CASE,
-    )
+    /** From a `/` to the end of the path: [hideBarePath] looks for `<user>/<pass>/<id>` in it. */
+    private val pathPattern = Regex("""/[^\s?#]*""")
+
+    /** A stream id: a number, with anything but a letter or digit after it (`123.ts.m3u8`, `123-hd`; not `100x100bb.jpg`). */
+    private val streamIdPattern = Regex("""^\d++(?![A-Za-z0-9])""")
+
+    /** A stream id with the end of its address in the same segment (`1.ts,http:`). Possessive, so a long number stays linear. */
+    private val closedStreamIdPattern = Regex("""^\d++[\w.-]*+[^\w.-]""")
 
     /**
      * scheme://user:pass@host for any scheme. Greedy userinfo backtracks to the last `@` before the
@@ -34,11 +33,17 @@ object UrlSanitizer {
     private val userInfoPattern = Regex("""(?<![a-zA-Z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]*://)[^/?#\s]+@""")
 
     /**
-     * Scheme-less `user:pass@host`. Must start a token (after start, whitespace, `=`, `,`, `;` or an opening
+     * The same with an unencoded `/`, `?` or `#` in the password. Not `host:8080/x@y`: a port is digits up to
+     * the path. The password is capped like in [bareUserInfoPattern].
+     */
+    private val looseUserInfoPattern = Regex("""(?<=://)[^/?#\s:@]+:(?!\d{1,5}(?:[/?#\s]|$))\S{0,256}@""")
+
+    /**
+     * Scheme-less `user:pass@host`. Must start a token (after start, whitespace, `=`, `,`, `;`, `|` or an opening
      * quote/bracket) so `ssh deploy@host:path` and `Object@1a2b` are left alone. The password is capped at
      * 256 chars so a long `(a:(a:...` run stays linear; greedy, so `@` inside the password is covered.
      */
-    private val bareUserInfoPattern = Regex("""(?<![^\s=,;("'<\[])[\w.%~+-]+:[^\s/?#]{0,256}@(?=[\w\[])""")
+    private val bareUserInfoPattern = Regex("""(?<![^\s=,;|("'<\[])[\w.%~+@-]+:[^\s/?#]{0,256}@(?=[\w\[])""")
 
     /** Whitespace-delimited token, scanned for `%` in code: a regex like `\S*%\S*` is quadratic on long runs. */
     private val tokenPattern = Regex("""\S+""")
@@ -50,15 +55,42 @@ object UrlSanitizer {
     private val bearerPattern = Regex("""(Bearer\s+)\S+""", RegexOption.IGNORE_CASE)
 
     /**
-     * Matches Subsonic short-form auth params: u=, t=, s=, p= (legacy password)
+     * A login field of a JSON body, also inside an escaped one. The value runs to its closing quote, past up to
+     * 20 escaped ones.
+     */
+    private val jsonFieldPattern = Regex(
+        """((?:username|password|passwd|pass|pwd|user|token|auth|api_?key|secret)\\*+"\s*+:\s*+)""" +
+            """(?:(\\*+")[^"\r\n]*+(?:(?<=\\)"[^"\r\n]*+){0,20}|[^"\s,{\[\]\}\\]+)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Matches Subsonic short-form auth params: u=, t=, s=, p= (legacy password), and the one-time code of a
+     * single sign-on.
      *
-     * Uses `[?&](u|t|s|p)=` to match only as a query param start — avoids
+     * Uses `[?&;](u|t|s|p)=` (`;` as in `&amp;`) to match only as a query param start — avoids
      * over-matching arbitrary params like `type=`, `size=`, `url=`, etc.
      *
-     * The leading `[?&]` is captured in group 1 so it can be preserved in
+     * The leading `[?&;]` is captured in group 1 so it can be preserved in
      * the replacement output.
      */
-    private val subsonicAuthParamPattern = Regex("""([?&])(u|t|s|p)=([^&\s]*)""", RegexOption.IGNORE_CASE)
+    private val subsonicAuthParamPattern = Regex("""([?&;])(u|t|s|p|code|code_verifier)=([^&\s]*)""", RegexOption.IGNORE_CASE)
+
+    /** JSON's `\/`, escaped any number of times. The lookbehind keeps long backslash runs linear. */
+    private val escapedSlashPattern = Regex("""(?<!\\)\\++/""")
+
+    /** JSON's `\u0026` and the like for the characters the patterns here look for: `# % & / : = ? @`. */
+    private val escapedDelimiterPattern = Regex("""(?<!\\)\\++u00(2[356f]|3[adf]|40)""", RegexOption.IGNORE_CASE)
+
+    private val lineBreakPattern = Regex("""[ \t]*+(?:\r\n|\r|\n)[ \t]*+""")
+
+    /**
+     * Text without spaces that goes on after a line break. Not into a new log entry, stack frame, cause or address.
+     * ponytail: what follows a login on the next line is hidden with it; accepted.
+     */
+    private val splitTextPattern = Regex(
+        """(?<!\S)\S++(?:[ \t]*+(?:\r\n|\r|\n)[ \t]*+(?!\[|at\s|Caused\s|[a-zA-Z][a-zA-Z0-9+.-]{0,20}://)\S++){1,7}""",
+    )
 
     private val sharableStreamSchemes = setOf("http", "https", "rtsp", "rtmp", "mms")
 
@@ -67,13 +99,14 @@ object UrlSanitizer {
      * decoded and redacted again, and replaced by its decoded, redacted form only if that removed something.
      * Matching encoded variants would double every pattern and still miss mixed encodings. Tokens without
      * credentials keep their original encoding. Nested encodings are decoded up to [MAX_DECODE_DEPTH] deep.
+     * JSON's escaped slashes and delimiters are always written plainly.
      */
     fun redact(text: String): String = redact(text, 0)
 
     private const val MAX_DECODE_DEPTH = 3
 
     private fun redact(text: String, depth: Int): String {
-        val plain = redactPlain(text)
+        val plain = redactPlain(hideSplitLogins(unescapeJson(text), depth))
         if (depth >= MAX_DECODE_DEPTH || '%' !in plain) return plain
         return tokenPattern.replace(plain) { m ->
             val token = m.value
@@ -83,6 +116,63 @@ object UrlSanitizer {
             if (redacted == decoded) token else redacted
         }
     }
+
+    private fun unescapeJson(text: String): String {
+        if ('\\' !in text) return text
+        val plain = escapedDelimiterPattern.replace(text) { it.groupValues[1].toInt(16).toChar().toString() }
+        return escapedSlashPattern.replace(plain, "/")
+    }
+
+    /** Lines are redacted first, so joining them can only hide more. Joined only if that did. */
+    private fun hideSplitLogins(text: String, depth: Int): String {
+        if ('\n' !in text && '\r' !in text) return text
+        return splitTextPattern.replace(text) { m ->
+            val joined = m.value.split(lineBreakPattern).joinToString("") { redact(it, depth) }
+            val redacted = redact(joined, depth)
+            if (redacted == joined) m.value else redacted
+        }
+    }
+
+    /**
+     * Bare Xtream path `<user>/<pass>/<id>`, with or without a scheme or host before it: the two segments before
+     * a stream id that ends the path. Host and stream id are kept.
+     * ponytail: any a/b/<number> shape matches, dates (2024/01/15-news) too; accepted over-redaction.
+     */
+    private fun hideBarePath(path: String, afterScheme: Boolean): String {
+        val segments = path.split('/').toMutableList()
+        val dirs = ArrayList<Int>()
+        var hostNext = afterScheme
+        for ((i, segment) in segments.withIndex()) {
+            if (segment.isEmpty()) {
+                if (i > 0 && segments[i - 1].endsWith(':')) hostNext = true
+                continue
+            }
+            if (hostNext) {
+                hostNext = false
+                dirs.clear()
+                continue
+            }
+            if (dirs.size >= 2 && endsAddress(segments, i) && !isHiddenTimeshift(segments, dirs)) {
+                segments[dirs[dirs.size - 2]] = "****"
+                segments[dirs[dirs.size - 1]] = "****"
+            }
+            dirs += i
+        }
+        return segments.joinToString("/")
+    }
+
+    private fun endsAddress(segments: List<String>, i: Int): Boolean {
+        if (!streamIdPattern.containsMatchIn(segments[i])) return false
+        if (closedStreamIdPattern.containsMatchIn(segments[i])) return true
+        var next = i + 1
+        while (next < segments.size && segments[next].isEmpty()) next++
+        return next == segments.size || !segments[next][0].let { it.isLetterOrDigit() || it in "-_.~%" } ||
+            segments[next].none { it.isLetterOrDigit() }
+    }
+
+    /** `/timeshift/<user>/<pass>/<minutes>/<start>/<id>`, done by [pathCredentialPattern]: the rest stays visible. */
+    private fun isHiddenTimeshift(segments: List<String>, dirs: List<Int>): Boolean =
+        segments[dirs[0]].equals("timeshift", ignoreCase = true) && segments[dirs[1]] == "****"
 
     /**
      * Lenient: valid `%XX` runs are UTF-8 decoded, anything else (a stray `%`, `%zz`, a cut-off `%2`) stays
@@ -132,11 +222,14 @@ object UrlSanitizer {
     private fun redactPlain(text: String): String {
         var result = text
         result = userInfoPattern.replace(result) { "${it.groupValues[1]}****@" }
+        result = looseUserInfoPattern.replace(result, "****@")
         result = bareUserInfoPattern.replace(result, "****@")
+        result = jsonFieldPattern.replace(result) { "${it.groupValues[1]}${it.groupValues[2]}****" }
         result = queryParamPattern.replace(result) { "${it.groupValues[1]}****" }
         result = pathCredentialPattern.replace(result) { "/${it.groupValues[1]}/****/****" }
-        result = barePathCredentialPattern.replace(result) {
-            "${it.groupValues[1]}****/****/${it.groupValues[2]}"
+        val beforePaths = result
+        result = pathPattern.replace(result) {
+            hideBarePath(it.value, afterScheme = it.value.startsWith("//") && beforePaths.getOrNull(it.range.first - 1) == ':')
         }
         result = basicAuthHeaderPattern.replace(result) { "${it.groupValues[1]}****" }
         result = bearerPattern.replace(result) { "${it.groupValues[1]}****" }

@@ -198,6 +198,13 @@ class AudiobookshelfOidcTest {
         assertEquals("a b", oidc.safeErrorDetail("a\nb"))
     }
 
+    @Test
+    fun `safeErrorDetail hides a login, also one cut off by the cap (hgd)`() {
+        val detail = oidc.safeErrorDetail("x".repeat(180) + " http://h/live/alice/s3cret/1.ts?token=tok999")!!
+        assertFalse(detail, detail.contains("alice") || detail.contains("s3"))
+        assertFalse(oidc.safeErrorDetail("""{"token":"tok999"}""")!!.contains("tok999"))
+    }
+
     // -------------------------------------------------------------------------
     // Cookie assembly (pure)
     // -------------------------------------------------------------------------

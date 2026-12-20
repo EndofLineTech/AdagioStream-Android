@@ -414,20 +414,20 @@ class SettingsViewModel @Inject constructor(
                                     }
                                     is AccountType.XtreamCodes -> {
                                         put("type", JsonPrimitive("xtream"))
-                                        put("host", JsonPrimitive(type.host))
+                                        put("host", JsonPrimitive(UrlSanitizer.redact(type.host)))
                                         put("username", JsonPrimitive(type.username))
                                         // Password intentionally omitted
                                     }
                                     // Subsonic accounts: type only; credentials omitted intentionally.
                                     is AccountType.Subsonic -> {
                                         put("type", JsonPrimitive("subsonic"))
-                                        put("host", JsonPrimitive(type.host))
+                                        put("host", JsonPrimitive(UrlSanitizer.redact(type.host)))
                                         put("username", JsonPrimitive(type.username))
                                         // Password intentionally omitted from diagnostic export
                                     }
                                     is AccountType.Audiobookshelf -> {
                                         put("type", JsonPrimitive("audiobookshelf"))
-                                        put("host", JsonPrimitive(type.host))
+                                        put("host", JsonPrimitive(UrlSanitizer.redact(type.host)))
                                         type.username?.let { put("username", JsonPrimitive(it)) }
                                         // Tokens intentionally omitted from diagnostic export
                                     }

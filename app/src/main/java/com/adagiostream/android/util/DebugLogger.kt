@@ -99,6 +99,29 @@ object DebugLogger {
     internal fun crashStack(throwable: Throwable): String =
         UrlSanitizer.redact(StringWriter().also { throwable.printStackTrace(PrintWriter(it)) }.toString())
 
+    /**
+     * [t] for the system's crash handler, whose report (Play Console, bug reports) holds every message as it is.
+     * The same one unless a login is in it.
+     */
+    internal fun withoutLogins(t: Throwable): Throwable {
+        val stack = t.stackTraceToString()
+        return if (UrlSanitizer.redact(stack) == stack) t else RedactedCrash(t, MAX_CAUSES)
+    }
+
+    private const val MAX_CAUSES = 10
+
+    private class RedactedCrash(t: Throwable, causes: Int) : Throwable(
+        UrlSanitizer.redact(t.toString()),
+        t.cause?.takeIf { causes > 0 }?.let { RedactedCrash(it, causes - 1) },
+    ) {
+        init {
+            stackTrace = t.stackTrace
+        }
+
+        /** The message starts with the original class name. */
+        override fun toString(): String = message.orEmpty()
+    }
+
     fun logFileSize(): String {
         val dir = logDir ?: return "0 KB"
         val file = File(dir, LOG_FILE)

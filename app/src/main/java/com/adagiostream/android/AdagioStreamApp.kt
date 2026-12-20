@@ -55,7 +55,7 @@ class AdagioStreamApp : Application(), SingletonImageLoader.Factory {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             DebugLogger.logCrash(thread, throwable)
-            previous?.uncaughtException(thread, throwable)
+            previous?.uncaughtException(thread, DebugLogger.withoutLogins(throwable))
         }
     }
 
