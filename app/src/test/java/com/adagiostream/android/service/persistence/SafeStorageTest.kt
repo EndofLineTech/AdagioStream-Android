@@ -239,7 +239,7 @@ class SafeStorageTest {
     fun `last played is written safely too`() = runTest {
         service.saveLastPlayed(LastPlayed.Channel("old"))
         blockWritesOf("last_played.txt")
-        assertTrue(runCatching { service.saveLastPlayed(LastPlayed.Channel("new")) }.isFailure)
+        service.saveLastPlayed(LastPlayed.Channel("new")) // must not end playback
         assertEquals(LastPlayed.Channel("old"), service.loadLastPlayed())
     }
 

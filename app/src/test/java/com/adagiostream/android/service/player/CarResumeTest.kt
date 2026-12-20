@@ -85,6 +85,9 @@ class CarResumeTest {
     private val saved = mutableListOf<LastPlayed>()
     private val book = PlaybackSource.Audiobook("book", "Book", null, null, 400.0, "http://h/cover?token=secret")
 
+    private var isUnasked = false
+    /** What the player took for the listener's choice. */
+    private val choices = mutableListOf<String>()
     private val list = MutableStateFlow<List<Channel>>(emptyList())
     private val wrapper = mockk<VLCPlayerWrapper>(relaxed = true) {
         every { playbackSource } returns source
@@ -93,19 +96,22 @@ class CarResumeTest {
         every { timeShiftStatus } returns MutableStateFlow(null)
         every { channelList } returns list
         every { setChannelList(any()) } answers { list.value = firstArg() }
-        every { play(any()) } answers { source.value = PlaybackSource.Radio(firstArg()) }
+        every { notChosen(any()) } answers { isUnasked = true; firstArg<() -> Unit>()(); isUnasked = false }
+        every { play(any()) } answers { if (!isUnasked) choices += firstArg<Channel>().id; source.value = PlaybackSource.Radio(firstArg()) }
         every { playStartupStation(any(), any()) } answers { if (source.value == null) source.value = PlaybackSource.Radio(firstArg()) }
         every { requestFocus() } answers { hasFocus }
     }
     private val music = mockk<MusicPlaybackCoordinator>(relaxed = true) {
         every { nowPlayingAlbumTitle } returns MutableStateFlow("Album")
+        every { playAlbum(any(), any(), any(), any(), any()) } answers {
+            if (!isUnasked) choices += "music"
+            source.value = PlaybackSource.Library(firstArg(), secondArg())
+        }
     }
-    private val books = mockk<AudiobookPlaybackCoordinator>(relaxed = true) { every { isOpening } returns false }
-    private val bookLauncher = mockk<AudiobookPlaybackLauncher> {
-        coEvery { play(any(), any(), any()) } answers { source.value = book }
-    }
-    private val episodeLauncher = mockk<PodcastPlaybackLauncher> {
-        coEvery { play(any(), any(), any(), any()) } answers { source.value = book.copy(episodeId = "e1") }
+    private val books = mockk<AudiobookPlaybackCoordinator>(relaxed = true) {
+        every { isOpening } returns false
+        every { isHolding } returns false
+        coEvery { resumeUnasked(any(), any(), any()) } answers { source.value = book.copy(episodeId = thirdArg()); true }
     }
     private val persistence = mockk<PersistenceService>(relaxed = true) {
         coEvery { loadSettings() } answers { this@CarResumeTest.settings }
@@ -131,8 +137,8 @@ class CarResumeTest {
         vlcPlayerWrapper = wrapper
         musicPlaybackCoordinator = music
         audiobookPlaybackCoordinator = books
-        audiobookPlaybackLauncher = bookLauncher
-        podcastPlaybackLauncher = episodeLauncher
+        audiobookPlaybackLauncher = mockk() // only for what is tapped
+        podcastPlaybackLauncher = mockk()
         accountManager = manager
         persistenceService = persistence
         espnScoreService = mockk { every { gamesByChannel } returns MutableStateFlow(emptyMap()) }
@@ -199,8 +205,7 @@ class CarResumeTest {
         verify(exactly = 0) { wrapper.play(any()) }
         verify(exactly = 0) { wrapper.playStartupStation(any(), any()) }
         verify(exactly = 0) { music.playAlbum(any(), any(), any(), any(), any()) }
-        coVerify(exactly = 0) { bookLauncher.play(any(), any(), any()) }
-        coVerify(exactly = 0) { episodeLauncher.play(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { books.resumeUnasked(any(), any(), any()) }
         assertEquals(what, null, source.value)
     }
 
@@ -249,13 +254,13 @@ class CarResumeTest {
         settings = AppSettings(carResume = CarResume.LAST_PLAYED)
         last = LastPlayed.Audiobook("book")
         load(); getIn()
-        coVerify(exactly = 1) { bookLauncher.play(abs, "book", null) }
+        coVerify(exactly = 1) { books.resumeUnasked(abs, "book", null) }
 
         car(false)
         source.value = null
         last = LastPlayed.PodcastEpisode("show", "e1")
         getIn()
-        coVerify(exactly = 1) { episodeLauncher.play(abs, "show", "e1", null) }
+        coVerify(exactly = 1) { books.resumeUnasked(abs, "show", "e1") }
     }
 
     @Test
@@ -300,7 +305,7 @@ class CarResumeTest {
         settings = AppSettings(startupStreamID = "x:1", carResume = CarResume.LAST_PLAYED)
         last = LastPlayed.Audiobook("book")
         load(); car(true); connect(AUTO_PACKAGE)
-        coVerify(exactly = 0) { bookLauncher.play(any(), any(), any()) }
+        coVerify(exactly = 0) { books.resumeUnasked(any(), any(), any()) }
         verify { wrapper.playStartupStation(jazz, any()) }
     }
 
@@ -320,7 +325,8 @@ class CarResumeTest {
         last = LastPlayed.Channel("x:1")
         load()
         for (item in listOf(book, PlaybackSource.Library(songs, 0), PlaybackSource.Radio(news))) {
-            for (s in listOf(PlaybackState.Playing, PlaybackState.Paused)) {
+            // Error: waits for the signal to return. Paused: also after the sleep timer (parity-t68.68).
+            for (s in listOf(PlaybackState.Playing, PlaybackState.Paused, PlaybackState.Buffering, PlaybackState.Error("lost"))) {
                 source.value = item
                 playState.value = s
                 getIn()
@@ -338,6 +344,40 @@ class CarResumeTest {
         every { books.isOpening } returns true
         load(); getIn()
         assertNothingPlayed()
+    }
+
+    @Test
+    fun `what the car or a play request starts is not the listener's choice`() {
+        val station = AppSettings(carResume = CarResume.SPECIFIC_STATION, carResumeStation = CarResumeStation("x:2", "News"))
+        val lastPlayed = AppSettings(carResume = CarResume.LAST_PLAYED)
+        load()
+        for ((setting, entry) in listOf(
+            station to null,
+            lastPlayed to LastPlayed.Channel("x:1"),
+            lastPlayed to LastPlayed.LibraryTrack(songs, 1),
+        )) {
+            settings = setting
+            last = entry
+            getIn()
+            assertTrue("$entry", source.value != null)
+            car(false)
+            source.value = null
+            resumption(AUTO_PACKAGE)
+            assertTrue("$entry", source.value != null)
+            source.value = null
+        }
+        assertEquals(emptyList<String>(), choices)
+    }
+
+    @Test
+    fun `play with a book held by a pause opens that, not the last played`() {
+        last = LastPlayed.Channel("x:1")
+        every { books.isOpening } returns true
+        every { books.isHolding } returns true
+        load()
+        assertTrue(resumption().now().mediaItems.isEmpty())
+        assertNothingPlayed()
+        verify(exactly = 1) { wrapper.resume() }
     }
 
     @Test
@@ -362,7 +402,7 @@ class CarResumeTest {
         assertNothingPlayed("before the channels are there")
         source.value = PlaybackSource.Radio(news)
         load()
-        coVerify(exactly = 0) { bookLauncher.play(any(), any(), any()) }
+        coVerify(exactly = 0) { books.resumeUnasked(any(), any(), any()) }
     }
 
     // ---- AC5, AC6: only a car, once -----------------------------------------
@@ -429,10 +469,10 @@ class CarResumeTest {
     fun `play after the app was closed resumes a book once its account is loaded`() {
         last = LastPlayed.Audiobook("book")
         val result = resumption()
-        coVerify(exactly = 0) { bookLauncher.play(any(), any(), any()) }
+        coVerify(exactly = 0) { books.resumeUnasked(any(), any(), any()) }
         loadedAccounts.value = listOf(abs) // the channels may take much longer
         settle()
-        coVerify(exactly = 1) { bookLauncher.play(abs, "book", null) }
+        coVerify(exactly = 1) { books.resumeUnasked(abs, "book", null) }
         assertEquals(1, result.now().mediaItems.size)
     }
 
@@ -441,7 +481,7 @@ class CarResumeTest {
         last = LastPlayed.PodcastEpisode("show", "e1")
         loadedAccounts.value = listOf(abs)
         resumption()
-        coVerify(exactly = 1) { episodeLauncher.play(abs, "show", "e1", null) }
+        coVerify(exactly = 1) { books.resumeUnasked(abs, "show", "e1") }
 
         source.value = null
         last = LastPlayed.Channel("x:1")
@@ -455,9 +495,9 @@ class CarResumeTest {
     fun `a book that can't be opened, or fails, still answers`() {
         last = LastPlayed.Audiobook("book")
         loadedAccounts.value = listOf(abs)
-        coEvery { bookLauncher.play(any(), any(), any()) } returns Unit
+        coEvery { books.resumeUnasked(any(), any(), any()) } returns false
         assertTrue(resumption().now().mediaItems.isEmpty())
-        coEvery { bookLauncher.play(any(), any(), any()) } throws IllegalStateException()
+        coEvery { books.resumeUnasked(any(), any(), any()) } throws IllegalStateException()
         assertTrue(resumption().now().mediaItems.isEmpty())
     }
 
@@ -657,8 +697,8 @@ class CarResumeTest {
             resumption()
             source.value = null
         }
-        coVerify(exactly = 1) { bookLauncher.play(second, "book", null) }
-        coVerify(exactly = 1) { episodeLauncher.play(second, "show", "e1", null) }
+        coVerify(exactly = 1) { books.resumeUnasked(second, "book", null) }
+        coVerify(exactly = 1) { books.resumeUnasked(second, "show", "e1") }
 
         loadedAccounts.value = listOf(abs)
         assertTrue(resumption().now().mediaItems.isEmpty())

@@ -436,9 +436,14 @@ class PersistenceService(
     private val lastPlayedPositionFile: File
         get() = File(context.filesDir, "last_played_pos.txt")
 
+    /** What plays could not be saved, so a position would end up on the item before it. */
+    private var isLastPlayedOutdated = false
+
     suspend fun saveLastPlayed(lastPlayed: LastPlayed) = saveWhilePlaying {
+        isLastPlayedOutdated = true
         writeSafely(lastPlayedFile, json.encodeToString(lastPlayed).toByteArray())
         lastPlayedPositionFile.delete() // full save supersedes any stale sidecar
+        isLastPlayedOutdated = false
     }
 
     /** Runs unasked all through playback, so a full disk must not end that. */
@@ -454,7 +459,7 @@ class PersistenceService(
 
     /** Cheap position-only update against the queue already saved by [saveLastPlayed] (baw.14). */
     suspend fun saveLastPlayedPosition(index: Int, positionMs: Long) = saveWhilePlaying {
-        lastPlayedPositionFile.writeText("$index $positionMs")
+        if (!isLastPlayedOutdated) lastPlayedPositionFile.writeText("$index $positionMs")
     }
 
     /**

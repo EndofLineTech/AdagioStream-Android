@@ -127,6 +127,10 @@ class SettingsViewModelTest {
 
     @Test
     fun `the car resume setting and its station are persisted, and the station outlives the setting`() = runTest {
+        var stored = AppSettings()
+        coEvery { persistenceService.updateSettings(any()) } coAnswers {
+            firstArg<(AppSettings) -> AppSettings>().invoke(stored).also { stored = it; updatedSettings += it }
+        }
         val vm = createViewModel()
         advanceUntilIdle()
         vm.updateCarResume(CarResume.SPECIFIC_STATION)

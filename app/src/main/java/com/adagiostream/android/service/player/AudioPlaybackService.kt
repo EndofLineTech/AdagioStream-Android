@@ -536,7 +536,7 @@ class AudioPlaybackService : MediaLibraryService() {
         }
     }
 
-    /** Or still being opened: a book takes a while. */
+    /** Or still to come: a book takes a while to open, and can wait for the listener's play. */
     private fun isSomethingLoaded() = vlcPlayerWrapper.playbackSource.value != null ||
         vlcPlayerWrapper.currentChannel.value != null || audiobookPlaybackCoordinator.isOpening
 
@@ -565,28 +565,28 @@ class AudioPlaybackService : MediaLibraryService() {
             if (!keepsList || vlcPlayerWrapper.channelList.value.none { it.id == plan.channel.id }) {
                 vlcPlayerWrapper.setChannelList(accountManager.listWithoutTap(plan.channel))
             }
-            vlcPlayerWrapper.play(plan.channel)
+            vlcPlayerWrapper.notChosen { vlcPlayerWrapper.play(plan.channel) }
             listOf(buildPlayableItem(plan.channel))
         }
         is ResumptionPolicy.Plan.ResumeLibraryTrack -> {
             val track = plan.queue[plan.index]
             DebugLogger.log("Resuming library track: ${track.title} at ${plan.positionMs}ms", AUTO)
-            musicPlaybackCoordinator.playAlbum(
-                tracks = plan.queue,
-                startIndex = plan.index,
-                api = resolveSubsonicApiNow()!!, // the policy makes this plan only with one
-                albumTitle = plan.albumTitle,
-                startPositionMs = plan.positionMs,
-            )
+            vlcPlayerWrapper.notChosen {
+                musicPlaybackCoordinator.playAlbum(
+                    tracks = plan.queue,
+                    startIndex = plan.index,
+                    api = resolveSubsonicApiNow()!!, // the policy makes this plan only with one
+                    albumTitle = plan.albumTitle,
+                    startPositionMs = plan.positionMs,
+                )
+            }
             listOf(buildLibraryPlayableItem(track, plan.albumTitle))
         }
         is ResumptionPolicy.Plan.ResumeAudiobook -> {
             val account = audiobookshelfAccounts().first { it.id == plan.accountId }
             DebugLogger.log("Resuming ${if (plan.episodeId == null) "book" else "episode"} ${plan.itemId}", AUTO)
-            // The launchers find the place, fall back to the download, and give way to what the user starts meanwhile.
-            if (plan.episodeId == null) audiobookPlaybackLauncher.play(account, plan.itemId, null)
-            else podcastPlaybackLauncher.play(account, plan.itemId, plan.episodeId, null)
-            if (vlcPlayerWrapper.playbackSource.value is PlaybackSource.Audiobook) {
+            // Not the launchers: those are for what the listener taps.
+            if (audiobookPlaybackCoordinator.resumeUnasked(account, plan.itemId, plan.episodeId)) {
                 listOf(MediaItem.Builder().setMediaId(plan.itemId).build())
             } else {
                 emptyList()
@@ -1156,6 +1156,7 @@ class AudioPlaybackService : MediaLibraryService() {
             val job = serviceScope.launch {
                 try {
                     withTimeout(PLAY_REQUEST_LIMIT_MS) {
+                        if (audiobookPlaybackCoordinator.isHolding) return@withTimeout vlcPlayerWrapper.resume() // opens the held book
                         // baw.10: route on WHAT was last playing, not channels only — a
                         // paused library track must resume itself, not the last radio station.
                         val target = if (session.isAutoCompanionController(controller)) {

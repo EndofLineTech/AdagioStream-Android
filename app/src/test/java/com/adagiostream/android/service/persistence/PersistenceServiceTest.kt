@@ -156,6 +156,21 @@ class PersistenceServiceTest {
     }
 
     @Test
+    fun `a queue that could not be saved leaves the one before it at its own place`() = runTest {
+        val tracks = com.adagiostream.android.testutil.TestFixtures.makeTracks(3)
+        service.saveLastPlayed(LastPlayed.LibraryTrack(tracks, 0, 1_000))
+        val blocked = java.io.File(RuntimeEnvironment.getApplication().noBackupFilesDir, "last_played.txt.tmp").apply { mkdirs() }
+        service.saveLastPlayed(LastPlayed.LibraryTrack(tracks.reversed(), 1, 2_000))
+        service.saveLastPlayedPosition(2, 99_000)
+        assertEquals(LastPlayed.LibraryTrack(tracks, 0, 1_000), service.loadLastPlayed())
+
+        blocked.delete()
+        service.saveLastPlayed(LastPlayed.LibraryTrack(tracks.reversed(), 1, 2_000))
+        service.saveLastPlayedPosition(2, 99_000)
+        assertEquals(LastPlayed.LibraryTrack(tracks.reversed(), 2, 99_000), service.loadLastPlayed())
+    }
+
+    @Test
     fun `records written before books were recorded still load`() = runTest {
         val file = java.io.File(RuntimeEnvironment.getApplication().filesDir, "last_played.txt")
         file.writeText("""{"type":"channel","channelId":"chan-1"}""")

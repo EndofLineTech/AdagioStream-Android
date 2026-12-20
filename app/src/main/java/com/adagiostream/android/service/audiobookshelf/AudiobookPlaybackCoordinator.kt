@@ -167,8 +167,15 @@ class AudiobookPlaybackCoordinator(
     @Volatile
     private var opening: Request? = null
 
-    /** A book or episode was chosen and isn't loaded yet, so the player can't show it. One that the listener gave up on doesn't count. */
-    val isOpening: Boolean get() = opening?.isWanted() == true
+    /**
+     * A book or episode is still to come, so the player can't show it yet: nothing else may start by itself. One
+     * that the listener gave up on doesn't count.
+     */
+    val isOpening: Boolean get() = opening?.isWanted() == true || isHolding
+
+    /** The listener's choice waits for their play, see [held]. */
+    val isHolding: Boolean
+        get() = listOf(held, opening).any { it?.choice != null && it.isLast() && it.isHeld() && clock() < it.heldUntil }
 
     /** The active item has ended, and nothing has started since. */
     private var ended = false
@@ -204,6 +211,8 @@ class AudiobookPlaybackCoordinator(
         private val deadline: Long = Long.MAX_VALUE,
         /** The listener's own, see [held]. */
         val choice: Choice? = null,
+        /** See [resumeUnasked]. */
+        val isUnasked: Boolean = false,
     ) {
         val heldUntil = clock() + AUTO_START_LIMIT_MS
         private val id = requests.incrementAndGet()
@@ -213,7 +222,7 @@ class AudiobookPlaybackCoordinator(
         fun isLast(): Boolean = id == requests.get() && choices == listenerChoices()
 
         /** Paused since it was chosen. */
-        fun isHeld(): Boolean = listenerPause().let { it != 0 && it != earlierPause }
+        fun isHeld(): Boolean = !isUnasked && listenerPause().let { it != 0 && it != earlierPause }
 
         /** Call on [mainDispatcher], right before acting on it. */
         fun isWanted(): Boolean = isLast() && !isHeld() && clock() < deadline
@@ -223,6 +232,9 @@ class AudiobookPlaybackCoordinator(
             if (choice != null && isLast() && isHeld()) held = this
             return isWanted()
         }
+
+        /** A finished item starts over only when the listener chooses it (parity-t68.66). [place]: where it would go on. */
+        fun isOver(place: Double?, duration: Double) = isUnasked && place != null && duration > 0 && isItemEnd(place, duration)
     }
 
     /** The session [syncPrevious] has closed: still [sessionId] unless a later sync reopened it. */
@@ -335,6 +347,16 @@ class AudiobookPlaybackCoordinator(
         resumeOverride: Double? = null,
     ) {
         playChosen(Choice(showLibraryItemId, episodeId) { startPlayback(account, showLibraryItemId, episodeId, context, resumeOverride, it) })
+    }
+
+    /**
+     * Goes on with the last book or episode, which nobody tapped, such as in the car (parity-t68.14). Returns whether
+     * it started. No choice of the listener's: theirs goes first, and it is neither held nor tried again. Cancel
+     * this when they pause; a pause by itself can also be Bluetooth giving way to the car.
+     */
+    suspend fun resumeUnasked(account: Account, libraryItemId: String, episodeId: String?): Boolean {
+        val request = withContext(mainDispatcher) { Request(isUnasked = true) }
+        return startPlayback(account, libraryItemId, episodeId, context = null, resumeOverride = null, request)
     }
 
     /** The listener's play ended a pause. Call on [mainDispatcher]. */
@@ -466,6 +488,8 @@ class AudiobookPlaybackCoordinator(
             null
         } else {
             try {
+                // The session of a finished item begins at 0, so it doesn't tell.
+                if (request.isUnasked && pendingPosition == null && isFinished(api, libraryItemId, episodeId)) return false
                 api.openPlaybackSession(libraryItemId, episodeId = episodeId, deviceId = deviceId())
             } catch (e: Exception) {
                 DebugLogger.log("ABS startPlayback: open session failed — ${e::class.simpleName}", DebugLogger.Category.PLAYER)
@@ -483,7 +507,10 @@ class AudiobookPlaybackCoordinator(
                 return false
             }
             return withContext(mainDispatcher) {
-                request.mayStart().also { if (it) startOffline(api, account, offline, resumeOverride, pendingPosition, ctx, episodeId) }
+                val place = pendingPosition ?: offlinePlace(offline, episodeId)
+                (request.mayStart() && !request.isOver(place, offline.timeline.totalDuration)).also {
+                    if (it) startOffline(api, account, offline, resumeOverride, pendingPosition, ctx, episodeId)
+                }
             }
         }
         // A podcast episode is a single-file, no-chapter session by contract.
@@ -496,13 +523,22 @@ class AudiobookPlaybackCoordinator(
             return false
         }
         val started = withContext(mainDispatcher) {
-            request.mayStart().also {
+            val place = pendingPosition ?: session.currentTime ?: lastKnownPositions[progressKey(libraryItemId, episodeId)]
+            (request.mayStart() && !request.isOver(place, timeline.totalDuration)).also {
                 if (it) startOnline(api, account, session, timeline, libraryItemId, episodeId, ctx, resumeOverride, pendingPosition)
             }
         }
         if (!started) api.closeSession(session.id) // best-effort by contract
         return started
     }
+
+    private suspend fun isFinished(api: AudiobookshelfApi, libraryItemId: String, episodeId: String?): Boolean {
+        val progress = if (episodeId != null) api.getEpisodeProgress(libraryItemId, episodeId) else api.getItem(libraryItemId).userMediaProgress
+        return progress?.isFinished == true
+    }
+
+    private fun offlinePlace(offline: OfflineAudiobook, episodeId: String?): Double? =
+        lastKnownPositions[progressKey(offline.libraryItemId, episodeId)] ?: offline.currentTime.takeIf { it > 0.0 }
 
     private fun startOnline(
         api: AudiobookshelfApi,
@@ -588,8 +624,7 @@ class AudiobookPlaybackCoordinator(
             override = resumeOverride,
             pendingQueue = pendingPosition,
             sessionTime = null,
-            cached = lastKnownPositions[progressKey(offline.libraryItemId, episodeId)]
-                ?: offline.currentTime.takeIf { it > 0.0 },
+            cached = offlinePlace(offline, episodeId),
             duration = totalDuration,
         ).coerceIn(0.0, offline.timeline.totalDuration)
 

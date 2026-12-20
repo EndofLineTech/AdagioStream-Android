@@ -105,7 +105,7 @@ class VLCPlayerWrapper(
     /** A pause or stop, also with nothing loaded: what still waits to start by itself is no longer wanted. */
     var onHalt: (outputGone: Boolean) -> Unit = {}
 
-    /** Whether the user has chosen a book or episode that isn't loaded yet. */
+    /** Whether a book or episode is still to come, see [com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator.isOpening]. */
     var isOpeningBook: () -> Boolean = { false }
 
     /** The listener's play has ended their pause, see [listenerPause]. */
@@ -137,7 +137,8 @@ class VLCPlayerWrapper(
         private set
     private var pauses = 0
 
-    private inline fun notChosen(action: () -> Unit) {
+    /** For what the app starts or pauses by itself, also in the car (parity-t68.14): a book the listener chose still opens. */
+    internal fun notChosen(action: () -> Unit) {
         val choices = listenerChoices
         val pause = listenerPause
         action()

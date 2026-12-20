@@ -110,6 +110,20 @@ class ChannelSkipTest : FakeVlcTest() {
         assertEquals(null, current)
     }
 
+    /** parity-t68.14: a book the listener chose still opens, see AudiobookPlaybackCoordinator. */
+    @Test
+    fun `a start by itself is not the listener's choice, a tap and Stop are`() {
+        val track = PlaybackSource.Library(com.adagiostream.android.testutil.TestFixtures.makeTracks(1), 0)
+        wrapper.playStartupStation(station, listOf(station))
+        wrapper.notChosen { wrapper.play(channel("b", live.url + "/b")) }
+        wrapper.notChosen { wrapper.playLibraryTrack("http://127.0.0.1/t", track, 0) }
+        assertEquals(0, wrapper.listenerChoices)
+        wrapper.play(station)
+        assertEquals(1, wrapper.listenerChoices)
+        wrapper.stop()
+        assertEquals(2, wrapper.listenerChoices)
+    }
+
     @Test
     fun `audio focus is asked for, and refused during a call`() {
         val focus = org.robolectric.Shadows.shadowOf(context.getSystemService(android.media.AudioManager::class.java))
