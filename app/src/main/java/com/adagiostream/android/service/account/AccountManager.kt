@@ -844,6 +844,7 @@ class AccountManager @Inject constructor(
 
     suspend fun toggleGroupEnabled(groupName: String) {
         if (enabledGroups == null) {
+            if (refuseWhileAccountsUnreadable()) return
             // First toggle: enable all groups except this one
             enabledGroups = everyGroupExcept(setOf(groupName)).toMutableSet()
         } else if (groupName in enabledGroups!!) {
@@ -856,6 +857,15 @@ class AccountManager @Inject constructor(
         _enabledGroupNames.value = enabledGroups?.toSet()
         saveGroupSettings()
         rebuildGroups()
+    }
+
+    /**
+     * For a change that would hide every group not known now: those of accounts that can't be read are not even
+     * known by account, so nothing could bring them back (beads_adagio-c0g).
+     */
+    private fun refuseWhileAccountsUnreadable(): Boolean {
+        _error.value = (accountsUnreadable ?: return false).message
+        return true
     }
 
     /** "All groups shown" without [hidden], as a list for [enabledGroups]. */
@@ -912,6 +922,7 @@ class AccountManager @Inject constructor(
     }
 
     suspend fun setAllGroupsEnabled(enabled: Boolean) {
+        if (!enabled && refuseWhileAccountsUnreadable()) return
         enabledGroups = if (enabled) null else mutableSetOf()
         _enabledGroupNames.value = enabledGroups?.toSet()
         saveGroupSettings()

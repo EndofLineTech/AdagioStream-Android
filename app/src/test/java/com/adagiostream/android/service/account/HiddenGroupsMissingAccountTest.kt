@@ -3,7 +3,9 @@ package com.adagiostream.android.service.account
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AppSettings
+import com.adagiostream.android.model.Channel
 import com.adagiostream.android.service.metadata.ESPNScoreService
+import com.adagiostream.android.service.persistence.AccountsUnreadableException
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.SettingsLoadResult
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
@@ -21,6 +23,7 @@ import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -77,10 +80,11 @@ class HiddenGroupsMissingAccountTest {
         Account(id, id, AccountType.M3U(url = server.url("/$id.m3u").toString()), enabled)
 
     /** A new one is an app launch: it starts from what the last one stored. */
-    private suspend fun launchApp(): AccountManager {
+    private suspend fun launchApp() = newManager().also { withTimeout(10_000) { it.awaitInitialLoad() } }
+
+    private fun newManager(): AccountManager {
         val espn = mockk<ESPNScoreService>(relaxed = true) { every { gamesByChannel } returns MutableStateFlow(emptyMap()) }
         return AccountManager(persistence, testHttpClient(), mockk(relaxed = true), espn, custom, mockk(relaxed = true))
-            .also { withTimeout(10_000) { it.awaitInitialLoad() } }
     }
 
     private fun AccountManager.shown() = groups.value.map { it.name }.sorted()
@@ -194,5 +198,46 @@ class HiddenGroupsMissingAccountTest {
         manager.deleteAccount("b")
         assertEquals(setOf("A2"), storedSettings.enabledGroups)
         assertEquals(listOf("A2"), manager.shown())
+    }
+
+    /** beads_adagio-c0g: which groups the unreadable accounts have is not known, so "all but this one" can't be stored. */
+    @Test
+    fun `while accounts can't be read no group can be hidden, and all show once they can`() = runBlocking {
+        groupsOf += mapOf("a" to listOf("A1", "A2"))
+        val unreadable = AccountsUnreadableException()
+        coEvery { persistence.loadAccounts() } throws unreadable
+        coEvery { persistence.saveFavoriteIds(any()) } throws java.io.IOException()
+        val x = Channel(id = "x", name = "X", streamURL = "https://s.example/x", group = "Mine")
+        val manager = launchApp()
+
+        val hiding = listOf<suspend () -> Unit>({ manager.toggleGroupEnabled("Mine") }, { manager.setAllGroupsEnabled(false) })
+        for (hide in hiding) {
+            manager.toggleFavorite(x) // fails, so another message shows
+            hide()
+            assertEquals(unreadable.message, manager.error.value)
+            assertNull(manager.enabledGroupNames.value)
+            assertNull(storedSettings.enabledGroups)
+        }
+        // These lose nothing.
+        manager.toggleGroupFavorite("Mine")
+        assertEquals(listOf("Mine"), storedSettings.favoriteGroupOrder)
+
+        accounts = listOf(account("a"))
+        coEvery { persistence.loadAccounts() } answers { accounts }
+        manager.loadAllChannels()
+        assertEquals(listOf("A1", "A2"), manager.shown())
+    }
+
+    @Test
+    fun `with a stored choice groups can be hidden and shown while accounts can't be read`() = runBlocking {
+        storedSettings = AppSettings(enabledGroups = setOf("A1", "A2"))
+        coEvery { persistence.loadAccounts() } throws AccountsUnreadableException()
+        val manager = launchApp()
+        manager.toggleGroupEnabled("A1")
+        assertEquals(setOf("A2"), storedSettings.enabledGroups)
+        manager.toggleGroupEnabled("A1")
+        assertEquals(setOf("A1", "A2"), storedSettings.enabledGroups)
+        manager.setAllGroupsEnabled(true)
+        assertNull(storedSettings.enabledGroups)
     }
 }

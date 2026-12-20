@@ -43,6 +43,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import com.adagiostream.android.ui.components.reorderActions
+import com.adagiostream.android.ui.screens.accounts.AccountsErrorText
 import androidx.compose.foundation.lazy.itemsIndexed
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -53,6 +54,7 @@ fun GroupManagementScreen(
 ) {
     val groupItems by viewModel.groupItems.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val accountsError by viewModel.accountsError.collectAsStateWithLifecycle()
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
@@ -103,6 +105,8 @@ fun GroupManagementScreen(
             ) {
                 Text("Disable All")
             }
+
+            accountsError?.let { AccountsErrorText(it, Modifier.padding(top = 8.dp)) }
 
             Spacer(modifier = Modifier.height(8.dp))
             HorizontalDivider()
