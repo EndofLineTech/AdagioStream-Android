@@ -6,12 +6,17 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import coil3.SingletonImageLoader
 import coil3.decode.BlackholeDecoder
+import coil3.decode.DecodeResult
+import coil3.decode.Decoder
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
-import coil3.request.SuccessResult
 import com.adagiostream.android.BuildConfig
 import com.adagiostream.android.util.UrlSanitizer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.FileNotFoundException
 import java.util.UUID
@@ -29,8 +34,16 @@ class CoverProvider : ContentProvider() {
         /** So that the id in an address can't be used to check guesses at a login. */
         private val salt = UUID.randomUUID()
 
-        /** Id to server address. ponytail: never emptied, one short entry per cover seen until the process ends. */
+        /** Id to server address. ponytail: one short entry per cover seen, until [forget] or the process ends. */
         private val urls = ConcurrentHashMap<String, String>()
+
+        /** The longest a reader waits for a cover. Only tests change it. */
+        internal var loadLimitMs = 20_000L
+
+        /** Ends the addresses of the covers whose server address [isGone]: after it, they load nothing. */
+        fun forget(isGone: (String) -> Boolean = { true }) {
+            urls.values.removeAll(isGone)
+        }
 
         /** The address to hand out for the cover at [url]. One that is not on a server is already fine. */
         fun uriFor(url: String): Uri {
@@ -58,17 +71,29 @@ class CoverProvider : ContentProvider() {
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         if (mode != "r") throw SecurityException("Read only")
         // No address in the messages: the caller may log them.
-        val url = urls[uri.lastPathSegment] ?: throw FileNotFoundException("Unknown cover")
+        val url = uri.lastPathSegment?.let { urls[it] } ?: throw FileNotFoundException("Unknown cover")
         val context = requireNotNull(context)
         val loader = SingletonImageLoader.get(context)
-        val key = stableKey(url)
-        // To the disk cache only: the caller decodes it.
-        val request = ImageRequest.Builder(context).data(url).decoderFactory(BlackholeDecoder.Factory())
-            .diskCacheKey(key).memoryCachePolicy(CachePolicy.DISABLED).build()
-        if (runBlocking { loader.execute(request) } !is SuccessResult) throw FileNotFoundException("Cover not loaded")
-        return loader.diskCache?.openSnapshot(key)?.use {
-            ParcelFileDescriptor.open(it.data.toFile(), ParcelFileDescriptor.MODE_READ_ONLY)
-        } ?: throw FileNotFoundException("Cover not loaded")
+        var cover: ParcelFileDescriptor? = null
+        // The picture is opened while Coil holds it, not looked up in the disk cache afterwards: it isn't there
+        // when another request was still writing it. Nothing is decoded: the caller does that.
+        val request = ImageRequest.Builder(context).data(url)
+            .decoderFactory { result, _, _ ->
+                Decoder {
+                    cover = ParcelFileDescriptor.open(result.source.file().toFile(), ParcelFileDescriptor.MODE_READ_ONLY)
+                    DecodeResult(BlackholeDecoder.Factory.EMPTY_IMAGE, isSampled = false)
+                }
+            }
+            .diskCacheKey(stableKey(url)).memoryCachePolicy(CachePolicy.DISABLED).build()
+        // Not a child of the wait: a picture that trickles in can't be interrupted, but the caller can leave.
+        val loading = CoroutineScope(Dispatchers.IO).async { loader.execute(request) }
+        try {
+            runBlocking { withTimeoutOrNull(loadLimitMs) { loading.await() } }
+                ?: throw FileNotFoundException("Cover not loaded")
+        } finally {
+            loading.cancel()
+        }
+        return cover ?: throw FileNotFoundException("Cover not loaded")
     }
 
     override fun getType(uri: Uri) = "image/*"

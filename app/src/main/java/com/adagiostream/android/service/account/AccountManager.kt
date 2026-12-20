@@ -28,6 +28,7 @@ import com.adagiostream.android.service.persistence.AccountStorageException
 import com.adagiostream.android.service.persistence.AccountsUnreadableException
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.SettingsLoadResult
+import com.adagiostream.android.service.player.CoverProvider
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
 import com.adagiostream.android.util.DebugLogger
 import com.adagiostream.android.util.UrlSanitizer
@@ -51,6 +52,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
@@ -346,6 +348,7 @@ class AccountManager @Inject constructor(
         _sxmChannelGroups.value = emptySet()
         _rawChannelGroupInventory.value = RawChannelGroupInventory.NoAccounts
         invalidateSxmRuntime(keepCurrentChannel = false)
+        CoverProvider.forget()
     }
 
     private var hasSxmChannels = false
@@ -644,13 +647,37 @@ class AccountManager @Inject constructor(
 
     /** An account whose removal can't be stored stays; see [accountsError]. */
     suspend fun deleteAccount(accountId: String) {
+        var deleted: Account? = null
         val saved = tryChangeAccounts(onSaved = { notifyAccountEdited(accountId) }) { accounts ->
+            deleted = accounts.find { it.id == accountId }
             accounts.filter { it.id != accountId }
         }
         if (!saved) return
+        val logos = _channels.value.filter { it.accountId == accountId }.mapNotNullTo(mutableSetOf()) { it.logoURL }
         onChannelsGone(accountId)
-        audiobookDownloads.deleteAllForAccount(accountId) // beads_adagio-295
-        loadAllChannels()
+        try {
+            audiobookDownloads.deleteAllForAccount(accountId) // beads_adagio-295
+            loadAllChannels()
+        } finally {
+            // Last: until the reload the car can still list the old channels, which gives their logos an address.
+            deleted?.let { forgetCovers(it, logos) }
+        }
+    }
+
+    /**
+     * Ends the cover addresses of a [deleted] account: its channels' [logos] and all else on its server. The
+     * logos of the channels that remain stay, so that what is playing or listed in the car keeps its cover.
+     */
+    private fun forgetCovers(deleted: Account, logos: Set<String>) {
+        val server = when (val type = deleted.type) {
+            is AccountType.M3U -> type.url.toHttpUrlOrNull()?.resolve("/")
+            is AccountType.XtreamCodes -> type.host.toHttpUrlOrNull()
+            is AccountType.Subsonic -> type.host.toHttpUrlOrNull()
+            is AccountType.Audiobookshelf -> type.host.toHttpUrlOrNull()
+        }?.let { it.toString().trimEnd('/') + "/" } // with its path: another server can be beside it on that host
+        fun isOnServer(url: String) = server != null && url.toHttpUrlOrNull()?.toString()?.startsWith(server) == true
+        val remaining = (_channels.value + customChannels()).mapNotNullTo(mutableSetOf()) { it.logoURL }
+        CoverProvider.forget { it !in remaining && (it in logos || isOnServer(it)) }
     }
 
     /**

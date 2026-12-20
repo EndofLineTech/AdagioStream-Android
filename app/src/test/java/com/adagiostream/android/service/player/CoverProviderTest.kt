@@ -8,9 +8,14 @@ import coil3.SingletonImageLoader
 import coil3.annotation.DelicateCoilApi
 import coil3.disk.DiskCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.ImageRequest
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.TrackMetadata
 import com.adagiostream.android.testutil.testHttpClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -24,6 +29,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -33,12 +39,19 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /** beads_adagio-b1va: covers leave the app as a picture behind an address of its own, never the server's. */
 @OptIn(DelicateCoilApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class)
 class CoverProviderTest {
+    private companion object {
+        const val ROUNDS = 10
+    }
+
     private val context = RuntimeEnvironment.getApplication()
     private val picture = ByteArrayOutputStream().also {
         Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it)
@@ -54,6 +67,33 @@ class CoverProviderTest {
             }
         }
         start()
+    }
+
+    /**
+     * Serves a picture that is new each time. The first request gets its answer at once but the picture slowly,
+     * the second the other way round: it is done while the first still writes to the cache.
+     */
+    private val slowServer = MockWebServer().apply {
+        dispatcher = object : Dispatcher() {
+            private val seen = ConcurrentHashMap.newKeySet<String>()
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val answer = MockResponse.Builder().body(Buffer().write(picture))
+                if (seen.add(request.url.encodedPath)) {
+                    answer.throttleBody(picture.size / 3L, 100, TimeUnit.MILLISECONDS)
+                } else {
+                    answer.headersDelay(50, TimeUnit.MILLISECONDS)
+                }
+                return answer.build()
+            }
+        }
+        start()
+    }
+
+    /** What loading gave: the picture, or why not. */
+    private fun outcome(uri: Uri): String = try {
+        if (open(uri).contentEquals(picture)) "picture" else "something else"
+    } catch (e: Exception) {
+        e.toString()
     }
 
     private fun open(uri: Uri) = context.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
@@ -73,6 +113,8 @@ class CoverProviderTest {
     fun tearDown() {
         SingletonImageLoader.reset()
         server.close()
+        slowServer.close()
+        CoverProvider.loadLimitMs = 20_000
     }
 
     @Test
@@ -92,6 +134,68 @@ class CoverProviderTest {
         val refused = CoverProvider.uriFor(server.url("/refused").toString())
         for (uri in listOf(unknown, refused)) assertThrows(FileNotFoundException::class.java) { open(uri) }
         assertThrows(SecurityException::class.java) { context.contentResolver.openOutputStream(refused) }
+    }
+
+    @Test
+    fun `a new cover loads for two readers at once`() {
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            repeat(ROUNDS) { round ->
+                val uri = CoverProvider.uriFor(slowServer.url("/both/$round").toString())
+                val results = List(2) { pool.submit<String> { outcome(uri) } }.map { it.get(30, TimeUnit.SECONDS) }
+                assertEquals("round $round", listOf("picture", "picture"), results)
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `a new cover loads while a screen loads it, also when the screen closes`() {
+        repeat(ROUNDS) { round ->
+            val url = slowServer.url("/screen/$round").toString()
+            val screen = CoroutineScope(Dispatchers.IO).async {
+                SingletonImageLoader.get(context).execute(ImageRequest.Builder(context).data(url).build())
+            }
+            slowServer.takeRequest()
+            if (round % 2 == 1) screen.cancel()
+            assertEquals("round $round", "picture", outcome(CoverProvider.uriFor(url)))
+            if (round % 2 == 0) runBlocking { screen.await() }
+            while (slowServer.takeRequest(0, TimeUnit.MILLISECONDS) != null) Unit
+        }
+    }
+
+    @Test
+    fun `a server that never finishes is given up on`() {
+        val stalled = MockWebServer()
+        stalled.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = MockResponse.Builder().apply {
+                body(Buffer().write(picture))
+                if (request.url.encodedPath == "/silent") headersDelay(8, TimeUnit.SECONDS)
+                else throttleBody(1, 1, TimeUnit.SECONDS)
+            }.build()
+        }
+        stalled.start()
+        try {
+            CoverProvider.loadLimitMs = 300
+            for (path in listOf("/silent", "/trickle")) {
+                val start = System.nanoTime()
+                assertThrows(path, FileNotFoundException::class.java) {
+                    open(CoverProvider.uriFor(stalled.url(path).toString()))
+                }
+                val tookMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
+                assertTrue("$path took $tookMs ms", tookMs in 300..5_000)
+            }
+        } finally {
+            stalled.close()
+        }
+    }
+
+    @Test
+    fun `an address without an id loads nothing`() {
+        for (end in listOf("", "/")) {
+            assertThrows(FileNotFoundException::class.java) { open(Uri.parse("content://${CoverProvider.AUTHORITY}$end")) }
+        }
     }
 
     @Test
