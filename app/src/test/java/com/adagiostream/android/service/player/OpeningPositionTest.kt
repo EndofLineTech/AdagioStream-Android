@@ -65,7 +65,7 @@ class OpeningPositionTest : FakeVlcTest() {
     }
 
     /** Opens [kind] at 5 h and stops where libVLC is Playing, at 0, before its seek. */
-    private fun open(kind: Kind): AudiobookPlaybackCoordinator {
+    private fun open(kind: Kind, refused: Boolean = false): AudiobookPlaybackCoordinator {
         synced.clear()
         val files = timeline(kind)
         val api = mockk<AudiobookshelfApi>(relaxed = true) {
@@ -93,12 +93,14 @@ class OpeningPositionTest : FakeVlcTest() {
             clock = { nowMs },
         )
         val account = Account(id = "a", name = "A", type = AccountType.Audiobookshelf(host = "http://127.0.0.1", username = "u", accessToken = "a", refreshToken = "r"))
-        opens {
+        val start = {
             main.launch {
                 if (kind == Kind.Podcast) coordinator.playPodcastEpisode(account, "b", "e", PodcastPlaybackContext("b", "Show", emptyList(), PodcastEpisodeOrder.NEWEST_FIRST))
                 else coordinator.playAudiobook(account, "b")
             }
         }
+        if (refused) return coordinator.also { start(); advance(100) } // nothing opens
+        opens { start() }
         time = 0
         vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
         assertEquals(PlaybackState.Playing, state)
@@ -703,6 +705,21 @@ class OpeningPositionTest : FakeVlcTest() {
         assertEquals("the buffer is empty, the track has not ended", 0, next)
         assertTrue("$state", state is PlaybackState.Error)
         assertEquals(100_000, wrapper.currentPositionMs())
+    }
+
+    @Test
+    fun `a first start refused during a call holds the book paused at its place, and play opens it there`() {
+        val audio = shadowOf(context.getSystemService(AudioManager::class.java))
+        audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        val c = open(Kind.OneFile, refused = true)
+        advance(2_000) // Main has seen the state
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals("B", c.nowPlaying.value?.bookTitle)
+        assertEquals(deep, c.globalPositionSeconds(), 0.0)
+        audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        opens { wrapper.resume() }
+        assertEquals((deep * 1000).toLong(), wrapper.currentPositionMs())
+        main.cancel()
     }
 
     @Test
