@@ -1,6 +1,8 @@
 package com.adagiostream.android.service.download
 
 import android.content.Context
+import com.adagiostream.android.model.Account
+import com.adagiostream.android.model.AccountType
 import androidx.room.Room
 import com.adagiostream.android.service.library.db.AudiobookDownloadDao
 import com.adagiostream.android.service.library.db.AudiobookDownloadEntity
@@ -44,6 +46,7 @@ class AudiobookEpisodeDownloadTest {
         dao = db.audiobookDownloadDao()
         files = FakeFileStore()
         manager = AudiobookDownloadManager(mockk<Context>(), dao, files, AudiobookDownloadQueue(dao))
+        manager.kick = {}
     }
 
     @After
@@ -199,5 +202,60 @@ class AudiobookEpisodeDownloadTest {
 
         assertEquals(listOf("book2"), dao.getAll().map { it.id })
         assertEquals(setOf("/dl/other.m4b"), files.data.keys)
+    }
+
+    private fun account(id: String) =
+        Account(id, id, AccountType.Audiobookshelf(host = "https://abs.example.test", username = "user-$id"))
+
+    // beads_adagio-odkb: an unfinished download changing owner must not hand over the old owner's place.
+    @Test
+    fun `odkb - another account re-requesting an unfinished book starts at zero`() = runTest {
+        dao.upsert(
+            AudiobookDownloadEntity(
+                id = "book1", accountId = "acct", title = "B", status = DownloadStatus.FAILED,
+                currentTime = 300.0, createdAt = 1, updatedAt = 1,
+            ),
+        )
+        manager.download(account("other"), "book1")
+        val row = dao.getById("book1")!!
+        assertEquals("other", row.accountId)
+        assertEquals(0.0, row.currentTime, 1e-9)
+    }
+
+    @Test
+    fun `odkb - another account re-requesting an unfinished episode starts at zero`() = runTest {
+        val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
+        dao.upsert(
+            AudiobookDownloadEntity(
+                id = recordId, accountId = "acct", title = "E", status = DownloadStatus.QUEUED,
+                currentTime = 300.0, createdAt = 1, updatedAt = 1,
+            ),
+        )
+        manager.downloadEpisode(account("other"), "show1", "ep1")
+        val row = dao.getById(recordId)!!
+        assertEquals("other", row.accountId)
+        assertEquals(0.0, row.currentTime, 1e-9)
+    }
+
+    @Test
+    fun `odkb - the same account re-requesting keeps its own place`() = runTest {
+        dao.upsert(
+            AudiobookDownloadEntity(
+                id = "book1", accountId = "acct", title = "B", status = DownloadStatus.FAILED,
+                currentTime = 300.0, createdAt = 1, updatedAt = 1,
+            ),
+        )
+        manager.download(account("acct"), "book1")
+        assertEquals(300.0, dao.getById("book1")!!.currentTime, 1e-9)
+    }
+
+    @Test
+    fun `odkb - a complete download stays its owner's, files and place untouched`() = runTest {
+        seedEpisode("show1", "ep1", currentTime = 120.0) // accountId = "acct", COMPLETE
+        val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
+        val before = dao.getById(recordId)!!
+        manager.downloadEpisode(account("other"), "show1", "ep1")
+        assertEquals(before, dao.getById(recordId))
+        assertTrue(files.exists("/dl/$recordId.m4b"))
     }
 }
