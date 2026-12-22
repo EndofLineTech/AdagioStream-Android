@@ -55,6 +55,7 @@ class SettingsViewModelTest {
     }
     private val accountManager = mockk<AccountManager>(relaxed = true) {
         coEvery { storedAccountsProblem() } returns null
+        every { currentChannelId(any()) } answers { firstArg() }
     }
     private val vlcPlayerWrapper = mockk<VLCPlayerWrapper>(relaxed = true)
     private val espnScoreService = mockk<ESPNScoreService>(relaxed = true)
@@ -308,6 +309,20 @@ class SettingsViewModelTest {
         vm.updateGroupSortMode(SortMode.ACCOUNT_ORDER)
         assertEquals(SortMode.ACCOUNT_ORDER, vm.settings.value.groupSortMode)
         verify { accountManager.updateGroupSortMode(SortMode.ACCOUNT_ORDER) }
+    }
+
+    /** beads_adagio-t5c6 */
+    @Test
+    fun `a startup station saved before IDs were scoped plays the channel it has now`() = runTest {
+        val jazz = TestFixtures.makeChannel(id = "acct:1")
+        every { accountManager.channels } returns MutableStateFlow(listOf(jazz))
+        every { accountManager.currentChannelId("1") } returns "acct:1"
+        every { accountManager.listWithoutTap(jazz) } returns listOf(jazz)
+        coEvery { persistenceService.loadSettings() } returns AppSettings(startupStreamID = "1")
+        val vm = createViewModel()
+        advanceUntilIdle()
+        vm.playStartupStream()
+        verify { vlcPlayerWrapper.playStartupStation(jazz, listOf(jazz)) }
     }
 
     // --- Clear Favorites ---

@@ -130,6 +130,7 @@ class CarResumeTest {
         every { epgEntries } returns MutableStateFlow(emptyMap())
         every { lovedTracks } returns MutableStateFlow(emptyList())
         coEvery { awaitInitialLoad() } coAnswers { firstLoad.await() }
+        every { currentChannelId(any()) } answers { firstArg<String>().let { if (it in setOf("1", "2")) "x:$it" else it } }
     }
     private val connection = CarConnection(RuntimeEnvironment.getApplication()).apply { io = Dispatchers.Unconfined }
     private val service = Robolectric.buildService(AudioPlaybackService::class.java).get().apply {
@@ -309,6 +310,21 @@ class CarResumeTest {
         load(); car(true); connect(AUTO_PACKAGE)
         coVerify(exactly = 0) { books.resumeUnasked(any(), any(), any()) }
         verify { wrapper.playStartupStation(jazz, any()) }
+    }
+
+    /** beads_adagio-t5c6: saved before channel IDs were scoped by account (v1.0.98 and earlier). */
+    @Test
+    fun `a startup station and a last played saved before IDs were scoped still play`() {
+        settings = AppSettings(startupStreamID = "1")
+        load(); car(true); connect(AUTO_PACKAGE)
+        verify { wrapper.playStartupStation(jazz, any()) }
+
+        car(false)
+        source.value = null
+        settings = AppSettings(carResume = CarResume.LAST_PLAYED)
+        last = LastPlayed.Channel("2")
+        getIn()
+        verify(exactly = 1) { wrapper.play(news) }
     }
 
     @Test

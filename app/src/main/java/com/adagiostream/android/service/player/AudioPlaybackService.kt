@@ -485,8 +485,9 @@ class AudioPlaybackService : MediaLibraryService() {
      * says. A missing or hidden station is no target (parity-t68.14).
      */
     private suspend fun carTarget(settings: AppSettings): Target {
-        settings.startupStreamID?.let { id ->
+        settings.startupStreamID?.let { saved ->
             accountManager.channels.awaitLoaded()
+            val id = accountManager.currentChannelId(saved)
             accountManager.channels.value.find { it.id == id }?.let {
                 return Target(ResumptionPolicy.Plan.ResumeChannel(it), isStartup = true)
             }
@@ -553,7 +554,9 @@ class AudioPlaybackService : MediaLibraryService() {
         accountManager.accounts.value.filter { it.isEnabled && it.type is AccountType.Audiobookshelf }
 
     private fun resumptionPlan(lastPlayed: LastPlayed?, channels: List<Channel>) = ResumptionPolicy.resolve(
-        lastPlayed = lastPlayed,
+        // One saved before channel IDs were scoped by account finds its channel too (beads_adagio-t5c6).
+        lastPlayed = (lastPlayed as? LastPlayed.Channel)?.let { LastPlayed.Channel(accountManager.currentChannelId(it.channelId)) }
+            ?: lastPlayed,
         channels = channels,
         hasSubsonicApi = resolveSubsonicApiNow() != null,
         audiobookshelfIds = audiobookshelfAccounts().map { it.id },
@@ -906,7 +909,7 @@ class AudioPlaybackService : MediaLibraryService() {
                 serviceScope.launch {
                     accountManager.awaitInitialLoad()
                     val settings = persistenceService.loadSettings()
-                    val startupId = settings.startupStreamID
+                    val startupId = settings.startupStreamID?.let(accountManager::currentChannelId)
                     if (startupId != null) {
                         val channel = accountManager.channels.value.find { it.id == startupId }
                         if (channel != null && !isSomethingLoaded()) {

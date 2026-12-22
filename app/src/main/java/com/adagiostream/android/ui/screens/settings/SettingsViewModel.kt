@@ -351,7 +351,7 @@ class SettingsViewModel @Inject constructor(
     fun playStartupStream() {
         if (hasAttemptedStartupStream) return
         hasAttemptedStartupStream = true
-        val streamId = _settings.value.startupStreamID ?: return
+        val streamId = _settings.value.startupStreamID?.let(accountManager::currentChannelId) ?: return
         val channel = accountManager.channels.value.find { it.id == streamId } ?: return
         vlcPlayerWrapper.playStartupStation(channel, accountManager.listWithoutTap(channel))
     }
