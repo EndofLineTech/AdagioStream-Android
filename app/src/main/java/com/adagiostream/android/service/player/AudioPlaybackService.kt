@@ -107,7 +107,7 @@ class AudioPlaybackService : MediaLibraryService() {
     @Inject lateinit var podcastPlaybackLauncher: PodcastPlaybackLauncher
     @Inject lateinit var carConnection: CarConnection
 
-    private var mediaLibrarySession: MediaLibrarySession? = null
+    @VisibleForTesting internal var mediaLibrarySession: MediaLibrarySession? = null
     @VisibleForTesting internal var sessionPlayer: VLCSessionPlayer? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var customButtonJob: Job? = null
@@ -242,10 +242,7 @@ class AudioPlaybackService : MediaLibraryService() {
                 }
         }
 
-        // The root says when the saved accounts can't be read, and stops saying it once they can.
-        serviceScope.launch {
-            accountManager.unreadableAccountsError.drop(1).collect { notifyChildrenChangedAll(ROOT_ID, currentRootChildCount()) }
-        }
+        refreshRootWhenAccountsProblemChanges()
 
         // Reactive browse tree updates for dynamic subtitle data (ESPN scores, SXM tracks, EPG)
         serviceScope.launch {
@@ -1833,6 +1830,13 @@ class AudioPlaybackService : MediaLibraryService() {
     }
 
     /** Fires [MediaLibrarySession.notifyChildrenChanged] for every connected controller. */
+    /** The root says when the saved accounts can't be read, and stops saying it once they can (beads_adagio-4gk). */
+    @VisibleForTesting internal fun refreshRootWhenAccountsProblemChanges() {
+        serviceScope.launch {
+            accountManager.unreadableAccountsError.drop(1).collect { notifyChildrenChangedAll(ROOT_ID, currentRootChildCount()) }
+        }
+    }
+
     private fun notifyChildrenChangedAll(parentId: String, itemCount: Int) {
         val controllers = mediaLibrarySession?.connectedControllers ?: emptyList()
         controllers.forEach { controller ->

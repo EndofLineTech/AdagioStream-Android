@@ -467,13 +467,34 @@ class SettingsViewModelTest {
         )
     }
 
+    /** beads_adagio-lqf4: accounts that can't be read when exporting give their own message, not the generic one. */
+    @Test
+    fun `an export that finds the accounts unreadable says so, and makes no file`() = runTest {
+        val problem = com.adagiostream.android.service.persistence.AccountsUnreadableException()
+        coEvery { persistenceService.loadForExport() } throws problem
+        every { accountManager.accounts } returns MutableStateFlow(emptyList())
+        every { accountManager.channels } returns MutableStateFlow(emptyList())
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        vm.exportMyData()
+        advanceUntilIdle()
+
+        assertNull(vm.exportJson.value)
+        assertEquals(problem.message, vm.exportError.value)
+    }
+
     /** beads_adagio-lqf4: also those of accounts that are off or failed to load; never a login of their address. */
     @Test
     fun `the export lists the stored favourites, not those in memory, without logins`() = runTest {
         every { persistenceService.loadSettingsSync() } returns AppSettings()
         coEvery { persistenceService.loadForExport() } returns StoredForExport(
             emptyList(), emptyList(), AppSettings(),
-            favorites = listOf("Jazz FM|http://tv.example:8080/bob/sesame/42.ts", "Off|Air|rtsp://alice:hunter2@cam.example/s"),
+            favorites = listOf(
+                "Jazz FM|http://tv.example:8080/bob/sesame/42.ts", "Off|Air|rtsp://alice:hunter2@cam.example/s",
+                "UK|BBC: One|http://carol:pw3@h/x", "FR|TF1:HD|http://h.example/1.ts",
+                "V6|http://[2001:db8::1]:8080/live/dave/pw4/7.ts", "No address",
+            ),
         )
         every { accountManager.accounts } returns MutableStateFlow(emptyList())
         every { accountManager.channels } returns MutableStateFlow(
@@ -487,8 +508,15 @@ class SettingsViewModelTest {
 
         val json = requireNotNull(vm.exportJson.value)
         val favorites = Json.parseToJsonElement(json).jsonObject.getValue("favorites").jsonArray.map { it.jsonPrimitive.content }
-        assertEquals(listOf("Jazz FM|http://tv.example:8080 (ts)", "Off|Air|rtsp://cam.example"), favorites)
-        for (secret in listOf("bob", "sesame", "alice", "hunter2")) assertFalse(secret, json.contains(secret))
+        assertEquals(
+            listOf(
+                "Jazz FM|http://tv.example:8080 (ts)", "Off|Air|rtsp://cam.example",
+                "UK|BBC: One|http://h", "FR|TF1:HD|http://h.example (ts)",
+                "V6|http://[2001:db8::1]:8080 (ts)", "No address",
+            ),
+            favorites,
+        )
+        for (secret in listOf("bob", "sesame", "alice", "hunter2", "carol", "pw3", "dave", "pw4")) assertFalse(secret, json.contains(secret))
     }
 
     @Test

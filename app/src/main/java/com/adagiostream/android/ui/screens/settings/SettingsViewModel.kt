@@ -409,14 +409,14 @@ class SettingsViewModel @Inject constructor(
     /**
      * A stored favourite, `name|stream address` (AccountManager.favoriteKey), with only what [UrlSanitizer.address]
      * keeps of the address, as for the playlist entries: a stream address often holds a login. The address starts
-     * at the first `|` before a scheme, as a name can hold a `|` too.
+     * at the first `|` before `scheme://`, as a name can hold a `|` too, and a `:` (`UK|BBC: One`).
      */
     private fun exportedFavorite(key: String): String {
         val split = favoriteAddressStart.find(key)?.range?.first ?: return UrlSanitizer.redact(key)
         return UrlSanitizer.redact(key.substring(0, split)) + "|" + UrlSanitizer.address(key.substring(split + 1))
     }
 
-    private val favoriteAddressStart = Regex("""\|(?=[a-zA-Z][a-zA-Z0-9+.-]*:)""")
+    private val favoriteAddressStart = Regex("""\|(?=[a-zA-Z][a-zA-Z0-9+.-]*://)""")
 
     fun exportMyData() {
         _isExporting.value = true

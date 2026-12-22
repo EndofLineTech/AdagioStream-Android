@@ -431,6 +431,9 @@ class SafeStorageTest {
         )
         writeAccountsFile(json.encodeToString(listOf(m3u)))
         assertEquals(emptyList<String>(), service.loadForExport().favorites)
+        // A disabled account is known, so not refused.
+        writeAccountsFile(json.encodeToString(all))
+        assertEquals(emptyList<String>(), service.loadForExport().favorites)
     }
 
     /** beads_adagio-lqf4: the stored favourites, also those of accounts that are off or failed to load. */
