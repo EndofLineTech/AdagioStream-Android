@@ -26,6 +26,7 @@ import com.adagiostream.android.service.download.DownloadManager
 import com.adagiostream.android.service.library.MusicLibraryRepository
 import com.adagiostream.android.service.metadata.ESPNScoreService
 import com.adagiostream.android.service.persistence.PersistenceService
+import com.adagiostream.android.service.persistence.AccountStorageException
 import com.adagiostream.android.service.persistence.StoredDataUnreadableException
 import com.adagiostream.android.service.player.VLCPlayerWrapper
 import com.adagiostream.android.util.DebugLogger
@@ -405,6 +406,18 @@ class SettingsViewModel @Inject constructor(
         return if (safe) UrlSanitizer.redact(host) else UrlSanitizer.address(host)
     }
 
+    /**
+     * A stored favourite, `name|stream address` (AccountManager.favoriteKey), with only what [UrlSanitizer.address]
+     * keeps of the address, as for the playlist entries: a stream address often holds a login. The address starts
+     * at the first `|` before `scheme://`, as a name can hold a `|` too, and a `:` (`UK|BBC: One`).
+     */
+    private fun exportedFavorite(key: String): String {
+        val split = favoriteAddressStart.find(key)?.range?.first ?: return UrlSanitizer.redact(key)
+        return UrlSanitizer.redact(key.substring(0, split)) + "|" + UrlSanitizer.address(key.substring(split + 1))
+    }
+
+    private val favoriteAddressStart = Regex("""\|(?=[a-zA-Z][a-zA-Z0-9+.-]*://)""")
+
     fun exportMyData() {
         _isExporting.value = true
         _exportError.value = null
@@ -416,8 +429,9 @@ class SettingsViewModel @Inject constructor(
                 }
                 accountManager.storedAccountsProblem()?.let { _exportError.value = it; return@launch }
                 val accounts = accountManager.accounts.value
-                val favorites = accountManager.channels.value.filter { it.isFavorite }.map { it.id }
                 val stored = persistenceService.loadForExport()
+                // From the file, as on iOS: also those of accounts that are off or failed to load.
+                val favorites = stored.favorites.map(::exportedFavorite)
                 val lovedTracks = stored.lovedTracks
                 val playlists = stored.playlists
                 // Without AccountManager's own entries, which start with a NUL and are not group names.
@@ -506,6 +520,9 @@ class SettingsViewModel @Inject constructor(
 
                 _exportJson.value = prettyJson.encodeToString(JsonObject.serializer(), export)
             } catch (e: StoredDataUnreadableException) {
+                _exportError.value = e.message
+            } catch (e: AccountStorageException) {
+                // Unknown or unreadable accounts: fixed text for the user.
                 _exportError.value = e.message
             } catch (e: CancellationException) {
                 throw e

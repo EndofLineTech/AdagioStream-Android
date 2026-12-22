@@ -79,6 +79,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -106,7 +107,7 @@ class AudioPlaybackService : MediaLibraryService() {
     @Inject lateinit var podcastPlaybackLauncher: PodcastPlaybackLauncher
     @Inject lateinit var carConnection: CarConnection
 
-    private var mediaLibrarySession: MediaLibrarySession? = null
+    @VisibleForTesting internal var mediaLibrarySession: MediaLibrarySession? = null
     @VisibleForTesting internal var sessionPlayer: VLCSessionPlayer? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var customButtonJob: Job? = null
@@ -240,6 +241,8 @@ class AudioPlaybackService : MediaLibraryService() {
                     }
                 }
         }
+
+        refreshRootWhenAccountsProblemChanges()
 
         // Reactive browse tree updates for dynamic subtitle data (ESPN scores, SXM tracks, EPG)
         serviceScope.launch {
@@ -1286,7 +1289,13 @@ class AudioPlaybackService : MediaLibraryService() {
                         } else {
                             AutoSourceOrder.STREAMING_FIRST
                         }
-                        if (order == AutoSourceOrder.MUSIC_FIRST) mediaItems + channelItems else channelItems + mediaItems
+                        val accountsProblem = accountManager.storedAccountsProblem()
+                        if (accountsProblem != null && accountManager.accounts.value.isEmpty() &&
+                            favorites.isEmpty() && channelItems.size == 1 && mediaItems.isEmpty()
+                        ) {
+                            // CarPlay's rootPlaceholderState(.unreadable), not an ordinary empty list (beads_adagio-4gk).
+                            listOf(messageItem("Can't read your accounts", "Open Adagio Stream on your phone"))
+                        } else if (order == AutoSourceOrder.MUSIC_FIRST) mediaItems + channelItems else channelItems + mediaItems
                     }
                     FAVORITES_ID -> {
                         favorites.forEach { DebugLogger.log("  Favorite: id=${it.id}, name=${it.name}", AUTO) }
@@ -1821,6 +1830,13 @@ class AudioPlaybackService : MediaLibraryService() {
     }
 
     /** Fires [MediaLibrarySession.notifyChildrenChanged] for every connected controller. */
+    /** The root says when the saved accounts can't be read, and stops saying it once they can (beads_adagio-4gk). */
+    @VisibleForTesting internal fun refreshRootWhenAccountsProblemChanges() {
+        serviceScope.launch {
+            accountManager.unreadableAccountsError.drop(1).collect { notifyChildrenChangedAll(ROOT_ID, currentRootChildCount()) }
+        }
+    }
+
     private fun notifyChildrenChangedAll(parentId: String, itemCount: Int) {
         val controllers = mediaLibrarySession?.connectedControllers ?: emptyList()
         controllers.forEach { controller ->
@@ -1888,6 +1904,19 @@ class AudioPlaybackService : MediaLibraryService() {
             subsonicApi ?: navidromeApiFactory.create(s.host, s.username, s.password).also { subsonicApi = it }
         }
     }
+
+    /** A row that only says something: neither opens nor plays. Its id is its title, so a tap finds nothing. */
+    private fun messageItem(title: String, subtitle: String): MediaItem = MediaItem.Builder()
+        .setMediaId(title)
+        .setMediaMetadata(
+            MediaMetadata.Builder()
+                .setTitle(title)
+                .setSubtitle(subtitle)
+                .setIsBrowsable(false)
+                .setIsPlayable(false)
+                .build()
+        )
+        .build()
 
     private fun buildBrowsableItem(id: String, title: String, subtitle: String? = null): MediaItem {
         return MediaItem.Builder()

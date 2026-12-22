@@ -5,6 +5,7 @@ import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.model.CustomPlaylistEntry
 import com.adagiostream.android.model.CustomPlaylistGroup
 import com.adagiostream.android.service.persistence.PersistenceService
+import com.adagiostream.android.service.persistence.unreadableMessage
 import com.adagiostream.android.util.DebugLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -101,7 +102,8 @@ class CustomPlaylistManager @Inject constructor(
             } catch (_: Exception) {
                 // Without the cause, which can quote an address.
                 DebugLogger.log("Could not save playlists", DebugLogger.Category.GENERAL)
-                _saveError.value = SAVE_ERROR
+                // Still unread: say why, and the way out (iOS: refusedMessage).
+                _saveError.value = if (unread) unreadableMessage("playlists", forGood = false) else SAVE_ERROR
                 false
             }
         }
