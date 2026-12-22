@@ -106,36 +106,21 @@ class CarListsTest {
     // beads_adagio-mg1w: a play request never reaches into another account by name.
     private val alicesNews = Channel(id = "acct-alice:7", name = "News", streamURL = "http://a.example/7", group = "Talk", accountId = "acct-alice")
     private val bobsNews = Channel(id = "acct-bob:7", name = "News", streamURL = "http://b.example/7", group = "Talk", accountId = "acct-bob")
-    private val bobsJazz = Channel(id = "acct-bob:9", name = "Jazz FM", streamURL = "http://b.example/9", group = "Music", accountId = "acct-bob")
-    private val pool = listOf(alicesNews, bobsNews, bobsJazz)
+    private val myCam = CustomPlaylistEntry(id = "entry-1", name = "News", streamURL = "http://c.example/1").asChannel("Mine")
+    private val pool = listOf(alicesNews, bobsNews, myCam)
 
     @Test
-    fun `an unknown id plays nothing, even with a name two accounts share`() {
-        assertEquals(null, requestedChannel("acct-carol:7", "News", pool))
-        assertEquals(null, requestedChannel("7", "News", pool))
+    fun `an unknown id plays nothing, whatever its name`() {
+        assertEquals(null, requestedChannel("acct-carol:7", pool))
+        assertEquals(null, requestedChannel("7", pool))
+        assertEquals(null, requestedChannel("${FAVORITE_ITEM_PREFIX}acct-carol:7", pool))
+        assertEquals(null, requestedChannel("", pool))
     }
 
     @Test
-    fun `an unknown id plays nothing, even with a name only one account has`() {
-        assertEquals(null, requestedChannel("acct-alice:9", "Jazz FM", pool))
-    }
-
-    @Test
-    fun `an id with an account plays that account's channel only`() {
-        assertEquals(bobsNews, requestedChannel("acct-bob:7", "News", pool))
-        assertEquals(alicesNews, requestedChannel("acct-alice:7", null, pool))
-        assertEquals(bobsNews, requestedChannel("${FAVORITE_ITEM_PREFIX}acct-bob:7", null, pool))
-    }
-
-    @Test
-    fun `a name alone plays when exactly one channel has it`() {
-        assertEquals(bobsJazz, requestedChannel("", "Jazz FM", pool))
-    }
-
-    @Test
-    fun `a name alone that two accounts share plays nothing`() {
-        assertEquals(null, requestedChannel("", "News", pool))
-        assertEquals(null, requestedChannel("", "Talk Radio", pool))
-        assertEquals(null, requestedChannel("", null, pool))
+    fun `an id plays that channel only`() {
+        assertEquals(bobsNews, requestedChannel("acct-bob:7", pool))
+        assertEquals(alicesNews, requestedChannel("${FAVORITE_ITEM_PREFIX}acct-alice:7", pool))
+        assertEquals(myCam, requestedChannel("entry-1", pool))
     }
 }

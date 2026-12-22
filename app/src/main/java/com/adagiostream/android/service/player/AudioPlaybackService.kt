@@ -1099,7 +1099,7 @@ class AudioPlaybackService : MediaLibraryService() {
                     }
                 val allSearchable = allChannels + customChannels
                 val resolved = mediaItems.map { item ->
-                    val channel = requestedChannel(item.mediaId, item.mediaMetadata.title?.toString(), allSearchable)
+                    val channel = requestedChannel(item.mediaId, allSearchable)
                     if (channel != null) {
                         DebugLogger.log("  Resolved channel: ${channel.name} (group=${channel.group})", AUTO)
                         val fromFavorites = item.mediaId.startsWith(FAVORITE_ITEM_PREFIX)
@@ -1125,7 +1125,10 @@ class AudioPlaybackService : MediaLibraryService() {
                         item
                     }
                 }
+                // Media3 plays inside this call: a tap that found nothing (its own item back) must not resume what was paused.
+                sessionPlayer?.ignoresPlay = resolved.zip(mediaItems).all { (out, asked) -> out === asked }
                 future.set(resolved)
+                sessionPlayer?.ignoresPlay = false
             }
             return future
         }
