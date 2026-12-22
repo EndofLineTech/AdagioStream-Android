@@ -7,7 +7,10 @@ import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.EPGEntry
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.model.epgKey
+import com.adagiostream.android.testutil.TestFixtures
 import com.adagiostream.android.testutil.TestFixtures.makeChannel
+import com.adagiostream.android.model.Account
+import com.adagiostream.android.model.AccountType
 import android.os.Looper
 import io.mockk.coEvery
 import io.mockk.every
@@ -120,31 +123,117 @@ class CarBrowseCallbackTest {
         verify(exactly = 2) { session.notifyChildrenChanged(car, "root", 1, null) }
     }
 
-    /** beads_adagio-mg1w: Media3 plays after the answer; a tap that found nothing must not resume what was paused. */
-    @Test
-    fun `a tap on a channel that is gone does not resume what was paused`() {
-        // Real flows: the player collects them, and a relaxed mock's throw leaks into a later test's coroutines.
-        val wrapper = mockk<VLCPlayerWrapper>(relaxed = true) {
-            every { playbackSource } returns MutableStateFlow(null)
-            every { timeShiftStatus } returns MutableStateFlow<TimeShiftStatus?>(null)
-            every { playbackState } returns MutableStateFlow<PlaybackState>(PlaybackState.Paused)
-            every { currentChannel } returns MutableStateFlow<Channel?>(null)
-            every { channelList } returns MutableStateFlow(emptyList())
-        }
+    private val wrapper = TestFixtures.vlcWrapper(playbackState = MutableStateFlow(PlaybackState.Paused))
+    private val books = mockk<AudiobookPlaybackLauncher>(relaxed = true)
+    private val episodes = mockk<PodcastPlaybackLauncher>(relaxed = true)
+    private val jazz = makeChannel(id = "a:1", name = "Jazz FM")
+    private val shelf = TestFixtures.makeAccount(id = "shelf", type = AccountType.Audiobookshelf(host = "http://h", username = "testuser"))
+
+    private class Tap(val answer: List<MediaItem>?, val ignoredPlayWhenAnswered: Boolean?, val player: VLCSessionPlayer)
+
+    /**
+     * Taps [ids] as the car does: Media3 sets the answer on the player, then plays. A legacy controller (Android
+     * Auto) plays inside the answer; a Media3 one ([media3]) sends play() on its own afterwards.
+     */
+    private fun tap(vararg ids: String, media3: Boolean = false, accounts: List<Account> = emptyList(), loads: Boolean = true): Tap {
         service.vlcPlayerWrapper = wrapper
-        service.accountManager = mockk(relaxed = true) { every { channels } returns MutableStateFlow(emptyList()) }
+        service.audiobookPlaybackLauncher = books
+        service.podcastPlaybackLauncher = episodes
+        service.musicLibraryRepository = mockk { coEvery { cachedTrack(any()) } returns null }
+        service.espnScoreService = mockk { every { gamesByChannel } returns MutableStateFlow(emptyMap()) }
+        service.accountManager = mockk(relaxed = true) {
+            every { channels } returns MutableStateFlow(listOf(jazz))
+            every { groups } returns MutableStateFlow(emptyList())
+            every { feedMetadata } returns MutableStateFlow(emptyMap())
+            every { epgEntries } returns MutableStateFlow(emptyMap())
+            every { this@mockk.accounts } returns MutableStateFlow(accounts)
+            if (!loads) coEvery { awaitInitialLoad() } throws IllegalStateException("no accounts")
+        }
         service.customPlaylistManager = mockk { every { playlists } returns MutableStateFlow(emptyList()) }
         val player = VLCSessionPlayer(wrapper)
         service.sessionPlayer = player
-        val tap = MediaItem.Builder().setMediaId("acct-gone:7").build()
-
-        val answer = callback.onAddMediaItems(mockk(), mockk(relaxed = true), listOf(tap))
-        var ignoredWhenAnswered: Boolean? = null
-        answer.addListener({ ignoredWhenAnswered = player.ignoresPlay }, MoreExecutors.directExecutor())
+        val answer = callback.onAddMediaItems(mockk(), mockk(relaxed = true), ids.map { MediaItem.Builder().setMediaId(it).build() })
+        var ignored: Boolean? = null
+        answer.addListener({
+            ignored = player.ignoresPlay
+            player.setMediaItems(answer.get())
+            if (!media3) player.play()
+        }, MoreExecutors.directExecutor())
         shadowOf(Looper.getMainLooper()).idle()
-
-        assertEquals(true, ignoredWhenAnswered)
+        if (media3) player.play()
         assertEquals(false, player.ignoresPlay)
+        return Tap(if (answer.isDone) answer.get() else null, ignored, player)
+    }
+
+    /** beads_adagio-mg1w: Media3 plays after the answer; a tap that found nothing must not resume what was paused. */
+    @Test
+    fun `a tap on a channel that is gone does not resume what was paused`() {
+        val tap = tap("acct-gone:7")
+        assertEquals(true, tap.ignoredPlayWhenAnswered)
         verify(exactly = 0) { wrapper.play(any()) }
+        verify(exactly = 0) { wrapper.resume() }
+    }
+
+    /** beads_adagio-51j8 */
+    @Test
+    fun `a tap on a channel that is there plays it and answers with what it found`() {
+        val tap = tap("a:1")
+        assertEquals(false, tap.ignoredPlayWhenAnswered)
+        assertEquals("Jazz FM", tap.answer?.single()?.mediaMetadata?.title.toString())
+        verify(exactly = 1) { wrapper.play(jazz) }
+    }
+
+    /** beads_adagio-51j8: one channel found is a tap that played something. */
+    @Test
+    fun `a batch with one channel found and one gone plays the one found`() {
+        val tap = tap("acct-gone:7", "a:1")
+        assertEquals(false, tap.ignoredPlayWhenAnswered)
+        assertEquals(listOf("acct-gone:7", "a:1"), tap.answer?.map { it.mediaId })
+        verify(exactly = 1) { wrapper.play(jazz) }
+    }
+
+    /** beads_adagio-51j8: Media3 controllers (AAOS, Wear) set the items and send play() on their own. */
+    @Test
+    fun `a Media3 controller's play after a tap that found nothing does not resume what was paused`() {
+        val tap = tap("acct-gone:7", media3 = true)
+        verify(exactly = 0) { wrapper.resume() }
+        tap.player.play() // the user's own play, later
+        verify(exactly = 1) { wrapper.resume() }
+    }
+
+    /** beads_adagio-51j8 */
+    @Test
+    fun `a tap on a book or episode whose account is gone does not resume what was paused`() {
+        tap("audiobooks_book_b1|gone")
+        tap(PodcastAutoMediaMapper.episodeMediaId("show", "ep", "gone"))
+        verify(exactly = 0) { wrapper.resume() }
+        verify(exactly = 0) { books.play(any(), any(), any()) }
+        verify(exactly = 0) { episodes.play(any(), any(), any(), any()) }
+    }
+
+    /** beads_adagio-51j8: the launcher opens it; resuming would first play what was paused. */
+    @Test
+    fun `a book or episode tap starts it without resuming what was paused`() {
+        tap("audiobooks_book_b1|shelf", accounts = listOf(shelf))
+        tap(PodcastAutoMediaMapper.episodeMediaId("show", "ep", "shelf"), accounts = listOf(shelf))
+        verify(exactly = 1) { books.play(shelf, "b1", null) }
+        verify(exactly = 1) { episodes.play(shelf, "show", "ep", any()) }
+        verify(exactly = 0) { wrapper.resume() }
+    }
+
+    /** beads_adagio-51j8 */
+    @Test
+    fun `a song tap with no music account does not resume what was paused`() {
+        val tap = tap("music_track_t1")
+        assertEquals(true, tap.ignoredPlayWhenAnswered)
+        verify(exactly = 0) { wrapper.resume() }
+    }
+
+    /** beads_adagio-51j8 (baw.14): an unanswered tap hangs the car. */
+    @Test
+    fun `a tap is answered when the channels can't be loaded`() {
+        val tap = tap("a:1", loads = false)
+        assertEquals(listOf("a:1"), tap.answer?.map { it.mediaId })
+        verify(exactly = 0) { wrapper.resume() }
     }
 }

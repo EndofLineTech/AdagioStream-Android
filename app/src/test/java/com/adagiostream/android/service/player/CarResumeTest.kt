@@ -89,12 +89,7 @@ class CarResumeTest {
     /** What the player took for the listener's choice. */
     private val choices = mutableListOf<String>()
     private val list = MutableStateFlow<List<Channel>>(emptyList())
-    private val wrapper = mockk<VLCPlayerWrapper>(relaxed = true) {
-        every { playbackSource } returns source
-        every { playbackState } returns playState
-        every { currentChannel } returns MutableStateFlow(null)
-        every { timeShiftStatus } returns MutableStateFlow(null)
-        every { channelList } returns list
+    private val wrapper = TestFixtures.vlcWrapper(playbackState = playState, channelList = list, playbackSource = source) {
         every { setChannelList(any()) } answers { list.value = firstArg() }
         every { notChosen(any()) } answers { isUnasked = true; firstArg<() -> Unit>()(); isUnasked = false }
         every { play(any()) } answers { if (!isUnasked) choices += firstArg<Channel>().id; source.value = PlaybackSource.Radio(firstArg()) }
