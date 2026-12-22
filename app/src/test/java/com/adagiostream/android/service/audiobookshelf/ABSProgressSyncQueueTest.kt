@@ -16,6 +16,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.Base64
 
 /**
  * Offline progress queue semantics (beads_adagio-59p.1.5): last-writer-wins
@@ -524,5 +525,52 @@ class ABSProgressSyncQueueTest {
         assertEquals(60.0, queue().pendingPosition(ann, "book1")!!, 0.0)
         assertTrue(queue().flush(server(), ann))
         assertEquals(listOf(60.0), batches.flatten().map { it.currentTime })
+    }
+
+    // ---- single sign-on accounts, which have no user name (beads_adagio-10ev) ----
+
+    private fun base64(text: String) = Base64.getUrlEncoder().withoutPadding().encodeToString(text.toByteArray())
+
+    /** A made-up sign-in as Audiobookshelf hands it out: it names the server's user. */
+    private fun token(userId: String, n: Int) =
+        listOf("""{"alg":"HS256","typ":"JWT"}""", """{"userId":"$userId","username":"sso-$n","jti":"j$n","type":"access"}""")
+            .joinToString(".") { base64(it) } + ".c2lnbmF0dXJl"
+
+    private fun sso(id: String, userId: String, n: Int = 1) =
+        Account(id, id, AccountType.Audiobookshelf("https://one.example", null, accessToken = token(userId, n), refreshToken = token(userId, n + 100)))
+
+    private val dee = sso("d", "11111111-aaaa-4aaa-8aaa-000000000001")
+
+    @Test
+    fun `a single sign-on account's place goes to the same user's account added again, or on a new phone`() = runTest {
+        for (others in listOf(listOf(bob), emptyList())) {
+            accounts = listOf(dee)
+            queueFile().delete()
+            queue().enqueue(update("book1", 10.0, 1_000), dee)
+            val again = sso("d2", "11111111-aaaa-4aaa-8aaa-000000000001", n = 2)
+            accounts = others + again
+            val queue = queue()
+            assertEquals(10.0, queue.pendingPosition(again, "book1")!!, 0.0)
+            assertTrue(queue.flush(server(), again))
+            assertEquals(10.0, sent.single().currentTime, 0.0)
+            assertTrue(queue().isEmpty)
+        }
+    }
+
+    @Test
+    fun `a single sign-on user's place never goes to another one on the same server`() = runTest {
+        val eve = sso("e", "22222222-bbbb-4bbb-8bbb-000000000002")
+        accounts = listOf(dee, eve)
+        queue().enqueue(update("book1", 10.0, 1_000), dee)
+        for (present in listOf(listOf(dee, eve), listOf(eve))) {
+            accounts = present
+            val queue = queue()
+            assertNull(queue.pendingPosition(eve, "book1"))
+            assertTrue(queue.flush(server(), eve))
+            assertEquals(emptyList<Any>(), batches)
+            assertEquals(1, queue.snapshot().size)
+        }
+        val text = queueFile().readText()
+        for (secret in listOf("11111111", "sso-", dee.type.let { (it as AccountType.Audiobookshelf).accessToken!! })) assertFalse(secret in text)
     }
 }

@@ -272,7 +272,7 @@ data class AbsAudioTrack(
 data class PlaceOwner(
     /** Null: not known. */
     val accountId: String? = null,
-    /** Stands for the user name, which is not stored; null when the account has none. */
+    /** Stands for the server's user ID, or else the user name, which are not stored; null when neither is known. */
     val user: String? = null,
     /** Accounts with a newer place for the item, when it is not known whose this is. */
     val notFor: Set<String> = emptySet(),

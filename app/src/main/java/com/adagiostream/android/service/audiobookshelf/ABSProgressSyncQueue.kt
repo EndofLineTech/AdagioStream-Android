@@ -6,8 +6,12 @@ import com.adagiostream.android.service.persistence.SafeFiles
 import com.adagiostream.android.util.DebugLogger
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
+import java.util.Base64
 import java.util.UUID
 
 /**
@@ -137,9 +141,23 @@ class ABSProgressSyncQueue(
     /** [account] as the owner of a place in [libraryItemId]. The item in the hash keeps it from being looked up in a list. */
     private fun owner(account: Account, libraryItemId: String) = PlaceOwner(
         accountId = account.id,
-        user = (account.type as? AccountType.Audiobookshelf)?.username
-            ?.let { UUID.nameUUIDFromBytes("$libraryItemId ${it.lowercase()}".toByteArray()).toString() },
+        user = (account.type as? AccountType.Audiobookshelf)?.let { userOf(it) }
+            ?.let { UUID.nameUUIDFromBytes("$libraryItemId $it".toByteArray()).toString() },
     )
+
+    /**
+     * Who signed in, for the same user's account added again or on a new phone: the server's user ID, which every
+     * Audiobookshelf sign-in names, also a single sign-on one; else the user name. Null: held for this account only.
+     */
+    private fun userOf(abs: AccountType.Audiobookshelf): String? =
+        listOfNotNull(abs.accessToken, abs.refreshToken).firstNotNullOfOrNull(::userIdIn)?.let { "id $it" }
+            ?: abs.username?.let { "name ${it.lowercase()}" }
+
+    /** The `userId` in a sign-in token's payload; its signature is not checked: the token is the app's own. */
+    private fun userIdIn(token: String): String? = runCatching {
+        val payload = String(Base64.getUrlDecoder().decode(token.split('.')[1].trimEnd('=')))
+        json.parseToJsonElement(payload).jsonObject["userId"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
+    }.getOrNull()
 
     /**
      * Whether [who] may send this place or go on from it; both need the item on their server as well.
