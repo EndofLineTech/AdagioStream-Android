@@ -5,6 +5,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import com.adagiostream.android.util.DebugLogger
 import com.adagiostream.android.model.Account
+import com.adagiostream.android.model.AccountType
+import com.adagiostream.android.util.UrlSanitizer
 import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.model.LovedTrack
@@ -24,6 +26,7 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -118,6 +121,7 @@ class PersistenceService(
         private const val KEYSTORE_ALIAS = "adagio_master_key"
         private const val GCM_TAG_LENGTH = 128
         private const val GCM_IV_LENGTH = 12
+        private val LOGIN_PARAMS = setOf("username", "password", "user", "pass", "pwd", "token", "key", "auth", "api_key", "apikey")
     }
 
     // ponytail: lazy, not eager — AndroidKeyStore is only needed by the
@@ -201,6 +205,24 @@ class PersistenceService(
         }
     }
 
+    /**
+     * What the log cleaner hides by value. Not the music and audiobook user names: they aren't secret, and hiding
+     * every `admin` would garble the log; the patterns still hide them inside a login.
+     */
+    private fun loginSecrets(account: Account): List<String> = when (val type = account.type) {
+        is AccountType.M3U -> listOfNotNull(type.url, type.epgUrl).flatMap(::urlSecrets)
+        is AccountType.XtreamCodes -> listOf(type.username, type.password)
+        is AccountType.Subsonic -> listOf(type.password)
+        is AccountType.Audiobookshelf -> listOfNotNull(type.accessToken, type.refreshToken)
+    }
+
+    /** The login of a playlist address: its user info and the values of its login parameters. */
+    private fun urlSecrets(url: String): List<String> {
+        val parsed = url.toHttpUrlOrNull() ?: return emptyList()
+        return listOf(parsed.username, parsed.password) +
+            parsed.queryParameterNames.filter { it.lowercase() in LOGIN_PARAMS }.flatMap { parsed.queryParameterValues(it).filterNotNull() }
+    }
+
     /** Null for an account this version can't decode, such as a type added by a newer one. */
     private fun decodeAccount(stored: JsonElement): Account? = try {
         json.decodeFromJsonElement<Account>(stored)
@@ -242,6 +264,7 @@ class PersistenceService(
         if (accounts.isEmpty() && stored.isNotEmpty()) {
             throw AccountsUnreadableException(AccountsUnreadableException.NOT_UNDERSTOOD)
         }
+        UrlSanitizer.rememberSecrets(accounts.flatMap(::loginSecrets))
         accounts
     }
 
@@ -257,6 +280,7 @@ class PersistenceService(
      * accounts that this version can't decode are kept, at the end of the list.
      */
     suspend fun saveAccounts(accounts: List<Account>): Unit = mutex.withLock {
+        UrlSanitizer.rememberSecrets(accounts.flatMap(::loginSecrets)) // first: a failed save may log them
         withContext(NonCancellable + ioDispatcher) {
             val undecodable = readStoredAccounts().filter { decodeAccount(it) == null }
             try {

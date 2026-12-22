@@ -78,6 +78,30 @@ class SafeStorageTest {
         assertArrayEquals(what, stored, accountsFile.readBytes())
     }
 
+    @org.junit.After
+    fun forgetSecrets() = com.adagiostream.android.util.UrlSanitizer.rememberSecrets(emptyList())
+
+    @Test
+    fun `the log cleaner hides the secrets of the accounts saved and loaded (w002, x2vo)`() = runTest {
+        val accounts = listOf(
+            Account("m", "M", AccountType.M3U("http://zedd:Pw0rd!@tv.example/get.php?username=m3uUser&password=m3u+Pass&type=m3u_plus", epgUrl = "http://tv.example/xmltv.php?token=epgTok9")),
+            Account("x", "X", AccountType.XtreamCodes("http://xt.example", "xtUser7", "xtPass 7")),
+            Account("s", "S", AccountType.Subsonic("https://s.example", "subUser", "subPass9")),
+            Account("a", "A", AccountType.Audiobookshelf("https://abs.example", "absUser", "accTok1", "refTok1")),
+        )
+        val secrets = listOf("zedd", "Pw0rd!", "m3uUser", "m3u Pass", "epgTok9", "xtUser7", "xtPass 7", "subPass9", "accTok1", "refTok1")
+        val text = { secrets.joinToString(" | ") { "/$it/" } }
+        val sanitize = { s: String -> com.adagiostream.android.util.UrlSanitizer.redact(s) }
+
+        service.saveAccounts(accounts)
+        secrets.forEach { assertFalse(it, sanitize(text()).contains(it)) }
+        assertEquals("m3u_plus subUser absUser", sanitize("m3u_plus subUser absUser")) // not secrets
+
+        com.adagiostream.android.util.UrlSanitizer.rememberSecrets(emptyList())
+        service.loadAccounts()
+        secrets.forEach { assertFalse(it, sanitize(text()).contains(it)) }
+    }
+
     @Test
     fun `accounts saved by the released version load unchanged`() = runTest {
         writeAccountsFile(json.encodeToString(all))

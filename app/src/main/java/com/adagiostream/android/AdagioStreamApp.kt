@@ -40,7 +40,7 @@ class AdagioStreamApp : Application(), SingletonImageLoader.Factory {
         // later, but anything logged before the UI spins up (startup download
         // kick, service starts) was previously lost (beads_adagio-0wj).
         DebugLogger.isEnabled = persistenceService.loadSettingsSync().debugLoggingEnabled
-        installCrashHandler()
+        DebugLogger.installCrashHandler()
         castManager.initialize()
         // Re-kick the download drainer for rows stranded across an app update
         // or process death (beads_adagio-0wj). Fire-and-forget: the drainer
@@ -49,14 +49,6 @@ class AdagioStreamApp : Application(), SingletonImageLoader.Factory {
         val startup = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         startup.launch { downloadManager.resumePendingOnStartup() }
         startup.launch { audiobookDownloadManager.resumePendingOnStartup() }
-    }
-
-    private fun installCrashHandler() {
-        val previous = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            DebugLogger.logCrash(thread, throwable)
-            previous?.uncaughtException(thread, DebugLogger.withoutLogins(throwable))
-        }
     }
 
     override fun newImageLoader(context: android.content.Context): ImageLoader = imageLoader

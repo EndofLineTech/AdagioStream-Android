@@ -36,6 +36,18 @@ class DebugLoggerTest {
     }
 
     @Test
+    fun `a long shared log is cleaned line by line, so only a line that can't be cleaned is hidden (w002)`() {
+        val context = RuntimeEnvironment.getApplication()
+        DebugLogger.init(context)
+        val log = "line http://h/a.mp3 ok\n".repeat(100_000) + "x".repeat(10_000) + "\nlast /live/alice/s3cret/1.ts\n"
+        File(context.filesDir, "adagiostream-debug.log").writeText(log)
+
+        val text = DebugLogger.shareableLogFile()!!.readText()
+
+        assertEquals("line http://h/a.mp3 ok\n".repeat(100_000) + "(hidden)\nlast /live/****/****/1.ts\n", text)
+    }
+
+    @Test
     fun `a crash is handed on without the login in its messages (hgd)`() {
         val cause = IllegalStateException("http://h/live/alice/s3cret/1.ts")
         val crash = RuntimeException("load http://h/x?token=tok999", cause)
@@ -50,5 +62,56 @@ class DebugLoggerTest {
 
         val harmless = RuntimeException("boom")
         assertTrue(DebugLogger.withoutLogins(harmless) === harmless)
+    }
+
+    @Test
+    fun `suppressed exceptions are handed on too, cleaned (ywu3)`() {
+        val crash = RuntimeException("load http://h/x?token=tok999")
+        crash.addSuppressed(IllegalStateException("submitted from http://h/live/alice/s3cret/1.ts"))
+
+        val safe = DebugLogger.withoutLogins(crash)
+
+        assertEquals(1, safe.suppressed.size)
+        assertEquals("java.lang.IllegalStateException: submitted from http://h/live/****/****/1.ts", safe.suppressed[0].toString())
+        assertEquals(crash.suppressed[0].stackTrace.toList(), safe.suppressed[0].stackTrace.toList())
+    }
+
+    @Test
+    fun `logging goes on after a crash was logged (ywu3)`() {
+        val context = RuntimeEnvironment.getApplication()
+        DebugLogger.init(context)
+        val file = File(context.filesDir, "adagiostream-debug.log").apply { delete() }
+        DebugLogger.isEnabled = true
+        try {
+            DebugLogger.logCrash(Thread.currentThread(), RuntimeException("boom"))
+            DebugLogger.log("after the crash")
+            val until = System.currentTimeMillis() + 5_000
+            while (!file.readText().contains("after the crash") && System.currentTimeMillis() < until) Thread.sleep(20)
+            assertTrue(file.readText(), file.readText().contains("after the crash"))
+        } finally {
+            DebugLogger.isEnabled = false
+        }
+    }
+
+    @Test
+    fun `the previous crash handler is called even when the crash can't be cleaned or logged, and is wrapped once (ywu3)`() {
+        val original = Thread.getDefaultUncaughtExceptionHandler()
+        val handedOn = mutableListOf<Throwable>()
+        try {
+            Thread.setDefaultUncaughtExceptionHandler { _, t -> handedOn += t }
+            DebugLogger.installCrashHandler()
+            DebugLogger.installCrashHandler() // the app is created again, as in every Robolectric test
+
+            val broken = object : RuntimeException("http://h/live/alice/s3cret/1.ts") {
+                override fun toString(): String = throw IllegalStateException("no text")
+            }
+            Thread.getDefaultUncaughtExceptionHandler()!!.uncaughtException(Thread.currentThread(), broken)
+
+            assertEquals(1, handedOn.size)
+            val text = handedOn[0].message.orEmpty()
+            assertFalse(text, text.contains("alice") || text.contains("s3cret"))
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(original)
+        }
     }
 }

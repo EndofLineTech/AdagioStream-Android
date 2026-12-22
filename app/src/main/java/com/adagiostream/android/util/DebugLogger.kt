@@ -50,7 +50,6 @@ object DebugLogger {
 
         // Also emit to logcat for real-time viewing
         Log.d("Adagio/${category.label}", redacted)
-        if (executor.isShutdown) return // after logCrash; execute would throw into the caller
 
         executor.execute {
             try {
@@ -70,10 +69,10 @@ object DebugLogger {
     }
 
     fun logCrash(thread: Thread, throwable: Throwable) {
-        // Flush pending async writes so context leading up to the crash is preserved.
+        // Flush pending async writes so context leading up to the crash is preserved. Never shut down: other
+        // threads may still log, and execute() on a shut-down executor throws into them.
         try {
-            executor.shutdown()
-            executor.awaitTermination(500, TimeUnit.MILLISECONDS)
+            executor.submit {}.get(500, TimeUnit.MILLISECONDS)
         } catch (_: Exception) {
         }
 
@@ -93,6 +92,29 @@ object DebugLogger {
             logFile.appendText(entry)
         } catch (e: Exception) {
             Log.w(TAG, "Failed to write crash log: ${e.message}")
+        }
+    }
+
+    /** Logs a crash, then hands it on cleaned. Once per process: an app created again (tests) doesn't wrap it twice. */
+    fun installCrashHandler() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        if (previous is CrashHandler) return
+        Thread.setDefaultUncaughtExceptionHandler(CrashHandler(previous))
+    }
+
+    /** Whatever fails here, [previous] is still called, or the process may hang instead of dying. */
+    private class CrashHandler(val previous: Thread.UncaughtExceptionHandler?) : Thread.UncaughtExceptionHandler {
+        override fun uncaughtException(thread: Thread, throwable: Throwable) {
+            try {
+                logCrash(thread, throwable)
+            } catch (_: Throwable) {
+            }
+            val safe = try {
+                withoutLogins(throwable)
+            } catch (_: Throwable) {
+                Throwable("(hidden)") // nothing of it could be read safely
+            }
+            previous?.uncaughtException(thread, safe)
         }
     }
 
@@ -117,6 +139,7 @@ object DebugLogger {
     ) {
         init {
             stackTrace = t.stackTrace
+            if (causes > 0) t.suppressed.forEach { addSuppressed(RedactedCrash(it, causes - 1)) }
         }
 
         /** The original toString(), cleaned: the class name first, or only "(hidden)" if it held a run too long to clean. */
@@ -148,7 +171,11 @@ object DebugLogger {
     fun shareableLogFile(): File? {
         val source = logFile() ?: return null
         return try {
-            File(source.parentFile, SHARE_LOG_FILE).apply { writeText(UrlSanitizer.redact(source.readText())) }
+            // Line by line: the cleaner cuts long text, and a line it can't clean hides only itself.
+            // ponytail: a login an older build split over two raw lines isn't joined here; a saved one is hidden by value.
+            File(source.parentFile, SHARE_LOG_FILE).apply {
+                bufferedWriter().use { out -> source.forEachLine { out.write(UrlSanitizer.redact(it)); out.write("\n") } }
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Failed to prepare shareable log: ${e.message}")
             null

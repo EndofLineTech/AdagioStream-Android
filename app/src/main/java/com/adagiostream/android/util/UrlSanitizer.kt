@@ -1,6 +1,7 @@
 package com.adagiostream.android.util
 
 import java.io.ByteArrayOutputStream
+import java.net.URLEncoder
 
 object UrlSanitizer {
 
@@ -119,21 +120,47 @@ object UrlSanitizer {
      * JSON's escaped slashes and delimiters are always written plainly.
      * [cutOff]: the text was cut short (a limited read), so its last line group is hidden like a long run's.
      */
-    fun redact(text: String, cutOff: Boolean = false): String = hideOnFailure { redact(hideLongRuns(text, cutOff), 0) }
+    fun redact(text: String, cutOff: Boolean = false): String = hideOnFailure {
+        val cut = text.length > MAX_TEXT
+        redact(hideLongRuns(if (cut) text.take(MAX_TEXT) else text, cutOff || cut), 0)
+    }
 
     /**
-     * Android's regex engine (ICU) throws when its backtrack stack runs out: then nothing of the text is shown.
-     * A JVM regex throws StackOverflowError instead.
+     * As long as the largest error body read (64 KB), far below the ~200k chars at which one match overflows ICU's
+     * backtrack stack. Bounds the cost of a clean too. A log file is cleaned line by line.
+     */
+    private const val MAX_TEXT = 65_536
+
+    /**
+     * Android's regex engine (ICU) throws when its backtrack stack runs out, a JVM regex StackOverflowError: then,
+     * or on any other failure, nothing of the text is shown.
      */
     internal fun hideOnFailure(clean: () -> String): String = try {
         clean()
-    } catch (e: RuntimeException) {
-        HIDDEN
-    } catch (e: StackOverflowError) {
+    } catch (e: Throwable) {
         HIDDEN
     }
 
     private const val HIDDEN = "(hidden)"
+
+    /** The saved accounts' secrets, as one alternation; null if none. Set by the account store, read by every clean. */
+    @Volatile
+    private var secretPattern: Regex? = null
+
+    /**
+     * Cleaning by value, ahead of the patterns: every one of [values] is hidden wherever it stands as a whole word, as
+     * written, URL-encoded or JSON-escaped. Replaces the previous set. Shorter than [MIN_SECRET] is left to the
+     * patterns: hiding every `ab` would garble the log for a secret that guards nothing.
+     */
+    fun rememberSecrets(values: Collection<String>) {
+        val forms = values.filter { it.length >= MIN_SECRET }.flatMap { s ->
+            val encoded = URLEncoder.encode(s, "UTF-8")
+            listOf(s, encoded, encoded.replace("+", "%20"), s.replace("\\", "\\\\").replace("\"", "\\\""))
+        }.distinct().sortedByDescending { it.length }
+        secretPattern = if (forms.isEmpty()) null else Regex(forms.joinToString("|", "(?<![A-Za-z0-9])(?:", ")(?![A-Za-z0-9])") { Regex.escape(it) })
+    }
+
+    private const val MIN_SECRET = 4
 
     /** Longer than any address worth showing, far below what overflows ICU's stack (~300k chars). */
     private const val MAX_RUN = 8_192
@@ -177,7 +204,7 @@ object UrlSanitizer {
     private const val MAX_DECODE_DEPTH = 3
 
     private fun redact(text: String, depth: Int): String {
-        val plain = redactPlain(hideSplitLogins(unescapeJson(text), depth))
+        val plain = redactPlain(hideSplitLogins(hideSecrets(unescapeJson(text)), depth))
         if (depth >= MAX_DECODE_DEPTH || '%' !in plain) return plain
         return tokenPattern.replace(plain) { m ->
             val token = m.value
@@ -187,6 +214,8 @@ object UrlSanitizer {
             if (redacted == decoded) token else redacted
         }
     }
+
+    private fun hideSecrets(text: String): String = secretPattern?.replace(text, "****") ?: text
 
     private fun unescapeJson(text: String): String {
         if ('\\' !in text) return text
