@@ -917,9 +917,11 @@ class AudiobookPlaybackCoordinator(
         }
     }
 
-    /** Syncs the current position, see [syncAt]. */
+    /** Syncs the current position, see [syncAt]. Kept as the last observed one: a stop before the next tick sends it (beads_adagio-2uv8). */
     internal suspend fun syncNow() {
-        val (global, playing, order) = withContext(mainDispatcher) { Triple(globalPositionSeconds(), timeline, queue.nextReadOrder()) }
+        val (global, playing, order) = withContext(mainDispatcher) {
+            Triple(globalPositionSeconds().also { lastObservedGlobal = it }, timeline, queue.nextReadOrder())
+        }
         syncAt(global, playing, order)
     }
 

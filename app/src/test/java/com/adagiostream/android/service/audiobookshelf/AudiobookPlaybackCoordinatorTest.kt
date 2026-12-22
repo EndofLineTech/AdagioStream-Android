@@ -2519,6 +2519,36 @@ class AudiobookPlaybackCoordinatorTest {
         assertEquals("heard since 40, not since 30", 10.0, listened.last(), 1e-9)
     }
 
+    // ---- beads_adagio-2uv8 -------------------------------------------------
+
+    /** Ticks at 30, pauses at 40, then does [leave] before the next tick: the pause's place must stay. */
+    private fun pausedBeforeTheNextTick(leave: suspend (AudiobookPlaybackCoordinator) -> Unit) = runTest {
+        val server = mutableListOf<Double>()
+        coEvery { api.syncSession("sess1", any(), any(), any()) } answers { server += arg<Double>(1) }
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        coEvery { api.openPlaybackSession(any(), any(), any(), any()) } returns session(id = "sess2")
+        nowMs = 20_000; player.positionMs = 30_000
+        c.onTick()
+        player.positionMs = 40_000
+        playerState.value = PlaybackState.Paused
+        nowMs = 20_500
+        leave(c)
+        assertEquals(40.0, server.last(), 1e-9)
+        assertEquals(40.0, c.lastKnownPlace(account, "book1", null)!!, 1e-9)
+    }
+
+    @Test
+    fun `a stop within a second of a pause keeps the pause's place`() = pausedBeforeTheNextTick { it.stop() }
+
+    @Test
+    fun `a book switch within a second of a pause keeps the pause's place`() =
+        pausedBeforeTheNextTick { it.playAudiobook(account, "book2") }
+
+    @Test
+    fun `reopening the same book within a second of a pause keeps the pause's place`() =
+        pausedBeforeTheNextTick { it.playAudiobook(account, "book1") }
+
     @Test
     fun `a book whose address can't be built says so, without the address`() = runTest {
         every { api.resolveContentUrl(any()) } returns null
