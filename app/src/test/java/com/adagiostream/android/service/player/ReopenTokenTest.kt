@@ -107,6 +107,13 @@ class ReopenTokenTest : FakeVlcTest() {
         val places = CopyOnWriteArrayList<Double>()
 
         @Synchronized fun expire() { isExpired = true }
+
+        /** Another app or device refreshed the sign-in: the pair held before is refused. */
+        @Synchronized fun rotate(): AudiobookshelfAuth.Tokens {
+            issued++
+            isExpired = false
+            return AudiobookshelfAuth.Tokens("access$issued", "refresh$issued")
+        }
         @Synchronized fun takes(token: String?) = !isExpired && token == "access$issued"
 
         override fun intercept(chain: Interceptor.Chain): Response {
@@ -360,6 +367,32 @@ class ReopenTokenTest : FakeVlcTest() {
         server.isDown = false
         opens { wrapper.togglePlayPause() }
         assertOpened("play", "/b/f0", 200_000)
+    }
+
+    @Test
+    fun `after a refused refresh the next file waits at its place, says the session expired, and plays with a newer sign-in`() {
+        val moves = mapOf<String, Pair<() -> Unit, Long>>(
+            "the end of a file" to ({ time = 400_000; vlc(MediaPlayer.Event.EndReached) } to 0L),
+            "a seek into another file" to ({ coordinator.seekTo(450.0) } to 50_000L),
+        )
+        for ((what, move) in moves) {
+            start()
+            val elsewhere = server.rotate()
+            advance(21_000) // the player's periodic sync
+            await("$what: refused") { "/auth/refresh 401" in server.answered }
+            Thread.sleep(2_500) // the auth waits that long for a newer stored pair
+            advance(0)
+            move.first()
+            await("$what: error") { state is PlaybackState.Error }
+            assertEquals(what, "Your session expired. Please sign in again.", (state as PlaybackState.Error).message)
+            assertTrue("$what: still loaded", wrapper.playbackSource.value is PlaybackSource.Audiobook)
+            assertEquals("$what: at its place", move.second, wrapper.currentPositionMs())
+            assertNothingOpens(what)
+
+            store(elsewhere) // say, the library refreshed it
+            opens { wrapper.togglePlayPause() }
+            assertOpened(what, "/b/f1", move.second)
+        }
     }
 
     @Test
