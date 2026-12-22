@@ -631,10 +631,6 @@ class NavidromeApi(
     // -------------------------------------------------------------------------
 
     /**
-     * Executes the HTTP GET, maps network errors to [NavidromeApiException],
-     * and returns raw response bytes.
-     */
-    /**
      * The same client, but a playlist change is sent at most once (beads_adagio-95yu): it may already
      * be applied when the answer is lost, and resending an index-based remove removes the next song.
      * - no resend after a connection failure;
@@ -654,7 +650,11 @@ class NavidromeApi(
             .build()
     }
 
-    /** [change]: the request changes something on the server, so it is sent at most once. */
+    /**
+     * Executes the HTTP GET, maps network errors to [NavidromeApiException],
+     * and returns raw response bytes. [change]: the request changes something on
+     * the server, so it goes through [changeClient] and is sent at most once.
+     */
     private suspend fun fetchRawData(url: HttpUrl, change: Boolean = false): ByteArray = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(url).get().build()
 

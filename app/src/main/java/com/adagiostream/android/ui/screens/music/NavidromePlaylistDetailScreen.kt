@@ -230,9 +230,9 @@ fun NavidromePlaylistDetailScreen(
                             onClick = { viewModel.playPlaylistTrack(track) },
                             onToggleStar = { viewModel.toggleStar(track) },
                             onAddToPlaylist = { addToPlaylistTrackId = track.id },
-                            // Removal is index-based (baw.9.2) — always the row's
-                            // position in THIS list, never the track id, so
-                            // duplicate tracks remove the exact tapped occurrence.
+                            // The row's position and song (baw.9.2): the ViewModel checks both
+                            // against the server's list before removing, so an out-of-date
+                            // list or a song that is in it twice never loses the wrong row.
                             onRemoveFromPlaylist = {
                                 selectedPlaylist?.let { viewModel.removeTrackAt(it, index, track.id) }
                             },

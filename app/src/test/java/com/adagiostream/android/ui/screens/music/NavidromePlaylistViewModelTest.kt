@@ -1072,6 +1072,61 @@ class NavidromePlaylistViewModelTest {
         assertEquals(listOf("Z", "A", "B", "A"), vm.playlistTracks.value.map { it.id })
     }
 
+    private suspend fun assertNothingRemoved(fake: PlaylistServer, vm: NavidromePlaylistViewModel, server: List<String>) {
+        vm.playlistEditError.first { it != null }
+        vm.isRemovingTrack.first { !it }
+        assertEquals("The playlist changed. It has been reloaded.", vm.playlistEditError.value)
+        assertEquals("nothing may be removed", emptyList<Int>(), fake.removedIndexes)
+        assertEquals(server, fake.songs)
+        assertEquals(server, vm.playlistTracks.value.map { it.id })
+    }
+
+    @Test
+    fun `a tapped copy already gone never removes the other copy further down`() = runTest {
+        val fake = PlaylistServer(mutableListOf("A", "B", "C", "A"), lostAnswers = 0)
+        server.dispatcher = fake
+        setSubsonicAccount()
+        val vm = noRetryViewModel()
+        openOnFake(vm)
+        synchronized(fake) { fake.songs.removeAt(0) } // the server lost the first A: [B, C, A]
+
+        vm.removeTrackAt(vm.selectedPlaylist.value!!, 0, "A")
+
+        assertNothingRemoved(fake, vm, listOf("B", "C", "A"))
+    }
+
+    @Test
+    fun `a tapped copy already gone never removes the copy that moved into its place`() = runTest {
+        val fake = PlaylistServer(mutableListOf("A", "A", "B"), lostAnswers = 0)
+        server.dispatcher = fake
+        setSubsonicAccount()
+        val vm = noRetryViewModel()
+        openOnFake(vm)
+        synchronized(fake) { fake.songs.removeAt(0) } // [A, B]: the A at row 0 is the screen's second A
+
+        vm.removeTrackAt(vm.selectedPlaylist.value!!, 0, "A")
+
+        assertNothingRemoved(fake, vm, listOf("A", "B"))
+    }
+
+    @Test
+    fun `a failed check before sending sends nothing`() = runTest {
+        val fake = PlaylistServer(mutableListOf("A", "B", "C", "D"), lostAnswers = 0)
+        server.dispatcher = fake
+        setSubsonicAccount()
+        val vm = noRetryViewModel()
+        openOnFake(vm)
+        fake.reloadFails = true
+
+        vm.removeTrackAt(vm.selectedPlaylist.value!!, 1, "B")
+        vm.playlistEditError.first { it != null }
+        vm.isRemovingTrack.first { !it }
+
+        assertEquals("Server error (HTTP 500). Try again later.", vm.playlistEditError.value)
+        assertEquals(emptyList<Int>(), fake.removedIndexes)
+        assertEquals(listOf("A", "B", "C", "D"), fake.songs)
+    }
+
     @Test
     fun `a failed remove whose reload also fails leaves no stale list to remove from by index`() = runTest {
         val fake = PlaylistServer(mutableListOf("A", "B", "C", "D"), lostAnswers = 1)

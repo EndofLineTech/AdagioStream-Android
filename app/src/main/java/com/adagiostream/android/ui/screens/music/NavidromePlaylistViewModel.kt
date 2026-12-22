@@ -423,12 +423,12 @@ class NavidromePlaylistViewModel @Inject constructor(
      *
      * `updatePlaylist` removes by position (`songIndexToRemove`), and the list on
      * screen can be out of date (another client, an overlapping reload). So just
-     * before sending, the playlist is fetched and the position is worked out from
-     * the server's list: the tapped [index] if [songId] is still there, else the
-     * song's position if it is in the playlist exactly once. If it is gone or is
-     * there more than once, nothing is sent: the user is told the playlist changed
-     * and it is reloaded (PR #107 review, P1). The tapped position is kept when it
-     * matches, so the right copy of a song that is in the playlist twice goes.
+     * before sending, the playlist is fetched and compared. If it is unchanged, the
+     * tapped [index] is sent (so the tapped copy of a song that is in it twice goes).
+     * If it changed, the song's new position is sent only if [songId] is in both the
+     * screen's and the server's list exactly once. Otherwise nothing is sent: the
+     * user is told the playlist changed and it is reloaded (PR #107 reviews, P1).
+     * A failed fetch sends nothing either.
      *
      * The row goes at once; afterwards, and after any failure, the playlist is
      * reloaded from the server, never put back (the server may have applied a
@@ -447,10 +447,13 @@ class NavidromePlaylistViewModel @Inject constructor(
         _playlistTracks.value = oldTracks.toMutableList().apply { removeAt(index) }
 
         edit("Failed to remove track.", onError = { api -> reloadPlaylistDetail(api, playlist.id) }) { api ->
-            val (_, onServer) = api.getPlaylist(playlist.id)
+            val onServer = api.getPlaylist(playlist.id).second.map { it.id }
+            val onScreen = oldTracks.map { it.id }
             val position = when {
-                onServer.getOrNull(index)?.id == songId -> index
-                onServer.count { it.id == songId } == 1 -> onServer.indexOfFirst { it.id == songId }
+                // Unchanged: the tapped row is exactly the row on the server.
+                onServer == onScreen && onServer.getOrNull(index) == songId -> index
+                // Changed: only a song that is in both lists exactly once can be found again.
+                onScreen.count { it == songId } == 1 && onServer.count { it == songId } == 1 -> onServer.indexOf(songId)
                 else -> null
             }
             if (position == null) {
