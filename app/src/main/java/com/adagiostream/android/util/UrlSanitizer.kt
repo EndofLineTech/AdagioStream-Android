@@ -41,10 +41,14 @@ object UrlSanitizer {
     private val userInfoPattern = Regex("""(?<![a-zA-Z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]*://)[^/?#\s]+@""")
 
     /**
-     * The same with an unencoded `/`, `?` or `#` in the password. Not `host:8080/x@y`: a port is digits up to
-     * the path. The password is capped like in [bareUserInfoPattern].
+     * The same with an unencoded `/`, `?` or `#` in the password. Not `host:8080/x@y`: digits up to a `/` or `?`
+     * are a port, unless the `@` is followed by a host and then `/`, `?`, `#` or `:` (`alice:123/s3cret@h/x`).
+     * Digits up to a `#` are always a password. The password is capped like in [bareUserInfoPattern].
+     * ponytail: `h:8080/x@y.example/z` is taken for a login too; `alice:123/s3cret@h` with nothing after the host is not.
      */
-    private val looseUserInfoPattern = Regex("""(?<=://)[^/?#\s:@]+:(?!\d{1,5}(?:[/?#\s]|$))\S{0,256}@""")
+    private val looseUserInfoPattern = Regex(
+        """(?<=://)[^/?#\s:@]+:(?:(?!\d{1,5}(?:[/?\s]|$))\S{0,256}@|\d{1,5}[/?]\S{0,256}@(?=[\w.-]+[/?#:]))""",
+    )
 
     /**
      * Scheme-less `user:pass@host`. Must start a token (after start, whitespace, `=`, `,`, `;`, `|` or an opening
@@ -97,8 +101,13 @@ object UrlSanitizer {
      * ponytail: what follows a login on the next line is hidden with it; accepted.
      */
     private val splitTextPattern = Regex(
-        """(?<!\S)\S++(?:[ \t]*+(?:\r\n|\r|\n)[ \t]*+(?!\[|at\s|Caused\s|[a-zA-Z][a-zA-Z0-9+.-]{0,20}://)\S++){1,7}""",
+        """(?<!\S)\S++(?:[ \t]*+(?:\r\n|\r|\n)[ \t]*+(?!$NEW_ENTRY)\S++){1,7}""",
     )
+
+    private const val NEW_ENTRY = """\[|at\s|Caused\s|[a-zA-Z][a-zA-Z0-9+.-]{0,20}://"""
+
+    /** A line that starts like this is never joined to the one above. */
+    private val newEntryPattern = Regex(NEW_ENTRY)
 
     private val sharableStreamSchemes = setOf("http", "https", "rtsp", "rtmp", "mms")
 
@@ -108,8 +117,62 @@ object UrlSanitizer {
      * Matching encoded variants would double every pattern and still miss mixed encodings. Tokens without
      * credentials keep their original encoding. Nested encodings are decoded up to [MAX_DECODE_DEPTH] deep.
      * JSON's escaped slashes and delimiters are always written plainly.
+     * [cutOff]: the text was cut short (a limited read), so its last line group is hidden like a long run's.
      */
-    fun redact(text: String): String = redact(text, 0)
+    fun redact(text: String, cutOff: Boolean = false): String = hideOnFailure { redact(hideLongRuns(text, cutOff), 0) }
+
+    /**
+     * Android's regex engine (ICU) throws when its backtrack stack runs out: then nothing of the text is shown.
+     * A JVM regex throws StackOverflowError instead.
+     */
+    internal fun hideOnFailure(clean: () -> String): String = try {
+        clean()
+    } catch (e: RuntimeException) {
+        HIDDEN
+    } catch (e: StackOverflowError) {
+        HIDDEN
+    }
+
+    private const val HIDDEN = "(hidden)"
+
+    /** Longer than any address worth showing, far below what overflows ICU's stack (~300k chars). */
+    private const val MAX_RUN = 8_192
+
+    /**
+     * A run without whitespace longer than [MAX_RUN] is hidden before cleaning, so no match can grow past it. With
+     * it goes the rest of the text from the start of its line group: a value after a hidden key can follow it on
+     * the same line (past a space) or on any later line (`"password"` `:` `"…"`, `Bearer` …), and each hidden line
+     * can hold half a login joined to the next one. A line group starts at a line [splitTextPattern] never joins to
+     * the line above: after a blank line, or one that starts a log entry, stack frame, cause or address. So the
+     * text before it cleans as it would whole. One pass, nothing kept but two indexes.
+     * Only ASCII space, tab, VT and FF end a run, so a run is never shorter than the regex engine's `\S+`.
+     */
+    private fun hideLongRuns(text: String, cutOff: Boolean): String {
+        if (text.length <= MAX_RUN && !cutOff) return text
+        var groupStart = 0
+        var run = 0
+        var blank = true
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            if (c == '\r' || c == '\n') {
+                i += if (c == '\r' && i + 1 < text.length && text[i + 1] == '\n') 2 else 1
+                var j = i
+                while (j < text.length && (text[j] == ' ' || text[j] == '\t')) j++
+                // A short slice, never a regex over the whole text per line: Android's matcher copies all of it each
+                // time, quadratic on a shared log. NEW_ENTRY has no anchors or look-arounds and matches at most 24 chars.
+                if (blank || newEntryPattern.matchesAt(text.substring(j, minOf(j + 32, text.length)), 0)) groupStart = i
+                run = 0
+                blank = true
+                continue
+            }
+            if (c == ' ' || c == '\t' || c == '\u000B' || c == '\u000C') run = 0
+            else if (++run > MAX_RUN) return text.substring(0, groupStart) + HIDDEN
+            if (c != ' ' && c != '\t') blank = false
+            i++
+        }
+        return if (cutOff) text.substring(0, groupStart) + HIDDEN else text
+    }
 
     private const val MAX_DECODE_DEPTH = 3
 

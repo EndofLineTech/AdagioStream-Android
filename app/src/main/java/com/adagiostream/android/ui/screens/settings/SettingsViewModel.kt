@@ -377,6 +377,18 @@ class SettingsViewModel @Inject constructor(
         _dataDeleted.value = false
     }
 
+    /**
+     * A server's base address for the export, never with a login in it: cleaned by [UrlSanitizer.redact] if it has
+     * no `@`, query or fragment and at most one path segment (`https://h/navidrome`), else [UrlSanitizer.address].
+     * ponytail: a longer base path (`/apps/navidrome`) is dropped too, as two segments can be a user and password.
+     */
+    private fun exportedHost(host: String): String {
+        val uri = runCatching { java.net.URI(host) }.getOrNull()
+        val safe = uri != null && uri.host != null && '@' !in host && uri.rawQuery == null && uri.rawFragment == null &&
+            uri.rawPath.orEmpty().split('/').count { it.isNotEmpty() } <= 1
+        return if (safe) UrlSanitizer.redact(host) else UrlSanitizer.address(host)
+    }
+
     fun exportMyData() {
         _isExporting.value = true
         viewModelScope.launch {
@@ -408,26 +420,27 @@ class SettingsViewModel @Inject constructor(
                                 when (val type = account.type) {
                                     is AccountType.M3U -> {
                                         put("type", JsonPrimitive("m3u"))
-                                        // M3U URLs often embed credentials; the export has no importer, so redact (ir7.8).
-                                        put("url", JsonPrimitive(UrlSanitizer.redact(type.url)))
-                                        type.epgUrl?.let { put("epgUrl", JsonPrimitive(UrlSanitizer.redact(it))) }
+                                        // M3U URLs often embed a login in any part; nothing imports the export, so
+                                        // only scheme, host, port and extension (ir7.8, fy56).
+                                        put("url", JsonPrimitive(UrlSanitizer.address(type.url)))
+                                        type.epgUrl?.let { put("epgUrl", JsonPrimitive(UrlSanitizer.address(it))) }
                                     }
                                     is AccountType.XtreamCodes -> {
                                         put("type", JsonPrimitive("xtream"))
-                                        put("host", JsonPrimitive(UrlSanitizer.redact(type.host)))
+                                        put("host", JsonPrimitive(exportedHost(type.host)))
                                         put("username", JsonPrimitive(type.username))
                                         // Password intentionally omitted
                                     }
                                     // Subsonic accounts: type only; credentials omitted intentionally.
                                     is AccountType.Subsonic -> {
                                         put("type", JsonPrimitive("subsonic"))
-                                        put("host", JsonPrimitive(UrlSanitizer.redact(type.host)))
+                                        put("host", JsonPrimitive(exportedHost(type.host)))
                                         put("username", JsonPrimitive(type.username))
                                         // Password intentionally omitted from diagnostic export
                                     }
                                     is AccountType.Audiobookshelf -> {
                                         put("type", JsonPrimitive("audiobookshelf"))
-                                        put("host", JsonPrimitive(UrlSanitizer.redact(type.host)))
+                                        put("host", JsonPrimitive(exportedHost(type.host)))
                                         type.username?.let { put("username", JsonPrimitive(it)) }
                                         // Tokens intentionally omitted from diagnostic export
                                     }
@@ -443,12 +456,15 @@ class SettingsViewModel @Inject constructor(
                     put("lovedTracks", prettyJson.encodeToJsonElement(
                         lovedTracks.map { it.copy(albumArtURL = it.albumArtURL?.let(UrlSanitizer::redact)) },
                     ))
-                    // Same reason as the M3U url: no importer, so redact. CustomPlaylistManager.exportAsM3U
-                    // stays raw on purpose: it is a working playlist the user chooses to share.
+                    // Same reason as the M3U url. CustomPlaylistManager.exportAsM3U stays raw on purpose:
+                    // it is a working playlist the user chooses to share.
                     val redactedPlaylists = playlists.map { p ->
                         p.copy(groups = p.groups.map { g ->
                             g.copy(entries = g.entries.map {
-                                it.copy(streamURL = UrlSanitizer.redact(it.streamURL), logoURL = it.logoURL?.let(UrlSanitizer::redact))
+                                it.copy(
+                                    name = UrlSanitizer.redact(it.name),
+                                    streamURL = UrlSanitizer.address(it.streamURL),
+                                    logoURL = it.logoURL?.let(UrlSanitizer::redact))
                             })
                         })
                     }

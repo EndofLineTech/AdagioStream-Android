@@ -119,7 +119,7 @@ object DebugLogger {
             stackTrace = t.stackTrace
         }
 
-        /** The message starts with the original class name. */
+        /** The original toString(), cleaned: the class name first, or only "(hidden)" if it held a run too long to clean. */
         override fun toString(): String = message.orEmpty()
     }
 

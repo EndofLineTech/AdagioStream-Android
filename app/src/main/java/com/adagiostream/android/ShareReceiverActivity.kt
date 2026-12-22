@@ -89,7 +89,7 @@ private fun ShareReceiverScreen(
 ) {
     val playlists by playlistManager.playlists.collectAsStateWithLifecycle()
     var selectedPlaylist by remember { mutableStateOf<CustomPlaylist?>(null) }
-    var streamName by remember { mutableStateOf(url.substringAfterLast("/").substringBefore("?").ifBlank { "Shared Stream" }) }
+    var streamName by remember { mutableStateOf(defaultStreamName(url)) }
     var showCreatePlaylist by remember { mutableStateOf(false) }
     var showCreateGroup by remember { mutableStateOf(false) }
 
@@ -236,4 +236,20 @@ private fun ShareReceiverScreen(
             )
         }
     }
+}
+
+/**
+ * The name a shared stream starts with: its path if that is one segment, or its media file name (`12.ts`); else its
+ * host and port. A segment with an `@`, or one the cleaner would change, is not used. The host comes from
+ * [UrlSanitizer.address], which hides it when unsure.
+ * ponytail: a login shaped like a one-segment path (`http://h/s3cret`) cannot be told from a name.
+ */
+internal fun defaultStreamName(url: String): String {
+    val address = UrlSanitizer.address(url)
+    if ("(hidden)" in address) return "Shared Stream"
+    val segments = url.substringAfter("://").substringBefore('#').substringBefore('?').substringAfter('/', "")
+        .split('/').filter { it.isNotBlank() }
+    val name = segments.lastOrNull()?.takeIf { segments.size == 1 || address.endsWith(")") }
+    if (name != null && '@' !in name && UrlSanitizer.redact(name) == name) return name
+    return address.substringAfter("://").substringBefore(" (").ifBlank { "Shared Stream" }
 }
