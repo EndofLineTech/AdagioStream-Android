@@ -159,7 +159,9 @@ object UrlSanitizer {
                 i += if (c == '\r' && i + 1 < text.length && text[i + 1] == '\n') 2 else 1
                 var j = i
                 while (j < text.length && (text[j] == ' ' || text[j] == '\t')) j++
-                if (blank || newEntryPattern.matchesAt(text, j)) groupStart = i
+                // A short slice, never a regex over the whole text per line: Android's matcher copies all of it each
+                // time, quadratic on a shared log. NEW_ENTRY has no anchors or look-arounds and matches at most 24 chars.
+                if (blank || newEntryPattern.matchesAt(text.substring(j, minOf(j + 32, text.length)), 0)) groupStart = i
                 run = 0
                 blank = true
                 continue

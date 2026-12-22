@@ -249,6 +249,36 @@ class AudiobookshelfOidcTest {
     }
 
     @Test
+    fun `an error body of exactly 64 KB is not cut, one byte more is (fy56 review 5)`() = runTest {
+        val full = "Bad request." + " e".repeat(32_762)
+        assertEquals(64 * 1024, full.length)
+        server.enqueue(MockResponse.Builder().code(500).body(full).build())
+        server.enqueue(MockResponse.Builder().code(500).body(full + "e").build())
+
+        val whole = try { oidc.startAuthorization(host, "chal", "state"); null } catch (e: AudiobookshelfApiException.OidcFailed) { e.message }
+        assertTrue(whole, whole!!.contains("Bad request. e e e") && !whole.contains("(hidden)"))
+        val cut = try { oidc.startAuthorization(host, "chal", "state"); null } catch (e: AudiobookshelfApiException.OidcFailed) { e.message }
+        assertTrue(cut, cut!!.endsWith("(hidden)") && !cut.contains("Bad request"))
+    }
+
+    @Test
+    fun `an error body is decoded in its own charset (fy56 review 5)`() = runTest {
+        server.enqueue(
+            MockResponse.Builder().code(500)
+                .addHeader("Content-Type", "text/plain; charset=utf-16")
+                .body(Buffer().writeString("Bad request", Charsets.UTF_16))
+                .build(),
+        )
+
+        try {
+            oidc.startAuthorization(host, "chal", "state")
+            fail("Expected OidcFailed")
+        } catch (e: AudiobookshelfApiException.OidcFailed) {
+            assertTrue(e.message, e.message!!.endsWith(" Bad request"))
+        }
+    }
+
+    @Test
     fun `an error body cut at 64 KB never shows the half login at the cut (fy56 review 4)`() = runTest {
         // Cleaned, the first 64 KB shrink to under 200 chars, and the read stops inside the login.
         // What is cut off goes from the start of the cut line group: here the line after the blank one.

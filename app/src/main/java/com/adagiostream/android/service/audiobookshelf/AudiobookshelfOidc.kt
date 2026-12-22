@@ -270,8 +270,8 @@ class AudiobookshelfOidc @Inject constructor(client: OkHttpClient) {
 
     /** At most [MAX_ERROR_BODY] bytes of an error body: a server can send any amount. */
     private fun errorDetail(resp: Response): String? {
-        val bytes = resp.peekBody(MAX_ERROR_BODY).bytes()
-        return safeErrorDetail(String(bytes, Charsets.UTF_8), cutOff = bytes.size.toLong() == MAX_ERROR_BODY)
+        val cutOff = resp.body.source().request(MAX_ERROR_BODY + 1) // true: more than the read below gets
+        return safeErrorDetail(resp.peekBody(MAX_ERROR_BODY).string(), cutOff)
     }
 
     /** Executes on the no-redirect client, mapping transport errors to typed exceptions. */

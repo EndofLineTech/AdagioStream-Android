@@ -778,6 +778,9 @@ class UrlSanitizerTest {
         // The login's halves are joined over the CRLF, so both go with the long run; the blank line before stays.
         assertEquals("keep\r\n\r\n(hidden)", UrlSanitizer.redact("keep\r\n\r\nopen http://alice:s3cr\r\net@h/x $x"))
         assertEquals("keep\r\n\r\n(hidden)", UrlSanitizer.redact("keep\r\n\r\nhttp://alice:s3cr\r\n$x"))
+        // A CR alone is a line break too.
+        assertEquals("keep\r\r(hidden)", UrlSanitizer.redact("keep\r\ropen http://alice:s3cr\ret@h/x $x"))
+        assertEquals("[1] ok\r(hidden)", UrlSanitizer.redact("[1] ok\r[2] open $x\r[3] next"))
     }
 
     @Test
