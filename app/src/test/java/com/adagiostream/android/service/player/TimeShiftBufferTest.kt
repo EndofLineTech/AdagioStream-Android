@@ -41,12 +41,18 @@ internal class LiveServer(private val head: String = "HTTP/1.0 200 OK\r\nContent
                 val reader = s.getInputStream().bufferedReader()
                 while (!reader.readLine().isNullOrEmpty()) Unit
                 s.getOutputStream().write(head.toByteArray())
-                sockets += s
+                synchronized(sockets) { if (closed) s.close() else sockets += s } // late: close() has passed
             }
         }
     }
     fun send(bytes: ByteArray) = sockets.last().getOutputStream().run { write(bytes); flush() }
-    override fun close() { server.close(); sockets.forEach { it.close() } }
+    private var closed = false // under the lock of [sockets]
+
+    // Kotlin's forEach iterates without the list's lock while the accept thread may still add (beads_adagio-1izb).
+    override fun close() {
+        server.close()
+        synchronized(sockets) { closed = true; sockets.toList() }.forEach { it.close() }
+    }
 }
 
 /** beads_adagio-6ir: the capture, over real sockets and files. Time is faked through the clock. */

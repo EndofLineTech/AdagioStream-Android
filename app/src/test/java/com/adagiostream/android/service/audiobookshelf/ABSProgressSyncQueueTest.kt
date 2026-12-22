@@ -392,6 +392,7 @@ class ABSProgressSyncQueueTest {
     fun `a place sent while the file can't be read is not followed by the older stored one, nor sent again`() = runTest {
         for (restart in listOf(false, true)) {
             queueFile().delete()
+            batches.clear()
             queue().enqueue(update("book1", 50.0, 1_000), ann)
             makeUnreadable()
             var queue = queue()
@@ -404,6 +405,73 @@ class ABSProgressSyncQueueTest {
             assertEquals("restart: $restart", emptyList<Any>(), batches)
             assertTrue(queue().isEmpty)
             assertFalse(meanwhileFile.exists())
+        }
+    }
+
+    @Test
+    fun `a newer place after one the server has, while the file can't be read, is sent`() = runTest {
+        queue().enqueue(update("book1", 50.0, 1_000), ann)
+        makeUnreadable()
+        val queue = queue()
+        queue.synced(update("book1", 80.0, 500, readOrder = 1), ann)
+        queue.enqueue(update("book1", 90.0, 600, readOrder = 2), ann)
+        makeReadable()
+        assertEquals(90.0, queue.pendingPosition(ann, "book1")!!, 0.0)
+        assertTrue(queue.flush(server(), ann))
+        assertEquals(listOf(90.0), batches.flatten().map { it.currentTime })
+        assertTrue(queue().isEmpty)
+    }
+
+    @Test
+    fun `an older place after one the server has is dropped`() = runTest {
+        for (settled in listOf(true, false)) {
+            queueFile().delete()
+            batches.clear()
+            queue().enqueue(update("book1", 50.0, 1_000), ann)
+            if (!settled) makeUnreadable()
+            val queue = queue()
+            queue.synced(update("book1", 80.0, 2_000, readOrder = 1), ann)
+            queue.enqueue(update("book1", 70.0, 3_000, readOrder = 0), ann) // read before, queued after
+            if (!settled) makeReadable()
+            assertNull("settled: $settled", queue.pendingPosition(ann, "book1"))
+            assertTrue(queue.flush(server(), ann))
+            assertEquals("settled: $settled", emptyList<Any>(), batches)
+            assertTrue(queue().isEmpty)
+        }
+    }
+
+    @Test
+    fun `a place the server has while neither file can be read stops both stored ones`() = runTest {
+        fileAndMeanwhile() // 50 in the file, 60 in the other one
+        makeMeanwhileUnreadable()
+        makeUnreadable()
+        val queue = queue()
+        queue.synced(update("book1", 80.0, 100, readOrder = 2), ann)
+        assertFalse(queue.flush(server(), ann))
+        makeReadable()
+        makeMeanwhileReadable()
+        assertNull(queue.pendingPosition(ann, "book1"))
+        assertTrue(queue.flush(server(), ann))
+        assertEquals(emptyList<Any>(), batches)
+        assertTrue(queue().isEmpty)
+        assertFalse(meanwhileFile.exists())
+    }
+
+    @Test
+    fun `an old place without an account is not sent after one the server has`() = runTest {
+        for ((others, restart) in listOf(listOf(other) to false, listOf(other) to true, listOf(bob) to false)) {
+            queueFile().delete()
+            batches.clear()
+            accounts = listOf(ann) + others
+            writeOldFile("book1" to 50.0)
+            makeUnreadable()
+            var queue = queue()
+            queue.synced(update("book1", 80.0, 500, readOrder = 1), ann)
+            makeReadable()
+            if (restart) queue = queue()
+            assertNull(queue.pendingPosition(ann, "book1"))
+            assertTrue(queue.flush(server(), ann))
+            assertEquals("others: $others, restart: $restart", emptyList<Any>(), batches)
         }
     }
 
@@ -537,6 +605,21 @@ class ABSProgressSyncQueueTest {
     }
 
     @Test
+    fun `while the file fails to take the other file's places, the other one is not written again`() = runTest {
+        fileAndMeanwhile()
+        makeMeanwhileUnreadable()
+        val queue = queue()
+        queue.enqueue(update("book1", 70.0, 100, readOrder = 1), ann)
+        assertTrue(queueFile().renameTo(aside) && File(queueFile(), "x").mkdirs()) // the move fails
+        makeMeanwhileReadable()
+        assertFalse(queue.flush(server(), ann))
+        assertTrue(meanwhileFile.setLastModified(1_000_000))
+        assertFalse(queue.flush(server(), ann))
+        assertEquals(70.0, queue.pendingPosition(ann, "book1")!!, 0.0)
+        assertEquals(1_000_000, meanwhileFile.lastModified())
+    }
+
+    @Test
     fun `killed at each step of taking the other file's places, the newest one wins`() = runTest {
         fileAndMeanwhile() // killed before the two are read together
         assertEquals(60.0, queue().pendingPosition(ann, "book1")!!, 0.0)
@@ -639,5 +722,56 @@ class ABSProgressSyncQueueTest {
             accounts = listOf(again)
             assertEquals(what, 10.0, queue().pendingPosition(again, "book1") ?: -1.0, 0.0)
         }
+    }
+
+    // ---- which server (beads_adagio-e9h7) ----------------------------------
+
+    @Test
+    fun `a place follows the user to the same server however it is typed, never to another port or path`() = runTest {
+        val same = listOf("HTTPS://One.Example/", "https://one.example:443", "https://one.example:443/", "http://one.example")
+        val elsewhere = listOf("https://one.example:8443", "https://one.example/abs", "http://one.example:13378")
+        for (host in same + elsewhere) {
+            queueFile().delete()
+            batches.clear()
+            accounts = listOf(ann)
+            queue().enqueue(update("book1", 10.0, 1_000), ann)
+            val again = account("new", host, "ann")
+            accounts = listOf(again) // the account it was read with is gone
+            val queue = queue()
+            val expected = if (host in same) 10.0 else null
+            assertEquals(host, expected, queue.pendingPosition(again, "book1"))
+            assertTrue(queue.flush(server(), again))
+            assertEquals(host, listOfNotNull(expected), batches.flatten().map { it.currentTime })
+        }
+        // A path with or without a slash at the end is one server; an IPv6 host's port is not part of its address.
+        for ((first, then, same) in listOf(
+            Triple("https://one.example/abs/", "https://one.example/abs", true),
+            Triple("http://[::1]:8080", "http://[::1]:8080/", true),
+            Triple("http://[::1]:8080", "http://[::1:8080]", false),
+        )) {
+            queueFile().delete()
+            val mine = account("p", first, "ann")
+            accounts = listOf(mine)
+            queue().enqueue(update("book1", 10.0, 1_000), mine)
+            val again = account("new", then, "ann")
+            accounts = listOf(again)
+            assertEquals("$first then $then", if (same) 10.0 else null, queue().pendingPosition(again, "book1"))
+        }
+    }
+
+    @Test
+    fun `an old place is held while two accounts are on one host, also on other ports`() = runTest {
+        // Maybe one server under two addresses (a proxy): the place could be either person's.
+        val annOnPort = account("a", "http://nas.example:13378", "ann")
+        val bobProxied = account("b", "https://nas.example", "bob")
+        accounts = listOf(annOnPort, bobProxied)
+        writeOldFile("book1" to 50.0)
+        val queue = queue()
+        for (account in accounts) {
+            assertNull(queue.pendingPosition(account, "book1"))
+            assertTrue(queue.flush(server(), account))
+        }
+        assertEquals(emptyList<Any>(), batches)
+        assertEquals(50.0, queue().snapshot().single().currentTime, 0.0)
     }
 }
