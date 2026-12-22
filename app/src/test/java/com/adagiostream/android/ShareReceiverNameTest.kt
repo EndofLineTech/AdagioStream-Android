@@ -6,20 +6,28 @@ import org.junit.Test
 class ShareReceiverNameTest {
 
     @Test
-    fun `a shared stream is named after its last path segment, else its host, never its login (fy56)`() {
+    fun `a shared stream is named after its host alone, never its login (tkxx)`() {
         for ((url, expected) in mapOf(
-            "http://radio.example:8000/jazz.mp3?token=s3cret#t=1" to "jazz.mp3",
-            "http://radio.example/live/" to "live",
-            "http://alice:s3cret@radio.example:8000" to "radio.example:8000",
-            "http://alice:s3cret@radio.example/stream#s3cret" to "stream",
-            "http://radio.example#s3cret" to "radio.example",
-            "http://alice:s3/cret@radio.example" to "Shared Stream",
-            "http://alice:s3#cret@radio.example/x.mp3" to "Shared Stream",
-            // Only one path segment or a media file is a name; anything the cleaner would change falls back to the host.
-            "http://h:8080/alice/s3cret" to "h:8080",
-            "http://h:8080/live/alice/s3cret/12.ts" to "12.ts",
-            "http://h/stream;jsessionid=s3cret" to "h",
-            "http://h/stream%3Ftoken%3Ds3cret" to "h",
+            "http://iptv.example.com:8080/live/alice/s3cret/12.ts" to "iptv.example.com",
+            "http://iptv.example.com:8080/get.php?username=alice&password=s3cret&type=m3u_plus" to "iptv.example.com",
+            "https://alice:s3cret@iptv.example.com/playlist.m3u8" to "iptv.example.com",
+            "http://192.168.1.20:8000/stream?token=x" to "192.168.1.20",
+            "http://radio.example:8000/jazz.mp3?token=s3cret#t=1" to "radio.example",
+            "http://alice:s3cret@radio.example/stream#s3cret" to "radio.example",
+            // A one-segment path can be a login: never a name.
+            "http://radio.example/s3cret" to "radio.example",
+            "http://h:8080/alice/s3cret/12" to "h",
+            "http://[2001:db8::1]:8000/x" to "[2001:db8::1]",
         )) assertEquals(url, expected, defaultStreamName(url))
+    }
+
+    @Test
+    fun `a shared stream without a clear host gets the plain name (tkxx)`() {
+        for (url in listOf(
+            "http://alice:s3/cret@radio.example",
+            "http://alice:s3#cret@radio.example/x.mp3",
+            "http://:8000/live/alice/s3cret/12.ts",
+            "rtsp://alice:s3cret@/stream",
+        )) assertEquals(url, "Shared Stream", defaultStreamName(url))
     }
 }
