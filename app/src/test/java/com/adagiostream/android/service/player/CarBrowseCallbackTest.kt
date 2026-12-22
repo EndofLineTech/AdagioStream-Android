@@ -1,7 +1,11 @@
 package com.adagiostream.android.service.player
 
+import androidx.media3.common.MediaItem
 import androidx.media3.session.LibraryResult
+import com.google.common.util.concurrent.MoreExecutors
+import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.EPGEntry
+import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.model.epgKey
 import com.adagiostream.android.testutil.TestFixtures.makeChannel
 import android.os.Looper
@@ -114,5 +118,33 @@ class CarBrowseCallbackTest {
         problem.value = null
         shadowOf(Looper.getMainLooper()).idle()
         verify(exactly = 2) { session.notifyChildrenChanged(car, "root", 1, null) }
+    }
+
+    /** beads_adagio-mg1w: Media3 plays after the answer; a tap that found nothing must not resume what was paused. */
+    @Test
+    fun `a tap on a channel that is gone does not resume what was paused`() {
+        // Real flows: the player collects them, and a relaxed mock's throw leaks into a later test's coroutines.
+        val wrapper = mockk<VLCPlayerWrapper>(relaxed = true) {
+            every { playbackSource } returns MutableStateFlow(null)
+            every { timeShiftStatus } returns MutableStateFlow<TimeShiftStatus?>(null)
+            every { playbackState } returns MutableStateFlow<PlaybackState>(PlaybackState.Paused)
+            every { currentChannel } returns MutableStateFlow<Channel?>(null)
+            every { channelList } returns MutableStateFlow(emptyList())
+        }
+        service.vlcPlayerWrapper = wrapper
+        service.accountManager = mockk(relaxed = true) { every { channels } returns MutableStateFlow(emptyList()) }
+        service.customPlaylistManager = mockk { every { playlists } returns MutableStateFlow(emptyList()) }
+        val player = VLCSessionPlayer(wrapper)
+        service.sessionPlayer = player
+        val tap = MediaItem.Builder().setMediaId("acct-gone:7").build()
+
+        val answer = callback.onAddMediaItems(mockk(), mockk(relaxed = true), listOf(tap))
+        var ignoredWhenAnswered: Boolean? = null
+        answer.addListener({ ignoredWhenAnswered = player.ignoresPlay }, MoreExecutors.directExecutor())
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(true, ignoredWhenAnswered)
+        assertEquals(false, player.ignoresPlay)
+        verify(exactly = 0) { wrapper.play(any()) }
     }
 }

@@ -1099,19 +1099,7 @@ class AudioPlaybackService : MediaLibraryService() {
                     }
                 val allSearchable = allChannels + customChannels
                 val resolved = mediaItems.map { item ->
-                    val channelId = item.mediaId.removePrefix(FAVORITE_ITEM_PREFIX)
-                    val byId = allSearchable.find { it.id == channelId }
-                    val byName = if (byId == null) {
-                        item.mediaMetadata.title?.let { title ->
-                            allSearchable.find { it.name == title.toString() }
-                        }
-                    } else null
-                    val channel = byId ?: byName
-                    if (byId != null) {
-                        DebugLogger.log("  Matched by ID: ${channel!!.name} (id=${channel.id})", AUTO)
-                    } else if (byName != null) {
-                        DebugLogger.log("  Matched by NAME fallback: ${channel!!.name} (id=${channel.id}, requestedId=${item.mediaId})", AUTO)
-                    }
+                    val channel = requestedChannel(item.mediaId, allSearchable)
                     if (channel != null) {
                         DebugLogger.log("  Resolved channel: ${channel.name} (group=${channel.group})", AUTO)
                         val fromFavorites = item.mediaId.startsWith(FAVORITE_ITEM_PREFIX)
@@ -1137,7 +1125,10 @@ class AudioPlaybackService : MediaLibraryService() {
                         item
                     }
                 }
+                // Media3 plays inside this call: a tap that found nothing (its own item back) must not resume what was paused.
+                sessionPlayer?.ignoresPlay = resolved.zip(mediaItems).all { (out, asked) -> out === asked }
                 future.set(resolved)
+                sessionPlayer?.ignoresPlay = false
             }
             return future
         }
