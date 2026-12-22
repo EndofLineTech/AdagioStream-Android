@@ -403,6 +403,7 @@ class SettingsViewModelTest {
                         com.adagiostream.android.model.CustomPlaylistEntry(
                             name = "Cam",
                             streamURL = "rtsp://alice:hunter2@cam.example/stream",
+                            logoURL = "http://logos.example/cam.png?token=tok1",
                         ),
                         com.adagiostream.android.model.CustomPlaylistEntry(
                             name = "TV",
@@ -420,10 +421,22 @@ class SettingsViewModelTest {
                 epgUrl = "http://dave:pw4@h/epg.xml",
             ),
         )
+        val types = listOf(
+            com.adagiostream.android.model.AccountType.XtreamCodes("http://erin:pw5@h:8080", "x", "pw6"),
+            com.adagiostream.android.model.AccountType.Subsonic("http://erin:pw5@h", "x", "pw6"),
+            com.adagiostream.android.model.AccountType.Audiobookshelf(host = "http://erin:pw5@h"),
+        )
         every { persistenceService.loadSettingsSync() } returns AppSettings()
-        coEvery { persistenceService.loadLovedTracks() } returns emptyList()
+        coEvery { persistenceService.loadLovedTracks() } returns listOf(
+            com.adagiostream.android.model.LovedTrack(
+                artist = "A", title = "T", channelName = "C",
+                albumArtURL = "http://art.example/rest/getCoverArt.view?u=frank&t=tok2&s=salt2&id=1",
+            ),
+        )
         coEvery { persistenceService.loadCustomPlaylists() } returns listOf(playlist)
-        every { accountManager.accounts } returns MutableStateFlow(listOf(account))
+        every { accountManager.accounts } returns MutableStateFlow(
+            listOf(account) + types.mapIndexed { i, type -> account.copy(id = "b$i", type = type) },
+        )
         every { accountManager.channels } returns MutableStateFlow(emptyList())
         val vm = createViewModel()
         advanceUntilIdle()
@@ -432,11 +445,13 @@ class SettingsViewModelTest {
         advanceUntilIdle()
 
         val json = requireNotNull(vm.exportJson.value)
-        for (secret in listOf("alice", "hunter2", "bob", "sesame", "carol", "pw3", "dave", "pw4")) {
+        for (secret in listOf("alice", "hunter2", "bob", "sesame", "carol", "pw3", "dave", "pw4", "erin", "pw5", "pw6", "tok1", "frank", "tok2", "salt2")) {
             assertTrue("leaked '$secret' in export", !json.contains(secret))
         }
         assertTrue(json.contains("cam.example/stream"))
         assertTrue(json.contains("42.ts"))
+        assertTrue(json.contains("logos.example/cam.png"))
+        assertTrue(json.contains("art.example"))
         assertTrue(json.contains("\"Cam\""))
     }
 

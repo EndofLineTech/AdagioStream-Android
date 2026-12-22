@@ -145,7 +145,7 @@ class CastManager(private val context: Context) {
             client.load(loadRequest)
             DebugLogger.log("Cast: loading ${channel.name}", DebugLogger.Category.PLAYER)
         } catch (e: Exception) {
-            DebugLogger.log("Cast: loadMedia error — ${e.message}", DebugLogger.Category.PLAYER)
+            DebugLogger.log("Cast: loadMedia error — ${e::class.simpleName}", DebugLogger.Category.PLAYER)
             _remotePlaybackState.value = PlaybackState.Error(castErrorMessage(e))
         }
     }
@@ -207,7 +207,7 @@ class CastManager(private val context: Context) {
 
             client.load(loadRequest)
         } catch (e: Exception) {
-            DebugLogger.log("Cast: updateMetadata error — ${e.message}", DebugLogger.Category.PLAYER)
+            DebugLogger.log("Cast: updateMetadata error — ${e::class.simpleName}", DebugLogger.Category.PLAYER)
         }
     }
 }

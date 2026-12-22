@@ -104,6 +104,9 @@ sealed interface PlaybackSource {
     /** Live radio / IPTV channel stream. */
     data class Radio(val channel: Channel) : PlaybackSource {
         override val currentItem: NowPlayingItem get() = channel.asNowPlayingItem()
+
+        /** For the log: without the channel's addresses, which can hold a login (beads_adagio-hgd). */
+        override fun toString(): String = "Radio(id=${channel.id}, name=${channel.name})"
     }
 
     /**

@@ -1,7 +1,6 @@
 package com.adagiostream.android.service.player
 
 import com.adagiostream.android.util.DebugLogger
-import com.adagiostream.android.util.UrlSanitizer
 import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.Cookie
@@ -218,7 +217,7 @@ class TimeShiftBuffer(
         } catch (e: GiveUp) {
             log("giving up: ${e.message}")
         } catch (e: Exception) { // e.g. a URL OkHttp can't parse; never a crash
-            log("giving up: $e")
+            log("giving up: ${e.javaClass.simpleName}") // the message can quote a piece of the URL
             if (demux == null) event = Event.Direct("unexpected ${e.javaClass.simpleName}")
         } finally {
             client.connectionPool.evictAll()
@@ -553,7 +552,7 @@ class TimeShiftBuffer(
     }
 
     private fun log(message: String) =
-        DebugLogger.log("TimeShift: ${UrlSanitizer.redact(message)}", DebugLogger.Category.TIMESHIFT)
+        DebugLogger.log("TimeShift: $message", DebugLogger.Category.TIMESHIFT)
 
     /** In memory, for this station only: the login or session cookie a redirect sets. */
     private class SessionCookies : CookieJar {

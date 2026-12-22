@@ -1,5 +1,6 @@
 package com.adagiostream.android.service.player
 
+import com.adagiostream.android.model.Channel
 import com.adagiostream.android.testutil.TestFixtures
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -79,6 +80,14 @@ class PlaybackSourceTest {
     }
 
     // ---- Audiobook token redaction (beads_adagio-59p.1.7 E1) --------------
+
+    @Test
+    fun `radio toString does not hold the station's addresses (hgd)`() {
+        val channel = Channel(
+            id = "c-1", name = "Jazz", streamURL = "http://h/alice/s3cret/a.ts", logoURL = "http://h/logo?x=s3cret", group = "G",
+        )
+        assertEquals("Radio(id=c-1, name=Jazz)", PlaybackSource.Radio(channel).toString())
+    }
 
     @Test
     fun `audiobook toString does not leak the tokened cover url`() {

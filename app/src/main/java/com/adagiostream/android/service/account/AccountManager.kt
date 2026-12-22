@@ -1204,7 +1204,7 @@ class AccountManager @Inject constructor(
                         isStreamUrlFilename(track.title, channel.streamURL) -> {
                             // beads_adagio-59p.3.5: never surface the stream
                             // URL's filename (e.g. "20998.ts") as a track title.
-                            DebugLogger.log("Rejected stream-URL filename as title: '${track.title}'", DebugLogger.Category.SXM)
+                            DebugLogger.log("Rejected stream-URL filename as title", DebugLogger.Category.SXM)
                         }
                         else -> {
                             lastRealSeen[channel.id] = now
