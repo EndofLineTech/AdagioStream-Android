@@ -476,6 +476,47 @@ class ABSProgressSyncQueueTest {
     }
 
     @Test
+    fun `an old place the server has a newer one for is not sent after the account is removed and added again`() = runTest {
+        for (restart in listOf(false, true)) {
+            queueFile().delete()
+            batches.clear()
+            // With Bob on the same server it could be his, so it is kept; Ann's server has a newer one.
+            accounts = listOf(ann, bob, other)
+            writeOldFile("book1" to 50.0)
+            var queue = queue()
+            queue.synced(update("book1", 80.0, 2_000, readOrder = 1), ann)
+            // Bob's account is removed, Ann's removed and added again, typed a little differently: a new account ID.
+            val again = account("new", "https://ONE.example:443/", "ann")
+            accounts = listOf(other, again)
+            if (restart) queue = queue()
+            assertNull("restart: $restart", queue.pendingPosition(again, "book1"))
+            assertTrue(queue.flush(server(), again))
+            assertEquals("restart: $restart", emptyList<Any>(), batches)
+            assertFalse("not for another server either", "example" in queueFile().readText())
+        }
+    }
+
+    @Test
+    fun `an old place an older version marked for an account is still held, also after it is added again`() = runTest {
+        accounts = listOf(ann, other)
+        queueFile().writeText(
+            """[{"libraryItemId":"book1","currentTime":50.0,"duration":1000.0,"progress":0.05,"isFinished":false,""" +
+                """"lastUpdate":1000,"owner":{"notFor":["a"]}}]""",
+        )
+        val queue = queue()
+        assertNull(queue.pendingPosition(ann, "book1"))
+        assertTrue(queue.flush(server(), ann))
+        assertEquals(emptyList<Any>(), batches)
+        val again = account("new", "https://one.example", "ann")
+        accounts = listOf(other, again)
+        val restarted = queue()
+        assertNull(restarted.pendingPosition(again, "book1"))
+        assertTrue(restarted.flush(server(), again))
+        assertEquals(emptyList<Any>(), batches)
+        assertEquals(50.0, restarted.snapshot().single().currentTime, 0.0)
+    }
+
+    @Test
     fun `starting again does not write the file`() {
         queue().enqueue(update("book1", 50.0, 1_000), ann)
         queueFile().setLastModified(1_000_000)

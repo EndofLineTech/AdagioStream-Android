@@ -210,8 +210,21 @@ class ABSProgressSyncQueue(
         val stored = accounts()
         val account = stored.find { it.id == who.accountId } ?: return false
         if (id != null) return owner?.user != null && owner.user == who.user && stored.none { it.id == id }
-        return who.accountId !in owner?.notFor.orEmpty() && stored.none { it.id != account.id && it.host() == account.host() }
+        val marks = owner?.notFor.orEmpty()
+        return who.accountId !in marks && account.serverMark(libraryItemId) !in marks &&
+            stored.none { it.id != account.id && it.host() == account.host() }
     }
+
+    /** Stands for this account's server in a mark on a place in [libraryItemId]; hashed, as the file holds no address. */
+    private fun Account.serverMark(libraryItemId: String) =
+        UUID.nameUUIDFromBytes("$libraryItemId ${server()}".toByteArray()).toString()
+
+    /**
+     * [accountId]'s server, as a mark on this place: that outlives removing the account and adding it again, which
+     * gives it a new ID (beads_adagio-a7to). Its ID while it is not stored, as older versions marked them.
+     */
+    private fun AbsProgressUpdate.mark(accountId: String) =
+        accounts().find { it.id == accountId }?.serverMark(libraryItemId) ?: accountId
 
     /**
      * The server as typed in, in any case and with or without its scheme's port or a slash at the end: host, port and
@@ -247,7 +260,7 @@ class ABSProgressSyncQueue(
     /** [who] has a newer place: if it ever turns out that this one could only be theirs, it must not set them back. */
     private fun AbsProgressUpdate.notFor(who: PlaceOwner): AbsProgressUpdate {
         if (owner?.accountId != null || who.accountId == null) return this
-        return copy(owner = PlaceOwner(notFor = owner?.notFor.orEmpty() + who.accountId))
+        return copy(owner = PlaceOwner(notFor = owner?.notFor.orEmpty() + mark(who.accountId)))
     }
 
     /**
@@ -312,9 +325,14 @@ class ABSProgressSyncQueue(
             if (!settled) return false
             // All is read now, and the markers stopped what they had to: [sent] takes over.
             val markers = pending.filter { it.onServer }
-            if (markers.isNotEmpty()) {
-                markers.forEach(::noteSent)
-                pending = pending - markers.toSet()
+            markers.forEach(::noteSent)
+            // Marks by account ID, also an older version's, become the server's while the account is stored.
+            val marked = (pending - markers.toSet()).map { place ->
+                val owner = place.owner?.takeIf { it.notFor.isNotEmpty() } ?: return@map place
+                place.copy(owner = owner.copy(notFor = owner.notFor.map { place.mark(it) }.toSet()))
+            }
+            if (marked != pending) {
+                pending = marked
                 persist()
             }
             pending.filter { it.isFor(owner(account, it.libraryItemId)) }
