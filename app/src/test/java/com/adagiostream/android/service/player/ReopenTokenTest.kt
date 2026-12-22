@@ -796,7 +796,7 @@ class ReopenTokenTest : FakeVlcTest() {
     fun `a download is opened again without the server`() {
         val file = AbsAudioTrack(0, 0.0, 400.0, null, "file:///f0.m4b")
         start(offline = mockk(relaxed = true) {
-            coEvery { completeBook(any()) } returns OfflineAudiobook("b", "B", null, null, 0.0, AudiobookTimeline(listOf(file), emptyList()))
+            coEvery { completeBook(any()) } returns OfflineAudiobook("b", "B", null, null, 0.0, AudiobookTimeline(listOf(file), emptyList()), "a")
         })
         vlc(MediaPlayer.Event.EncounteredError)
         opens { wrapper.resume() }
