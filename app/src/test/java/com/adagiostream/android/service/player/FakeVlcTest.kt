@@ -28,6 +28,8 @@ import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.interfaces.IMedia
 import java.io.File
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -111,6 +113,16 @@ abstract class FakeVlcTest {
             check(System.nanoTime() < deadline) { "timed out: $what (state=$state status=$status events=$events)" }
             Thread.sleep(5)
         }
+    }
+
+    /**
+     * Waits until the player thread has run every command queued so far. [volume] is set there, not on
+     * Main, so a read without this can see a value from a few ticks back (beads_adagio-1g50).
+     */
+    protected fun settlePlayer() {
+        val done = CountDownLatch(1)
+        wrapper.playerThread.run("test") { done.countDown() }
+        check(done.await(10, TimeUnit.SECONDS)) { "the player thread is stuck" }
     }
 
     protected fun focus(change: Int) {

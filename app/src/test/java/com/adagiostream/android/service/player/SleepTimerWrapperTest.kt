@@ -344,6 +344,7 @@ class SleepTimerWrapperTest : FakeVlcTest() {
     fun `unplugged during the fade, it pauses, at full volume for the next play, and nothing starts it again`() {
         playLive()
         countdownWith(5_000)
+        settlePlayer()
         assertTrue("fading", volume < 100)
         unplug()
         assertEquals(PlaybackState.Paused, state)
@@ -444,6 +445,7 @@ class SleepTimerWrapperTest : FakeVlcTest() {
         countdownWith(4_000)
         wrapper.play(channel("b", live.url + "/b"))
         advance(1_200)
+        settlePlayer()
         assertTrue("old one at $volume", volume <= 44)
         val before = plays.get()
         advance(1_000)

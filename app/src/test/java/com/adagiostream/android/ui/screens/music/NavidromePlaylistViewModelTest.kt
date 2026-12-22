@@ -457,7 +457,8 @@ class NavidromePlaylistViewModelTest {
             cancelAndIgnoreRemainingEvents()
         }
 
-        assertEquals(originalTracks, viewModel.playlistTracks.value)
+        // By id: a Track's updatedAt is the second it was fetched, and the reload can fall in the next one (beads_adagio-42my).
+        assertEquals(originalTracks.map { it.id }, viewModel.playlistTracks.value.map { it.id })
     }
 
     @Test
