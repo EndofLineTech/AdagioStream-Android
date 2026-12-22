@@ -42,7 +42,10 @@ import javax.inject.Inject
  *
  * CRUD (baw.4.3):
  *  - Rename, delete and remove-track are optimistic — local state updates immediately.
- *  - On API error the local state is reverted and [playlistEditError] says what failed.
+ *  - On API error [playlistEditError] says what failed. Rename and delete are put back;
+ *    a failed remove-track reloads the playlist from the server instead (the server may
+ *    have applied it).
+ *  - Only the newest playlist load or reload may write the track list ([detailGen]).
  */
 @HiltViewModel
 class NavidromePlaylistViewModel @Inject constructor(
@@ -157,6 +160,13 @@ class NavidromePlaylistViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Bumped by every playlist load, reload and optimistic removal. An answer is used only if
+     * nothing newer started meanwhile: an older one landing last would show rows the server no
+     * longer holds, and removing by index from them hits the wrong song (PR #107 review).
+     */
+    private var detailGen = 0
+
     private val _playlistDetailState = MutableStateFlow<LoadState>(LoadState.Idle)
     val playlistDetailState: StateFlow<LoadState> = _playlistDetailState.asStateFlow()
 
@@ -174,19 +184,21 @@ class NavidromePlaylistViewModel @Inject constructor(
         if (_playlistDetailState.value is LoadState.Loading) return
 
         viewModelScope.launch {
+            val gen = ++detailGen
             _selectedPlaylist.value = playlist
             _playlistTracks.value = emptyList()
             _playlistDetailState.value = LoadState.Loading
             try {
                 val (updatedPlaylist, tracks) = currentApi.getPlaylist(playlist.id)
+                if (gen != detailGen) return@launch
                 _selectedPlaylist.value = updatedPlaylist
                 _playlistTracks.value = tracks
                 _playlistDetailState.value =
                     if (tracks.isEmpty()) LoadState.Empty else LoadState.Loaded
             } catch (e: NavidromeApiException) {
-                _playlistDetailState.value = LoadState.Error(e.playlistUserMessage)
+                if (gen == detailGen) _playlistDetailState.value = LoadState.Error(e.playlistUserMessage)
             } catch (e: Exception) {
-                _playlistDetailState.value = LoadState.Error(loadErrorMessage(e))
+                if (gen == detailGen) _playlistDetailState.value = LoadState.Error(loadErrorMessage(e))
             }
         }
     }
@@ -439,6 +451,7 @@ class NavidromePlaylistViewModel @Inject constructor(
         if (index !in oldTracks.indices) return
 
         _isRemovingTrack.value = true
+        detailGen++ // an older reload landing now must not bring the removed row back
         _playlistTracks.value = oldTracks.toMutableList().apply { removeAt(index) }
 
         // isRemovingTrack stays true through the reload, so no row can be removed from a stale list.
@@ -459,14 +472,20 @@ class NavidromePlaylistViewModel @Inject constructor(
      * row is left to remove by index.
      */
     private suspend fun reloadPlaylistDetail(currentApi: NavidromeApi, id: String) {
+        // Only the open playlist: a remove on A that answers after B was opened must not show A's rows in B.
+        if (_selectedPlaylist.value?.id != id) return
+        val gen = ++detailGen
+        fun stale() = gen != detailGen || _selectedPlaylist.value?.id != id
         try {
             val (updatedPlaylist, tracks) = currentApi.getPlaylist(id)
+            if (stale()) return
             _selectedPlaylist.value = updatedPlaylist
             _playlistTracks.value = tracks
             _playlistDetailState.value = if (tracks.isEmpty()) LoadState.Empty else LoadState.Loaded
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (stale()) return
             _playlistTracks.value = emptyList()
             _playlistDetailState.value =
                 LoadState.Error((e as? NavidromeApiException)?.playlistUserMessage ?: loadErrorMessage(e))

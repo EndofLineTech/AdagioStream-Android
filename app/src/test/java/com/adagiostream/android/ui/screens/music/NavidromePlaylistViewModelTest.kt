@@ -861,31 +861,55 @@ class NavidromePlaylistViewModelTest {
 
     /**
      * A tiny server holding one playlist (P1 from the PR #107 review). updatePlaylist applies
-     * songIndexToRemove; the first [lostAnswers] of them lose the answer after the change was made.
+     * songIndexToRemove and songIdToAdd; the first [lostAnswers] of them lose the answer after the change
+     * was made. With [holdNextReload] set, the next getPlaylist answer is what the server held when it was
+     * asked, sent only once the latch opens ([reloadHeld] opens when it has been asked).
      */
     private inner class PlaylistServer(var songs: MutableList<String>, var lostAnswers: Int, var reloadFails: Boolean = false) :
         mockwebserver3.Dispatcher() {
         val removedIndexes = mutableListOf<Int>()
+        @Volatile var holdNextReload: java.util.concurrent.CountDownLatch? = null
+        val reloadHeld = java.util.concurrent.CountDownLatch(1)
+        /** Other playlists by id ("p1" is [songs]). */
+        val others = mutableMapOf<String, MutableList<String>>()
+        @Volatile var holdNextUpdate: java.util.concurrent.CountDownLatch? = null
+        val updateHeld = java.util.concurrent.CountDownLatch(1)
+        private fun listFor(id: String?) = if (id == "p1") songs else others.getValue(id!!)
         override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
             val url = request.url
             return when {
                 url.encodedPath.contains("updatePlaylist") -> {
+                    val list = listFor(url.queryParameter("playlistId"))
+                    url.queryParameterValues("songIdToAdd").forEach { list += it!! }
                     url.queryParameterValues("songIndexToRemove").forEach { i ->
                         removedIndexes += i!!.toInt()
-                        songs.removeAt(i.toInt())
+                        list.removeAt(i.toInt())
+                    }
+                    holdNextUpdate?.let { latch ->
+                        holdNextUpdate = null
+                        updateHeld.countDown()
+                        latch.await(10, TimeUnit.SECONDS)
                     }
                     if (lostAnswers-- > 0) {
                         MockResponse.Builder().onResponseStart(mockwebserver3.SocketEffect.ShutdownConnection).build()
                     } else statusOk()
                 }
-                url.encodedPath.contains("getPlaylist") ->
-                    if (reloadFails) MockResponse.Builder().code(500).build() else mockOk(playlistJson(songs))
+                url.encodedPath.contains("getPlaylist") -> {
+                    val id = url.queryParameter("id")
+                    val snapshot = synchronized(this) { listFor(id).toList() }
+                    holdNextReload?.let { latch ->
+                        holdNextReload = null
+                        reloadHeld.countDown()
+                        latch.await(10, TimeUnit.SECONDS)
+                    }
+                    if (reloadFails) MockResponse.Builder().code(500).build() else mockOk(playlistJson(snapshot, id!!))
+                }
                 else -> MockResponse.Builder().code(404).build()
             }
         }
     }
 
-    private fun playlistJson(songs: List<String>) = """{"subsonic-response":{"status":"ok","version":"1.16.1","playlist":{"id":"p1","name":"My Mix","songCount":${songs.size},"entry":[""" +
+    private fun playlistJson(songs: List<String>, id: String = "p1") = """{"subsonic-response":{"status":"ok","version":"1.16.1","playlist":{"id":"$id","name":"My Mix","songCount":${songs.size},"entry":[""" +
         songs.joinToString(",") { """{"id":"$it","albumId":"al1","artistId":"ar1","title":"$it","artist":"X","duration":100}""" } + "]}}}"
 
     /** A ViewModel whose client never retries, so a lost answer stays lost (OkHttp would resend it otherwise). */
@@ -917,11 +941,72 @@ class NavidromePlaylistViewModelTest {
 
         val c = vm.playlistTracks.value.indexOfFirst { it.id == "C" }
         vm.removeTrackAt(vm.selectedPlaylist.value!!, c)
-        vm.isRemovingTrack.first { it }
+        vm.playlistTracks.first { it.size == 2 }
         vm.isRemovingTrack.first { !it }
 
         assertEquals("the second remove must target C", listOf("A", "D"), fake.songs)
         assertEquals(listOf("A", "D"), vm.playlistTracks.value.map { it.id })
+    }
+
+    @Test
+    fun `a late reload from an earlier add never brings back a removed song`() = runTest {
+        val fake = PlaylistServer(mutableListOf("A", "B", "C", "D"), lostAnswers = 0)
+        server.dispatcher = fake
+        setSubsonicAccount()
+        val vm = noRetryViewModel()
+        vm.api.first { it != null }
+        vm.loadPlaylistDetail(com.adagiostream.android.service.navidrome.NavidromePlaylist(id = "p1", name = "My Mix", songCount = 4))
+        vm.playlistDetailState.first { it == NavidromePlaylistViewModel.LoadState.Loaded }
+        val release = java.util.concurrent.CountDownLatch(1)
+        fake.holdNextReload = release
+
+        try {
+            val add = vm.addTrackToPlaylist("p1", "X") // its reload answer, [A,B,C,D,X], stalls
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { fake.reloadHeld.await(5, TimeUnit.SECONDS) }
+            vm.removeTrackAt(vm.selectedPlaylist.value!!, 1) // B
+            vm.playlistTracks.first { l -> l.map { it.id } == listOf("A", "C", "D", "X") }
+            vm.isRemovingTrack.first { !it }
+
+            release.countDown() // the add's stale reload lands now
+            assertEquals(true, add.await())
+            assertEquals("a stale reload must not replace a newer one", listOf("A", "C", "D", "X"), vm.playlistTracks.value.map { it.id })
+        } finally {
+            release.countDown()
+        }
+
+        val c = vm.playlistTracks.value.indexOfFirst { it.id == "C" }
+        vm.removeTrackAt(vm.selectedPlaylist.value!!, c)
+        vm.playlistTracks.first { it.size == 3 }
+        vm.isRemovingTrack.first { !it }
+        assertEquals("the second remove must target C", listOf("A", "D", "X"), fake.songs)
+    }
+
+    @Test
+    fun `a reload for a playlist that is no longer open never fills the open one`() = runTest {
+        val fake = PlaylistServer(mutableListOf("A", "B", "C", "D"), lostAnswers = 0)
+        fake.others["p2"] = mutableListOf("E", "F", "G")
+        server.dispatcher = fake
+        setSubsonicAccount()
+        val vm = noRetryViewModel()
+        vm.api.first { it != null }
+        vm.loadPlaylistDetail(com.adagiostream.android.service.navidrome.NavidromePlaylist(id = "p1", name = "My Mix", songCount = 4))
+        vm.playlistDetailState.first { it == NavidromePlaylistViewModel.LoadState.Loaded }
+        val release = java.util.concurrent.CountDownLatch(1)
+        fake.holdNextUpdate = release
+
+        try {
+            vm.removeTrackAt(vm.selectedPlaylist.value!!, 1) // B of p1; the answer stalls
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { fake.updateHeld.await(5, TimeUnit.SECONDS) }
+            vm.loadPlaylistDetail(com.adagiostream.android.service.navidrome.NavidromePlaylist(id = "p2", name = "Other", songCount = 3))
+            vm.playlistTracks.first { l -> l.map { it.id } == listOf("E", "F", "G") }
+            release.countDown() // p1's remove answers, and its reload would follow
+            vm.isRemovingTrack.first { !it }
+        } finally {
+            release.countDown()
+        }
+
+        assertEquals("p2", vm.selectedPlaylist.value?.id)
+        assertEquals(listOf("E", "F", "G"), vm.playlistTracks.value.map { it.id })
     }
 
     @Test
