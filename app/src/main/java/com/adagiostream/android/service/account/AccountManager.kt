@@ -1016,7 +1016,7 @@ class AccountManager @Inject constructor(
         val config = account.type as? AccountType.XtreamCodes ?: return
 
         try {
-            val entries = xtreamApi.getShortEPG(streamId, config).filter { it.end > maxOf(clock(), it.start) }
+            val entries = xtreamApi.getShortEPG(streamId, config, clock()).filter { it.end > maxOf(clock(), it.start) }
             // A late reply must not bring back listings of an account removed, disabled or edited meanwhile.
             val current = _accounts.value.find { it.id == account.id }
             if (entries.isNotEmpty() && current?.isEnabled == true && current.type == account.type) {
