@@ -262,8 +262,11 @@ class AudiobookPlaybackCoordinator(
      */
     private var lastObservedGlobal = 0.0
 
-    /** In-memory last-known positions — resume precedence level 4. */
-    private val lastKnownPositions = mutableMapOf<String, Double>()
+    /**
+     * In-memory last-known positions, by [placeKey] — resume precedence level 4. Written on Main only, so a newer
+     * place is never overwritten by an older one; read from any thread.
+     */
+    private val lastKnownPositions = ConcurrentHashMap<String, Double>()
 
     private var tickerJob: Job? = null
 
@@ -501,7 +504,7 @@ class AudiobookPlaybackCoordinator(
         if (!offlineMode()) runCatching { queue.flush(api, account) }
         // While an older send of it may still land, the server's place can be older than the app's (beads_adagio-kpl5).
         val pendingPosition = queue.pendingPosition(account, libraryItemId, episodeId)
-            ?: lastKnownPositions[progressKey(libraryItemId, episodeId)]?.takeIf { sends.isBusy(placeKey(account, libraryItemId, episodeId)) }
+            ?: placeKey(account, libraryItemId, episodeId).let { key -> lastKnownPositions[key]?.takeIf { sends.isBusy(key) } }
 
         // Shelf/recent taps have no episode list in hand — fetch the show once
         // here so auto-play-next works from every entry point. Best-effort: a
@@ -545,7 +548,7 @@ class AudiobookPlaybackCoordinator(
                 return false
             }
             return withContext(mainDispatcher) {
-                val place = pendingPosition ?: offlinePlace(offline, episodeId)
+                val place = pendingPosition ?: offlinePlace(account, offline, episodeId)
                 (request.mayStart() && !request.isOver(place, offline.timeline.totalDuration)).also {
                     if (it) startOffline(api, account, offline, resumeOverride, pendingPosition, ctx, episodeId)
                 }
@@ -562,7 +565,7 @@ class AudiobookPlaybackCoordinator(
             return false
         }
         val started = withContext(mainDispatcher) {
-            val place = pendingPosition ?: session.currentTime ?: lastKnownPositions[progressKey(libraryItemId, episodeId)]
+            val place = pendingPosition ?: session.currentTime ?: lastKnownPositions[placeKey(account, libraryItemId, episodeId)]
             (request.mayStart() && !request.isOver(place, timeline.totalDuration)).also {
                 if (it) startOnline(api, account, session, timeline, libraryItemId, episodeId, ctx, resumeOverride, pendingPosition)
             }
@@ -576,8 +579,8 @@ class AudiobookPlaybackCoordinator(
         return progress?.isFinished == true
     }
 
-    private fun offlinePlace(offline: OfflineAudiobook, episodeId: String?): Double? =
-        lastKnownPositions[progressKey(offline.libraryItemId, episodeId)] ?: offline.currentTime.takeIf { it > 0.0 }
+    private fun offlinePlace(account: Account, offline: OfflineAudiobook, episodeId: String?): Double? =
+        lastKnownPositions[placeKey(account, offline.libraryItemId, episodeId)] ?: offline.currentTime.takeIf { it > 0.0 }
 
     private fun startOnline(
         api: AudiobookshelfApi,
@@ -616,7 +619,7 @@ class AudiobookPlaybackCoordinator(
             override = resumeOverride,
             pendingQueue = pendingPosition,
             sessionTime = session.currentTime,
-            cached = lastKnownPositions[progressKey(libraryItemId, episodeId)],
+            cached = lastKnownPositions[placeKey(account, libraryItemId, episodeId)],
             duration = totalDuration,
         ).coerceIn(0.0, timeline.totalDuration)
 
@@ -663,7 +666,7 @@ class AudiobookPlaybackCoordinator(
             override = resumeOverride,
             pendingQueue = pendingPosition,
             sessionTime = null,
-            cached = offlinePlace(offline, episodeId),
+            cached = offlinePlace(account, offline, episodeId),
             duration = totalDuration,
         ).coerceIn(0.0, offline.timeline.totalDuration)
 
@@ -921,7 +924,7 @@ class AudiobookPlaybackCoordinator(
                 ?.takeIf { sends.take(it.placeKey, readOrder) }?.also {
                 lastSyncedGlobal = global
                 lastSyncAtMs = clock()
-                lastKnownPositions[progressKey(it.libraryItemId, it.episodeId)] = global
+                lastKnownPositions[it.placeKey] = global
             }
         } ?: return
         // Review B1: cache UNCONDITIONALLY — online listening must keep the
@@ -961,8 +964,8 @@ class AudiobookPlaybackCoordinator(
         /**
          * [wait] false: at once, for a send the listener waits for. It takes the turn when it is free, so every later
          * send waits for it. Else an older one is on its way and may land after it (beads_adagio-kpl5): it goes anyway,
-         * and keeps a place in line behind the older ones until it is done too; then [again] sends it again, unless a
-         * newer place was read meanwhile, which goes after.
+         * and keeps a place in line behind the older ones until it is done too; then [again] sends the newest place
+         * again, which may be one read since that was never sent (no session, for example).
          */
         suspend fun run(
             key: String,
@@ -977,7 +980,7 @@ class AudiobookPlaybackCoordinator(
             if (turn.tryLock()) return try { send() } finally { turn.unlock() }
             val done = CompletableDeferred<Unit>()
             // Undispatched: in line before any send that starts after this one.
-            scope.launch(start = CoroutineStart.UNDISPATCHED) { turn.withLock { done.await(); if (newest[key] == order) again() } }
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { turn.withLock { done.await(); again() } }
             try { send() } finally { done.complete(Unit) }
         }
     }
@@ -985,7 +988,7 @@ class AudiobookPlaybackCoordinator(
     /** To the server, or the offline queue when it can't be reached. */
     private val sends = InOrder(scope)
 
-    /** To the download's manifest. */
+    /** To the download's manifest. Always waits for its turn, so [scope] and `again` go unused here. */
     private val cachedPlaces = InOrder(scope)
 
     private val FinalState.placeKey get() = placeKey(account, libraryItemId, episodeId)
@@ -1177,7 +1180,8 @@ class AudiobookPlaybackCoordinator(
         tickerJob?.cancel()
         val itemId = libraryItemId
         val epId = episodeId
-        itemId?.let { lastKnownPositions[progressKey(it, epId)] = lastObservedGlobal }
+        val acct = account
+        if (itemId != null && acct != null) lastKnownPositions[placeKey(acct, itemId, epId)] = lastObservedGlobal
         sessionId = null
         timeline = null
         currentFile = null
@@ -1196,11 +1200,12 @@ class AudiobookPlaybackCoordinator(
      * The queue file has it all along, see [syncAt].
      */
     private suspend fun runFinalSync(f: FinalState, wait: Boolean = true) {
-        lastKnownPositions[progressKey(f.libraryItemId, f.episodeId)] = f.global
         cachePositionToManifest(f) // B1: also on clean finalize
         enqueueFinal(f)
         val again: suspend () -> Unit = {
-            enqueueFinal(f) // a flush may have sent it before the older one landed
+            // The queue keeps the newest place read: this one, unless a newer one was read meanwhile. A flush may
+            // have sent this one before the older one landed.
+            enqueueFinal(f)
             runCatching { queue.flush(f.api, f.account) }
         }
         sends.run(f.placeKey, f.readOrder, wait, again) {
@@ -1239,6 +1244,7 @@ class AudiobookPlaybackCoordinator(
                 lastSyncedGlobal = it.global
                 lastSyncAtMs = clock()
                 closedSessionId = it.sessionId
+                lastKnownPositions[it.placeKey] = it.global
             }
         }
         final?.let { runFinalSync(it, wait = false) } // the next item doesn't wait for a send still on its way
@@ -1250,6 +1256,7 @@ class AudiobookPlaybackCoordinator(
         ended = false
         chosenNext = null
         val final = finalState() ?: return
+        lastKnownPositions[final.placeKey] = final.global
         val reopened = final.sessionId != closedSessionId
         if (final.libraryItemId == nextItemId && final.episodeId == nextEpisodeId) { // its place is set anew
             if (reopened) final.sessionId?.let { scope.launch { final.api.closeSession(it) } }

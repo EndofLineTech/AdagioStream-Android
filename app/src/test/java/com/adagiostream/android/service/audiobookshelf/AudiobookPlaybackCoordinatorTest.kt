@@ -881,6 +881,49 @@ class AudiobookPlaybackCoordinatorTest {
     }
 
     @Test
+    fun `back to a book on one account, it never resumes from another account's place in it`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.syncSession(any(), any(), any(), any()) } coAnswers { if (arg<Double>(1) == 20.0) gate.await() }
+        val other = account.copy(
+            id = "acct2",
+            type = AccountType.Audiobookshelf(host = "https://abs.example", username = "u2", accessToken = "at2", refreshToken = "rt2"),
+        )
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        nowMs = 20_000; player.positionMs = 20_000
+        c.onTick() // 20, slow
+        nowMs = 21_000; player.positionMs = 50_000
+        c.onTick()
+        coEvery { api.openPlaybackSession("book1", any(), any(), any()) } returns session("sess2")
+        c.playAudiobook(other, "book1") // the same book on the other account
+        c.seekTo(200.0)
+        coEvery { api.openPlaybackSession("book1", any(), any(), any()) } returns session("sess3", currentTime = 20.0)
+        c.playAudiobook(account, "book1") // back, while 20 is still on its way
+        assertEquals(50_000L, player.lastPlay!!.startPositionMs)
+        gate.complete(Unit)
+    }
+
+    @Test
+    fun `a place read without a session after coming back is sent once the older sync is done`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val server = book1Server(20.0, gate)
+        val c = coordinator(FakeOfflineSource(offlineBook()))
+        c.playAudiobook(account, "book1")
+        nowMs = 20_000; player.positionMs = 20_000
+        c.onTick() // 20, slow
+        nowMs = 21_000; player.positionMs = 50_000
+        c.onTick()
+        c.playAudiobook(account, "book2") // 50 at once
+        coEvery { api.openPlaybackSession("book1", any(), any(), any()) } throws
+            AudiobookshelfApiException.Unreachable(IOException("no route"))
+        c.playAudiobook(account, "book1") // back, from the download
+        player.positionMs = 80_000
+        playerState.value = PlaybackState.Paused // 80, queued only
+        gate.complete(Unit) // 20 lands after 50
+        assertEquals("$server", 80.0, server.last(), 0.0)
+    }
+
+    @Test
     fun `a pause after coming back waits for the switch's last sync still on its way`() = runTest {
         val gate = CompletableDeferred<Unit>()
         val server = book1Server(50.0, gate)
