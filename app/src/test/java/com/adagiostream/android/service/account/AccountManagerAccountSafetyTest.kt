@@ -4,6 +4,7 @@ import com.adagiostream.android.model.LovedTrack
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AppSettings
+import com.adagiostream.android.service.audiobookshelf.ABSProgressSyncQueue
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfAuth
 import com.adagiostream.android.service.metadata.ESPNScoreService
 import com.adagiostream.android.service.persistence.AccountStorageException
@@ -69,10 +70,12 @@ class AccountManagerAccountSafetyTest {
 
     private fun account(id: String) = Account(id, id.uppercase(), AccountType.Subsonic("https://$id.example", "u", "p"))
 
+    private val places = mockk<ABSProgressSyncQueue>(relaxed = true)
+
     private fun manager() = AccountManager(
         persistence, testHttpClient(), mockk(relaxed = true),
         mockk<ESPNScoreService>(relaxed = true) { every { gamesByChannel } returns MutableStateFlow(emptyMap()) },
-        custom, downloads,
+        custom, downloads, { places },
     )
 
     private val signIn = AccountType.Audiobookshelf("https://abs.example", "u", "acc-1", "ref-1")
@@ -304,6 +307,22 @@ class AccountManagerAccountSafetyTest {
         refresh.join()
         assertEquals(stored, manager.accounts.value)
         return stored
+    }
+
+    /** beads_adagio-ousq */
+    @Test
+    fun `an edited account's queued book places go with it, once the edit is stored`() = runTest {
+        firstRead.complete(Unit)
+        stored = listOf(a, abs)
+        val manager = manager()
+        manager.awaitInitialLoad()
+        val edited = abs.copy(type = signIn.copy(host = "https://abs.example:8443"))
+        writable = false
+        storageError { manager.updateAccount(edited) }
+        coVerify(exactly = 0) { places.accountEdited(any(), any()) }
+        writable = true
+        manager.updateAccount(edited)
+        coVerify(exactly = 1) { places.accountEdited(abs, edited) }
     }
 
     @Test

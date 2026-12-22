@@ -928,6 +928,39 @@ class AudiobookPlaybackCoordinatorTest {
         assertEquals("$server", 80.0, server.last(), 0.0)
     }
 
+    /** beads_adagio-6ix4 */
+    @Test
+    fun `the same book on another account still sends the first account's last place`() = runTest {
+        val other = account.copy(
+            id = "acct2",
+            type = AccountType.Audiobookshelf(host = "https://abs.example", username = "u2", accessToken = "at2", refreshToken = "rt2"),
+        )
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.openPlaybackSession("book1", any(), any(), any()) } returns session()
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        player.positionMs = 30_000
+        c.onTick()
+        coEvery { api.openPlaybackSession("book1", any(), any(), any()) } coAnswers { gate.await(); session("sess2") }
+        launch(UnconfinedTestDispatcher(testScheduler)) { c.playAudiobook(other, "book1") }
+        player.positionMs = 42_000 // still heard on the first account while the other one opens
+        c.onTick()
+        gate.complete(Unit)
+        coVerify { api.syncSession("sess1", currentTime = 42.0, timeListened = any(), duration = 400.0) }
+        assertEquals(42.0, c.lastKnownPlace(account, "book1", null)!!, 1e-9)
+    }
+
+    /** beads_adagio-6ix4 */
+    @Test
+    fun `the active item chosen on another account is not the active item`() = runTest {
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        val allowed = player.reopensAllowed
+        coEvery { api.openPlaybackSession(any(), any(), any(), any()) } throws AudiobookshelfApiException.TimedOut
+        c.playAudiobook(account.copy(id = "acct2"), "book1")
+        assertEquals(allowed, player.reopensAllowed)
+    }
+
     @Test
     fun `a pause after coming back waits for the switch's last sync still on its way`() = runTest {
         val gate = CompletableDeferred<Unit>()
