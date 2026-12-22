@@ -6,6 +6,7 @@
     <exclude domain="file" path="accounts.json" />
     <exclude domain="file" path="settings.json" />
     <exclude domain="file" path="favorites.json" />
+    <exclude domain="file" path="favorite_channels.json" />
     <exclude domain="file" path="loved_tracks.json" />
     <exclude domain="file" path="last_played.txt" />
     <exclude domain="file" path="custom_playlists.json" />

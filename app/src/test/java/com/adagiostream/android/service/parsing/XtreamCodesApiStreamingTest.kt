@@ -2,6 +2,7 @@ package com.adagiostream.android.service.parsing
 
 import com.adagiostream.android.model.AccountType
 import kotlinx.coroutines.runBlocking
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
@@ -139,6 +140,24 @@ class XtreamCodesApiStreamingTest {
             }
         }
         XtreamCodesApi(client).getChannels(AccountType.XtreamCodes(host = "http://example.com", username = "u", password = "p"))
+    }
+
+    /** beads_adagio-bxtw: a login with `/`, `@`, `:` or a space still makes an address the server can read. */
+    @Test
+    fun `logins are encoded in stream addresses`() = runBlocking {
+        val client = buildClient { req ->
+            val url = req.url.toString()
+            when {
+                url.contains("action=get_live_categories") -> "[]"
+                url.contains("action=get_live_streams") -> """[{"stream_id":101,"name":"CNN","container_extension":"ts"}]"""
+                else -> """{"user_info":{"auth":1}}"""
+            }
+        }
+        val login = AccountType.XtreamCodes(host = "http://example.com", username = "fan@home", password = "p/w:1 x")
+        val address = XtreamCodesApi(client).getChannels(login).single().streamURL
+
+        assertEquals("http://example.com/live/fan%40home/p%2Fw%3A1%20x/101.ts", address)
+        assertEquals(listOf("live", "fan@home", "p/w:1 x", "101.ts"), address.toHttpUrl().pathSegments)
     }
 
     @Test

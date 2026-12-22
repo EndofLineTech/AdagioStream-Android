@@ -72,12 +72,30 @@ fun unreadableMessage(what: String, forGood: Boolean): String = if (forGood) {
 /** [message] is [unreadableMessage]. No cause, as for [AccountStorageException]. */
 class StoredDataUnreadableException(what: String, forGood: Boolean) : Exception(unreadableMessage(what, forGood))
 
+/**
+ * A stored favourite "old:N": entry N of the old favourites file, kept aside, that is not tied to one account's
+ * channel yet (beads_adagio-bxtw). Hidden, and matched again at later loads.
+ */
+const val OLD_FAVORITE = "old:"
+
+/** N of an [OLD_FAVORITE] entry, else null. */
+fun oldFavoriteIndex(id: String): Int? = if (id.startsWith(OLD_FAVORITE)) id.removePrefix(OLD_FAVORITE).toIntOrNull() else null
+
+/**
+ * The channel ID of a stored favourite. An account's channel is stored with what finds it again in the same account
+ * added anew, after lines: AccountManager.favoriteEntry. Channel IDs hold no line break.
+ */
+fun favoriteId(entry: String): String = entry.substringBefore('\n')
+
 /** What Export My Data takes from storage. */
 data class StoredForExport(
     val lovedTracks: List<LovedTrack>,
     val playlists: List<CustomPlaylist>,
     val settings: AppSettings,
-    /** As stored: `name|stream address` (AccountManager.favoriteKey), also those of accounts that are off. */
+    /**
+     * As stored, also those of accounts that are off: [favoriteId]s with what finds them again, or
+     * `name|stream address` (before beads_adagio-bxtw, and for each [OLD_FAVORITE] entry).
+     */
     val favorites: List<String> = emptyList(),
 )
 
@@ -174,8 +192,15 @@ class PersistenceService(
     private val legacyProvidersFile: File
         get() = File(context.filesDir, "providers.json")
 
+    /** Before beads_adagio-bxtw: `name|stream address`, which can hold a login. */
     private val favoritesFile: File
         get() = File(context.filesDir, "favorites.json")
+    /** Channel IDs ("<account id>:<id sent>", or a playlist entry's ID; see [favoriteId]) and [OLD_FAVORITE] entries. */
+    private val favoriteChannelsFile: File
+        get() = File(context.filesDir, "favorite_channels.json")
+    /** [favoritesFile] as it was converted, while [OLD_FAVORITE] entries need it. Not backed up: it can hold logins. */
+    private val oldFavoritesCopy: File
+        get() = File(context.noBackupFilesDir, "favorites_before_ids.json")
 
     private val settingsFile: File
         get() = File(context.filesDir, "settings.json")
@@ -349,18 +374,62 @@ class PersistenceService(
      */
     suspend fun loadForExport(): StoredForExport = mutex.withLock {
         if (readStoredAccounts().any { decodeAccount(it) == null }) throw UnknownAccountsException()
-        val favorites = readForExport<List<String>>(favoritesFile, "favorites").orEmpty()
+        val favorites = if (favoritesNeedConversionNow()) {
+            readForExport<List<String>>(favoritesFile, "favorites").orEmpty()
+        } else {
+            val ids = readForExport<List<String>>(favoriteChannelsFile, "favorites").orEmpty()
+            val old = if (ids.any { oldFavoriteIndex(it) != null }) readForExport<List<String>>(oldFavoritesCopy, "favorites") else null
+            ids.map { id -> oldFavoriteIndex(id)?.let { old?.getOrNull(it) } ?: id }
+        }
         val lovedTracks = readForExport<List<LovedTrack>>(lovedTracksFile, "loved songs").orEmpty()
         val playlists = readForExport<List<CustomPlaylist>>(customPlaylistsFile, "playlists").orEmpty()
         readForExport<AppSettings>(settingsFile, "settings")
         StoredForExport(lovedTracks, playlists, loadSettingsSync(), favorites)
     }
 
-    /** Throws when the stored ones can't be read for the moment; see [readList]. */
-    suspend fun loadFavoriteIds(): List<String> = mutex.withLock { readList(favoritesFile) }
+    private fun favoritesNeedConversionNow() = favoritesFile.exists() && !favoriteChannelsFile.exists()
 
+    /** Whether the favourites are still stored by `name|stream address`, until [convertFavorites]. */
+    suspend fun favoritesNeedConversion(): Boolean = mutex.withLock { favoritesNeedConversionNow() }
+
+    /**
+     * The stored favourites, in the old form while [favoritesNeedConversion]. Throws when the stored ones can't be
+     * read for the moment; see [readList].
+     */
+    suspend fun loadFavoriteIds(): List<String> = mutex.withLock {
+        if (favoritesNeedConversionNow()) return@withLock readList(favoritesFile)
+        dropOldFavorites(keepCopy = true)
+        readList(favoriteChannelsFile)
+    }
+
+    /** The old favourites the [OLD_FAVORITE] entries stand for; see [readList]. */
+    suspend fun loadOldFavorites(): List<String> = mutex.withLock { readList(oldFavoritesCopy) }
+
+    /** In the form they were loaded in. */
     suspend fun saveFavoriteIds(ids: List<String>) = mutex.withLock {
-        write(favoritesFile, json.encodeToString(ids))
+        if (favoritesNeedConversionNow()) return@withLock write(favoritesFile, json.encodeToString(ids))
+        write(favoriteChannelsFile, json.encodeToString(ids))
+        dropOldFavorites(keepCopy = ids.any { oldFavoriteIndex(it) != null })
+    }
+
+    /**
+     * Stores the favourites by channel ID instead of `name|stream address` (beads_adagio-bxtw): first a copy of the
+     * old file, out of backups, for the [OLD_FAVORITE] entries of [ids]; then [ids]; then the old file goes. Throws,
+     * with the old file still in use, when the copy or [ids] can't be written, or when the old file can't be read
+     * or decoded: then it stays as before, to be replaced by a save that keeps a copy of it (SafeFiles).
+     */
+    suspend fun convertFavorites(ids: List<String>) = mutex.withLock {
+        check(favoritesNeedConversionNow())
+        val old = tracked(favoritesFile) { favoritesFile.readText().also { json.decodeFromString<List<String>>(it) } }
+        write(oldFavoritesCopy, old)
+        write(favoriteChannelsFile, json.encodeToString(ids))
+        dropOldFavorites(keepCopy = ids.any { oldFavoriteIndex(it) != null })
+    }
+
+    /** No login stays with the favourites once converted. Tried again at each load and save when it fails. */
+    private fun dropOldFavorites(keepCopy: Boolean) {
+        runCatching { files.delete(favoritesFile) }
+        if (!keepCopy) runCatching { files.delete(oldFavoritesCopy) }
     }
 
     /**
@@ -397,6 +466,7 @@ class PersistenceService(
                 val existingInstall = isUpgradeInstall() || listOf(
                     encryptedAccountsFile,
                     favoritesFile,
+                    favoriteChannelsFile,
                     lovedTracksFile,
                     lastPlayedFile,
                     customPlaylistsFile,
@@ -443,6 +513,8 @@ class PersistenceService(
 
     suspend fun clearAllFavorites(): Unit = mutex.withLock {
         Files.deleteIfExists(favoritesFile.toPath())
+        Files.deleteIfExists(favoriteChannelsFile.toPath())
+        Files.deleteIfExists(oldFavoritesCopy.toPath())
     }
 
     private val deviceIdFile: File
@@ -578,6 +650,8 @@ class PersistenceService(
             legacyAccountsFile,
             legacyProvidersFile,
             favoritesFile,
+            favoriteChannelsFile,
+            oldFavoritesCopy,
             settingsFile,
             lovedTracksFile,
             lastPlayedFile,

@@ -484,6 +484,36 @@ class SettingsViewModelTest {
         assertEquals(problem.message, vm.exportError.value)
     }
 
+    /**
+     * beads_adagio-bxtw: favourites stored by channel ID are exported as before (parity-a41 is undecided): the
+     * channel's name and what is kept of its address, from every account's channels. Never a login.
+     */
+    @Test
+    fun `favourites stored by channel ID are exported by name and address, without logins`() = runTest {
+        every { persistenceService.loadSettingsSync() } returns AppSettings()
+        coEvery { persistenceService.loadForExport() } returns StoredForExport(
+            emptyList(), emptyList(), AppSettings(),
+            favorites = listOf(
+                "a:1\ntv.example\n1\nJazz FM", "Old|http://tv.example:8080/live/fan/made-up-pw/2.ts", "b:7\ntv.example\n7\nOff",
+            ),
+        )
+        every { accountManager.accounts } returns MutableStateFlow(emptyList())
+        every { accountManager.channelsOfEveryAccount } returns listOf(
+            TestFixtures.makeChannel(name = "Jazz FM").copy(id = "a:1", streamURL = "http://tv.example:8080/live/fan/made-up-pw/1.ts"),
+        )
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        vm.exportMyData()
+        advanceUntilIdle()
+
+        val json = requireNotNull(vm.exportJson.value)
+        val favorites = Json.parseToJsonElement(json).jsonObject.getValue("favorites").jsonArray.map { it.jsonPrimitive.content }
+        // B7: a channel not loaded, as an account that is off may not be.
+        assertEquals(listOf("Jazz FM|http://tv.example:8080 (ts)", "Old|http://tv.example:8080 (ts)", "(channel from a disabled account)"), favorites)
+        for (secret in listOf("fan", "made-up-pw")) assertFalse(secret, json.contains(secret))
+    }
+
     /** beads_adagio-lqf4: also those of accounts that are off or failed to load; never a login of their address. */
     @Test
     fun `the export lists the stored favourites, not those in memory, without logins`() = runTest {

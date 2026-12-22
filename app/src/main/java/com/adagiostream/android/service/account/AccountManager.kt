@@ -27,11 +27,15 @@ import com.adagiostream.android.service.audiobookshelf.ABSProgressSyncQueue
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfAuth
 import com.adagiostream.android.service.persistence.AccountStorageException
 import com.adagiostream.android.service.persistence.AccountsUnreadableException
+import com.adagiostream.android.service.persistence.OLD_FAVORITE
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.SettingsLoadResult
+import com.adagiostream.android.service.persistence.favoriteId
+import com.adagiostream.android.service.persistence.oldFavoriteIndex
 import com.adagiostream.android.service.persistence.unreadableMessage
 import com.adagiostream.android.service.player.CoverProvider
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
+import com.adagiostream.android.ui.screens.groups.reorderFavorites as reorderShown
 import com.adagiostream.android.util.DebugLogger
 import com.adagiostream.android.util.UrlSanitizer
 import kotlinx.coroutines.CompletableDeferred
@@ -73,6 +77,120 @@ class AccountManager @Inject constructor(
     private val bookPlaces: dagger.Lazy<ABSProgressSyncQueue>,
 ) : AccountRepository {
     companion object {
+        /** How a favourite was saved before beads_adagio-bxtw. The address can hold the login. */
+        private fun oldFavoriteKey(channel: Channel) = "${channel.name}|${channel.streamURL}"
+
+        /**
+         * What an old key of [channel] can be, as written: its address as it is, or decoded, as the login was typed
+         * before Xtream addresses encoded it (beads_adagio-bxtw). Old keys are never decoded: a login can hold "%41".
+         */
+        private fun oldKeys(channel: Channel): Set<String> {
+            val decoded = runCatching { java.net.URLDecoder.decode(channel.streamURL.replace("+", "%2B"), "UTF-8") }
+            return setOfNotNull(oldFavoriteKey(channel), decoded.getOrNull()?.let { "${channel.name}|$it" })
+        }
+
+        /**
+         * What finds an account's [channel] again when the account is added anew with another ID (after a device
+         * transfer, or deleted and added again: parity-1wr): the server's host, a hash of the [login] salted with the
+         * host, the ID sent and the name. Never the login itself. Null for a playlist entry.
+         */
+        internal fun channelFinder(
+            channel: Channel,
+            login: String?,
+            hash: (host: String, login: String) -> String = ::loginHash,
+        ): String? {
+            val account = channel.accountId ?: return null
+            val host = channel.streamURL.toHttpUrlOrNull()?.host.orEmpty()
+            val user = login?.let { hash(host, it) }.orEmpty()
+            return listOf(host, user, channel.id.removePrefix("$account:"), channel.name.replace('\n', ' ')).joinToString("\n")
+        }
+
+        private fun loginHash(host: String, login: String): String {
+            val bytes = java.security.MessageDigest.getInstance("SHA-256").digest("$host\u0000$login".toByteArray())
+            val hex = "0123456789abcdef"
+            return buildString(bytes.size * 2) { bytes.forEach { append(hex[(it.toInt() shr 4) and 15]).append(hex[it.toInt() and 15]) } }
+        }
+
+        /** Of an [account]: what tells its login from others on the server. Only ever hashed ([channelFinder]). */
+        internal fun loginOf(account: Account): String? = when (val type = account.type) {
+            is AccountType.XtreamCodes -> type.username
+            // No user name: the playlist's address, without a password, which can change.
+            is AccountType.M3U -> type.url.toHttpUrlOrNull()?.newBuilder()?.password("")
+                ?.removeAllQueryParameters("password")?.build()?.toString() ?: type.url
+            else -> null
+        }
+
+        /**
+         * A stored favourite, in lines: the channel ID ([favoriteId]); for an account's channel its [channelFinder]
+         * (four lines); then the IDs it had before it was matched again, and "!<account ID>" for each account that
+         * was there when its own was deleted: those never get it (B1).
+         */
+        private fun favoriteEntry(id: String, finder: String?, formerIds: List<String> = emptyList()) =
+            (listOfNotNull(id, finder) + formerIds).joinToString("\n")
+
+        private fun entryFinder(entry: String): String? =
+            entry.split('\n').takeIf { it.size >= 5 }?.subList(1, 5)?.joinToString("\n")
+
+        private fun formerIds(entry: String): List<String> = entry.split('\n').drop(5).filterNot { it.startsWith('!') }
+
+        private fun accountsBefore(entry: String): Set<String> =
+            entry.split('\n').drop(5).filter { it.startsWith('!') }.mapTo(HashSet()) { it.drop(1) }
+
+        /** [entry], which no account of [accountIds] may get when matched again. */
+        private fun notFor(entry: String, accountIds: Collection<String>): String {
+            val before = accountsBefore(entry)
+            return (listOf(entry) + accountIds.filter { it !in before }.map { "!$it" }).joinToString("\n")
+        }
+
+        /**
+         * [entries] whose account is not one of [accountIds] go to the one channel of [channels] with their
+         * [channelFinder] (by [finderOf]), keeping their old ID as a former one, of an account added since theirs
+         * went ([notFor]). Never a guess between two: else they stay, hidden. Nothing is worked out while every
+         * entry's account is there, which is the usual case: this runs on Main.
+         */
+        internal fun rematchFavorites(
+            entries: List<String>,
+            accountIds: Set<String>,
+            channels: List<Channel>,
+            finderOf: (Channel) -> String?,
+        ): List<String> {
+            fun isGone(entry: String) = entryFinder(entry) != null && favoriteId(entry).substringBefore(':') !in accountIds
+            if (entries.none(::isGone)) return entries
+            val byFinder = channels.mapNotNull { channel -> finderOf(channel)?.let { it to channel } }.groupBy({ it.first }, { it.second })
+            return entries.map { entry ->
+                if (!isGone(entry)) return@map entry
+                val id = favoriteId(entry)
+                val finder = entryFinder(entry) ?: return@map entry
+                val before = accountsBefore(entry)
+                val channel = byFinder[finder]?.filter { it.accountId !in before }?.singleOrNull() ?: return@map entry
+                favoriteEntry(channel.id, finder, formerIds(entry) + id)
+            }.distinctBy(::favoriteId)
+        }
+
+        /**
+         * [ids] with each [OLD_FAVORITE] entry, which stands for entry N of [old], replaced in its place by the
+         * [channels] with that `name|stream address` ([oldKeys]), when they are of one account; copies in the user's
+         * playlists go with them, as they were favourites too (as their channel, when they are a copy of one). Else
+         * it stays, hidden, to be matched at a later load: never guess between accounts (PR #119). The address holds
+         * the login, so it does tell accounts with other logins apart.
+         */
+        internal fun matchOldFavorites(
+            ids: List<String>,
+            old: List<String>,
+            channels: List<Channel>,
+            finderOf: (Channel) -> String? = { null },
+        ): List<String> {
+            val byKey = HashMap<String, MutableSet<Channel>>()
+            channels.forEach { channel -> oldKeys(channel).forEach { byKey.getOrPut(it) { LinkedHashSet() } += channel } }
+            val matched = mutableListOf<String>()
+            for (id in ids) {
+                val found = oldFavoriteIndex(id)?.let(old::getOrNull)?.let(byKey::get)
+                if (found == null || found.mapNotNullTo(HashSet()) { it.accountId }.size > 1) matched += id
+                else found.mapTo(matched) { favoriteEntry(it.id, finderOf(it)) }
+            }
+            return matched.distinctBy(::favoriteId)
+        }
+
         /** [short] wins over every programme it overlaps (a changed start counts); the rest of [full] stays. */
         internal fun mergeShortGuide(full: List<EPGEntry>, short: List<EPGEntry>): List<EPGEntry> =
             (full.filter { old -> short.none { it.start < old.end && old.start < it.end } } + short).sortedBy { it.start }
@@ -152,6 +270,10 @@ class AccountManager @Inject constructor(
     /** Hidden ones too: every channel that can be resumed. */
     val allChannels: List<Channel>
         get() = _channels.value + customChannels()
+
+    /** The channels of every account, also of those that are off, then those of the user's own playlists. */
+    val channelsOfEveryAccount: List<Channel>
+        get() = rawProviderChannels + customChannels()
 
     /** An account was deleted, or with null everything: whoever kept channels must drop them. */
     var onChannelsGone: (accountId: String?) -> Unit = {}
@@ -269,6 +391,10 @@ class AccountManager @Inject constructor(
     val lovedTracks: StateFlow<List<LovedTrack>> = _lovedTracks.asStateFlow()
 
     private var favoriteIds = mutableListOf<String>()
+    /** Still saved by `name|stream address`: until every account has loaded once (beads_adagio-bxtw). */
+    private var favoritesByAddress = false
+    /** A stored favourite's ID by each ID it had before it was matched again to a re-added account. */
+    private var formerFavoriteIds = mapOf<String, String>()
     private val _favoriteKeys = MutableStateFlow<Set<String>>(emptySet())
     val favoriteKeys: StateFlow<Set<String>> = _favoriteKeys.asStateFlow()
     var sortPrefixes: List<String> = listOf("Radio: ", "TV: ")
@@ -337,6 +463,8 @@ class AccountManager @Inject constructor(
         favoriteIds = mutableListOf()
         _favoriteKeys.value = emptySet()
         favoritesUnread = false
+        favoritesByAddress = false
+        formerFavoriteIds = emptyMap()
         lovedTracksUnread = false
         enabledGroups = null
         _enabledGroupNames.value = null
@@ -679,6 +807,7 @@ class AccountManager @Inject constructor(
 
     /** An account whose removal can't be stored stays; see [accountsError]. */
     suspend fun deleteAccount(accountId: String) {
+        keepFavoritesFromAccountsHere(accountId)
         var deleted: Account? = null
         val saved = tryChangeAccounts(onSaved = { notifyAccountEdited(accountId) }) { accounts ->
             deleted = accounts.find { it.id == accountId }
@@ -693,6 +822,24 @@ class AccountManager @Inject constructor(
         } finally {
             // Last: until the reload the car can still list the old channels, which gives their logos an address.
             deleted?.let { forgetCovers(it, logos) }
+        }
+    }
+
+    /**
+     * B1: the favourites of the account [accountId], about to be deleted, never go to an account that is here now
+     * when they are matched again: only to one added later, such as the same account added again (parity-1wr).
+     * Before the deletion: what is marked and then kept is harmless, unlike a deletion not marked.
+     */
+    private suspend fun keepFavoritesFromAccountsHere(accountId: String) {
+        fun isOwn(entry: String) = favoriteId(entry).substringBefore(':') == accountId && entryFinder(entry) != null
+        if (favoriteIds.none(::isOwn)) return
+        changeSaved("favorites", ::favoritesUnread) {
+            val here = _accounts.value.map { it.id }.filter { it != accountId }
+            val updated = favoriteIds.map { if (isOwn(it)) notFor(it, here) else it }
+            if (updated != favoriteIds) {
+                persistenceService.saveFavoriteIds(updated)
+                setFavorites(updated)
+            }
         }
     }
 
@@ -780,12 +927,12 @@ class AccountManager @Inject constructor(
             if (visibleChannels.isEmpty() && enabledError != null) _error.value = enabledError
 
             val withFavorites = visibleChannels.map { channel ->
-                val favKey = favoriteKey(channel)
-                channel.copy(isFavorite = favKey in favoriteIds)
+                channel.copy(isFavorite = favoriteKey(channel) in _favoriteKeys.value)
             }
 
             _channels.value = withFavorites
             rawProviderChannels = inventoryChannels
+            if (loadErrors.isEmpty()) convertFavorites(generation, inventoryChannels)
             val groupsReturned = showGroupsOfReturnedAccounts()
             rebuildGroups()
             channelAccountCount = channelAccounts.size
@@ -817,10 +964,12 @@ class AccountManager @Inject constructor(
     /** Reads the favourites and saved songs that were not read yet. Call with [savedListsMutex] held. */
     private suspend fun readSavedLists() {
         if (favoritesUnread) {
-            runCatching { persistenceService.loadFavoriteIds() }.onSuccess {
-                favoritesUnread = false
-                setFavorites(it)
-            }
+            runCatching { persistenceService.favoritesNeedConversion() to persistenceService.loadFavoriteIds() }
+                .onSuccess { (byAddress, ids) ->
+                    favoritesUnread = false
+                    favoritesByAddress = byAddress
+                    setFavorites(ids)
+                }
         }
         if (lovedTracksUnread) {
             runCatching { persistenceService.loadLovedTracks() }.onSuccess {
@@ -856,9 +1005,47 @@ class AccountManager @Inject constructor(
         }
     }
 
+    /**
+     * beads_adagio-bxtw: favourites saved by `name|stream address` are stored by channel ID instead, and old ones
+     * not matched yet ([matchOldFavorites]) are matched again, once every account's channels ([providerChannels],
+     * also of those that are off) and the playlists have loaded. A failure is only logged: tried at the next load.
+     */
+    private suspend fun convertFavorites(generation: Long, providerChannels: List<Channel>) = savedListsMutex.withLock {
+        if (generation != channelLoadGeneration.get() || favoritesUnread || accountsUnreadable != null) return@withLock
+        if (!customPlaylistManager.isLoaded.value || customPlaylistManager.loadError.value != null) return@withLock
+        // A copy of a channel is that channel's favourite, as before beads_adagio-bxtw (see favoriteKey).
+        val byId = providerChannels.associateBy { it.id }
+        val channels = providerChannels + customChannels().map { copy ->
+            sourceKey(copy)?.let { byId[it] ?: copy.copy(id = it) } ?: copy
+        }
+        try {
+            if (favoritesByAddress) {
+                val ids = matchOldFavorites(favoriteIds.indices.map { "$OLD_FAVORITE$it" }, favoriteIds, channels, channelFinders())
+                persistenceService.convertFavorites(ids)
+                favoritesByAddress = false
+                setFavorites(ids)
+            } else {
+                var ids: List<String> = favoriteIds
+                if (ids.any { oldFavoriteIndex(it) != null }) {
+                    ids = matchOldFavorites(ids, persistenceService.loadOldFavorites(), channels, channelFinders())
+                }
+                ids = rematchFavorites(ids, _accounts.value.mapTo(HashSet()) { it.id }, providerChannels, channelFinders())
+                if (ids != favoriteIds) {
+                    persistenceService.saveFavoriteIds(ids)
+                    setFavorites(ids)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            DebugLogger.log("Could not convert favorites", DebugLogger.Category.GENERAL)
+        }
+    }
+
     private fun setFavorites(ids: List<String>) {
         favoriteIds = ids.toMutableList()
-        val keys = ids.toSet()
+        val keys = ids.mapTo(HashSet(), ::storedKey)
+        formerFavoriteIds = if (favoritesByAddress) emptyMap() else ids.flatMap { e -> formerIds(e).map { it to favoriteId(e) } }.toMap()
         _favoriteKeys.value = keys
         _channels.value = _channels.value.map { channel ->
             val isFavorite = favoriteKey(channel) in keys
@@ -869,26 +1056,62 @@ class AccountManager @Inject constructor(
 
     suspend fun toggleFavorite(channel: Channel) = changeSaved("favorites", ::favoritesUnread) {
         val key = favoriteKey(channel)
-        val updated = if (key in favoriteIds) favoriteIds - key else favoriteIds + key
+        val updated = when {
+            favoriteIds.any { storedKey(it) == key } -> withoutFavorite(channel, key)
+            favoritesByAddress -> favoriteIds + key
+            else -> favoriteIds + favoriteEntry(key, keyChannel(channel, key)?.let(::channelFinder))
+        }
         persistenceService.saveFavoriteIds(updated)
         setFavorites(updated)
     }
 
-    suspend fun reorderFavorites(fromIndex: Int, toIndex: Int) {
+    /** [channel], or the channel it is a copy of, for its [favoriteKey] [key]. */
+    private fun keyChannel(channel: Channel, key: String) = if (channel.id == key) channel else rawProviderChannels.find { it.id == key }
+
+    /**
+     * The favourites without [channel]'s ([key]), and without what would bring it back: an entry of an account that
+     * is gone, which would be matched again to that channel, and an old one not matched yet that is its
+     * `name|stream address`. Call within [changeSaved].
+     */
+    private suspend fun withoutFavorite(channel: Channel, key: String): List<String> {
+        if (favoritesByAddress) return favoriteIds.filter { it != key && it !in oldKeys(channel) }
+        val target = keyChannel(channel, key)
+        val finder = target?.let(::channelFinder)
+        val accountIds = _accounts.value.mapTo(HashSet()) { it.id }
+        val itsOldKeys = listOfNotNull(channel, target).flatMapTo(HashSet(), ::oldKeys)
+        val old = if (favoriteIds.any { oldFavoriteIndex(it) != null }) persistenceService.loadOldFavorites() else emptyList()
+        return favoriteIds.filterNot { entry ->
+            val id = favoriteId(entry)
+            id == key ||
+                (finder != null && id.substringBefore(':') !in accountIds && entryFinder(entry) == finder) ||
+                oldFavoriteIndex(entry)?.let(old::getOrNull)?.let { it in itsOldKeys } == true
+        }
+    }
+
+    /**
+     * Moves a favourite within those [shown] ([favoriteKey]s), in their saved order, which a drag has changed
+     * already: favourites not shown, such as those of accounts that are off, keep their place.
+     */
+    suspend fun reorderFavorites(shown: Collection<String>, fromIndex: Int, toIndex: Int) {
         if (fromIndex == toIndex) return
         changeSaved("favorites", ::favoritesUnread) {
-            val updated = favoriteIds.toMutableList().apply { add(toIndex, removeAt(fromIndex)) }
+            val keys = shown.toSet()
+            val visible = favoriteIds.filter { storedKey(it) in keys }
+            if (fromIndex !in visible.indices || toIndex !in visible.indices) return@changeSaved
+            val updated = reorderShown(favoriteIds, visible, fromIndex, toIndex).toMutableList()
             persistenceService.saveFavoriteIds(updated)
             favoriteIds = updated
         }
     }
 
     fun favoriteIndexOf(channel: Channel): Int {
-        return favoriteIds.indexOf(favoriteKey(channel))
+        val key = favoriteKey(channel)
+        return favoriteIds.indexOfFirst { storedKey(it) == key }
     }
 
     suspend fun clearAllFavorites() = changeSaved("favorites", ::favoritesUnread) {
         persistenceService.clearAllFavorites()
+        favoritesByAddress = false
         setFavorites(emptyList())
     }
 
@@ -1386,7 +1609,7 @@ class AccountManager @Inject constructor(
                 }
             }
 
-        val custom = customChannels().map { it.copy(isFavorite = favoriteKey(it) in favoriteIds) }.groupBy { it.group }
+        val custom = customChannels().map { it.copy(isFavorite = favoriteKey(it) in _favoriteKeys.value) }.groupBy { it.group }
         _groupChannelCounts.value = allGrouped.mapValues { (_, channels) -> channels.size }
         _groupsWithCustom.value = _groups.value.map { group ->
             custom[group.name]?.let { group.copy(channels = sortChannels(group.channels + it)) } ?: group
@@ -1520,6 +1743,37 @@ class AccountManager @Inject constructor(
         return chunks
     }
 
-    fun favoriteKey(channel: Channel): String =
-        "${channel.name}|${channel.streamURL}"
+    /**
+     * What a favourite is known by: the channel's ID, of its account (beads_adagio-bxtw). A copy in the user's
+     * playlist is its channel's favourite, as when both had one `name|stream address`.
+     */
+    fun favoriteKey(channel: Channel): String = if (favoritesByAddress) {
+        oldKeys(channel).firstOrNull { it in _favoriteKeys.value } ?: oldFavoriteKey(channel)
+    } else {
+        sourceKey(channel) ?: channel.id
+    }
+
+    /** [favoriteKey] of a stored favourite: an old key as written. */
+    private fun storedKey(entry: String) = if (favoritesByAddress) entry else favoriteId(entry)
+
+    /** The channel a playlist entry was copied from, where it is now when its account was added again. */
+    private fun sourceKey(channel: Channel): String? = favoriteSource(channel)?.let { formerFavoriteIds[it] ?: it }
+
+    private fun channelFinder(channel: Channel): String? =
+        channelFinder(channel, _accounts.value.find { it.id == channel.accountId }?.let(::loginOf))
+
+    /** [channelFinder] for many channels: each account's login looked up, and hashed, once. */
+    private fun channelFinders(): (Channel) -> String? {
+        val logins = _accounts.value.associate { it.id to loginOf(it) }
+        val hashes = HashMap<Pair<String, String>, String>()
+        return { channel ->
+            channelFinder(channel, logins[channel.accountId]) { host, login -> hashes.getOrPut(host to login) { loginHash(host, login) } }
+        }
+    }
+
+    /** The channel a playlist entry was copied from. ponytail: a scan of the playlists, which are small. */
+    private fun favoriteSource(channel: Channel): String? = if (channel.accountId != null) null else
+        customPlaylistManager.playlists.value.firstNotNullOfOrNull { playlist ->
+            playlist.groups.firstNotNullOfOrNull { group -> group.entries.firstOrNull { it.id == channel.id } }
+        }?.sourceChannelID
 }

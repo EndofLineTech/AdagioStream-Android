@@ -66,7 +66,7 @@ class FavoritesViewModel @Inject constructor(
 
     fun onReorder(fromIndex: Int, toIndex: Int) {
         viewModelScope.launch {
-            accountManager.reorderFavorites(fromIndex, toIndex)
+            accountManager.reorderFavorites(favorites.value.map(accountManager::favoriteKey), fromIndex, toIndex)
         }
     }
 }
