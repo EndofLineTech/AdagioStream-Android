@@ -484,6 +484,33 @@ class SettingsViewModelTest {
         assertEquals(problem.message, vm.exportError.value)
     }
 
+    /**
+     * beads_adagio-bxtw: favourites stored by channel ID are exported as before (parity-a41 is undecided): the
+     * channel's name and what is kept of its address. Without the channel loaded, the ID, which holds no login.
+     */
+    @Test
+    fun `favourites stored by channel ID are exported by name and address, without logins`() = runTest {
+        every { persistenceService.loadSettingsSync() } returns AppSettings()
+        coEvery { persistenceService.loadForExport() } returns StoredForExport(
+            emptyList(), emptyList(), AppSettings(),
+            favorites = listOf("a:1", "Old|http://tv.example:8080/live/fan/made-up-pw/2.ts", "b:7"),
+        )
+        every { accountManager.accounts } returns MutableStateFlow(emptyList())
+        every { accountManager.allChannels } returns listOf(
+            TestFixtures.makeChannel(name = "Jazz FM").copy(id = "a:1", streamURL = "http://tv.example:8080/live/fan/made-up-pw/1.ts"),
+        )
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        vm.exportMyData()
+        advanceUntilIdle()
+
+        val json = requireNotNull(vm.exportJson.value)
+        val favorites = Json.parseToJsonElement(json).jsonObject.getValue("favorites").jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(listOf("Jazz FM|http://tv.example:8080 (ts)", "Old|http://tv.example:8080 (ts)", "b:7"), favorites)
+        for (secret in listOf("fan", "made-up-pw")) assertFalse(secret, json.contains(secret))
+    }
+
     /** beads_adagio-lqf4: also those of accounts that are off or failed to load; never a login of their address. */
     @Test
     fun `the export lists the stored favourites, not those in memory, without logins`() = runTest {

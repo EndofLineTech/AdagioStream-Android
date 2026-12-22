@@ -216,7 +216,7 @@ class SafeStorageTest {
     @Test
     fun `a failed save keeps the old file`() = runTest {
         service.saveFavoriteIds(listOf("old"))
-        blockWritesOf("favorites.json")
+        blockWritesOf("favorite_channels.json")
         assertTrue(runCatching { service.saveFavoriteIds(listOf("new")) }.isFailure)
         assertEquals(listOf("old"), service.loadFavoriteIds())
     }
@@ -341,7 +341,7 @@ class SafeStorageTest {
         service.saveLovedTracks(listOf(LovedTrack(artist = "A", title = "T", channelName = "C")))
         service.saveCustomPlaylists(listOf(CustomPlaylist(name = "P")))
         val reads = mapOf<String, suspend () -> Any?>(
-            "favorites.json" to { service.loadFavoriteIds() },
+            "favorite_channels.json" to { service.loadFavoriteIds() },
             "loved_tracks.json" to { service.loadLovedTracks() },
             "custom_playlists.json" to { service.loadCustomPlaylistsResult().getOrThrow() },
         )
@@ -397,7 +397,7 @@ class SafeStorageTest {
 
         val way = "start over with Settings → Advanced → Delete All My Data."
         for ((name, what) in listOf(
-            "favorites.json" to "favorites",
+            "favorite_channels.json" to "favorites",
             "loved_tracks.json" to "loved songs",
             "custom_playlists.json" to "playlists",
             "settings.json" to "settings",

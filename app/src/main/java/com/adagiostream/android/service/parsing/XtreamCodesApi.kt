@@ -86,7 +86,8 @@ class XtreamCodesApi(private val client: OkHttpClient) {
             streams.map { stream ->
                 val group = categoryMap[stream.categoryId] ?: "Uncategorized"
                 val ext = if (stream.containerExtension.isNullOrBlank()) preferredExt else stream.containerExtension
-                val streamUrl = "$baseUrl/live/${config.username}/${config.password}/${stream.streamId}.$ext"
+                // Encoded: a login can hold `/`, `@` or `#`. Not before beads_adagio-bxtw: favourites were saved by address.
+                val streamUrl = "$baseUrl/live/${pathSegment(config.username)}/${pathSegment(config.password)}/${stream.streamId}.$ext"
 
                 Channel(
                     id = stream.streamId.toString(),
@@ -143,6 +144,8 @@ class XtreamCodesApi(private val client: OkHttpClient) {
             emptyList()
         }
     }
+
+    private fun pathSegment(value: String) = java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
     private suspend fun authenticate(
         baseUrl: String,

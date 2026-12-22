@@ -407,7 +407,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     /**
-     * A stored favourite, `name|stream address` (AccountManager.favoriteKey), with only what [UrlSanitizer.address]
+     * A stored favourite, `name|stream address` (as before beads_adagio-bxtw), with only what [UrlSanitizer.address]
      * keeps of the address, as for the playlist entries: a stream address often holds a login. The address starts
      * at the first `|` before `scheme://`, as a name can hold a `|` too, and a `:` (`UK|BBC: One`).
      */
@@ -431,7 +431,12 @@ class SettingsViewModel @Inject constructor(
                 val accounts = accountManager.accounts.value
                 val stored = persistenceService.loadForExport()
                 // From the file, as on iOS: also those of accounts that are off or failed to load.
-                val favorites = stored.favorites.map(::exportedFavorite)
+                // By channel ID since beads_adagio-bxtw: named as before, which parity-a41 may change. A channel
+                // not loaded gives its ID, which holds no login.
+                val byId = accountManager.allChannels.associateBy { it.id }
+                val favorites = stored.favorites.map { stored ->
+                    byId[stored]?.let { exportedFavorite("${it.name}|${it.streamURL}") } ?: exportedFavorite(stored)
+                }
                 val lovedTracks = stored.lovedTracks
                 val playlists = stored.playlists
                 // Without AccountManager's own entries, which start with a NUL and are not group names.
