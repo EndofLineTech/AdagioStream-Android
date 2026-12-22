@@ -19,17 +19,21 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** beads_adagio-8c9: accounts changed while the stored ones are being read, can't be read or can't be saved. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -327,7 +331,7 @@ class AccountManagerAccountSafetyTest {
 
     /** beads_adagio-h0fp */
     @Test
-    fun `book places move with the edit while the accounts are locked, also when the caller is cancelled`() = runTest {
+    fun `book places move with the edit also when the caller is cancelled`() = runTest {
         firstRead.complete(Unit)
         stored = listOf(a, abs)
         val gate = CompletableDeferred<Unit>()
@@ -335,16 +339,37 @@ class AccountManagerAccountSafetyTest {
         val manager = manager()
         manager.awaitInitialLoad()
         val edited = abs.copy(type = signIn.copy(host = "https://abs.example:8443"))
-        var seen: List<Account>? = null
-        coEvery { places.accountEdited(abs, edited) } coAnswers { kotlinx.coroutines.yield(); seen = manager.accounts.value }
         val editing = launch(mainDispatcherRule.dispatcher) { manager.updateAccount(edited) }
-        val other = launch(mainDispatcherRule.dispatcher) { manager.toggleAccountEnabled("a") }
         editing.cancel()
         gate.complete(Unit)
         editing.join()
-        other.join()
         coVerify(exactly = 1) { places.accountEdited(abs, edited) }
-        assertEquals("moved with the edit stored, before the next change", listOf(a, edited), seen)
+    }
+
+    /** beads_adagio-h0fp: no other change of the accounts until the places are moved. */
+    @Test
+    fun `book places move with the edit while the accounts are locked`() = runTest {
+        firstRead.complete(Unit)
+        stored = listOf(a, abs)
+        val toggled = CountDownLatch(1)
+        coEvery { persistence.saveAccounts(any()) } coAnswers {
+            stored = firstArg()
+            if (firstArg<List<Account>>().any { !it.isEnabled }) toggled.countDown()
+        }
+        val manager = manager()
+        manager.awaitInitialLoad()
+        val edited = abs.copy(type = signIn.copy(host = "https://abs.example:8443"))
+        val moving = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        coEvery { places.accountEdited(abs, edited) } answers { moving.countDown(); release.await(5, TimeUnit.SECONDS) }
+        val editing = launch(Dispatchers.Default) { manager.updateAccount(edited) }
+        assertTrue(moving.await(5, TimeUnit.SECONDS))
+        val other = launch(Dispatchers.Default) { manager.toggleAccountEnabled("a") }
+        assertFalse("stored while the places move", toggled.await(500, TimeUnit.MILLISECONDS))
+        release.countDown()
+        editing.join()
+        other.join()
+        assertTrue(toggled.await(5, TimeUnit.SECONDS))
     }
 
     @Test

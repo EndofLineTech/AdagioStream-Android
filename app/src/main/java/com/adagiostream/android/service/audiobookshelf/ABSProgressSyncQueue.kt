@@ -75,16 +75,10 @@ class ABSProgressSyncQueue(
     private val sent = mutableMapOf<Triple<String?, String, String?>, AbsProgressUpdate>()
 
     /**
-     * One flush at a time per user and server, see [flushKey]: two would send the same places, or an older one last
-     * (beads_adagio-e9h7).
+     * One flush at a time per user, see [flushKey]: two would send the same places, or an older one last
+     * (beads_adagio-e9h7), also one to an account's old address and one to its new one (beads_adagio-h0fp).
      */
     private val flushes = ConcurrentHashMap<String, Mutex>()
-
-    /**
-     * One flush at a time per account as well, taken before [flushes]: after an address edit its key differs, and a
-     * send still on its way to the old address must not land after a newer one to the new address (beads_adagio-h0fp).
-     */
-    private val accountFlushes = ConcurrentHashMap<String, Mutex>()
 
     private val reads = AtomicLong()
 
@@ -384,9 +378,12 @@ class ABSProgressSyncQueue(
         return copy(owner = owner?.copy(notFor = marks + after.serverMark(libraryItemId)))
     }
 
-    /** The user on the server, else the account: whose flushes take turns. */
+    /**
+     * The user, else the account, whose ID an edit keeps: whose flushes take turns. Not by server: an edit changes that.
+     * ponytail: the same user on two unrelated servers take turns too, which only delays one.
+     */
     private fun flushKey(account: Account) =
-        (account.type as? AccountType.Audiobookshelf)?.let(::userOf)?.let { "${account.server()} $it" } ?: account.id
+        (account.type as? AccountType.Audiobookshelf)?.let(::userOf) ?: account.id
 
     /** Current queue contents (immutable snapshot). */
     fun snapshot(): List<AbsProgressUpdate> = synchronized(lock) { read(); pending }
@@ -401,9 +398,7 @@ class ABSProgressSyncQueue(
      * to the server (trivially true when it has none).
      */
     suspend fun flush(api: AudiobookshelfApi, account: Account): Boolean =
-        accountFlushes.computeIfAbsent(account.id) { Mutex() }.withLock {
-            flushes.computeIfAbsent(flushKey(account)) { Mutex() }.withLock { send(api, account) }
-        }
+        flushes.computeIfAbsent(flushKey(account)) { Mutex() }.withLock { send(api, account) }
 
     private suspend fun send(api: AudiobookshelfApi, account: Account): Boolean {
         val own = synchronized(lock) {

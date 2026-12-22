@@ -938,6 +938,50 @@ class ABSProgressSyncQueueTest {
     }
 
     @Test
+    fun `the same user's account already on the new address waits for a send still on its way to the old one`() = runTest {
+        val ann2 = account("a2", "https://one.example:8443", "Ann")
+        accounts = listOf(ann, ann2)
+        val queue = queue()
+        queue.enqueue(update("book1", 10.0, 1_000, readOrder = 1), ann)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val slow = server()
+        coEvery { slow.batchUpdateProgress(any()) } coAnswers { batches += firstArg<List<AbsProgressUpdate>>(); gate.await() }
+        val old = async { queue.flush(slow, ann) }
+        runCurrent()
+        val moved = account("a", "https://one.example:8443", "ann")
+        accounts = listOf(moved, ann2)
+        queue.accountEdited(ann, moved)
+        queue.enqueue(update("book1", 20.0, 2_000, readOrder = 2), moved)
+        val other = async { queue.flush(server(), ann2) }
+        runCurrent()
+        assertEquals("nothing sent before the old send lands", 1, batches.size)
+        gate.complete(Unit)
+        old.await()
+        assertTrue(other.await())
+        assertEquals(20.0, batches.last().single().currentTime, 0.0)
+    }
+
+    @Test
+    fun `a place enqueued while an address edit moves the places is moved too`() {
+        val moved = account("a", "https://one.example:8443", "ann")
+        var first = true
+        var edit: Thread? = null
+        lateinit var queue: ABSProgressSyncQueue
+        queue = ABSProgressSyncQueue(queueFile(), copies) {
+            val seen = accounts
+            if (first) {
+                first = false
+                accounts = listOf(moved, other)
+                edit = kotlin.concurrent.thread { queue.accountEdited(ann, moved) }.also { it.join(300) }
+            }
+            seen
+        }
+        queue.enqueue(update("book1", 10.0, 1_000, readOrder = 1), ann) // read with the account as it was
+        edit!!.join()
+        assertEquals(10.0, queue.pendingPosition(moved, "book1")!!, 0.0)
+    }
+
+    @Test
     fun `places from playback that started before an address edit go to the new address`() = runTest {
         val queue = queue()
         queue.enqueue(update("book1", 10.0, 1_000, readOrder = 1), ann)
