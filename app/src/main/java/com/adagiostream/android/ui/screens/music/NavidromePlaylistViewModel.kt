@@ -419,50 +419,81 @@ class NavidromePlaylistViewModel @Inject constructor(
 
     /**
      * Removes the tapped row — position [index] on screen, song [songId] — from
-     * [playlist] (baw.9.2).
+     * [playlist] (baw.9.2). [drawn] is the song IDs of the rows the screen drew,
+     * so the check below compares the server with what the user saw.
      *
      * `updatePlaylist` removes by position (`songIndexToRemove`), and the list on
      * screen can be out of date (another client, an overlapping reload). So just
-     * before sending, the playlist is fetched and compared. If it is unchanged, the
-     * tapped [index] is sent (so the tapped copy of a song that is in it twice goes).
-     * If it changed, the song's new position is sent only if [songId] is in both the
-     * screen's and the server's list exactly once. Otherwise nothing is sent: the
+     * before sending, the playlist is fetched and compared. If it matches [drawn],
+     * the tapped [index] is sent (so the tapped copy of a song that is in it twice goes).
+     * If it changed, the song's new position is sent only if [songId] is in both
+     * [drawn] and the server's list exactly once. Otherwise nothing is sent: the
      * user is told the playlist changed and it is reloaded (PR #107 reviews, P1).
-     * A failed fetch sends nothing either.
+     * A tap on a row [drawn] does not hold, or a failed fetch, sends nothing either.
+     *
+     * Navidrome before 0.65 leaves missing files and songs from libraries the user
+     * can't see out of `getPlaylist` but counts them in `songIndexToRemove`, so a
+     * position could hit a hidden song (fixed in 0.65.0, navidrome PR #6468). On those
+     * servers, if `getPlaylists`' stored count is more than the songs shown, nothing
+     * is sent and [PLAYLIST_HIDDEN_SONGS_MESSAGE] says why (beads_adagio-s55f).
+     *
+     * Not covered: another client changing the playlist between the check and the
+     * send. Subsonic has no conditional update, so that gap cannot be closed here.
      *
      * The row goes at once; afterwards, and after any failure, the playlist is
      * reloaded from the server, never put back (the server may have applied a
      * removal whose answer was lost). Ignored while a removal is in flight.
      */
-    fun removeTrackAt(playlist: NavidromePlaylist, index: Int, songId: String) {
+    fun removeTrackAt(
+        playlist: NavidromePlaylist,
+        index: Int,
+        songId: String,
+        drawn: List<String> = _playlistTracks.value.map { it.id },
+    ) {
         if (browseApi() == null) {
             edit("Failed to remove track.") {}
             return
         }
         if (_isRemovingTrack.value) return
-        val oldTracks = _playlistTracks.value
-        if (index !in oldTracks.indices) return
-
         _isRemovingTrack.value = true
-        _playlistTracks.value = oldTracks.toMutableList().apply { removeAt(index) }
+
+        if (drawn.getOrNull(index) != songId) {
+            edit("Failed to remove track.") { api ->
+                _playlistEditError.value = PLAYLIST_CHANGED_MESSAGE
+                reloadPlaylistDetail(api, playlist.id)
+            }.invokeOnCompletion { _isRemovingTrack.value = false }
+            return
+        }
+        val shown = _playlistTracks.value
+        if (shown.map { it.id } == drawn) _playlistTracks.value = shown.toMutableList().apply { removeAt(index) }
 
         edit("Failed to remove track.", onError = { api -> reloadPlaylistDetail(api, playlist.id) }) { api ->
-            val onServer = api.getPlaylist(playlist.id).second.map { it.id }
-            val onScreen = oldTracks.map { it.id }
+            val (fetched, tracks) = api.getPlaylist(playlist.id)
+            val onServer = tracks.map { it.id }
             val position = when {
+                hasHiddenSongs(api, fetched, onServer.size) -> null
                 // Unchanged: the tapped row is exactly the row on the server.
-                onServer == onScreen && onServer.getOrNull(index) == songId -> index
+                onServer == drawn && onServer.getOrNull(index) == songId -> index
                 // Changed: only a song that is in both lists exactly once can be found again.
-                onScreen.count { it == songId } == 1 && onServer.count { it == songId } == 1 -> onServer.indexOf(songId)
-                else -> null
+                drawn.count { it == songId } == 1 && onServer.count { it == songId } == 1 -> onServer.indexOf(songId)
+                else -> null.also { _playlistEditError.value = PLAYLIST_CHANGED_MESSAGE }
             }
-            if (position == null) {
-                _playlistEditError.value = PLAYLIST_CHANGED_MESSAGE
-            } else {
-                api.updatePlaylist(id = playlist.id, indicesToRemove = listOf(position))
-            }
+            if (position != null) api.updatePlaylist(id = playlist.id, indicesToRemove = listOf(position))
             reloadPlaylistDetail(api, playlist.id)
         }.invokeOnCompletion { _isRemovingTrack.value = false }
+    }
+
+    /**
+     * True, with [PLAYLIST_HIDDEN_SONGS_MESSAGE] set, if [fetched] comes from Navidrome
+     * before 0.65 and holds songs `getPlaylist` hid. Its own songCount cannot tell
+     * (it is the number shown, navidrome model/playlist.go refreshStats); `getPlaylists`
+     * reads the stored count, which counts every entry.
+     */
+    private suspend fun hasHiddenSongs(api: NavidromeApi, fetched: NavidromePlaylist, shown: Int): Boolean {
+        val version = fetched.navidromeVersion ?: return false
+        if (!navidromeHidesSongsFromIndex(version)) return false
+        val stored = api.getPlaylists().firstOrNull { it.id == fetched.id }?.songCount
+        return (stored != shown).also { if (it) _playlistEditError.value = PLAYLIST_HIDDEN_SONGS_MESSAGE }
     }
 
     // -------------------------------------------------------------------------
@@ -536,6 +567,18 @@ private val NavidromeApiException.playlistUserMessage: String
     }
 
 internal const val PLAYLIST_CHANGED_MESSAGE = "The playlist changed. It has been reloaded."
+
+internal const val PLAYLIST_HIDDEN_SONGS_MESSAGE =
+    "This playlist has songs the server can't play, so songs can't be removed here. Remove them on the server first."
+
+/**
+ * True for Navidrome before 0.65.0, whose `songIndexToRemove` counts songs `getPlaylist` hides.
+ * A version it cannot read counts as old: the extra check only costs one request.
+ */
+internal fun navidromeHidesSongsFromIndex(serverVersion: String): Boolean {
+    val (major, minor) = Regex("""^(\d+)\.(\d+)""").find(serverVersion)?.destructured ?: return true
+    return major.toInt() == 0 && minor.toInt() < 65
+}
 
 internal const val PLAYLIST_OFFLINE_MESSAGE = "You're offline. Turn off Offline Mode to change playlists."
 

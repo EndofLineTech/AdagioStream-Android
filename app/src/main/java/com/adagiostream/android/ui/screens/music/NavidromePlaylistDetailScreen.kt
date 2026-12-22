@@ -230,11 +230,11 @@ fun NavidromePlaylistDetailScreen(
                             onClick = { viewModel.playPlaylistTrack(track) },
                             onToggleStar = { viewModel.toggleStar(track) },
                             onAddToPlaylist = { addToPlaylistTrackId = track.id },
-                            // The row's position and song (baw.9.2): the ViewModel checks both
-                            // against the server's list before removing, so an out-of-date
+                            // The row's position and song, and the rows drawn (baw.9.2): the ViewModel
+                            // checks them against the server's list before removing, so an out-of-date
                             // list or a song that is in it twice never loses the wrong row.
                             onRemoveFromPlaylist = {
-                                selectedPlaylist?.let { viewModel.removeTrackAt(it, index, track.id) }
+                                selectedPlaylist?.let { pl -> viewModel.removeTrackAt(pl, index, track.id, tracks.map { it.id }) }
                             },
                             // Disabled while a removal is in flight (baw.16) — indices
                             // shift once the server call lands, so a second tap before
