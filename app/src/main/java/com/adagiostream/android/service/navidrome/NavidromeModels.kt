@@ -582,6 +582,8 @@ data class NavidromePlaylist(
     val coverArt: String? = null,
     val public: Boolean = false,
     val owner: String? = null,
+    /** Navidrome's `serverVersion` from the `getPlaylist` answer; null from other servers and endpoints. */
+    val navidromeVersion: String? = null,
 )
 
 /**
@@ -698,6 +700,8 @@ data class GetPlaylistPayload(
     data class Body(
         val status: String = "",
         val error: SubsonicErrorBody? = null,
+        val type: String? = null,
+        val serverVersion: String? = null,
         val playlist: SubsonicPlaylistDetailDto? = null,
     )
 }

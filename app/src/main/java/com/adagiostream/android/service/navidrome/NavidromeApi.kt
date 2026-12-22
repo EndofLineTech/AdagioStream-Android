@@ -311,7 +311,8 @@ class NavidromeApi(
             ?: throw NavidromeApiException.DecodingError(
                 IllegalStateException("Missing 'playlist' in getPlaylist response"),
             )
-        val playlist = dto.toRecord()
+        val body = payload.response
+        val playlist = dto.toRecord().copy(navidromeVersion = body.serverVersion.takeIf { body.type == "navidrome" })
         val tracks = dto.songs.map { it.toRecord(updatedAt = now) }
         return playlist to tracks
     }

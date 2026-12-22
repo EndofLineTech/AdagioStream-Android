@@ -461,24 +461,17 @@ class NavidromePlaylistViewModelTest {
     }
 
     @Test
-    fun `removeTrackAt is a no-op for an out-of-range index`() = runTest {
+    fun `an out-of-range tap sends nothing, says the playlist changed and reloads it`() = runTest {
+        val fake = PlaylistServer(mutableListOf("A", "B"), lostAnswers = 0)
+        server.dispatcher = fake
         setSubsonicAccount()
-        server.enqueue(mockOk(PLAYLIST_DETAIL_FIXTURE))
+        val vm = noRetryViewModel()
+        openOnFake(vm)
+        synchronized(fake) { fake.songs.add("C") } // only the reload can show C
 
-        val fakePlaylist = com.adagiostream.android.service.navidrome.NavidromePlaylist(
-            id = "p1", name = "My Mix", songCount = 2,
-        )
-        viewModel.playlistDetailState.test(timeout = 10.seconds) {
-            assertEquals(NavidromePlaylistViewModel.LoadState.Idle, awaitItem())
-            viewModel.loadPlaylistDetail(fakePlaylist)
-            assertEquals(NavidromePlaylistViewModel.LoadState.Loaded, awaitSettled(NavidromePlaylistViewModel.LoadState.Loading))
-            cancelAndIgnoreRemainingEvents()
-        }
+        vm.removeTrackAt(vm.selectedPlaylist.value!!, index = 99, songId = "A")
 
-        val before = viewModel.playlistTracks.value
-        viewModel.removeTrackAt(fakePlaylist, index = 99, songId = "s1")
-
-        assertEquals(before, viewModel.playlistTracks.value)
+        assertNothingRemoved(fake, vm, listOf("A", "B", "C"))
     }
 
     @Test
@@ -878,7 +871,14 @@ class NavidromePlaylistViewModelTest {
         val others = mutableMapOf<String, MutableList<String>>()
         @Volatile var holdNextUpdate: java.util.concurrent.CountDownLatch? = null
         val updateHeld = java.util.concurrent.CountDownLatch(1)
+        /** Navidrome's `serverVersion` in every answer; null: no `type`/`serverVersion` (not Navidrome). */
+        @Volatile var navidromeVersion: String? = null
+        /** Songs in [songs] that getPlaylist leaves out (missing files, libraries the user can't see). */
+        val hidden = mutableSetOf<String>()
+        /** Navidrome 0.64 and older count [hidden] songs in songIndexToRemove; 0.65 counts only the ones it shows. */
+        private val countsHidden get() = navidromeVersion?.startsWith("0.64") == true
         private fun listFor(id: String?) = if (id == "p1") songs else others.getValue(id!!)
+        private val navidrome get() = navidromeVersion?.let { ""","type":"navidrome","serverVersion":"$it"""" } ?: ""
         override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
             val url = request.url
             return when {
@@ -887,7 +887,8 @@ class NavidromePlaylistViewModelTest {
                     url.queryParameterValues("songIdToAdd").forEach { list += it!! }
                     url.queryParameterValues("songIndexToRemove").forEach { i ->
                         removedIndexes += i!!.toInt()
-                        list.removeAt(i.toInt())
+                        val shown = list.indices.filter { countsHidden || list[it] !in hidden }
+                        list.removeAt(shown[i.toInt()])
                     }
                     holdNextUpdate?.let { latch ->
                         holdNextUpdate = null
@@ -898,22 +899,27 @@ class NavidromePlaylistViewModelTest {
                         MockResponse.Builder().onResponseStart(mockwebserver3.SocketEffect.ShutdownConnection).build()
                     } else statusOk()
                 }
+                // getPlaylists' songCount is the stored count: it still counts the hidden songs.
+                url.encodedPath.contains("getPlaylists") -> mockOk(
+                    """{"subsonic-response":{"status":"ok","version":"1.16.1"$navidrome,"playlists":{"playlist":[""" +
+                        """{"id":"p1","name":"My Mix","songCount":${synchronized(this) { songs.size }}}]}}}""",
+                )
                 url.encodedPath.contains("getPlaylist") -> {
                     val id = url.queryParameter("id")
-                    val snapshot = synchronized(this) { listFor(id).toList() }
+                    val snapshot = synchronized(this) { listFor(id).filterNot { it in hidden } }
                     holdNextReload?.let { latch ->
                         holdNextReload = null
                         reloadHeld.countDown()
                         latch.await(10, TimeUnit.SECONDS)
                     }
-                    if (reloadFails) MockResponse.Builder().code(500).build() else mockOk(playlistJson(snapshot, id!!))
+                    if (reloadFails) MockResponse.Builder().code(500).build() else mockOk(playlistJson(snapshot, id!!, navidrome))
                 }
                 else -> MockResponse.Builder().code(404).build()
             }
         }
     }
 
-    private fun playlistJson(songs: List<String>, id: String = "p1") = """{"subsonic-response":{"status":"ok","version":"1.16.1","playlist":{"id":"$id","name":"My Mix","songCount":${songs.size},"entry":[""" +
+    private fun playlistJson(songs: List<String>, id: String = "p1", navidrome: String = "") = """{"subsonic-response":{"status":"ok","version":"1.16.1"$navidrome,"playlist":{"id":"$id","name":"My Mix","songCount":${songs.size},"entry":[""" +
         songs.joinToString(",") { """{"id":"$it","albumId":"al1","artistId":"ar1","title":"$it","artist":"X","duration":100}""" } + "]}}}"
 
     /** A ViewModel whose client never retries, so a lost answer stays lost (OkHttp would resend it otherwise). */
@@ -1070,6 +1076,116 @@ class NavidromePlaylistViewModelTest {
         assertEquals("The playlist changed. It has been reloaded.", vm.playlistEditError.value)
         assertEquals(listOf("Z", "A", "B", "A"), fake.songs)
         assertEquals(listOf("Z", "A", "B", "A"), vm.playlistTracks.value.map { it.id })
+    }
+
+    @Test
+    fun `a song once on screen and twice on the server is not removed`() = runTest {
+        val fake = PlaylistServer(mutableListOf("A", "B", "C"), lostAnswers = 0)
+        server.dispatcher = fake
+        setSubsonicAccount()
+        val vm = noRetryViewModel()
+        openOnFake(vm)
+        synchronized(fake) { fake.songs.add("B") } // [A, B, C, B]: which B was meant is unknown
+
+        vm.removeTrackAt(vm.selectedPlaylist.value!!, 1, "B")
+
+        assertNothingRemoved(fake, vm, listOf("A", "B", "C", "B"))
+    }
+
+    @Test
+    fun `the check compares the server with the rows the screen drew, not a newer list`() = runTest {
+        val fake = PlaylistServer(mutableListOf("A", "X", "A"), lostAnswers = 0)
+        server.dispatcher = fake
+        setSubsonicAccount()
+        val vm = noRetryViewModel()
+        openOnFake(vm)
+        // The screen drew [X, A, A] and the tap was its row 2; the ViewModel's list (and the
+        // server) are already [A, X, A]. A is in it twice and the rows moved: nothing may go.
+        vm.removeTrackAt(vm.selectedPlaylist.value!!, 2, "A", drawn = listOf("X", "A", "A"))
+
+        assertNothingRemoved(fake, vm, listOf("A", "X", "A"))
+    }
+
+    @Test
+    fun `a tap whose row the screen did not draw sends nothing and reloads`() = runTest {
+        val fake = PlaylistServer(mutableListOf("A", "B", "C"), lostAnswers = 0)
+        server.dispatcher = fake
+        setSubsonicAccount()
+        val vm = noRetryViewModel()
+        openOnFake(vm)
+
+        vm.removeTrackAt(vm.selectedPlaylist.value!!, 1, "C", drawn = listOf("A", "B", "C"))
+
+        assertNothingRemoved(fake, vm, listOf("A", "B", "C"))
+    }
+
+    @Test
+    fun `Navidrome 0_64 with a hidden song in the playlist removes nothing and says why`() = runTest {
+        // Server [A, M, C, D] with M missing: the screen shows [A, C, D]; sending row 1 (C) would delete M.
+        val fake = PlaylistServer(mutableListOf("A", "M", "C", "D"), lostAnswers = 0)
+        fake.navidromeVersion = "0.64.2 (6a2f3c1)"
+        fake.hidden += "M"
+        server.dispatcher = fake
+        setSubsonicAccount()
+        val vm = noRetryViewModel()
+        openOnFake(vm)
+
+        vm.removeTrackAt(vm.selectedPlaylist.value!!, 1, "C")
+        vm.playlistEditError.first { it != null }
+        vm.isRemovingTrack.first { !it }
+
+        assertEquals(
+            "This playlist has songs the server can't play, so songs can't be removed here. Remove them on the server first.",
+            vm.playlistEditError.value,
+        )
+        assertEquals("nothing may be removed", emptyList<Int>(), fake.removedIndexes)
+        assertEquals(listOf("A", "M", "C", "D"), fake.songs)
+        assertEquals(listOf("A", "C", "D"), vm.playlistTracks.value.map { it.id })
+    }
+
+    @Test
+    fun `Navidrome 0_64 with nothing hidden still removes the tapped song`() = runTest {
+        val fake = PlaylistServer(mutableListOf("A", "B", "C"), lostAnswers = 0)
+        fake.navidromeVersion = "0.64.2 (6a2f3c1)"
+        server.dispatcher = fake
+        setSubsonicAccount()
+        val vm = noRetryViewModel()
+        openOnFake(vm)
+
+        vm.removeTrackAt(vm.selectedPlaylist.value!!, 1, "B")
+        vm.playlistTracks.first { l -> l.map { it.id } == listOf("A", "C") }
+        vm.isRemovingTrack.first { !it }
+
+        assertEquals(listOf("A", "C"), fake.songs)
+        assertEquals(null, vm.playlistEditError.value)
+    }
+
+    @Test
+    fun `Navidrome 0_65 counts only the songs it shows, so a hidden song does not block a remove`() = runTest {
+        val fake = PlaylistServer(mutableListOf("A", "M", "C", "D"), lostAnswers = 0)
+        fake.navidromeVersion = "0.65.0 (1b9e0d4)"
+        fake.hidden += "M"
+        server.dispatcher = fake
+        setSubsonicAccount()
+        val vm = noRetryViewModel()
+        openOnFake(vm)
+
+        vm.removeTrackAt(vm.selectedPlaylist.value!!, 1, "C")
+        vm.playlistTracks.first { l -> l.map { it.id } == listOf("A", "D") }
+        vm.isRemovingTrack.first { !it }
+
+        assertEquals(listOf("A", "M", "D"), fake.songs)
+        assertEquals(null, vm.playlistEditError.value)
+    }
+
+    @Test
+    fun `only Navidrome before 0_65 or an unreadable version gets the hidden-song check`() {
+        assertTrue(navidromeHidesSongsFromIndex("0.64.2 (6a2f3c1)"))
+        assertTrue(navidromeHidesSongsFromIndex("0.9.0"))
+        assertTrue(navidromeHidesSongsFromIndex("dev"))
+        assertEquals(false, navidromeHidesSongsFromIndex("0.65.0 (1b9e0d4)"))
+        assertEquals(false, navidromeHidesSongsFromIndex("0.66.1-SNAPSHOT"))
+        assertEquals(false, navidromeHidesSongsFromIndex("1.0.0"))
     }
 
     private suspend fun assertNothingRemoved(fake: PlaylistServer, vm: NavidromePlaylistViewModel, server: List<String>) {
