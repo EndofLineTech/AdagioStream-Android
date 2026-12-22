@@ -43,13 +43,14 @@ interface AudiobookDownloadDao {
 
     /**
      * A download request (beads_adagio-cmk6), one statement so a place saved meanwhile is never rolled back.
-     * Another account takes over an unfinished download and starts from 0 (beads_adagio-odkb); a COMPLETED one
-     * stays its owner's, with its place, and is only queued again (a file went missing).
+     * Another account takes it over and starts from 0 (beads_adagio-odkb), a COMPLETED one with a missing file too:
+     * only the active account can ask, so it must be downloaded for that one. The old owner's place is still in its
+     * progress queue / on its server. A complete one with all its files never gets here (the manager returns first).
      */
     @Query(
         """UPDATE audiobook_downloads SET
-            currentTime = CASE WHEN accountId = :accountId OR status = '${DownloadStatus.COMPLETED}' THEN currentTime ELSE 0 END,
-            accountId = CASE WHEN status = '${DownloadStatus.COMPLETED}' THEN accountId ELSE :accountId END,
+            currentTime = CASE WHEN accountId = :accountId THEN currentTime ELSE 0 END,
+            accountId = :accountId,
             status = '${DownloadStatus.QUEUED}', error = NULL, updatedAt = :updatedAt
         WHERE id = :id""",
     )

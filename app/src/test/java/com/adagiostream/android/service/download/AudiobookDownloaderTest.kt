@@ -384,13 +384,19 @@ class AudiobookDownloaderTest {
     }
 
     @Test
-    fun `cmk6 - a complete download with a missing file is re-downloaded for its owner, not taken over`() = runTest {
+    fun `cmk6 - a complete download with a missing file is taken over and downloaded for the asking account`() = runTest {
         seed("acct1", place = 200.0, status = DownloadStatus.COMPLETED, withManifest = true) // no files on disk
-        manager().download(account("acct2"), "book1")
+        manager().download(account("acct2"), "book1") // only the active account can ask
+        val result = AudiobookDownloadWorker.drainActive(
+            activeId = "acct2", api = io.mockk.mockk(), queue = AudiobookDownloadQueue(dao), dao = dao,
+            runAttemptCount = 0, notify = {},
+        ) { row, _, _ -> downloader().download(row.id, row.accountId) }
+        assertEquals(androidx.work.ListenableWorker.Result.success(), result)
         val row = dao.getById("book1")!!
-        assertEquals("acct1", row.accountId)
-        assertEquals(200.0, row.currentTime, 1e-9)
-        assertEquals(DownloadStatus.QUEUED, row.status)
+        assertEquals(DownloadStatus.COMPLETED, row.status)
+        assertEquals("acct2", row.accountId)
+        assertEquals(0.0, row.currentTime, 1e-9) // acct1's place stays in its own queue / on its server
+        assertTrue(row.allFilesPresent(files))
     }
 
     @Test
