@@ -1155,5 +1155,26 @@ class ABSProgressSyncQueueTest {
 
         assertFalse(queueFile().exists())
         assertEquals(emptyList<Any>(), queue.snapshot())
+        assertEquals("nothing kept as sent either", emptyList<Any>(), queue.sentPlaces())
+    }
+
+    @Test
+    fun `a sync that ends after delete all keeps nothing as sent`() {
+        val queue = queue()
+        val before = queue.nextReadOrder()
+        queue.deleteAll()
+
+        queue.synced(update("book1", 20.0, 1_000, readOrder = before), ann)
+
+        assertEquals(emptyList<Any>(), queue.sentPlaces())
+        queue.synced(update("book1", 30.0, 1_000, readOrder = queue.nextReadOrder()), ann)
+        assertEquals(listOf(30.0), queue.sentPlaces().map { it.currentTime })
+    }
+
+    @Test
+    fun `delete all removes a temporary file left by older versions`() {
+        val old = File(tmp.root, "abs_progress_queue.json.tmp").apply { writeText("[]") }
+        queue().deleteAll()
+        assertFalse(old.exists())
     }
 }

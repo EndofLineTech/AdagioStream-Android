@@ -50,4 +50,7 @@ interface OfflineAudiobookSource {
      * auto-delete-after-played path (bead .2.3); no-op when nothing is stored.
      */
     suspend fun deleteEpisode(showLibraryItemId: String, episodeId: String)
+
+    /** Forgets every download's place, keeping the downloads: "Delete All My Data" (beads_adagio-6qq5). */
+    suspend fun forgetPlaces()
 }

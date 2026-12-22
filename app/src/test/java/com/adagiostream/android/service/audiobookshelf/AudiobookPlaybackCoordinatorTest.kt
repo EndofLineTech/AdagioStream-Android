@@ -558,6 +558,12 @@ class AudiobookPlaybackCoordinatorTest {
         override suspend fun deleteEpisode(showLibraryItemId: String, episodeId: String) {
             deletedEpisodes += showLibraryItemId to episodeId
         }
+        var forgotten = 0
+        override suspend fun forgetPlaces() {
+            forgotten++
+            savedPositions.clear()
+            savedEpisodePositions.clear()
+        }
     }
 
     /** Same three-file shape as the streaming session, but with file:// URLs. */
@@ -749,6 +755,7 @@ class AudiobookPlaybackCoordinatorTest {
                 saved += seconds
             }
             override suspend fun deleteEpisode(showLibraryItemId: String, episodeId: String) = Unit
+            override suspend fun forgetPlaces() = Unit
         }
         val c = coordinator(offline)
         c.playAudiobook(account, "book1")
@@ -2608,5 +2615,59 @@ class AudiobookPlaybackCoordinatorTest {
         beforeMain = { ticks++ }
         testScope.advanceTimeBy(5_000)
         assertEquals(0, ticks)
+    }
+
+    // ---- Delete All My Data (beads_adagio-6qq5) ----------------------------
+
+    @Test
+    fun `delete all right after a stop keeps its place nowhere, though the server still gets it`() = runTest {
+        val later = TestCoroutineScheduler()
+        val offline = FakeOfflineSource(offlineBook(currentTime = 10.0))
+        val c = coordinator(offline, scope = CoroutineScope(StandardTestDispatcher(later)))
+        c.playAudiobook(account, "book1")
+        nowMs = 5_000; player.positionMs = 42_000
+        c.onTick()
+        // As Settings does it: the book stops, then the queue and the places go. The stop's sync runs after.
+        c.stop()
+        queue.deleteAll()
+        c.deletePlaces()
+        later.runCurrent()
+
+        assertEquals(emptyList<Any>(), queue.snapshot())
+        assertFalse(File(tmp.root, "queue.json").exists())
+        assertEquals(1, offline.forgotten)
+        assertEquals("written back to the download", emptyList<Any>(), offline.savedPositions)
+        assertNull(c.lastKnownPlace(account, "book1", null))
+        // What Android does today (item 7 of beads_adagio-6qq5): the last place is sent and the session closed.
+        coVerify { api.syncSession("sess1", currentTime = 42.0, timeListened = any(), duration = 400.0) }
+        coVerify { api.closeSession("sess1") }
+    }
+
+    @Test
+    fun `a sync read before delete all puts nothing back, and places read afterwards are kept`() = runTest {
+        val waiting = ArrayDeque<Runnable>()
+        val queuedMain = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) { waiting += block }
+        }
+        fun runMain() { while (waiting.isNotEmpty()) waiting.removeFirst().run() }
+        val offline = FakeOfflineSource(offlineBook())
+        val c = coordinator(offline, mainDispatcher = queuedMain)
+        testScope.launch { c.playAudiobook(account, "book1") }
+        runMain()
+        nowMs = 20_000; player.positionMs = 30_000
+        c.onTick() // reads 30; its sync waits for Main
+        val tick = waiting.single().also { waiting.clear() }
+        testScope.launch { c.deletePlaces() }
+        runMain()
+        tick.run()
+        runMain()
+        assertNull(c.lastKnownPlace(account, "book1", null))
+        assertEquals(emptyList<Any>(), offline.savedPositions)
+
+        nowMs = 40_000; player.positionMs = 50_000
+        c.onTick()
+        runMain()
+        assertEquals(50.0, c.lastKnownPlace(account, "book1", null)!!, 1e-9)
+        assertEquals(listOf("book1" to 50.0), offline.savedPositions)
     }
 }

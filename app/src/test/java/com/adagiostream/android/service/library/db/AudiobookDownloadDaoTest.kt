@@ -80,6 +80,14 @@ class AudiobookDownloadDaoTest {
     }
 
     @Test
+    fun `clearPlaces forgets every place and keeps the downloads`() = runTest {
+        dao.upsert(row())
+        dao.upsert(row("book2").copy(accountId = "acct2", currentTime = 99.0))
+        dao.clearPlaces()
+        assertEquals(listOf(row().copy(currentTime = 0.0), row("book2").copy(accountId = "acct2", currentTime = 0.0)), dao.getAll().sortedBy { it.id })
+    }
+
+    @Test
     fun `deleteById removes the row`() = runTest {
         dao.upsert(row())
         dao.deleteById("book1")

@@ -254,6 +254,8 @@ class AudiobookDownloadManager @Inject constructor(
         dao.updateCurrentTime(id, accountId, seconds, now())
     }
 
+    override suspend fun forgetPlaces() = dao.clearPlaces()
+
     // ---- storage accounting -----------------------------------------------
 
     /** On-disk size of one book (files + cover), from File.length sums. */

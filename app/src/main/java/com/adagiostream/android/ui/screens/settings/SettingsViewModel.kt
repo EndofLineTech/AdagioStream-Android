@@ -32,6 +32,7 @@ import com.adagiostream.android.util.DebugLogger
 import com.adagiostream.android.util.UrlSanitizer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -39,6 +40,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -61,6 +63,7 @@ class SettingsViewModel @Inject constructor(
     private val musicLibraryRepository: MusicLibraryRepository,
     private val progressQueue: ABSProgressSyncQueue,
     private val books: AudiobookPlaybackCoordinator,
+    private val imageLoader: coil3.ImageLoader,
 ) : ViewModel() {
 
     private val _settings = MutableStateFlow(persistenceService.loadSettingsSync().let {
@@ -524,10 +527,14 @@ class SettingsViewModel @Inject constructor(
             vlcPlayerWrapper.stop()
             // E6: also clear the Navidrome cache DB + downloaded files (delete-all path).
             val steps = listOf<suspend () -> Unit>(
+                // Before the cache folder is emptied under it: Coil keeps its own list of what it has (beads_adagio-ycic).
+                { withContext(Dispatchers.IO) { imageLoader.memoryCache?.clear(); imageLoader.diskCache?.clear() } },
                 accountManager::deleteAllData,
                 downloadManager::deleteAll,
                 musicLibraryRepository::clearLibraryCache,
-                { progressQueue.deleteAll() },
+                { withContext(Dispatchers.IO) { progressQueue.deleteAll() } },
+                // The downloads themselves stay: parity-t68.37.
+                books::deletePlaces,
             )
             // Each one, also when another fails.
             val failed = steps.count { step ->

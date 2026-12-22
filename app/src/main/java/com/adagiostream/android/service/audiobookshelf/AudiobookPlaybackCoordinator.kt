@@ -268,6 +268,12 @@ class AudiobookPlaybackCoordinator(
      */
     private val lastKnownPositions = ConcurrentHashMap<String, Place>()
 
+    /** The last read order before [deletePlaces]: such a place is not kept. Written on Main, in [placesWrite]. */
+    @Volatile private var placesDeletedUpTo = Long.MIN_VALUE
+
+    /** Writes of places to the downloads, and [deletePlaces]. ponytail: one for all books, the writes are tiny. */
+    private val placesWrite = Mutex()
+
     /** A place and when it was read, see [ABSProgressSyncQueue.nextReadOrder]. */
     private class Place(val global: Double, val readOrder: Long)
 
@@ -277,6 +283,7 @@ class AudiobookPlaybackCoordinator(
 
     /** Keeps [global] as the item's last-known place, unless the one kept was read later. Internal for tests. */
     internal fun rememberPlace(account: Account, itemId: String, episodeId: String?, global: Double, readOrder: Long) {
+        if (readOrder <= placesDeletedUpTo) return
         lastKnownPositions.merge(placeKey(account, itemId, episodeId), Place(global, readOrder)) { kept, new ->
             if (new.readOrder >= kept.readOrder) new else kept
         }
@@ -872,6 +879,18 @@ class AudiobookPlaybackCoordinator(
         }
     }
 
+    /**
+     * "Delete All My Data" (beads_adagio-6qq5): forgets the places kept in memory and in the downloads. One read before,
+     * by the stop just before or a sync still on its way, is not kept afterwards; the server still gets it.
+     */
+    suspend fun deletePlaces(): Unit = placesWrite.withLock {
+        withContext(mainDispatcher) {
+            placesDeletedUpTo = queue.nextReadOrder()
+            lastKnownPositions.clear()
+        }
+        offlineBooks?.forgetPlaces()
+    }
+
     /** Stops audiobook playback: final sync + best-effort session close. */
     fun stop() {
         requests.incrementAndGet()
@@ -1043,7 +1062,13 @@ class AudiobookPlaybackCoordinator(
      */
     private fun cachePositionToManifest(f: FinalState) {
         val offline = offlineBooks ?: return
-        scope.launch { cachedPlaces.run(f.placeKey, f.readOrder) { runCatching { offline.savePosition(f.account.id, f.libraryItemId, f.episodeId, f.global) } } }
+        scope.launch {
+            cachedPlaces.run(f.placeKey, f.readOrder) {
+                placesWrite.withLock {
+                    if (f.readOrder > placesDeletedUpTo) runCatching { offline.savePosition(f.account.id, f.libraryItemId, f.episodeId, f.global) }
+                }
+            }
+        }
     }
 
     // ---- Internals -----------------------------------------------------------

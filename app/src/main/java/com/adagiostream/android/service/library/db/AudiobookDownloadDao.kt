@@ -35,6 +35,10 @@ interface AudiobookDownloadDao {
     @Query("UPDATE audiobook_downloads SET currentTime = :seconds, updatedAt = :updatedAt WHERE id = :id AND accountId = :accountId")
     suspend fun updateCurrentTime(id: String, accountId: String, seconds: Double, updatedAt: Long)
 
+    /** "Delete All My Data": every place goes, the downloads stay (beads_adagio-6qq5). */
+    @Query("UPDATE audiobook_downloads SET currentTime = 0")
+    suspend fun clearPlaces()
+
     /** UPDATE, not upsert: never resurrects a row deleted concurrently. */
     @Query("UPDATE audiobook_downloads SET status = :status, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateStatus(id: String, status: String, updatedAt: Long)

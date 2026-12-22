@@ -116,6 +116,16 @@ class DeletedAccountCoversTest {
     }
 
     @Test
+    fun `an edited account's old covers are forgotten, the others stay`() = runBlocking {
+        manager.updateAccount(playlist("a").copy(name = "renamed"))
+        assertEquals("its name only", covers.keys, known())
+        manager.updateAccount(playlist("a").copy(type = AccountType.M3U(server.url("/c.m3u").toString())))
+        assertEquals(setOf("b's logo", "b's logo elsewhere", "album", "book", "song on air"), known())
+        manager.updateAccount(Account("music", "Music", AccountType.Subsonic("https://home.example/music/", "u", "new")))
+        assertEquals(setOf("b's logo", "b's logo elsewhere", "book", "song on air"), known())
+    }
+
+    @Test
     fun `deleting all data forgets every cover`() = runBlocking {
         manager.deleteAllData()
         assertEquals(emptySet<String>(), known())

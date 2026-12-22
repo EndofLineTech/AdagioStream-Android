@@ -25,6 +25,8 @@ import io.mockk.verify
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -63,6 +65,12 @@ class SettingsViewModelTest {
         mockk<com.adagiostream.android.service.audiobookshelf.ABSProgressSyncQueue>(relaxed = true)
     private val books =
         mockk<com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator>(relaxed = true)
+    private val memoryCache = mockk<coil3.memory.MemoryCache>(relaxed = true)
+    private val diskCache = mockk<coil3.disk.DiskCache>(relaxed = true)
+    private val imageLoader = mockk<coil3.ImageLoader>(relaxed = true) {
+        every { memoryCache } returns this@SettingsViewModelTest.memoryCache
+        every { diskCache } returns this@SettingsViewModelTest.diskCache
+    }
 
     private fun createViewModel(): SettingsViewModel {
         return SettingsViewModel(
@@ -74,6 +82,7 @@ class SettingsViewModelTest {
             musicLibraryRepository,
             progressQueue,
             books,
+            imageLoader,
         )
     }
 
@@ -581,9 +590,9 @@ class SettingsViewModelTest {
 
     @Test
     fun `delete all data goes through the account manager, which holds back account changes`() = runTest {
-        val vm = createViewModel()
+        val vm = mainDispatcherRule.track(createViewModel())
         vm.deleteAllData()
-        advanceUntilIdle()
+        vm.awaitDeletion()
         coVerify(exactly = 1) { accountManager.deleteAllData() }
         coVerify(exactly = 0) { persistenceService.deleteAllData() }
         // The book stops first, there and then: its last place is read before the queue is deleted, so the queue
@@ -597,29 +606,53 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun `delete all data clears the pictures and the book places, the files off Main`() = runTest {
+        val vm = mainDispatcherRule.track(createViewModel())
+        val main = Thread.currentThread()
+        val threads = mutableListOf<Thread>()
+        every { progressQueue.deleteAll() } answers { threads += Thread.currentThread() }
+        every { diskCache.clear() } answers { threads += Thread.currentThread() }
+        vm.deleteAllData()
+        vm.awaitDeletion()
+        assertTrue(vm.dataDeleted.value)
+        coVerify(exactly = 1) { books.deletePlaces() }
+        verify(exactly = 1) { memoryCache.clear() }
+        assertEquals(2, threads.size)
+        assertTrue("on Main: $threads", threads.none { it == main })
+    }
+
+    @Test
     fun `delete all data goes on after a failure and does not say that everything is gone`() = runTest {
-        val vm = createViewModel()
+        val vm = mainDispatcherRule.track(createViewModel())
         val failures = listOf<suspend io.mockk.MockKMatcherScope.() -> Unit>(
             { accountManager.deleteAllData() },
             { downloadManager.deleteAll() },
             { musicLibraryRepository.clearLibraryCache() },
             { progressQueue.deleteAll() },
+            { books.deletePlaces() },
+            { diskCache.clear() },
         )
         for (failing in failures) {
             coEvery(failing) throws java.io.IOException("full")
             vm.deleteAllData()
-            advanceUntilIdle()
+            vm.awaitDeletion()
             assertFalse(vm.dataDeleted.value)
             assertEquals("Some of your data could not be deleted. Try again.", vm.deleteError.value)
             coEvery(failing) returns Unit
         }
-        coVerify(exactly = 4) { downloadManager.deleteAll() }
-        coVerify(exactly = 4) { musicLibraryRepository.clearLibraryCache() }
-        coVerify(exactly = 4) { progressQueue.deleteAll() }
+        coVerify(exactly = 6) { downloadManager.deleteAll() }
+        coVerify(exactly = 6) { musicLibraryRepository.clearLibraryCache() }
+        coVerify(exactly = 6) { progressQueue.deleteAll() }
+        coVerify(exactly = 6) { books.deletePlaces() }
+        verify(exactly = 6) { diskCache.clear() }
 
         vm.deleteAllData()
-        advanceUntilIdle()
+        vm.awaitDeletion()
         assertTrue(vm.dataDeleted.value)
         assertNull(vm.deleteError.value)
     }
+
+    /** Some steps run on Dispatchers.IO, which advanceUntilIdle doesn't wait for. */
+    private suspend fun SettingsViewModel.awaitDeletion() =
+        combine(dataDeleted, deleteError) { deleted, error -> deleted || error != null }.first { it }
 }
