@@ -860,4 +860,28 @@ class OpeningPositionTest : FakeVlcTest() {
         assertEquals(0, wrapper.listenerPause)
         assertEquals("a held book may start", 1, plays)
     }
+
+    @Test
+    fun `zd9v a paused seek into another file stays paused at the new place, and play starts it there`() {
+        val c = open(Kind.SeveralFiles) // 5 h: the second file
+        wrapper.pause()
+        vlc(MediaPlayer.Event.Paused)
+        advance(100)
+        synced.clear()
+        val opened = plays.get()
+        c.seekTo(600.0) // the first file: scrubber, chapter list, notification and car all seek here
+        advance(100)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals("nothing starts", opened, plays.get())
+        assertEquals(600.0, c.globalPositionSeconds(), 0.0)
+        assertEquals(0.0, c.nowPlaying.value!!.fileStartSeconds, 0.0)
+        assertEquals("the new place is saved", listOf(600.0), synced.distinct())
+        opens { wrapper.togglePlayPause() }
+        assertEquals(PlaybackState.Buffering, state)
+        assertEquals(600_000, wrapper.currentPositionMs())
+        heardTo(600_000)
+        opens { c.seekTo(deep) } // playing, it still plays on in the other file
+        assertEquals(PlaybackState.Buffering, state)
+        main.cancel()
+    }
 }

@@ -79,7 +79,7 @@ class AudiobookPlaybackCoordinatorTest {
         lateinit var sourceFlow: MutableStateFlow<PlaybackSource?>
 
         override fun playAudiobookFile(
-            streamUrl: String, source: PlaybackSource.Audiobook, startPositionMs: Long, rate: Float, renewUrl: Boolean,
+            streamUrl: String, source: PlaybackSource.Audiobook, startPositionMs: Long, rate: Float, renewUrl: Boolean, paused: Boolean,
         ) {
             sourceFlow.value = source
             touched("play")

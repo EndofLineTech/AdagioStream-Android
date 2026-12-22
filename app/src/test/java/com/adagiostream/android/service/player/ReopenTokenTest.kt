@@ -314,7 +314,13 @@ class ReopenTokenTest : FakeVlcTest() {
                 server.expire()
                 opens { wrapper.resume() }
             },
-            "a seek after a long pause" to { pauseFor(60_000); server.expire(); opens { coordinator.seekTo(400.0) } },
+            "a seek after a long pause, then play" to {
+                pauseFor(60_000)
+                server.expire()
+                coordinator.seekTo(400.0)
+                assertEquals("stays paused (beads_adagio-zd9v)", PlaybackState.Paused, state)
+                opens { wrapper.resume() }
+            },
         )
         val stale = callers.filter { (what, moveOn) ->
             start()

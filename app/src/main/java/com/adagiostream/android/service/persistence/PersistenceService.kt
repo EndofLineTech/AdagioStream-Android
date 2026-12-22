@@ -54,14 +54,34 @@ class SettingsLoadException(cause: Throwable) : IllegalStateException("Settings 
 /** [message] is fixed text for the user. No cause: a decoder's message can quote the stored logins. */
 open class AccountStorageException(message: String) : Exception(message)
 
+/**
+ * Why stored [what] (a plural, such as "playlists") can't be read, for the user; iOS's StoredDataProblem. [forGood]:
+ * read, but this version doesn't understand it. Else it can't be read for the moment, which can also last.
+ */
+fun unreadableMessage(what: String, forGood: Boolean): String = if (forGood) {
+    "Your $what can't be read by this version of the app. Update the app, " +
+        "or start over with Settings → Advanced → Delete All My Data."
+} else {
+    "Your $what can't be read right now. Try again later. " +
+        "If this keeps happening, start over with Settings → Advanced → Delete All My Data."
+}
+
+/** [message] is [unreadableMessage]. No cause, as for [AccountStorageException]. */
+class StoredDataUnreadableException(what: String, forGood: Boolean) : Exception(unreadableMessage(what, forGood))
+
+/** What Export My Data takes from storage. */
+data class StoredForExport(
+    val lovedTracks: List<LovedTrack>,
+    val playlists: List<CustomPlaylist>,
+    val settings: AppSettings,
+)
+
 /** Accounts are stored but can't be read, so they must not be saved over. */
 class AccountsUnreadableException(message: String = NOT_NOW) : AccountStorageException(message) {
     companion object {
         /** Also for a lost key: Android can't tell that from a keystore that fails for a while. */
-        private const val NOT_NOW = "Your saved accounts can't be read right now. Try again later. " +
-            "If this keeps happening, start over with Settings → Advanced → Delete All My Data."
-        const val NOT_UNDERSTOOD = "Your saved accounts can't be read by this version of the app. Update the app, " +
-            "or start over with Settings → Advanced → Delete All My Data."
+        private val NOT_NOW = unreadableMessage("saved accounts", forGood = false)
+        val NOT_UNDERSTOOD = unreadableMessage("saved accounts", forGood = true)
     }
 }
 
@@ -262,6 +282,34 @@ class PersistenceService(
         } catch (_: IllegalArgumentException) {
             emptyList()
         }
+    }
+
+    /** Like [readList], but a [file] broken for good is an error too: [StoredDataUnreadableException] about [what]. */
+    private inline fun <reified T> readForExport(file: File, what: String): T? {
+        if (!file.exists()) return null
+        val raw = try {
+            tracked(file) { file.readText() }
+        } catch (_: Exception) {
+            throw StoredDataUnreadableException(what, forGood = false)
+        }
+        return try {
+            tracked(file) { json.decodeFromString<T>(raw) }
+        } catch (_: IllegalArgumentException) {
+            throw StoredDataUnreadableException(what, forGood = true)
+        }
+    }
+
+    /**
+     * Everything stored that Export My Data takes from here, or [StoredDataUnreadableException] naming what can't be
+     * read: an export without it would look complete (as on iOS). The favourites are only checked: the export lists
+     * those in memory, as channel ids, because the stored ones hold stream addresses.
+     */
+    suspend fun loadForExport(): StoredForExport = mutex.withLock {
+        readForExport<List<String>>(favoritesFile, "favorites")
+        val lovedTracks = readForExport<List<LovedTrack>>(lovedTracksFile, "loved songs").orEmpty()
+        val playlists = readForExport<List<CustomPlaylist>>(customPlaylistsFile, "playlists").orEmpty()
+        readForExport<AppSettings>(settingsFile, "settings")
+        StoredForExport(lovedTracks, playlists, loadSettingsSync())
     }
 
     /** Throws when the stored ones can't be read for the moment; see [readList]. */
@@ -465,10 +513,6 @@ class PersistenceService(
         } else {
             emptyList()
         }
-
-    suspend fun loadCustomPlaylists(): List<CustomPlaylist> = mutex.withLock {
-        runCatching { readCustomPlaylists() }.getOrDefault(emptyList())
-    }
 
     /**
      * Preserves load failure so complete-inventory migration cannot consume partial local data. An
