@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -884,19 +885,29 @@ class UrlSanitizerTest {
     }
 
     @Test
-    fun `isSharedStreamUrlText rejects a URL followed by more text (2jx)`() {
+    fun `sharedStreamUrl takes the one URL out of the words around it (b9s8)`() {
         for (t in listOf(
+            "http://h/stream", "  http://h/stream\n", "\u00a0http://h/stream\u00a0",
             "http://h/stream My Station", "http://h/stream\nMy Station", "http://h/stream\u00a0My Station",
-            "My Station http://h/stream", "http://h/a\tb",
-        )) assertFalse(t.replace("\n", "\\n"), UrlSanitizer.isSharedStreamUrlText(t))
+            "My Station http://h/stream", "Listen to this:\n\nhttp://h/stream\n\nSent from my phone",
+        )) assertEquals(t.replace("\n", "\\n"), "http://h/stream", UrlSanitizer.sharedStreamUrl(t))
+        for (t in listOf("http://h/live|UA=VLC", "http://h/100%", "rtmp://h/a")) assertEquals(t, UrlSanitizer.sharedStreamUrl(t))
     }
 
     @Test
-    fun `isSharedStreamUrlText accepts a clean URL, trimmed or odd (2jx)`() {
-        for (t in listOf("http://h/stream", "  http://h/stream\n", "\u00a0http://h/stream\u00a0", "http://h/live|UA=VLC", "http://h/100%", "rtmp://h/a")) {
-            assertTrue(t, UrlSanitizer.isSharedStreamUrlText(t))
-        }
-        assertFalse(UrlSanitizer.isSharedStreamUrlText("ftp://h/x"))
+    fun `sharedStreamUrl takes the same URL shared twice, and refuses one too long to keep (PR 117)`() {
+        assertEquals("http://h/a", UrlSanitizer.sharedStreamUrl("http://h/a Jazz http://h/a"))
+        val longest = "http://h/" + "a".repeat(UrlSanitizer.MAX_SHARED_URL_LENGTH - 9)
+        assertEquals(longest, UrlSanitizer.sharedStreamUrl(longest))
+        assertNull(UrlSanitizer.sharedStreamUrl(longest + "a"))
+        assertNull(UrlSanitizer.sharedStreamUrl("http://" + "a".repeat(300_000)))
+    }
+
+    @Test
+    fun `sharedStreamUrl finds nothing in text with no URL or more than one (b9s8)`() {
+        for (t in listOf(
+            "", "My Station", "ftp://h/x", "see ftp://h/x", "http://h/a http://h/b", "One http://h/a\nTwo https://h/b",
+        )) assertNull(t, UrlSanitizer.sharedStreamUrl(t))
     }
 
     @Test

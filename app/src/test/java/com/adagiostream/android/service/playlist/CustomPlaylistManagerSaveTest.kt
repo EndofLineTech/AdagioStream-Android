@@ -2,6 +2,7 @@ package com.adagiostream.android.service.playlist
 
 import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.model.CustomPlaylistEntry
+import com.adagiostream.android.model.CustomPlaylistGroup
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.testutil.MainDispatcherRule
 import io.mockk.coEvery
@@ -13,6 +14,8 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.SerializationException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
@@ -181,5 +184,72 @@ class CustomPlaylistManagerSaveTest {
         manager.addEntry(entry, "missing", old.id)
         assertEquals("Could not save your playlists.", manager.saveError.value)
         assertEquals(listOf("Old"), onDisk.map { it.name })
+    }
+
+    /** beads_adagio-b9s8/deuc.2: a screen can wait for its change and close only once it is stored. */
+    @Test
+    fun `adding a playlist or an entry answers whether it was stored`() = runTest {
+        var full = true
+        val persistence = mockk<PersistenceService> {
+            coEvery { loadCustomPlaylistsResult() } answers { Result.success(onDisk) }
+            coEvery { saveCustomPlaylists(any()) } answers {
+                if (full) throw IOException("full")
+                onDisk = firstArg()
+            }
+        }
+        val manager = CustomPlaylistManager(persistence)
+        val playlist = CustomPlaylist(name = "New", groups = listOf(CustomPlaylistGroup(name = "Group")))
+        val entry = CustomPlaylistEntry(name = "Shared", streamURL = "https://a.example/1")
+
+        assertFalse(manager.addPlaylist(playlist).await())
+        assertFalse(manager.addEntry(entry, playlist.groups[0].id, playlist.id).await())
+        full = false
+        assertTrue(manager.addPlaylist(playlist).await())
+        assertTrue(manager.addEntry(entry, playlist.groups[0].id, playlist.id).await())
+        assertEquals(listOf(entry), onDisk[1].groups[0].entries)
+    }
+
+    /** beads_adagio-deuc.3: a screen left open on a deleted playlist is not told a save failed. */
+    @Test
+    fun `changing a playlist that is gone is not a save error, but adding to it is`() = runTest {
+        val manager = CustomPlaylistManager(persistence { Result.success(onDisk) })
+
+        manager.renameGroup("g", "Renamed", "gone")
+        manager.deleteGroup("g", "gone")
+        manager.moveGroups(0, 1, "gone")
+        manager.removeEntry("e", "g", "gone")
+        manager.moveEntries(0, 1, "g", "gone")
+        assertNull(manager.saveError.value)
+        assertEquals(listOf(old), onDisk)
+
+        manager.addGroup("Group", "gone")
+        assertEquals("Could not save your playlists.", manager.saveError.value)
+        assertEquals(listOf(old), onDisk)
+    }
+
+    /** PR #117 review: a stale change has nothing to store, so it must not hide an earlier failure. */
+    @Test
+    fun `a change to a playlist that is gone stores nothing and keeps an earlier error`() = runTest {
+        var full = true
+        var saves = 0
+        val persistence = mockk<PersistenceService> {
+            coEvery { loadCustomPlaylistsResult() } answers { Result.success(onDisk) }
+            coEvery { saveCustomPlaylists(any()) } answers {
+                saves++
+                if (full) throw IOException("full")
+                onDisk = firstArg()
+            }
+        }
+        val manager = CustomPlaylistManager(persistence)
+        manager.createPlaylist("Lost")
+        assertEquals("Could not save your playlists.", manager.saveError.value)
+        full = false
+        saves = 0
+
+        manager.deleteGroup("g", "gone")
+        manager.renameGroup("g", "Renamed", "gone")
+        manager.deletePlaylist("gone")
+        assertEquals(0, saves)
+        assertEquals("Could not save your playlists.", manager.saveError.value)
     }
 }

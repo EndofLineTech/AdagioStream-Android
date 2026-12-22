@@ -30,4 +30,10 @@ class ShareReceiverNameTest {
             "rtsp://alice:s3cret@/stream",
         )) assertEquals(url, "Shared Stream", defaultStreamName(url))
     }
+
+    @Test
+    fun `a shared stream's name starts no longer than a name may be (PR 117)`() {
+        val url = "http://" + "a".repeat(5_000) + ".example/x"
+        assertEquals(MAX_STREAM_NAME_LENGTH, defaultStreamName(url).length)
+    }
 }
