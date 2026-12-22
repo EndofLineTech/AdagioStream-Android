@@ -51,6 +51,9 @@ class NowPlayingViewModel @Inject constructor(
     fun audiobookNextChapter() = audiobookCoordinator.nextChapter()
     fun audiobookPreviousChapter() = audiobookCoordinator.previousChapter()
 
+    /** Why a chosen book or episode didn't open, shown wherever the listener is (beads_adagio-hd3). */
+    val audiobookOpenFailures: SharedFlow<String> = audiobookCoordinator.openFailures
+
     // Sleep timer (beads_adagio-g9y): one for every source, owned by the player.
     val sleepTimer: StateFlow<SleepTimer> = vlcPlayer.sleepTimer
     val sleepTimerEvents: SharedFlow<String> = vlcPlayer.sleepTimerEvents

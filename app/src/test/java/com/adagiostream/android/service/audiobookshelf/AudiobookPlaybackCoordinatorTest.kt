@@ -1,5 +1,6 @@
 package com.adagiostream.android.service.audiobookshelf
 
+import com.adagiostream.android.di.AudiobookshelfModule
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AppSettings
@@ -14,8 +15,13 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -1956,5 +1962,120 @@ class AudiobookPlaybackCoordinatorTest {
         testScope.launch { c.playPodcastEpisode(account, "show", "e1", context) }
         assertEquals("after its end", 2 to 4, counts())
         c.stop()
+    }
+
+    // ---- a choice outlives its screen (beads_adagio-5bmp) and says when it can't open (beads_adagio-hd3) ----
+
+    /** The way a screen chooses: through the launcher, from a scope that ends when the screen closes. */
+    private fun chooseOnScreenThenLeave(choose: suspend () -> Unit) = runTest {
+        val screen = CoroutineScope(Job() + UnconfinedTestDispatcher(testScheduler))
+        screen.launch { choose() }
+        screen.cancel() // back, before the book has opened
+    }
+
+    @Test
+    fun `a book chosen on a screen that is then left still starts`() {
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.openPlaybackSession("book1", any(), any(), any()) } coAnswers { gate.await(); session() }
+        val launcher = AudiobookshelfModule.provideAudiobookPlaybackLauncher(coordinator())
+        chooseOnScreenThenLeave { launcher.play(account, "book1", null) }
+        gate.complete(Unit)
+        assertEquals("book1", player.lastPlay?.source?.libraryItemId)
+    }
+
+    @Test
+    fun `an episode chosen on a screen that is then left still starts`() {
+        stubEpisodeSessions()
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.openPlaybackSession("show1", "ep1", any(), any()) } coAnswers { gate.await(); episodeSession("esess1") }
+        val launcher = AudiobookshelfModule.providePodcastPlaybackLauncher(coordinator())
+        chooseOnScreenThenLeave { launcher.play(account, "show1", "ep1", podcastContext()) }
+        gate.complete(Unit)
+        assertEquals("Episode One", player.lastPlay?.source?.bookTitle)
+    }
+
+    @Test
+    fun `of two books chosen through the launcher, the second plays even when the first opens later`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.openPlaybackSession("book1", any(), any(), any()) } coAnswers { gate.await(); session("s1") }
+        coEvery { api.openPlaybackSession("book2", any(), any(), any()) } returns session("s2")
+        val launcher = AudiobookshelfModule.provideAudiobookPlaybackLauncher(coordinator())
+        launch(UnconfinedTestDispatcher(testScheduler)) { launcher.play(account, "book1", null) }
+        launch(UnconfinedTestDispatcher(testScheduler)) { launcher.play(account, "book2", null) }
+        gate.complete(Unit)
+        assertEquals(listOf("book2"), player.played.map { it.source.libraryItemId })
+    }
+
+    /** What the app shows about the choices [play] makes on [c]. */
+    private fun TestScope.shownWhile(c: AudiobookPlaybackCoordinator, play: suspend () -> Unit): List<String> {
+        val shown = mutableListOf<String>()
+        val watch = launch(UnconfinedTestDispatcher(testScheduler)) { c.openFailures.collect { shown += it } }
+        launch(UnconfinedTestDispatcher(testScheduler)) { play() }
+        watch.cancel()
+        return shown
+    }
+
+    @Test
+    fun `a chosen book the server won't open says why`() = runTest {
+        coEvery { api.openPlaybackSession("book1", any(), any(), any()) } throws AudiobookshelfApiException.ServerError(500)
+        val c = coordinator()
+        assertEquals(listOf("Server error (HTTP 500)."), shownWhile(c) { c.playAudiobook(account, "book1") })
+        assertNull(player.lastPlay)
+    }
+
+    @Test
+    fun `a chosen book that can't be reached says so`() = runTest {
+        coEvery { api.openPlaybackSession("book1", any(), any(), any()) } throws IOException("no route")
+        val c = coordinator()
+        assertEquals(listOf("Network error: The request failed."), shownWhile(c) { c.playAudiobook(account, "book1") })
+    }
+
+    @Test
+    fun `a chosen book or episode with nothing to play says so`() = runTest {
+        coEvery { api.openPlaybackSession("book1", any(), any(), any()) } returns session().copy(audioTracks = emptyList())
+        coEvery { api.openPlaybackSession("show1", "ep1", any(), any()) } returns episodeSession("e").copy(audioTracks = emptyList())
+        val c = coordinator()
+        assertEquals(listOf("This audiobook has no playable files."), shownWhile(c) { c.playAudiobook(account, "book1") })
+        assertEquals(listOf("This episode has no playable audio."), shownWhile(c) { c.playPodcastEpisode(account, "show1", "ep1", podcastContext()) })
+    }
+
+    @Test
+    fun `in offline mode a chosen book or episode that isn't downloaded says so`() = runTest {
+        val c = coordinator(persistenceService = fakePersistence(AppSettings(offlineMode = true)))
+        assertEquals(listOf("This audiobook isn't downloaded for offline listening."), shownWhile(c) { c.playAudiobook(account, "book1") })
+        assertEquals(
+            listOf("This episode isn't downloaded for offline listening."),
+            shownWhile(c) { c.playPodcastEpisode(account, "show1", "ep1", podcastContext()) },
+        )
+    }
+
+    @Test
+    fun `a book that fails after another was chosen says nothing`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.openPlaybackSession("book1", any(), any(), any()) } coAnswers { gate.await(); throw IOException("late") }
+        coEvery { api.openPlaybackSession("book2", any(), any(), any()) } returns session("s2")
+        val c = coordinator()
+        val shown = shownWhile(c) {
+            coroutineScope {
+                launch { c.playAudiobook(account, "book1") }
+                launch { c.playAudiobook(account, "book2") }
+                gate.complete(Unit)
+            }
+        }
+        assertEquals(emptyList<String>(), shown)
+        assertEquals("book2", player.lastPlay?.source?.libraryItemId)
+    }
+
+    @Test
+    fun `a chosen book whose open path throws neither crashes the app nor stays silent`() = runTest {
+        val crashes = mutableListOf<Throwable>()
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler) + CoroutineExceptionHandler { _, e -> crashes += e })
+        every { api.auth } throws IllegalStateException("broken") // anything on the open path, e.g. a database error
+        val c = coordinator(scope = scope)
+        val launcher = AudiobookshelfModule.provideAudiobookPlaybackLauncher(c)
+        assertEquals(listOf("Unexpected error (IllegalStateException)"), shownWhile(c) { launcher.play(account, "book1", null) })
+        assertEquals(emptyList<Throwable>(), crashes)
+        assertFalse(c.isOpening)
+        scope.cancel()
     }
 }

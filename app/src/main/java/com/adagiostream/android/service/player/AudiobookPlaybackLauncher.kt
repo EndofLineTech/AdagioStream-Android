@@ -7,7 +7,9 @@ import com.adagiostream.android.model.Account
  * browsing UI (beads_adagio-59p.1.4) and the playback engine (59p.1.5).
  * Bound in [com.adagiostream.android.di.AudiobookshelfModule] to a delegate
  * of AudiobookPlaybackCoordinator.playAudiobook; the UI layer never touches
- * the coordinator directly.
+ * the coordinator directly. Returns at once: the book opens in the
+ * coordinator's scope, so it still starts when the screen it was chosen on is
+ * gone (beads_adagio-5bmp).
  *
  * @param account the Audiobookshelf account to play through.
  * @param libraryItemId the book to play.
@@ -15,5 +17,5 @@ import com.adagiostream.android.model.Account
  *   a chapter tap); null resumes from the server's `/play` position.
  */
 fun interface AudiobookPlaybackLauncher {
-    suspend fun play(account: Account, libraryItemId: String, resumeOverride: Double?)
+    fun play(account: Account, libraryItemId: String, resumeOverride: Double?)
 }
