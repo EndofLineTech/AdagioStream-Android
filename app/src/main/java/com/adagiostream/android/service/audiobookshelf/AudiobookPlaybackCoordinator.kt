@@ -687,7 +687,7 @@ class AudiobookPlaybackCoordinator(
             player.seekToPositionMs((location.fileOffset * 1000).toLong())
             publishSource(target)
         } else {
-            loadFileAt(target)
+            loadFileAt(target, paused = playerState?.value is PlaybackState.Paused) // beads_adagio-zd9v
         }
         scope.launch { syncAt(target, tl, listened) }
     }
@@ -931,8 +931,8 @@ class AudiobookPlaybackCoordinator(
 
     // ---- Internals -----------------------------------------------------------
 
-    /** [renewUrl] false only right after the server has answered: the token is good. */
-    private fun loadFileAt(globalSeconds: Double, renewUrl: Boolean = true) {
+    /** [renewUrl] false only right after the server has answered: the token is good. [paused]: it waits there for play. */
+    private fun loadFileAt(globalSeconds: Double, renewUrl: Boolean = true, paused: Boolean = false) {
         val tl = timeline ?: return
         val location = tl.locate(globalSeconds) ?: return
         // Offline manifests carry ready-to-play file:// URIs; server sessions
@@ -952,7 +952,7 @@ class AudiobookPlaybackCoordinator(
         val source = buildSource(lastObservedGlobal)
         _nowPlaying.value = source
         // Rate is passed per load — libVLC resets it on every media change.
-        player.playAudiobookFile(url, source, (location.fileOffset * 1000).toLong(), speed, renewUrl)
+        player.playAudiobookFile(url, source, (location.fileOffset * 1000).toLong(), speed, renewUrl, paused)
     }
 
     private fun buildSource(globalSeconds: Double): PlaybackSource.Audiobook =

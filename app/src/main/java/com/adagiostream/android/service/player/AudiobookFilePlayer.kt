@@ -17,7 +17,7 @@ interface AudiobookFilePlayer {
      * WITHIN THIS FILE (applied at open via `:start-time`, like the library
      * path). [rate] is the playback speed to apply — libVLC resets the rate on
      * every media change, so it must be re-applied per file load. [renewUrl]: the token in [streamUrl] may have
-     * expired, so a streamed file is opened with a fresh address.
+     * expired, so a streamed file is opened with a fresh address. [paused]: it stays paused there, and play opens it.
      */
     fun playAudiobookFile(
         streamUrl: String,
@@ -25,6 +25,7 @@ interface AudiobookFilePlayer {
         startPositionMs: Long = 0L,
         rate: Float = 1.0f,
         renewUrl: Boolean = false,
+        paused: Boolean = false,
     )
 
     /**
