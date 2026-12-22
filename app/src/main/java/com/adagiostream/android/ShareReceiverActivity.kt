@@ -116,13 +116,16 @@ private fun ShareReceiverScreen(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = url,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-            )
+            // The host alone: a login can be anywhere else in the address (tkxx).
+            UrlSanitizer.host(url)?.let { host ->
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = host,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                )
+            }
             Spacer(modifier = Modifier.height(16.dp))
 
             val playlist = selectedPlaylist
@@ -238,18 +241,5 @@ private fun ShareReceiverScreen(
     }
 }
 
-/**
- * The name a shared stream starts with: its path if that is one segment, or its media file name (`12.ts`); else its
- * host and port. A segment with an `@`, or one the cleaner would change, is not used. The host comes from
- * [UrlSanitizer.address], which hides it when unsure.
- * ponytail: a login shaped like a one-segment path (`http://h/s3cret`) cannot be told from a name.
- */
-internal fun defaultStreamName(url: String): String {
-    val address = UrlSanitizer.address(url)
-    if ("(hidden)" in address) return "Shared Stream"
-    val segments = url.substringAfter("://").substringBefore('#').substringBefore('?').substringAfter('/', "")
-        .split('/').filter { it.isNotBlank() }
-    val name = segments.lastOrNull()?.takeIf { segments.size == 1 || address.endsWith(")") }
-    if (name != null && '@' !in name && UrlSanitizer.redact(name) == name) return name
-    return address.substringAfter("://").substringBefore(" (").ifBlank { "Shared Stream" }
-}
+/** The name a shared stream starts with: its host alone, as a login can be anywhere else in the address (tkxx). */
+internal fun defaultStreamName(url: String): String = UrlSanitizer.host(url) ?: "Shared Stream"
