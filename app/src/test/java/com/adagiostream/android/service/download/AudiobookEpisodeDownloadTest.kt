@@ -11,6 +11,8 @@ import com.adagiostream.android.service.library.db.NavidromeCacheDatabase
 import io.mockk.mockk
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -43,18 +45,26 @@ class AudiobookEpisodeDownloadTest {
     private lateinit var queue: AudiobookDownloadQueue
 
     @Before
-    fun setUp() {
-        db = Room.inMemoryDatabaseBuilder(
+    fun setUp() = open(inPlace = false)
+
+    private fun open(inPlace: Boolean) {
+        val builder = Room.inMemoryDatabaseBuilder(
             RuntimeEnvironment.getApplication(),
             NavidromeCacheDatabase::class.java,
         ).allowMainThreadQueries()
-            .setQueryExecutor(Runnable::run).setTransactionExecutor(Runnable::run) // queries run in place: the tests set the interleaving
-            .build()
+        if (inPlace) builder.setQueryExecutor(Runnable::run).setTransactionExecutor(Runnable::run)
+        db = builder.build()
         dao = db.audiobookDownloadDao()
         files = FakeFileStore()
         queue = AudiobookDownloadQueue(dao)
         manager = AudiobookDownloadManager(mockk<Context>(), dao, files, queue)
         manager.kick = {}
+    }
+
+    /** For the interleaving tests only: queries run in place, so the test sets the order. Call first. */
+    private fun useInPlaceQueries() {
+        db.close()
+        open(inPlace = true)
     }
 
     @After
@@ -306,6 +316,8 @@ class AudiobookEpisodeDownloadTest {
     /** Starts the drainer on the one queued row and holds its transfer until [release]; [cancelled] if it was cut. */
     private class InFlight(val started: CompletableDeferred<Unit> = CompletableDeferred(), val release: CompletableDeferred<Unit> = CompletableDeferred()) {
         var cancelled = false
+        /** Runs while the cancelled transfer unwinds: a stalled read only notices the cancel at its timeout. */
+        var onCancel: suspend () -> Unit = {}
     }
 
     private fun kotlinx.coroutines.test.TestScope.startTransfer(): Pair<InFlight, kotlinx.coroutines.Job> {
@@ -317,6 +329,7 @@ class AudiobookEpisodeDownloadTest {
                     t.release.await()
                 } catch (e: CancellationException) {
                     t.cancelled = true
+                    withContext(NonCancellable) { t.onCancel() }
                     throw e
                 }
                 AudiobookDownloader.Outcome.Complete
@@ -325,8 +338,10 @@ class AudiobookEpisodeDownloadTest {
         return t to job
     }
 
+    // Also passes on 79bea31 (its check outside the lock covered this): a regression guard.
     @Test
     fun `j7t6 - another account's delete does not cancel an in-flight download`() = runTest {
+        useInPlaceQueries()
         seedEpisode("show1", "ep1", owner = "acct-b")
         val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
         dao.updateStatus(recordId, DownloadStatus.QUEUED, 2)
@@ -344,6 +359,7 @@ class AudiobookEpisodeDownloadTest {
     // The owner changes after the delete is asked for and before it gets the queue lock: B took the download over.
     @Test
     fun `j7t6 - an owner change while the delete waits for the lock keeps the new owner's download`() = runTest {
+        useInPlaceQueries()
         seedEpisode("show1", "ep1", owner = "acct-a")
         val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
         dao.updateStatus(recordId, DownloadStatus.QUEUED, 2)
@@ -360,10 +376,35 @@ class AudiobookEpisodeDownloadTest {
         delete.join()
         holder.join()
 
-        assertTrue("B's transfer kept going", !t.cancelled)
+        assertTrue("the delete stood down once B owned the row: nothing was cancelled", !t.cancelled)
         assertEquals("acct-b", dao.getById(recordId)?.accountId)
         assertTrue(files.exists("/dl/$recordId.m4b"))
         t.release.complete(Unit)
         drain.join()
+    }
+
+    // B asks for the episode while A's cancelled transfer is still unwinding (the lock is held; requests don't take
+    // it). The removal must not take B's fresh request with it.
+    @Test
+    fun `j7t6 - a request by another account while the cancel unwinds stays queued and is drained`() = runTest {
+        useInPlaceQueries()
+        seedEpisode("show1", "ep1", owner = "acct-a")
+        val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
+        dao.updateStatus(recordId, DownloadStatus.QUEUED, 2)
+        val (t, drain) = startTransfer()
+        t.onCancel = { dao.requestDownload(recordId, "acct-b", 3) }
+        t.started.await()
+
+        manager.deleteEpisodeOwnedBy("acct-a", "show1", "ep1")
+        drain.join()
+
+        assertTrue(t.cancelled)
+        val row = dao.getById(recordId)
+        assertEquals("acct-b", row?.accountId)
+        assertEquals(DownloadStatus.QUEUED, row?.status)
+        assertTrue("kept for B's download to resume from", files.exists("/dl/$recordId.m4b"))
+        val drained = mutableListOf<String>()
+        queue.drain(notify = {}) { r, _ -> drained += r.accountId; AudiobookDownloader.Outcome.Complete }
+        assertEquals(listOf("acct-b"), drained)
     }
 }

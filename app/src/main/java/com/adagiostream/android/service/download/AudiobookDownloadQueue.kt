@@ -59,8 +59,9 @@ class AudiobookDownloadQueue @Inject constructor(
      * closed mid-join must not skip [remove], or the row stays DOWNLOADING with
      * its files and the next pass re-downloads the deleted book.
      *
-     * [onlyIf] false: nothing is cancelled or removed. Checked under the lock, before the cancel, so the answer still
-     * holds when the cancel runs (beads_adagio-j7t6).
+     * [onlyIf] false: nothing is cancelled or removed (beads_adagio-j7t6). Checked under the lock, before the cancel,
+     * which orders it against the drainer's picks only: download requests don't take the lock, so the row can change
+     * hands during the cancel and [remove] must check again.
      */
     suspend fun cancelAndRemove(
         recordId: String,
