@@ -416,13 +416,14 @@ class SleepTimerWrapperTest : FakeVlcTest() {
     // ---- every way out of the fade ---------------------------------------------
 
     @Test
-    fun `the volume comes back however the fade ends`() {
+    fun `the volume comes back however the fade ends`() = LiveServer().use { other ->
         val endings = mapOf<String, () -> Unit>(
             "Off" to { wrapper.setSleepTimer(Off) },
             "new duration" to { wrapper.setSleepTimer(Countdown(30)) },
             "pause" to { wrapper.pause() },
             "stop" to { wrapper.stop() },
-            "another station" to { wrapper.play(channel("b", live.url + "/b")) },
+            // On its own server: its connection can land after the next playLive() has counted [live]'s.
+            "another station" to { wrapper.play(channel("b", other.url)) },
             "a library track" to { wrapper.playLibraryTrack("http://127.0.0.1/t", library, 0) },
             "error" to { vlc(MediaPlayer.Event.EncounteredError) },
         )

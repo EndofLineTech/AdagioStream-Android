@@ -609,14 +609,15 @@ class OpeningPositionTest : FakeVlcTest() {
         assertEquals(station, wrapper.currentChannel.value)
 
         playTo(900_000)
-        vlc(MediaPlayer.Event.EndReached)
+        // Cut off within 30 s of a network change: the book is opened again at once. Wait for that open, or
+        // the next opens {} can count it instead of the track's and send the track's events before its stop lands.
+        opens { vlc(MediaPlayer.Event.EndReached) }
         opens { wrapper.playLibraryTrack("http://127.0.0.1/t", PlaybackSource.Library(TestFixtures.makeTracks(1), 0), 0) }
         vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.EncounteredError)
-        assertTrue(state is PlaybackState.Error)
-        val before = plays.get()
+        assertTrue("$state", state is PlaybackState.Error)
         networkIsBack()
-        Thread.sleep(100)
-        assertEquals(before, plays.get())
+        // Every open sets Buffering on Main first, so this needs no wait for the player's thread.
+        assertTrue("$state", state is PlaybackState.Error)
     }
 
     @Test
