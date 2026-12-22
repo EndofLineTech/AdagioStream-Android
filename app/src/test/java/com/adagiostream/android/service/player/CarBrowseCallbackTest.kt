@@ -3,7 +3,9 @@ package com.adagiostream.android.service.player
 import androidx.media3.common.MediaItem
 import androidx.media3.session.LibraryResult
 import com.google.common.util.concurrent.MoreExecutors
+import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.EPGEntry
+import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.model.epgKey
 import com.adagiostream.android.testutil.TestFixtures.makeChannel
 import android.os.Looper
@@ -121,7 +123,14 @@ class CarBrowseCallbackTest {
     /** beads_adagio-mg1w: Media3 plays after the answer; a tap that found nothing must not resume what was paused. */
     @Test
     fun `a tap on a channel that is gone does not resume what was paused`() {
-        val wrapper = mockk<VLCPlayerWrapper>(relaxed = true)
+        // Real flows: the player collects them, and a relaxed mock's throw leaks into a later test's coroutines.
+        val wrapper = mockk<VLCPlayerWrapper>(relaxed = true) {
+            every { playbackSource } returns MutableStateFlow(null)
+            every { timeShiftStatus } returns MutableStateFlow<TimeShiftStatus?>(null)
+            every { playbackState } returns MutableStateFlow<PlaybackState>(PlaybackState.Paused)
+            every { currentChannel } returns MutableStateFlow<Channel?>(null)
+            every { channelList } returns MutableStateFlow(emptyList())
+        }
         service.vlcPlayerWrapper = wrapper
         service.accountManager = mockk(relaxed = true) { every { channels } returns MutableStateFlow(emptyList()) }
         service.customPlaylistManager = mockk { every { playlists } returns MutableStateFlow(emptyList()) }
