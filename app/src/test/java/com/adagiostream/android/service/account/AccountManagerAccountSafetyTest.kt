@@ -325,6 +325,28 @@ class AccountManagerAccountSafetyTest {
         coVerify(exactly = 1) { places.accountEdited(abs, edited) }
     }
 
+    /** beads_adagio-h0fp */
+    @Test
+    fun `book places move with the edit while the accounts are locked, also when the caller is cancelled`() = runTest {
+        firstRead.complete(Unit)
+        stored = listOf(a, abs)
+        val gate = CompletableDeferred<Unit>()
+        coEvery { persistence.saveAccounts(any()) } coAnswers { gate.await(); stored = firstArg() }
+        val manager = manager()
+        manager.awaitInitialLoad()
+        val edited = abs.copy(type = signIn.copy(host = "https://abs.example:8443"))
+        var seen: List<Account>? = null
+        coEvery { places.accountEdited(abs, edited) } answers { seen = manager.accounts.value }
+        val editing = launch(mainDispatcherRule.dispatcher) { manager.updateAccount(edited) }
+        val other = launch(mainDispatcherRule.dispatcher) { manager.toggleAccountEnabled("a") }
+        editing.cancel()
+        gate.complete(Unit)
+        editing.join()
+        other.join()
+        coVerify(exactly = 1) { places.accountEdited(abs, edited) }
+        assertEquals("moved with the edit stored, before the next change", listOf(a, edited), seen)
+    }
+
     @Test
     fun `a token refresh keeps an account turned off meanwhile`() = runTest {
         assertEquals(listOf(abs.with(newTokens).copy(isEnabled = false)), refreshDuring { it.toggleAccountEnabled("abs") })

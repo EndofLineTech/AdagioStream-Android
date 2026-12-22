@@ -70,7 +70,7 @@ class AccountManager @Inject constructor(
     private val customPlaylistManager: CustomPlaylistManager,
     private val audiobookDownloads: AudiobookDownloadActions,
     /** Queued audiobook places, which follow an account's edited address. Lazy: the queue reads the accounts. */
-    private val bookPlaces: dagger.Lazy<ABSProgressSyncQueue>? = null,
+    private val bookPlaces: dagger.Lazy<ABSProgressSyncQueue>,
 ) : AccountRepository {
     companion object {
         /** [short] wins over every programme it overlaps (a changed start counts); the rest of [full] stays. */
@@ -415,9 +415,14 @@ class AccountManager @Inject constructor(
     /**
      * The only way to change the accounts: one at a time, after the read at launch (which replaces the whole
      * list), and in memory only once stored. Throws [AccountStorageException], with nothing changed, while
-     * the stored accounts can't be read or when saving fails. [onSaved] runs just before [accounts] re-emits.
+     * the stored accounts can't be read or when saving fails. [onSaved] runs just before [accounts] re-emits,
+     * [andThen] just after, both before the next change.
      */
-    internal suspend fun changeAccounts(onSaved: () -> Unit = {}, change: (List<Account>) -> List<Account>) {
+    internal suspend fun changeAccounts(
+        onSaved: () -> Unit = {},
+        andThen: suspend () -> Unit = {},
+        change: (List<Account>) -> List<Account>,
+    ) {
         withContext(NonCancellable) {
             storedStateRead.await()
             accountsMutex.withLock {
@@ -429,6 +434,7 @@ class AccountManager @Inject constructor(
                 onSaved()
                 _accounts.value = updated
                 _accountsError.value = null
+                andThen()
             }
         }
     }
@@ -436,7 +442,7 @@ class AccountManager @Inject constructor(
     /** [changeAccounts] for a change made in a list: a failure is shown there, through [accountsError]. */
     private suspend fun tryChangeAccounts(onSaved: () -> Unit = {}, change: (List<Account>) -> List<Account>): Boolean =
         try {
-            changeAccounts(onSaved, change)
+            changeAccounts(onSaved, change = change)
             true
         } catch (e: AccountStorageException) {
             _accountsError.value = e.message
@@ -611,12 +617,14 @@ class AccountManager @Inject constructor(
         // Evict caches BEFORE the accounts flow re-emits so collectors never
         // resolve against a stale API instance (beads_adagio-59p.1.4 B1).
         var before: Account? = null
-        changeAccounts(onSaved = { noteSignIn(account); notifyAccountEdited(account.id) }) { accounts ->
+        changeAccounts(
+            onSaved = { noteSignIn(account); notifyAccountEdited(account.id) },
+            // Its queued book places follow it, with the edit and before the next one (beads_adagio-ousq, -h0fp).
+            andThen = { before?.let { withContext(Dispatchers.IO) { bookPlaces.get().accountEdited(it, account) } } },
+        ) { accounts ->
             before = accounts.find { it.id == account.id }
             accounts.map { if (it.id == account.id) account else it }
         }
-        // Once stored, and to the end: its queued book places follow it (beads_adagio-ousq).
-        before?.let { withContext(NonCancellable) { bookPlaces?.get()?.accountEdited(it, account) } }
         loadAllChannels()
     }
 

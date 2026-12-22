@@ -92,7 +92,7 @@ class CustomGroupMergeTest {
 
     private suspend fun manager(): AccountManager {
         val espn = mockk<ESPNScoreService>(relaxed = true) { every { gamesByChannel } returns MutableStateFlow(emptyMap()) }
-        return AccountManager(persistence, testHttpClient(), mockk(relaxed = true), espn, custom, mockk(relaxed = true))
+        return AccountManager(persistence, testHttpClient(), mockk(relaxed = true), espn, custom, mockk(relaxed = true), { mockk(relaxed = true) })
             .also { withTimeout(10_000) { it.awaitInitialLoad() } }
     }
 

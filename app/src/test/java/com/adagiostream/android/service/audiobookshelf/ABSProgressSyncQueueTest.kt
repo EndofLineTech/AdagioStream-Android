@@ -894,7 +894,7 @@ class ABSProgressSyncQueueTest {
     }
 
     @Test
-    fun `an address edit waits for a flush to the old address, and the places it sent are not sent again`() = runTest {
+    fun `an address edit during a flush to the old address doesn't wait, and the places it sent are not sent again`() = runTest {
         val queue = queue()
         queue.enqueue(update("book1", 10.0, 1_000), ann)
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
@@ -903,14 +903,56 @@ class ABSProgressSyncQueueTest {
         val moved = account("a", "https://one.example:8443", "ann")
         val flushing = async { queue.flush(api, ann) }
         runCurrent()
+        accounts = listOf(moved, other)
         val editing = async { queue.accountEdited(ann, moved) }
         runCurrent()
+        assertTrue("the edit doesn't wait for the old address", editing.isCompleted)
         gate.complete(Unit)
         flushing.await()
-        editing.await()
-        accounts = listOf(moved, other)
         assertTrue(queue.flush(server(), moved))
         assertEquals(1, batches.size)
+        queue.enqueue(update("book1", 5.0, 500), moved) // older than what the server has
+        assertNull(queue.pendingPosition(moved, "book1"))
+    }
+
+    @Test
+    fun `places from playback that started before an address edit go to the new address`() = runTest {
+        val queue = queue()
+        queue.enqueue(update("book1", 10.0, 1_000, readOrder = 1), ann)
+        val moved = account("a", "https://one.example:8443", "ann")
+        accounts = listOf(moved, other)
+        queue.accountEdited(ann, moved)
+        queue.enqueue(update("book1", 20.0, 2_000, readOrder = 2), ann) // the account as playback had it
+        assertEquals(20.0, queue.pendingPosition(ann, "book1")!!, 0.0)
+        assertEquals(20.0, queue.pendingPosition(moved, "book1")!!, 0.0)
+        queue.synced(update("book2", 50.0, 3_000, readOrder = 4), ann)
+        queue.enqueue(update("book2", 30.0, 2_500, readOrder = 3), moved)
+        assertNull("the server has a newer one", queue.pendingPosition(moved, "book2"))
+        assertTrue(queue.flush(server(), moved))
+        assertEquals(listOf(20.0), batches.flatten().map { it.currentTime })
+
+        // Edited twice in a row: they follow to the last address.
+        queue.enqueue(update("book1", 40.0, 4_000, readOrder = 5), ann)
+        val again = account("a", "https://three.example", "ann")
+        accounts = listOf(again, other)
+        queue.accountEdited(moved, again)
+        assertEquals(40.0, queue.pendingPosition(again, "book1")!!, 0.0)
+    }
+
+    @Test
+    fun `a removed account's places of the same user go along with an address edit, another account's stay`() = runTest {
+        val gone = account("gone", "https://one.example", "Ann")
+        val ann2 = account("a2", "https://one.example", "ann")
+        accounts = listOf(gone, ann, ann2)
+        val queue = queue()
+        queue.enqueue(update("book1", 10.0, 1_000, readOrder = 1), gone)
+        queue.enqueue(update("book2", 20.0, 2_000, readOrder = 2), ann2)
+        val moved = account("a", "https://one.example:8443", "ann")
+        accounts = listOf(moved, ann2)
+        queue.accountEdited(ann, moved)
+        assertEquals(10.0, queue.pendingPosition(moved, "book1")!!, 0.0)
+        assertEquals("still at the old address", 20.0, queue.pendingPosition(ann2, "book2")!!, 0.0)
+        assertNull(queue.pendingPosition(moved, "book2"))
     }
 
     @Test

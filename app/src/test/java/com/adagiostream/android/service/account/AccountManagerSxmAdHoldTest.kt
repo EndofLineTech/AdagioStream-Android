@@ -67,7 +67,7 @@ class AccountManagerSxmAdHoldTest {
         every { metadataService.stationIdForChannel("music") } returns "8206"
         every { metadataService.isNonMusicChannel("talk") } returns true
         every { metadataService.isNonMusicChannel("music") } returns false
-        return AccountManager(persistence, OkHttpClient(), metadataService, espn, customManager, io.mockk.mockk(relaxed = true)).also {
+        return AccountManager(persistence, OkHttpClient(), metadataService, espn, customManager, io.mockk.mockk(relaxed = true), { io.mockk.mockk(relaxed = true) }).also {
             it.clock = { now }
             it.awaitInitialLoad()
         }
