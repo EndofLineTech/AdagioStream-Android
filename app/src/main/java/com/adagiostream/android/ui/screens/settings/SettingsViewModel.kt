@@ -26,6 +26,7 @@ import com.adagiostream.android.service.download.DownloadManager
 import com.adagiostream.android.service.library.MusicLibraryRepository
 import com.adagiostream.android.service.metadata.ESPNScoreService
 import com.adagiostream.android.service.persistence.PersistenceService
+import com.adagiostream.android.service.persistence.StoredDataUnreadableException
 import com.adagiostream.android.service.player.VLCPlayerWrapper
 import com.adagiostream.android.util.DebugLogger
 import com.adagiostream.android.util.UrlSanitizer
@@ -367,6 +368,14 @@ class SettingsViewModel @Inject constructor(
         _exportJson.value = null
     }
 
+    private val _exportError = MutableStateFlow<String?>(null)
+    /** Why there is no export: one without what can't be read would look complete. */
+    val exportError: StateFlow<String?> = _exportError.asStateFlow()
+
+    fun clearExportError() {
+        _exportError.value = null
+    }
+
     private val _dataDeleted = MutableStateFlow(false)
     val dataDeleted: StateFlow<Boolean> = _dataDeleted.asStateFlow()
 
@@ -395,18 +404,21 @@ class SettingsViewModel @Inject constructor(
 
     fun exportMyData() {
         _isExporting.value = true
+        _exportError.value = null
         viewModelScope.launch {
             try {
                 val prettyJson = Json {
                     prettyPrint = true
                     encodeDefaults = true
                 }
+                accountManager.storedAccountsProblem()?.let { _exportError.value = it; return@launch }
                 val accounts = accountManager.accounts.value
                 val favorites = accountManager.channels.value.filter { it.isFavorite }.map { it.id }
-                val lovedTracks = persistenceService.loadLovedTracks()
-                val playlists = persistenceService.loadCustomPlaylists()
+                val stored = persistenceService.loadForExport()
+                val lovedTracks = stored.lovedTracks
+                val playlists = stored.playlists
                 // Without AccountManager's own entries, which start with a NUL and are not group names.
-                val settings = persistenceService.loadSettings().let { saved ->
+                val settings = stored.settings.let { saved ->
                     saved.copy(enabledGroups = saved.enabledGroups?.filterNot { it.startsWith('\u0000') }?.toSet())
                 }
 
@@ -490,8 +502,13 @@ class SettingsViewModel @Inject constructor(
                 }
 
                 _exportJson.value = prettyJson.encodeToString(JsonObject.serializer(), export)
-            } catch (e: Exception) {
-                _exportJson.value = null
+            } catch (e: StoredDataUnreadableException) {
+                _exportError.value = e.message
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Without the cause, which can quote an address.
+                _exportError.value = "Your data could not be exported. Try again."
             } finally {
                 _isExporting.value = false
             }

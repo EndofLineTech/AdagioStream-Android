@@ -28,6 +28,7 @@ import com.adagiostream.android.service.persistence.AccountStorageException
 import com.adagiostream.android.service.persistence.AccountsUnreadableException
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.SettingsLoadResult
+import com.adagiostream.android.service.persistence.unreadableMessage
 import com.adagiostream.android.service.player.CoverProvider
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
 import com.adagiostream.android.util.DebugLogger
@@ -376,9 +377,12 @@ class AccountManager @Inject constructor(
     @Volatile private var accountsUnreadable: AccountsUnreadableException? = null
 
     /** Whether accounts are stored that can't be read; waits for the read at launch. */
-    suspend fun storedAccountsUnreadable(): Boolean {
+    suspend fun storedAccountsUnreadable(): Boolean = storedAccountsProblem() != null
+
+    /** Why stored accounts can't be read, for the user, or null; waits for the read at launch. */
+    suspend fun storedAccountsProblem(): String? {
         storedStateRead.await()
-        return accountsUnreadable != null
+        return accountsUnreadable?.message
     }
 
     /** For the app's return to the foreground (as on iOS). */
@@ -817,7 +821,8 @@ class AccountManager @Inject constructor(
                 change()
             } catch (_: Exception) {
                 DebugLogger.log("Could not save $what", DebugLogger.Category.GENERAL)
-                _error.value = "Could not save your $what."
+                // Still unread: this can last, so say what gets out of it, as for accounts.
+                _error.value = if (unread()) unreadableMessage(what, forGood = false) else "Could not save your $what."
             }
         }
     }

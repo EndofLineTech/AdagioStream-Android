@@ -138,16 +138,7 @@ class CustomPlaylistManager @Inject constructor(
 
     fun addGroup(name: String, playlistId: String): CustomPlaylistGroup? {
         val group = CustomPlaylistGroup(name = name)
-        mutate {
-            val i = indexOfFirst { it.id == playlistId }
-            if (i >= 0) {
-                val playlist = this[i]
-                this[i] = playlist.copy(
-                    groups = playlist.groups + group,
-                    updatedAt = System.currentTimeMillis(),
-                )
-            }
-        }
+        mutatePlaylist(playlistId) { it.copy(groups = it.groups + group) }
         return group
     }
 
@@ -179,6 +170,7 @@ class CustomPlaylistManager @Inject constructor(
 
     fun addEntry(entry: CustomPlaylistEntry, groupId: String, playlistId: String) {
         mutatePlaylist(playlistId) { playlist ->
+            check(playlist.groups.any { it.id == groupId }) // not added, so not saved either: see [mutatePlaylist]
             playlist.copy(groups = playlist.groups.map { group ->
                 if (group.id == groupId) group.copy(entries = group.entries + entry) else group
             })
@@ -236,10 +228,15 @@ class CustomPlaylistManager @Inject constructor(
 
     // Internal helper
 
+    /**
+     * Fails, as a save does, when the playlist is not there, as after its creation could not be saved: saving
+     * nothing would clear [saveError], and what was to be added would be gone without a word.
+     */
     private fun mutatePlaylist(playlistId: String, transform: (CustomPlaylist) -> CustomPlaylist) {
         mutate {
             val i = indexOfFirst { it.id == playlistId }
-            if (i >= 0) this[i] = transform(this[i]).copy(updatedAt = System.currentTimeMillis())
+            check(i >= 0)
+            this[i] = transform(this[i]).copy(updatedAt = System.currentTimeMillis())
         }
     }
 }
