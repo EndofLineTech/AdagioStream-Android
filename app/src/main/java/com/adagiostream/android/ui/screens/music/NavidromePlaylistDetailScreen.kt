@@ -37,6 +37,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import com.adagiostream.android.service.navidrome.NavidromePlaylist
 import com.adagiostream.android.service.navidrome.Track
 
@@ -79,6 +81,7 @@ fun NavidromePlaylistDetailScreen(
     var showRenameDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var addToPlaylistTrackId by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
 
     // Load playlist detail on first appearance.
     LaunchedEffect(api, playlistId) {
@@ -290,9 +293,10 @@ fun NavidromePlaylistDetailScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    viewModel.deletePlaylist(playlist)
                     showDeleteDialog = false
-                    onBack()
+                    // Leave only once the server has deleted it: on failure the error shows here, and the
+                    // request is not cancelled by this screen's ViewModel going away (beads_adagio-5piu).
+                    scope.launch { if (viewModel.deletePlaylist(playlist).await()) onBack() }
                 }) {
                     Text("Delete", color = MaterialTheme.colorScheme.error)
                 }
@@ -310,6 +314,8 @@ fun NavidromePlaylistDetailScreen(
             onDismiss = { addToPlaylistTrackId = null },
         )
     }
+
+    PlaylistEditErrorDialog(viewModel)
 }
 
 @Composable

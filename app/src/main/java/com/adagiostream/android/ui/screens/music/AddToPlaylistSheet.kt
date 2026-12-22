@@ -18,6 +18,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -30,12 +31,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.launch
 
 /**
  * Bottom sheet for "Add to Playlist" (baw.4.3).
@@ -44,12 +50,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
  * create a new one).  On selection, [trackId] is appended to the chosen playlist
  * via [NavidromePlaylistViewModel.addTrackToPlaylist].
  *
- * Each invocation uses its own [NavidromePlaylistViewModel] scoped to the calling
- * screen's nav entry — it loads playlists fresh when the sheet opens.  This is
- * intentional: the sheet is lightweight and infrequently opened.
+ * Uses the [NavidromePlaylistViewModel] of the calling screen's nav entry — it
+ * loads playlists fresh when the sheet opens. The host shows a failure with
+ * [PlaylistEditErrorDialog] on the same ViewModel, so it is seen even when the
+ * sheet is already gone (swiped away, rotation).
  *
- * [onDismiss] is called when the sheet is closed: after the song is added, after
- * the user dismisses an add error, or by the dismiss gesture.
+ * Like iOS, a tap disables the whole list and the sheet closes when the server
+ * answers, whether the add worked or not ([onDismiss]); the dismiss gesture
+ * also calls [onDismiss].
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -62,15 +70,23 @@ fun AddToPlaylistSheet(
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val playlistsState by viewModel.playlistsState.collectAsStateWithLifecycle()
 
-    val editError by viewModel.playlistEditError.collectAsStateWithLifecycle()
-
     var showCreateDialog by remember { mutableStateOf(false) }
-    // True from a tap on a playlist until the add finishes; blocks a second tap.
-    var adding by remember { mutableStateOf(false) }
+    // True from a tap until the server answers; disables the whole list (iOS isAdding/isCreating).
+    var busy by remember { mutableStateOf(false) }
+    // ponytail: the answer is awaited in this sheet's own scope, which dies with the sheet, so the
+    // answer to an earlier add can never close or change a newer sheet. The request itself runs in
+    // the ViewModel and is not cancelled; a failure reaches the host's PlaylistEditErrorDialog.
+    val scope = rememberCoroutineScope()
+    fun closeWhenDone(request: Deferred<Boolean>) {
+        busy = true
+        scope.launch {
+            request.await()
+            onDismiss()
+        }
+    }
 
-    // Load playlists when the sheet opens; drop an error left from an earlier sheet.
+    // Load playlists when the sheet opens.
     LaunchedEffect(Unit) {
-        viewModel.clearPlaylistEditError()
         viewModel.loadPlaylists()
     }
 
@@ -85,13 +101,21 @@ fun AddToPlaylistSheet(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
 
-            HorizontalDivider()
+            if (busy) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = "Adding to playlist" },
+                )
+            } else {
+                HorizontalDivider()
+            }
 
             // "New Playlist" option at the top.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { showCreateDialog = true }
+                    .clickable(enabled = !busy) { showCreateDialog = true }
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -154,14 +178,8 @@ fun AddToPlaylistSheet(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable(enabled = !adding) {
-                                        adding = true
-                                        // Close only once the server has the song (beads_adagio-n0jg).
-                                        viewModel.addTrackToPlaylist(
-                                            playlistId = playlist.id,
-                                            trackId = trackId,
-                                            onAdded = onDismiss,
-                                        )
+                                    .clickable(enabled = !busy) {
+                                        closeWhenDone(viewModel.addTrackToPlaylist(playlist.id, trackId))
                                     }
                                     .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -198,30 +216,33 @@ fun AddToPlaylistSheet(
         }
     }
 
-    // A failed add, with iOS's alert title; OK closes the sheet like iOS does.
-    editError?.let { message ->
-        AlertDialog(
-            onDismissRequest = { viewModel.clearPlaylistEditError(); onDismiss() },
-            title = { Text("Error") },
-            text = { Text(message) },
-            confirmButton = {
-                TextButton(onClick = { viewModel.clearPlaylistEditError(); onDismiss() }) { Text("OK") }
-            },
-        )
-    }
-
     if (showCreateDialog) {
         NewPlaylistDialog(
             onConfirm = { name ->
-                viewModel.createPlaylist(name)
-                // After create, add the track — we can't know the new id immediately,
-                // but baw.4.3 says to add-to-playlist by id: this creates and THEN
-                // the user must select from the refreshed list.
-                // For now just create; the user can re-open and pick it.
                 showCreateDialog = false
-                onDismiss()
+                // Like iOS: the new playlist is created with the song already in it.
+                closeWhenDone(viewModel.createPlaylist(name, songIds = listOf(trackId)))
             },
             onDismiss = { showCreateDialog = false },
+        )
+    }
+}
+
+/**
+ * iOS's "Error" alert for a failed playlist edit (create, rename, delete, add or
+ * remove a song). Shown by the screen, not the sheet, so a failure that comes back
+ * after the sheet is gone is still seen. The default [viewModel] is the one the
+ * screen's [AddToPlaylistSheet] uses (same nav entry).
+ */
+@Composable
+fun PlaylistEditErrorDialog(viewModel: NavidromePlaylistViewModel = hiltViewModel()) {
+    val message by viewModel.playlistEditError.collectAsStateWithLifecycle()
+    message?.let {
+        AlertDialog(
+            onDismissRequest = viewModel::clearPlaylistEditError,
+            title = { Text("Error") },
+            text = { Text(it) },
+            confirmButton = { TextButton(onClick = viewModel::clearPlaylistEditError) { Text("OK") } },
         )
     }
 }

@@ -319,7 +319,7 @@ class NavidromeApi(
     // -------------------------------------------------------------------------
 
     /**
-     * Creates a new empty playlist via `createPlaylist.view?name=` (baw.4.3).
+     * Creates a playlist via `createPlaylist.view?name=`, holding [songIds] (one `songId` each; iOS) (baw.4.3).
      *
      * Navidrome may return the new playlist in the response body, or it may
      * return a bare `status:ok` envelope — both are accepted; no data is
@@ -327,8 +327,8 @@ class NavidromeApi(
      *
      * Throws [NavidromeApiException] on server or auth failure.
      */
-    suspend fun createPlaylist(name: String) {
-        val url = buildUrlList("createPlaylist", listOf("name" to name))
+    suspend fun createPlaylist(name: String, songIds: List<String> = emptyList()) {
+        val url = buildUrlList("createPlaylist", listOf("name" to name) + songIds.map { "songId" to it })
             ?: throw NavidromeApiException.InvalidUrl("$host/rest/createPlaylist.view")
         val data = fetchRawData(url)
         val envelope = decodeEnvelope(data)

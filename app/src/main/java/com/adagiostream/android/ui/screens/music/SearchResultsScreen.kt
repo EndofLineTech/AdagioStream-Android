@@ -203,6 +203,9 @@ fun SearchResultsScreen(
             onDismiss = { addToPlaylistTrackId = null },
         )
     }
+
+    // A failed playlist add, also when the sheet is already gone (beads_adagio-mod1).
+    PlaylistEditErrorDialog()
 }
 
 @Composable

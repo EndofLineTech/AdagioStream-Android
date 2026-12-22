@@ -32,6 +32,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import java.util.concurrent.TimeUnit
 
 /**
  * NavidromePlaylistViewModel tests (baw.4.2, baw.4.3).
@@ -43,7 +44,7 @@ import org.junit.Test
  *  - createPlaylist: refreshes list on success
  *  - renamePlaylist: optimistic update + rollback on error
  *  - deletePlaylist: optimistic removal + rollback on error
- *  - addTrackToPlaylist: reports success, or an error message on failure
+ *  - edits: report success, or an error message (never an address or login) on failure
  */
 class NavidromePlaylistViewModelTest {
 
@@ -166,6 +167,7 @@ class NavidromePlaylistViewModelTest {
         viewModel.addTrackToPlaylist("pl1", "t1")
 
         assertEquals("no network request may fire in offline mode", 0, server.requestCount)
+        assertEquals("You're offline. Turn off Offline Mode to change playlists.", viewModel.playlistEditError.value)
         assertEquals(NavidromePlaylistViewModel.LoadState.Idle, viewModel.playlistsState.value)
         assertEquals(NavidromePlaylistViewModel.LoadState.Idle, viewModel.playlistDetailState.value)
     }
@@ -708,19 +710,35 @@ class NavidromePlaylistViewModelTest {
     }
 
     // -------------------------------------------------------------------------
-    // addTrackToPlaylist — error reaches the user (beads_adagio-n0jg)
+    // addTrackToPlaylist / edits — errors reach the user (beads_adagio-n0jg, -5piu, -mod1)
     // -------------------------------------------------------------------------
+
+    private fun failed(code: Int, message: String) = mockOk(
+        """{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":$code,"message":${kotlinx.serialization.json.JsonPrimitive(message)}}}}""",
+    )
+
+    private fun assertNoAddressOrLogin(message: String?) {
+        assertTrue(
+            "must not leak the address or login: $message",
+            listOf(server.hostName, "alice", "sesame", "music.example.com", "10.0.0.7", "@").none { message.orEmpty().contains(it) },
+        )
+    }
+
+    private suspend fun loadList() {
+        server.enqueue(mockOk(PLAYLISTS_OK_FIXTURE))
+        viewModel.loadPlaylists()
+        viewModel.playlistsState.first { it == NavidromePlaylistViewModel.LoadState.Loaded }
+        server.takeRequest(5, TimeUnit.SECONDS)
+    }
 
     @Test
     fun `addTrackToPlaylist sends the song and reports success`() = runTest {
         setSubsonicAccount()
         server.enqueue(statusOk())
-        val added = kotlinx.coroutines.CompletableDeferred<Unit>()
 
-        viewModel.addTrackToPlaylist("pl1", "t1") { added.complete(Unit) }
-        added.await()
+        assertEquals(true, viewModel.addTrackToPlaylist("pl1", "t1").await())
 
-        val url = server.takeRequest().url
+        val url = server.takeRequest(5, TimeUnit.SECONDS)!!.url
         assertTrue(url.encodedPath.contains("updatePlaylist"))
         assertEquals("pl1", url.queryParameter("playlistId"))
         assertEquals("t1", url.queryParameter("songIdToAdd"))
@@ -730,19 +748,135 @@ class NavidromePlaylistViewModelTest {
     @Test
     fun `addTrackToPlaylist failure shows a message without the address or login`() = runTest {
         setSubsonicAccount()
-        server.enqueue(
-            mockOk("""{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":40,"message":"Forbidden"}}}"""),
-        )
-        var added = false
+        server.enqueue(failed(40, "Forbidden"))
 
-        viewModel.addTrackToPlaylist("pl1", "t1") { added = true }
-        val message = viewModel.playlistEditError.first { it != null }!!
+        assertEquals("a failed add must not report success", false, viewModel.addTrackToPlaylist("pl1", "t1").await())
 
+        val message = viewModel.playlistEditError.value
         assertEquals("Authentication failed. Check your username and password in Settings → Accounts.", message)
-        assertTrue("must not leak the address or login: $message", listOf(server.hostName, "alice", "sesame").none { message.contains(it) })
-        assertEquals("a failed add must not close the sheet as a success", false, added)
+        assertNoAddressOrLogin(message)
         viewModel.clearPlaylistEditError()
         assertEquals(null, viewModel.playlistEditError.value)
+    }
+
+    @Test
+    fun `addTrackToPlaylist reloads the open playlist after a successful add, like iOS`() = runTest {
+        setSubsonicAccount()
+        openPlaylist()
+        server.enqueue(statusOk())
+        server.enqueue(mockOk(PLAYLIST_WITH_DUPLICATE_FIXTURE)) // the playlist now holds 3 songs
+
+        assertEquals(true, viewModel.addTrackToPlaylist("p1", "s1").await())
+
+        assertTrue(server.takeRequest(5, TimeUnit.SECONDS)!!.url.encodedPath.contains("updatePlaylist"))
+        assertTrue(server.takeRequest(5, TimeUnit.SECONDS)!!.url.encodedPath.contains("getPlaylist"))
+        assertEquals(3, viewModel.playlistTracks.value.size)
+    }
+
+    @Test
+    fun `addTrackToPlaylist with no enabled account says so instead of reporting success`() = runTest {
+        assertEquals(false, viewModel.addTrackToPlaylist("pl1", "t1").await())
+
+        assertEquals("Failed to add track to playlist.", viewModel.playlistEditError.value)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `createPlaylist with a song creates the playlist with the song in it, like iOS`() = runTest {
+        setSubsonicAccount()
+        server.enqueue(statusOk())
+        server.enqueue(mockOk(PLAYLISTS_AFTER_CREATE_FIXTURE))
+
+        assertEquals(true, viewModel.createPlaylist("Brand New Mix", listOf("t1")).await())
+
+        val url = server.takeRequest(5, TimeUnit.SECONDS)!!.url
+        assertTrue(url.encodedPath.contains("createPlaylist"))
+        assertEquals("Brand New Mix", url.queryParameter("name"))
+        assertEquals(listOf("t1"), url.queryParameterValues("songId"))
+        viewModel.playlists.first { it.size == 3 }
+    }
+
+    @Test
+    fun `createPlaylist failure with a login in the server text shows iOS's message`() = runTest {
+        setSubsonicAccount()
+        server.enqueue(failed(50, "Not allowed for http://alice:sesame@music.example.com/rest/x?u=alice&p=sesame"))
+
+        assertEquals(false, viewModel.createPlaylist("Mix").await())
+
+        assertEquals("Failed to create playlist.", viewModel.playlistEditError.value)
+        assertNoAddressOrLogin(viewModel.playlistEditError.value)
+    }
+
+    @Test
+    fun `server text with u= and p= params is never shown`() = runTest {
+        setSubsonicAccount()
+        loadList()
+        server.enqueue(failed(0, "bad request u=alice&p=sesame"))
+
+        assertEquals(false, viewModel.deletePlaylist(viewModel.playlists.value.first()).await())
+
+        assertEquals("Failed to delete playlist.", viewModel.playlistEditError.value)
+        assertNoAddressOrLogin(viewModel.playlistEditError.value)
+    }
+
+    @Test
+    fun `server text with a bare host or address is never shown`() = runTest {
+        setSubsonicAccount()
+        server.enqueue(failed(0, "cannot reach music.example.com"))
+        viewModel.addTrackToPlaylist("pl1", "t1").await()
+        assertEquals("Failed to add track to playlist.", viewModel.playlistEditError.value)
+
+        server.enqueue(failed(0, "db at 10.0.0.7:5432 is down"))
+        viewModel.addTrackToPlaylist("pl1", "t1").await()
+        assertEquals("Failed to add track to playlist.", viewModel.playlistEditError.value)
+        assertNoAddressOrLogin(viewModel.playlistEditError.value)
+    }
+
+    @Test
+    fun `plain server text is shown with the code, like iOS`() = runTest {
+        setSubsonicAccount()
+        loadList()
+        server.enqueue(failed(70, "Playlist not found"))
+
+        assertEquals(false, viewModel.deletePlaylist(viewModel.playlists.value.first()).await())
+
+        assertEquals("Subsonic error 70: Playlist not found", viewModel.playlistEditError.value)
+        assertEquals("the delete is put back", 2, viewModel.playlists.value.size)
+    }
+
+    @Test
+    fun `renamePlaylist failure with HTTP 500 reverts and says so`() = runTest {
+        setSubsonicAccount()
+        loadList()
+        val original = viewModel.playlists.value.first()
+        server.enqueue(MockResponse.Builder().code(500).build())
+
+        viewModel.renamePlaylist(original, "Should Revert")
+        val message = viewModel.playlistEditError.first { it != null }
+
+        assertEquals("Server error (HTTP 500). Try again later.", message)
+        assertEquals(original.name, viewModel.playlists.value.first { it.id == original.id }.name)
+    }
+
+    @Test
+    fun `removeTrackAt failure with an empty server text shows iOS's message`() = runTest {
+        setSubsonicAccount()
+        openPlaylist()
+        server.enqueue(failed(0, ""))
+
+        viewModel.removeTrackAt(viewModel.selectedPlaylist.value!!, 0)
+        val message = viewModel.playlistEditError.first { it != null }
+
+        assertEquals("Failed to remove track.", message)
+        viewModel.isRemovingTrack.first { !it }
+        assertEquals(2, viewModel.playlistTracks.value.size)
+    }
+
+    @Test
+    fun `a plain IOException shows the fallback, never its text`() {
+        val e = java.io.IOException("failed to connect to http://alice:sesame@music.example.com/rest?u=alice&p=sesame")
+
+        assertEquals("Failed to rename playlist.", playlistEditMessage(e, "Failed to rename playlist."))
     }
 
     // -------------------------------------------------------------------------
@@ -761,7 +895,7 @@ class NavidromePlaylistViewModelTest {
             awaitSettled(NavidromePlaylistViewModel.LoadState.Loading)
             cancelAndIgnoreRemainingEvents()
         }
-        server.takeRequest() // getPlaylist
+        server.takeRequest(5, TimeUnit.SECONDS) // getPlaylist
         server.enqueue(statusOk())
 
         viewModel.toggleStar(viewModel.playlistTracks.value.first())
@@ -798,7 +932,7 @@ class NavidromePlaylistViewModelTest {
             com.adagiostream.android.service.navidrome.NavidromePlaylist(id = "p1", name = "My Mix", songCount = 2),
         )
         viewModel.playlistDetailState.first { it == NavidromePlaylistViewModel.LoadState.Loaded }
-        server.takeRequest() // getPlaylist
+        server.takeRequest(5, TimeUnit.SECONDS) // getPlaylist
     }
 
     @Test
