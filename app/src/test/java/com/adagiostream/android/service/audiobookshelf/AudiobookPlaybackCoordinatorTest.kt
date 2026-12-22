@@ -210,6 +210,7 @@ class AudiobookPlaybackCoordinatorTest {
         offlineBooks: OfflineAudiobookSource? = null,
         persistenceService: PersistenceService? = null,
         scope: CoroutineScope = testScope,
+        mainDispatcher: CoroutineDispatcher = main,
     ) = AudiobookPlaybackCoordinator(
         player = player,
         queue = queue,
@@ -229,7 +230,7 @@ class AudiobookPlaybackCoordinatorTest {
         listenerPause = { player.pause },
         offlineBooks = offlineBooks,
         scope = scope,
-        mainDispatcher = main,
+        mainDispatcher = mainDispatcher,
         clock = { nowMs },
     )
 
@@ -545,9 +546,12 @@ class AudiobookPlaybackCoordinatorTest {
         val savedPositions = mutableListOf<Pair<String, Double>>()
         val savedEpisodePositions = mutableListOf<Triple<String, String, Double>>()
         val deletedEpisodes = mutableListOf<Pair<String, String>>()
+        /** The account of each saved place. */
+        val savers = mutableListOf<String>()
         override suspend fun completeBook(libraryItemId: String): OfflineAudiobook? = book
         override suspend fun completeEpisode(showLibraryItemId: String, episodeId: String): OfflineAudiobook? = episode
-        override suspend fun savePosition(libraryItemId: String, episodeId: String?, seconds: Double) {
+        override suspend fun savePosition(accountId: String, libraryItemId: String, episodeId: String?, seconds: Double) {
+            savers += accountId
             if (episodeId == null) savedPositions += libraryItemId to seconds
             else savedEpisodePositions += Triple(libraryItemId, episodeId, seconds)
         }
@@ -557,7 +561,7 @@ class AudiobookPlaybackCoordinatorTest {
     }
 
     /** Same three-file shape as the streaming session, but with file:// URLs. */
-    private fun offlineBook(currentTime: Double = 0.0) = OfflineAudiobook(
+    private fun offlineBook(currentTime: Double = 0.0, owner: String = account.id) = OfflineAudiobook(
         libraryItemId = "book1",
         title = "My Book",
         author = "Author",
@@ -571,6 +575,7 @@ class AudiobookPlaybackCoordinatorTest {
             ),
             chapters,
         ),
+        accountId = owner,
     )
 
     @Test
@@ -739,7 +744,7 @@ class AudiobookPlaybackCoordinatorTest {
         val offline = object : OfflineAudiobookSource {
             override suspend fun completeBook(libraryItemId: String): OfflineAudiobook? = offlineBook()
             override suspend fun completeEpisode(showLibraryItemId: String, episodeId: String): OfflineAudiobook? = null
-            override suspend fun savePosition(libraryItemId: String, episodeId: String?, seconds: Double) {
+            override suspend fun savePosition(accountId: String, libraryItemId: String, episodeId: String?, seconds: Double) {
                 if (seconds == 10.0) gate.await()
                 saved += seconds
             }
@@ -1200,6 +1205,7 @@ class AudiobookPlaybackCoordinatorTest {
             listOf(AbsAudioTrack(0, 0.0, 1800.0, null, "file:///dl/ep1.m4b")),
             emptyList(),
         ),
+        accountId = account.id,
     )
 
     @Test
@@ -2362,5 +2368,61 @@ class AudiobookPlaybackCoordinatorTest {
         assertEquals(emptyList<Throwable>(), crashes)
         assertFalse(c.isOpening)
         scope.cancel()
+    }
+
+    // ---- beads_adagio-7ro9 -------------------------------------------------
+
+    @Test
+    fun `idle and music taking the player end the book on Main only`() = runTest {
+        val waiting = ArrayDeque<Runnable>()
+        val queuedMain = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) { waiting += block }
+        }
+        fun runMain() { while (waiting.isNotEmpty()) waiting.removeFirst().run() }
+        val c = coordinator(mainDispatcher = queuedMain)
+        val ends = listOf<() -> Unit>(
+            { playerState.value = PlaybackState.Idle },
+            { sourceFlow.value = PlaybackSource.Library(listOf(TestFixtures.makeTrack()), 0) },
+        )
+        for (end in ends) {
+            playerState.value = PlaybackState.Playing
+            testScope.launch { c.playAudiobook(account, "book1") }
+            runMain()
+            assertTrue(c.nowPlaying.value != null)
+            end()
+            assertTrue("changed off Main", c.nowPlaying.value != null)
+            runMain()
+            assertNull(c.nowPlaying.value)
+        }
+    }
+
+    @Test
+    fun `an older place never replaces a newer one the app keeps for a book`() = runTest {
+        val c = coordinator()
+        val older = queue.nextReadOrder()
+        val newer = queue.nextReadOrder()
+        c.rememberPlace(account, "book1", null, 50.0, newer)
+        c.rememberPlace(account, "book1", null, 20.0, older)
+        coEvery { api.openPlaybackSession(any(), any(), any(), any()) } returns session(currentTime = null)
+        c.playAudiobook(account, "book1")
+        assertEquals(50_000L, player.lastPlay!!.startPositionMs)
+    }
+
+    @Test
+    fun `a download's saved place is only for the account it belongs to`() = runTest {
+        coEvery { api.openPlaybackSession(any(), any(), any(), any()) } throws
+            AudiobookshelfApiException.Unreachable(IOException("no route"))
+        val other = account.copy(
+            id = "acct2",
+            type = AccountType.Audiobookshelf(host = "https://abs.example", username = "u2", accessToken = "at2", refreshToken = "rt2"),
+        )
+        val offline = FakeOfflineSource(offlineBook(currentTime = 50.0)) // account's
+        val c = coordinator(offline)
+        c.playAudiobook(other, "book1")
+        assertEquals(0L, player.lastPlay!!.startPositionMs)
+        c.stop()
+        assertEquals("acct2", offline.savers.last()) // the download keeps it only when it is acct2's
+        c.playAudiobook(account, "book1")
+        assertEquals(50_000L, player.lastPlay!!.startPositionMs)
     }
 }

@@ -66,7 +66,7 @@ class AudiobookDownloadDaoTest {
     @Test
     fun `updateCurrentTime persists the offline resume cache`() = runTest {
         dao.upsert(row())
-        dao.updateCurrentTime("book1", 250.0, 3_000L)
+        dao.updateCurrentTime("book1", row().accountId, 250.0, 3_000L)
         val read = dao.getById("book1")!!
         assertEquals(250.0, read.currentTime, 1e-9)
         assertEquals(3_000L, read.updatedAt)

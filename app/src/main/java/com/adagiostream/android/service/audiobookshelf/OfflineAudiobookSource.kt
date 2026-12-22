@@ -16,6 +16,8 @@ data class OfflineAudiobook(
     /** Manifest-cached last-known global position (seconds). */
     val currentTime: Double,
     val timeline: AudiobookTimeline,
+    /** The account that downloaded it: [currentTime] is that account's place. */
+    val accountId: String,
 )
 
 /**
@@ -38,9 +40,10 @@ interface OfflineAudiobookSource {
     /**
      * Persists the last playback position into the manifest for offline resume.
      * [episodeId] null = book (keyed by libraryItemId); non-null = episode
-     * (keyed by the composite (show, episode) id).
+     * (keyed by the composite (show, episode) id). Only for the account the download belongs to, see
+     * [OfflineAudiobook.accountId].
      */
-    suspend fun savePosition(libraryItemId: String, episodeId: String?, seconds: Double)
+    suspend fun savePosition(accountId: String, libraryItemId: String, episodeId: String?, seconds: Double)
 
     /**
      * Deletes an episode's downloaded copy (files + manifest row). Backs the

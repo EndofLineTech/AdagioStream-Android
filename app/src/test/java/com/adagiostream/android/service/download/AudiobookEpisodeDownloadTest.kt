@@ -134,12 +134,23 @@ class AudiobookEpisodeDownloadTest {
             ),
         )
 
-        manager.savePosition("show1", "ep1", 450.0)
-        manager.savePosition("book1", null, 90.0)
+        manager.savePosition("acct", "show1", "ep1", 450.0)
+        manager.savePosition("acct", "book1", null, 90.0)
 
         val epRow = dao.getById(AudiobookDownloadManager.episodeRecordId("show1", "ep1"))!!
         assertEquals(450.0, epRow.currentTime, 1e-9)
         assertEquals(90.0, dao.getById("book1")!!.currentTime, 1e-9)
+    }
+
+    @Test
+    fun `a download's place is saved for, and read as, the account it belongs to only`() = runTest {
+        seedEpisode("show1", "ep1", currentTime = 120.0)
+        manager.savePosition("other", "show1", "ep1", 450.0)
+        val episode = manager.completeEpisode("show1", "ep1")!!
+        assertEquals(120.0, episode.currentTime, 1e-9)
+        assertEquals("acct", episode.accountId)
+        manager.savePosition("acct", "show1", "ep1", 450.0)
+        assertEquals(450.0, manager.completeEpisode("show1", "ep1")!!.currentTime, 1e-9)
     }
 
     @Test

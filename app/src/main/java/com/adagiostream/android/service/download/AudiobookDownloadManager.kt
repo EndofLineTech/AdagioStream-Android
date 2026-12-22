@@ -254,12 +254,13 @@ class AudiobookDownloadManager @Inject constructor(
             coverPath = row.coverPath?.takeIf { fileStore.exists(it) }?.let(fileStore::resolve),
             currentTime = row.currentTime,
             timeline = row.offlineTimeline(fileStore),
+            accountId = row.accountId,
         )
     }
 
-    override suspend fun savePosition(libraryItemId: String, episodeId: String?, seconds: Double) {
+    override suspend fun savePosition(accountId: String, libraryItemId: String, episodeId: String?, seconds: Double) {
         val id = if (episodeId != null) episodeRecordId(libraryItemId, episodeId) else libraryItemId
-        dao.updateCurrentTime(id, seconds, now())
+        dao.updateCurrentTime(id, accountId, seconds, now())
     }
 
     // ---- storage accounting -----------------------------------------------

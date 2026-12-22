@@ -30,8 +30,9 @@ interface AudiobookDownloadDao {
     @Query("SELECT * FROM audiobook_downloads")
     suspend fun getAll(): List<AudiobookDownloadEntity>
 
-    @Query("UPDATE audiobook_downloads SET currentTime = :seconds, updatedAt = :updatedAt WHERE id = :id")
-    suspend fun updateCurrentTime(id: String, seconds: Double, updatedAt: Long)
+    /** Only when the download is [accountId]'s: its place is that account's (beads_adagio-7ro9). */
+    @Query("UPDATE audiobook_downloads SET currentTime = :seconds, updatedAt = :updatedAt WHERE id = :id AND accountId = :accountId")
+    suspend fun updateCurrentTime(id: String, accountId: String, seconds: Double, updatedAt: Long)
 
     /** UPDATE, not upsert: never resurrects a row deleted concurrently. */
     @Query("UPDATE audiobook_downloads SET status = :status, updatedAt = :updatedAt WHERE id = :id")

@@ -78,8 +78,8 @@ class OpeningPositionTest : FakeVlcTest() {
             every { coverUrl(any(), any(), any()) } returns null
         }
         val offline = mockk<OfflineAudiobookSource>(relaxed = true) {
-            coEvery { completeBook(any()) } returns OfflineAudiobook("b", "B", null, null, deep, files)
-            coEvery { savePosition(any(), any(), any()) } answers { synced += thirdArg<Double>() }
+            coEvery { completeBook(any()) } returns OfflineAudiobook("b", "B", null, null, deep, files, "a")
+            coEvery { savePosition(any(), any(), any(), any()) } answers { synced += arg<Double>(3) }
         }
         val coordinator = AudiobookPlaybackCoordinator(
             player = wrapper,
