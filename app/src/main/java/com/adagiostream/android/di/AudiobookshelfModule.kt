@@ -62,6 +62,7 @@ object AudiobookshelfModule {
         accountManager: Lazy<AccountManager>,
     ): ABSProgressSyncQueue = ABSProgressSyncQueue(
         File(context.filesDir, "abs_progress_queue.json"),
+        asideDir = context.noBackupFilesDir,
         accounts = { accountManager.get().accounts.value },
     )
 

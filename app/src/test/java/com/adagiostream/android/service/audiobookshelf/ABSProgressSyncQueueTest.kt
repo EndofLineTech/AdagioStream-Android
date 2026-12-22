@@ -39,7 +39,8 @@ class ABSProgressSyncQueueTest {
     private var accounts = listOf(ann, bob, other)
     private var sent = emptyList<AbsProgressUpdate>()
 
-    private fun queue() = ABSProgressSyncQueue(queueFile()) { accounts }
+    private fun queue() = ABSProgressSyncQueue(queueFile(), copies) { accounts }
+    private val copies by lazy { tmp.newFolder("copies") }
 
     /** Answers 200 to every batch, as Audiobookshelf does, and 404 for an item that is not in [items]. */
     private fun server(vararg items: String = arrayOf("book1", "book2", "pod1")) = mockk<AudiobookshelfApi> {
@@ -345,4 +346,90 @@ class ABSProgressSyncQueueTest {
         val isFinished: Boolean,
         val lastUpdate: Long,
     )
+
+    // ---- a file that can't be read (beads_adagio-2y9) ----------------------
+
+    private val aside get() = File(tmp.root, "aside")
+
+    /** The file exists, but reading it fails. */
+    private fun makeUnreadable() = assertTrue(queueFile().renameTo(aside) && queueFile().mkdir())
+    private fun makeReadable() = assertTrue(queueFile().delete() && aside.renameTo(queueFile()))
+    private fun keptCopies() = copies.listFiles().orEmpty().filter { it.name.endsWith(".unreadable") }
+
+    @Test
+    fun `a file that can't be read for the moment is not replaced, and places read meanwhile are kept`() = runTest {
+        queue().apply {
+            enqueue(update("book1", 50.0, 1_000), ann)
+            enqueue(update("book2", 70.0, 1_000), ann)
+        }
+        makeUnreadable()
+        val meanwhile = queue()
+        meanwhile.enqueue(update("book1", 60.0, 2_000, readOrder = 1), ann)
+        meanwhile.enqueue(update("pod1", 5.0, 2_000, "ep1", readOrder = 2), bob)
+        assertTrue(queueFile().isDirectory)
+        assertFalse("the newer place must not go before the older one is known", meanwhile.flush(server(), ann))
+        assertEquals(emptyList<Any>(), sent)
+
+        assertEquals("after a restart", 60.0, queue().pendingPosition(ann, "book1")!!, 0.0)
+
+        makeReadable()
+        for (queue in listOf(meanwhile, queue(), queue())) {
+            assertEquals(60.0, queue.pendingPosition(ann, "book1")!!, 0.0)
+            assertEquals(70.0, queue.pendingPosition(ann, "book2")!!, 0.0)
+            assertEquals(5.0, queue.pendingPosition(bob, "pod1", "ep1")!!, 0.0)
+            assertEquals(3, queue.snapshot().size)
+        }
+        assertEquals(emptyList<File>(), keptCopies())
+        assertEquals(listOf("abs_progress_queue.json"), tmp.root.list()!!.filter { it != "copies" })
+    }
+
+    @Test
+    fun `a place sent while the file can't be read is not followed by the older stored one`() = runTest {
+        queue().enqueue(update("book1", 50.0, 1_000), ann)
+        makeUnreadable()
+        queue().synced(update("book1", 80.0, 500, readOrder = 1), ann) // with the clock set back
+        makeReadable()
+        val queue = queue()
+        assertEquals(80.0, queue.pendingPosition(ann, "book1")!!, 0.0)
+        assertTrue(queue.flush(server(), ann))
+        assertEquals(80.0, sent.single().currentTime, 0.0)
+        assertTrue(queue().isEmpty)
+    }
+
+    @Test
+    fun `starting again does not write the file`() {
+        queue().enqueue(update("book1", 50.0, 1_000), ann)
+        queueFile().setLastModified(1_000_000)
+        assertEquals(50.0, queue().pendingPosition(ann, "book1")!!, 0.0)
+        assertEquals(1_000_000, queueFile().lastModified())
+    }
+
+    @Test
+    fun `a damaged file is kept as a copy, once`() = runTest {
+        for (damaged in listOf("[{\"libraryItemId\":\"bo", "", "{}")) {
+            keptCopies().forEach { it.delete() }
+            queueFile().writeText(damaged)
+            val queue = queue()
+            assertTrue(queue.isEmpty)
+            assertEquals(damaged, queueFile().readText())
+            queue.enqueue(update("book1", 10.0, 1_000), ann)
+            queue.enqueue(update("book2", 10.0, 1_000), ann)
+            assertTrue(queue.flush(server(), ann))
+            assertFalse(queueFile().exists())
+            assertEquals(listOf(damaged), keptCopies().map { it.readText() })
+        }
+    }
+
+    @Test
+    fun `a write that fails keeps the stored places, and the next one brings both`() {
+        val queue = queue()
+        queue.enqueue(update("book1", 10.0, 1_000), ann)
+        val block = File(copies, "abs_progress_queue.json.tmp") // a folder there fails the write, like a full disk
+        assertTrue(File(block, "x").mkdirs())
+        queue.enqueue(update("book2", 20.0, 1_000), ann)
+        assertEquals(listOf("book1"), queue().snapshot().map { it.libraryItemId })
+        assertTrue(block.deleteRecursively())
+        queue.enqueue(update("pod1", 30.0, 1_000), ann)
+        assertEquals(3, queue().snapshot().size)
+    }
 }

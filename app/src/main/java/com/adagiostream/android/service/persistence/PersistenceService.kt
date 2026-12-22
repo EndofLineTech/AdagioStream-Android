@@ -27,9 +27,7 @@ import kotlinx.serialization.json.jsonObject
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.security.KeyStore
-import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -81,47 +79,13 @@ class PersistenceService(
 ) {
     private val mutex = Mutex()
 
-    /** Files whose content could not be read; [writeSafely] keeps a copy before replacing one. */
-    private val unreadFiles: MutableSet<File> = ConcurrentHashMap.newKeySet()
+    private val files = SafeFiles { context.noBackupFilesDir }
 
-    private inline fun <T> tracked(file: File, read: () -> T): T = try {
-        read().also { unreadFiles -= file }
-    } catch (e: Exception) {
-        unreadFiles += file
-        throw e
-    }
+    private inline fun <T> tracked(file: File, crossinline read: () -> T): T = files.tracked(file) { read() }
 
-    /**
-     * Replaces [file] in one step, or throws and leaves it as it was. Not android.util.AtomicFile: it
-     * only logs a failed sync or rename. The temporary file and the copy of an unreadable file stay out of
-     * backups: playlists can hold logins. Synchronized with [loadSettingsResultSync], which can't wait for [mutex].
-     */
+    /** Synchronized with [loadSettingsResultSync], which can't wait for [mutex]. */
     @Synchronized
-    private fun writeSafely(file: File, content: ByteArray) {
-        val temporary = File(context.noBackupFilesDir, file.name + TEMPORARY)
-        try {
-            temporary.outputStream().use {
-                it.write(content)
-                it.fd.sync()
-            }
-            val copy = File(context.noBackupFilesDir, "${file.name}.${System.currentTimeMillis()}$UNREADABLE")
-            try {
-                if (file in unreadFiles && file.exists()) {
-                    copy.outputStream().use { out ->
-                        file.inputStream().use { it.copyTo(out) }
-                        out.fd.sync()
-                    }
-                }
-                Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
-            } catch (e: Exception) {
-                copy.delete() // the original is still in its place
-                throw e
-            }
-            unreadFiles -= file
-        } finally {
-            temporary.delete()
-        }
-    }
+    private fun writeSafely(file: File, content: ByteArray) = files.write(file, content)
 
     /** Not cancellable, and neither is [onWritten]: what is in memory must not differ from what was written. */
     private suspend fun write(file: File, content: String, onWritten: () -> Unit = {}) =
@@ -134,8 +98,6 @@ class PersistenceService(
         private const val KEYSTORE_ALIAS = "adagio_master_key"
         private const val GCM_TAG_LENGTH = 128
         private const val GCM_IV_LENGTH = 12
-        private const val TEMPORARY = ".tmp"
-        private const val UNREADABLE = ".unreadable"
     }
 
     // ponytail: lazy, not eager — AndroidKeyStore is only needed by the
@@ -554,11 +516,11 @@ class PersistenceService(
 
         // Clear temp files
         context.filesDir.listFiles()?.forEach { file ->
-            if (file.name.endsWith(TEMPORARY)) file.delete()
+            if (file.name.endsWith(SafeFiles.TEMPORARY)) file.delete()
         }
         // Not the whole folder: WorkManager keeps its database there.
         val copies = context.noBackupFilesDir.listFiles().orEmpty()
-            .filter { it.name.endsWith(TEMPORARY) || it.name.endsWith(UNREADABLE) }
+            .filter { it.name.endsWith(SafeFiles.TEMPORARY) || it.name.endsWith(SafeFiles.UNREADABLE) }
         copies.forEach { it.delete() }
         val left = (files + copies).any { it.exists() }
 
