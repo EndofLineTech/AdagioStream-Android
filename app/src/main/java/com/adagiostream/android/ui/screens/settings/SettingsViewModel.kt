@@ -414,20 +414,20 @@ class SettingsViewModel @Inject constructor(
                                     }
                                     is AccountType.XtreamCodes -> {
                                         put("type", JsonPrimitive("xtream"))
-                                        put("host", JsonPrimitive(type.host))
+                                        put("host", JsonPrimitive(UrlSanitizer.redact(type.host)))
                                         put("username", JsonPrimitive(type.username))
                                         // Password intentionally omitted
                                     }
                                     // Subsonic accounts: type only; credentials omitted intentionally.
                                     is AccountType.Subsonic -> {
                                         put("type", JsonPrimitive("subsonic"))
-                                        put("host", JsonPrimitive(type.host))
+                                        put("host", JsonPrimitive(UrlSanitizer.redact(type.host)))
                                         put("username", JsonPrimitive(type.username))
                                         // Password intentionally omitted from diagnostic export
                                     }
                                     is AccountType.Audiobookshelf -> {
                                         put("type", JsonPrimitive("audiobookshelf"))
-                                        put("host", JsonPrimitive(type.host))
+                                        put("host", JsonPrimitive(UrlSanitizer.redact(type.host)))
                                         type.username?.let { put("username", JsonPrimitive(it)) }
                                         // Tokens intentionally omitted from diagnostic export
                                     }
@@ -440,12 +440,16 @@ class SettingsViewModel @Inject constructor(
                         favorites.forEach { add(JsonPrimitive(it)) }
                     })
 
-                    put("lovedTracks", prettyJson.encodeToJsonElement(lovedTracks))
+                    put("lovedTracks", prettyJson.encodeToJsonElement(
+                        lovedTracks.map { it.copy(albumArtURL = it.albumArtURL?.let(UrlSanitizer::redact)) },
+                    ))
                     // Same reason as the M3U url: no importer, so redact. CustomPlaylistManager.exportAsM3U
                     // stays raw on purpose: it is a working playlist the user chooses to share.
                     val redactedPlaylists = playlists.map { p ->
                         p.copy(groups = p.groups.map { g ->
-                            g.copy(entries = g.entries.map { it.copy(streamURL = UrlSanitizer.redact(it.streamURL)) })
+                            g.copy(entries = g.entries.map {
+                                it.copy(streamURL = UrlSanitizer.redact(it.streamURL), logoURL = it.logoURL?.let(UrlSanitizer::redact))
+                            })
                         })
                     }
                     put("customPlaylists", prettyJson.encodeToJsonElement(redactedPlaylists))

@@ -34,4 +34,21 @@ class DebugLoggerTest {
         assertTrue(text.contains("h:8080/****/****/123."))
         assertEquals(raw, source.readText())
     }
+
+    @Test
+    fun `a crash is handed on without the login in its messages (hgd)`() {
+        val cause = IllegalStateException("http://h/live/alice/s3cret/1.ts")
+        val crash = RuntimeException("load http://h/x?token=tok999", cause)
+
+        val safe = DebugLogger.withoutLogins(crash)
+
+        val text = java.io.StringWriter().also { safe.printStackTrace(java.io.PrintWriter(it)) }.toString()
+        for (secret in listOf("alice", "s3cret", "tok999")) assertFalse(text, text.contains(secret))
+        assertTrue(text, text.contains("java.lang.IllegalStateException: http://h/live/****/****/1.ts"))
+        assertEquals(crash.stackTrace.toList(), safe.stackTrace.toList())
+        assertEquals(cause.stackTrace.toList(), safe.cause!!.stackTrace.toList())
+
+        val harmless = RuntimeException("boom")
+        assertTrue(DebugLogger.withoutLogins(harmless) === harmless)
+    }
 }

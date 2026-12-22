@@ -1,5 +1,6 @@
 package com.adagiostream.android.service.audiobookshelf
 
+import com.adagiostream.android.util.UrlSanitizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -261,7 +262,7 @@ class AudiobookshelfOidc @Inject constructor(client: OkHttpClient) {
      * body, so it can't leak a token payload.
      */
     internal fun safeErrorDetail(body: String): String? {
-        val oneLine = body.trim().replace('\n', ' ').replace('\r', ' ')
+        val oneLine = UrlSanitizer.redact(body).trim().replace('\n', ' ').replace('\r', ' ')
         if (oneLine.isEmpty()) return null
         return if (oneLine.length > 200) oneLine.take(200) + "…" else oneLine
     }

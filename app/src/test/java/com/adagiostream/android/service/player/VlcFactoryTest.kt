@@ -29,10 +29,15 @@ class VlcFactoryTest {
         assertEquals(FORCED, opts.takeLast(FORCED.size))
     }
 
+    @Test
+    fun `libVLC writes nothing to Android's log, since its errors name the stream address (hgd)`() {
+        assertEquals("--verbose=-1", VlcFactory.options(listOf("--verbose=2")).last { it.startsWith("--verbose") })
+    }
+
     // ---- source guard -------------------------------------------------------
 
     companion object {
-        private val FORCED = listOf("--no-video", "--no-spu", "--no-sub-autodetect-file")
+        private val FORCED = listOf("--no-video", "--no-spu", "--no-sub-autodetect-file", "--verbose=-1")
         private const val FACTORY_PATH = "src/main/java/com/adagiostream/android/service/player/VlcFactory.kt"
 
         // ponytail: regex over literal-, comment- and backtick-stripped source, not a parser.

@@ -174,6 +174,18 @@ class NavidromeApiTest {
         }
     }
 
+    @Test
+    fun `a login in the server's error text is hidden (hgd)`() = runTest {
+        server.enqueue(
+            mockResponse(
+                200,
+                """{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":0,"message":"bad request http:\/\/h\/rest\/ping.view?u=alice&t=tok999&s=salt1"}}}""",
+            ),
+        )
+        val e = runCatching { api.ping() }.exceptionOrNull() as NavidromeApiException.SubsonicError
+        assertEquals("bad request http://h/rest/ping.view?u=****&t=****&s=****", e.message)
+    }
+
     // -------------------------------------------------------------------------
     // Request structure: path + auth params present
     // -------------------------------------------------------------------------
