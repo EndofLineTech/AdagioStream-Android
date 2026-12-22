@@ -161,6 +161,7 @@ class CoverProviderTest {
 
     @After
     fun tearDown() {
+        Pictures.type = "image/png"
         SingletonImageLoader.reset()
         server.close()
         slowServer.close()
@@ -426,6 +427,10 @@ class CoverProviderTest {
             "ftp://$login", "RTSP://$login", "//$login", login, "javascript:$login", "", " ",
             " content://$login", "content:media", "content:///x", "file://$login", "FILE://$login", "file:http://$login",
             "file:%68ttp://$login", "file://localhost/sdcard/a.png", "file:sdcard/a.png", "file:",
+            // Only a downloaded cover's file name: no whole audio file, nothing the provider would refuse anyway.
+            "file:///sdcard/logo.png", "file:///storage/emulated/0/Pictures/2024/01/15.png", "file:///proc/self/environ",
+            "file:///sdcard/downloads/abs_li_1_ino.mp3", "file:///sdcard/downloads/abs_li_1_cover.webp.png",
+            "file:///sdcard/downloads/abs_../_cover.webp", "file:///sdcard/downloads/", "file:///",
         )
         typed.forEachIndexed { i, url -> assertNull("number $i", CoverProvider.uriFor(url)) }
     }
@@ -445,12 +450,13 @@ class CoverProviderTest {
         val music = context.getExternalFilesDir(android.os.Environment.DIRECTORY_MUSIC)
         val downloaded = java.io.File(music, "downloads/" + DownloadPaths.audiobookCoverFileName("li_1"))
         val typed = listOf(
-            downloaded.toURI().toString(), "file:///sdcard/logo.png", "file:///storage/emulated/0/Pictures/2024/01/15.png",
+            downloaded.toURI().toString(), "file:///storage/emulated/0/Pictures/2024/01/abs_15_cover.webp",
             "content://media/external/images/1", "content://com.android.providers.media.documents/document/image%3A15",
-            "file:///sdcard/live/user/secret/1.png", "file:///sdcard/a.png?token=secret", "file:///sdcard/a.png#secret",
+            "file:///sdcard/live/user/secret/abs_1_cover.webp", "file:///sdcard/abs_a_cover.webp?token=secret",
+            "file:///sdcard/abs_a_cover.webp#secret",
             "content://me:secret@media/external/images/1", "content://media/x/me:secret@y", "content://media\\me:secret@evil/x",
             "content://media/external/images/1?token=secret", "content://10@media/external/images/1",
-            "CONTENT://media/external/images/1", "File:///sdcard/secret.png", "content://media/ünïcode/secret.png",
+            "CONTENT://media/external/images/1", "File:///sdcard/abs_secret_cover.webp", "content://media/ünïcode/secret.png",
         )
         for (url in typed) {
             val uri = CoverProvider.uriFor(url)
@@ -477,23 +483,44 @@ class CoverProviderTest {
     @Test
     fun `the app's own files outside the downloads are not handed out`() {
         val downloads = java.io.File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_MUSIC), "downloads").apply { mkdirs() }
-        val secret = java.io.File(context.filesDir, "secret.xml").apply { writeText("password=secret") }
-        val link = java.io.File(downloads, "link.webp").also {
+        // Named like a cover, so only where it is can refuse it.
+        val secret = java.io.File(context.filesDir, "abs_secret_cover.webp").apply { writeText("password=secret") }
+        val link = java.io.File(downloads, "abs_link_cover.webp").also {
             java.nio.file.Files.createSymbolicLink(it.toPath(), secret.toPath())
         }
-        val traversal = "file://${downloads.path}/../../../../${context.filesDir.name}/secret.xml"
+        val traversal = "file://${downloads.path}/../../../../${context.filesDir.name}/${secret.name}"
+        // A real cover, asked for by its name in some other folder called downloads.
+        java.io.File(downloads, DownloadPaths.audiobookCoverFileName("li_1")).writeBytes(picture)
         for (url in listOf(
             secret.toURI().toString(), "file://${secret.path}", traversal, traversal.replace("..", "%2e%2e"),
-            link.toURI().toString(), "file:///proc/self/environ",
+            link.toURI().toString(), "file:///sdcard/downloads/" + DownloadPaths.audiobookCoverFileName("li_1"),
         )) {
             assertThrows(url, FileNotFoundException::class.java) { open(uriFor(url)) }
         }
     }
 
+    /** Installs [Pictures] as another app's, so the package manager knows whose it is. */
+    private fun installPictures() {
+        val info = android.content.pm.ProviderInfo().apply {
+            authority = "com.example.pictures"
+            packageName = "com.example.gallery"
+            name = Pictures::class.java.name
+            exported = true
+        }
+        shadowOf(context.packageManager).installPackage(android.content.pm.PackageInfo().apply {
+            packageName = info.packageName
+            applicationInfo = android.content.pm.ApplicationInfo().apply { packageName = info.packageName }
+            providers = arrayOf(info)
+        })
+        info.applicationInfo = context.packageManager.getPackageInfo(info.packageName, 0).applicationInfo
+        Robolectric.buildContentProvider(Pictures::class.java).create(info)
+        assertEquals("com.example.gallery", context.packageManager.resolveContentProvider(info.authority, 0)?.packageName)
+        Pictures.picture = picture
+    }
+
     @Test
     fun `another app's picture loads, the app's own providers do not`() {
-        Robolectric.setupContentProvider(Pictures::class.java, "com.example.pictures")
-        Pictures.picture = picture
+        installPictures()
         for (url in listOf("content://com.example.pictures/a.png", "CONTENT://com.example.pictures/a.png")) {
             assertArrayEquals(url, picture, open(uriFor(url)))
         }
@@ -509,17 +536,30 @@ class CoverProviderTest {
         }
     }
 
+    /** The reader gets it with the app's rights: only what its app calls a picture. */
+    @Test
+    fun `another app's content that is not a picture is not handed out`() {
+        installPictures()
+        for (type in listOf("text/plain", "application/octet-stream", "", null)) {
+            Pictures.type = type
+            assertThrows("$type", FileNotFoundException::class.java) { open(uriFor("content://com.example.pictures/a.png")) }
+        }
+        Pictures.type = "image/jpeg"
+        assertArrayEquals(picture, open(uriFor("content://com.example.pictures/a.png")))
+    }
+
     /** Another app's pictures, as a picture provider would serve them. */
     class Pictures : android.content.ContentProvider() {
         companion object {
             var picture = ByteArray(0)
+            var type: String? = "image/png"
         }
         override fun openFile(uri: Uri, mode: String): android.os.ParcelFileDescriptor {
             val file = java.io.File.createTempFile("picture", ".png").apply { writeBytes(picture); deleteOnExit() }
             return android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
         }
         override fun onCreate() = true
-        override fun getType(uri: Uri) = "image/png"
+        override fun getType(uri: Uri) = type
         override fun query(uri: Uri, p: Array<String>?, s: String?, a: Array<String>?, o: String?) = null
         override fun insert(uri: Uri, values: android.content.ContentValues?) = null
         override fun update(uri: Uri, v: android.content.ContentValues?, s: String?, a: Array<String>?) = 0

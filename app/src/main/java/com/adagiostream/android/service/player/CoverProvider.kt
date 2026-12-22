@@ -13,6 +13,7 @@ import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import com.adagiostream.android.BuildConfig
 import com.adagiostream.android.service.download.AppFileDownloadStore
+import com.adagiostream.android.service.download.DownloadPaths
 import com.adagiostream.android.util.UrlSanitizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -60,25 +61,31 @@ class CoverProvider : ContentProvider() {
             return Uri.Builder().scheme("content").authority(AUTHORITY).appendPath(id).build()
         }
 
-        /** A content address, or a file path without a host. What may be loaded is checked then: [loadable]. */
+        /**
+         * A content address, or the path of a downloaded book's cover. What may be loaded is checked then:
+         * [loadable]. Anything else gets no address, so the channel's logo can stand in for it.
+         */
         private fun onPhone(url: String): Uri? = Uri.parse(url).normalizeScheme().takeIf {
             !it.isOpaque && when (it.scheme) {
                 "content" -> !it.authority.isNullOrEmpty()
-                "file" -> it.encodedAuthority.isNullOrEmpty() && it.path?.startsWith("/") == true
+                "file" -> it.encodedAuthority.isNullOrEmpty() && it.path?.startsWith("/") == true &&
+                    DownloadPaths.isAudiobookCoverFileName(it.lastPathSegment)
                 else -> false
             }
         }
 
         /**
          * What Coil loads for a cover on the phone, or null. The reader gets it with the app's rights, so only a
-         * download's file (a book's cover), or another app's picture: never the app's other files or its own
-         * providers. The provider is the name after the last `@`, as the content resolver reads it.
+         * book's cover in the downloads, where the path says (not found by its name elsewhere), or what another
+         * app calls a picture: never the app's other files or its own providers. The provider is the name after
+         * the last `@`, as the content resolver reads it.
          */
         private fun loadable(context: Context, uri: Uri): Any? = when (uri.scheme) {
-            "file" -> AppFileDownloadStore(context).resolve(uri.path!!)?.let(::File)
+            "file" -> File(uri.path!!).takeIf { AppFileDownloadStore(context).resolve(it.path) == it.canonicalPath }
             else -> uri.toString().takeIf {
                 val name = uri.authority!!.substringAfterLast('@')
-                context.packageManager.resolveContentProvider(name, 0)?.packageName != context.packageName
+                context.packageManager.resolveContentProvider(name, 0)?.packageName != context.packageName &&
+                    context.contentResolver.getType(uri)?.startsWith("image/") == true
             }
         }
 
