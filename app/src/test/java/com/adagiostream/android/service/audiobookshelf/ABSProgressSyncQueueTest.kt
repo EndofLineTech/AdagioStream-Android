@@ -5,6 +5,8 @@ import com.adagiostream.android.model.AccountType
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -814,6 +816,113 @@ class ABSProgressSyncQueueTest {
         }
         assertEquals(emptyList<Any>(), batches)
         assertEquals(50.0, queue().snapshot().single().currentTime, 0.0)
+    }
+
+    @Test
+    fun `an old place goes to the one account on a host whose server has the item`() = runTest {
+        val annOnPort = account("a", "http://nas.example:13378", "ann")
+        val bobProxied = account("b", "https://nas.example", "bob")
+        accounts = listOf(annOnPort, bobProxied)
+        writeOldFile("book1" to 50.0)
+        val queue = queue()
+        assertTrue(queue.flush(server(), annOnPort))
+        assertEquals("Bob's server was not asked yet", emptyList<Any>(), batches)
+        val down = mockk<AudiobookshelfApi> { coEvery { getItem(any()) } throws AudiobookshelfApiException.ServerError(500) }
+        queue.flush(down, bobProxied)
+        assertTrue(queue.flush(server(), annOnPort))
+        assertEquals("a server that fails may still have it", emptyList<Any>(), batches)
+        assertTrue(queue.flush(server("elsewhere"), bobProxied))
+        assertEquals(emptyList<Any>(), batches)
+        assertTrue(queue().flush(server(), annOnPort)) // also after a restart
+        assertEquals(50.0, sent.single().currentTime, 0.0)
+    }
+
+    @Test
+    fun `a host name with a dot at the end is the same host`() = runTest {
+        queue().enqueue(update("book1", 10.0, 1_000), ann)
+        val again = account("new", "https://one.example.", "ann")
+        accounts = listOf(again)
+        assertEquals(10.0, queue().pendingPosition(again, "book1")!!, 0.0)
+
+        queueFile().delete()
+        accounts = listOf(ann, account("c", "https://one.example.:8443", "carl"))
+        writeOldFile("book1" to 50.0)
+        assertTrue(queue().flush(server(), ann))
+        assertEquals("held: carl's server was not asked", emptyList<Any>(), batches)
+    }
+
+    // ---- an account's address edited (beads_adagio-ousq) ----------------------
+
+    @Test
+    fun `an account's places go with it when its address is edited, unless it is now another user`() = runTest {
+        queue().enqueue(update("book1", 10.0, 1_000), ann)
+        val moved = account("a", "https://one.example:8443/abs", "ann")
+        queue().accountEdited(ann, moved)
+        accounts = listOf(moved, other)
+        assertEquals(10.0, queue().pendingPosition(moved, "book1")!!, 0.0)
+        assertTrue(queue().flush(server(), moved))
+        assertEquals(10.0, sent.single().currentTime, 0.0)
+
+        queueFile().delete()
+        accounts = listOf(ann)
+        queue().enqueue(update("book1", 10.0, 1_000), ann)
+        val carl = account("a", "https://one.example:8443", "carl")
+        queue().accountEdited(ann, carl)
+        accounts = listOf(carl)
+        assertNull(queue().pendingPosition(carl, "book1"))
+    }
+
+    @Test
+    fun `an old place a server had a newer one for stays held when the account's address is edited`() = runTest {
+        accounts = listOf(ann, other)
+        writeOldFile("book1" to 50.0)
+        val queue = queue()
+        queue.synced(update("book1", 80.0, 2_000, readOrder = 1), ann)
+        assertTrue(queue.flush(server(), ann)) // the mark is the server's now
+        val moved = account("a", "https://one.example:8443", "ann")
+        queue.accountEdited(ann, moved)
+        accounts = listOf(moved, other)
+        assertNull(queue().pendingPosition(moved, "book1"))
+        assertTrue(queue().flush(server(), moved))
+        assertEquals(emptyList<Any>(), batches)
+    }
+
+    // ---- one user, two accounts; two flushes at once (beads_adagio-e9h7) -------
+
+    @Test
+    fun `the same user's newest place wins over their other account's older one on that server`() = runTest {
+        val ann2 = account("a2", "https://one.example", "Ann")
+        accounts = listOf(ann, ann2)
+        val queue = queue()
+        queue.enqueue(update("book1", 10.0, 1_000, readOrder = 1), ann2)
+        queue.synced(update("book1", 50.0, 2_000, readOrder = 2), ann)
+        assertTrue(queue.flush(server(), ann2))
+        assertEquals("the server has the newer one", emptyList<Any>(), batches)
+        queue.enqueue(update("book1", 20.0, 1_500, readOrder = 1), ann2) // read before 50, queued after
+        assertTrue(queue.flush(server(), ann2))
+        assertEquals(emptyList<Any>(), batches)
+
+        queue.enqueue(update("book1", 90.0, 3_000, readOrder = 3), ann2)
+        queue.enqueue(update("book1", 60.0, 2_500, readOrder = 2), ann)
+        assertTrue(queue.flush(server(), ann))
+        assertTrue(queue.flush(server(), ann2))
+        assertEquals(listOf(90.0), batches.flatten().map { it.currentTime })
+    }
+
+    @Test
+    fun `two flushes for one account at once send its places once`() = runTest {
+        val queue = queue()
+        queue.enqueue(update("book1", 10.0, 1_000), ann)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val api = server()
+        coEvery { api.batchUpdateProgress(any()) } coAnswers { batches += firstArg<List<AbsProgressUpdate>>(); gate.await() }
+        val first = async { queue.flush(api, ann) }
+        val second = async { queue.flush(api, ann) }
+        runCurrent()
+        gate.complete(Unit)
+        assertTrue(first.await())
+        assertTrue(second.await())
+        assertEquals(1, batches.size)
     }
 
     // ---- Delete All My Data (beads_adagio-4ifr, beads_adagio-wewf) -------------

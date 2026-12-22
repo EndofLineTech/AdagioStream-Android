@@ -204,10 +204,10 @@ class AudiobookPlaybackCoordinator(
         while (true) tokens = refreshed[tokens] ?: return tokens
     }
 
-    private class Choice(val libraryItemId: String, val episodeId: String?, val play: suspend (Request) -> Boolean)
+    private class Choice(val accountId: String, val libraryItemId: String, val episodeId: String?, val play: suspend (Request) -> Boolean)
 
-    /** Whether the listener chose the active item again, unless it has [ended]. */
-    private fun Choice.isActiveItem() = active && !ended &&
+    /** Whether the listener chose the active item again, with the same account, unless it has [ended] (beads_adagio-6ix4). */
+    private fun Choice.isActiveItem() = active && !ended && accountId == account?.id &&
         libraryItemId == this@AudiobookPlaybackCoordinator.libraryItemId && episodeId == this@AudiobookPlaybackCoordinator.episodeId
 
     /**
@@ -362,7 +362,7 @@ class AudiobookPlaybackCoordinator(
      * AudiobookPlaybackLauncher calls.
      */
     suspend fun playAudiobook(account: Account, libraryItemId: String, resumeOverride: Double? = null) {
-        playChosen(Choice(libraryItemId, null) { startPlayback(account, libraryItemId, episodeId = null, context = null, resumeOverride, it) })
+        playChosen(Choice(account.id, libraryItemId, null) { startPlayback(account, libraryItemId, episodeId = null, context = null, resumeOverride, it) })
     }
 
     /**
@@ -382,7 +382,7 @@ class AudiobookPlaybackCoordinator(
         context: PodcastPlaybackContext? = null,
         resumeOverride: Double? = null,
     ) {
-        playChosen(Choice(showLibraryItemId, episodeId) { startPlayback(account, showLibraryItemId, episodeId, context, resumeOverride, it) })
+        playChosen(Choice(account.id, showLibraryItemId, episodeId) { startPlayback(account, showLibraryItemId, episodeId, context, resumeOverride, it) })
     }
 
     /**
@@ -613,7 +613,7 @@ class AudiobookPlaybackCoordinator(
         resumeOverride: Double?,
         pendingPosition: Double?,
     ) {
-        finishPrevious(libraryItemId, episodeId)
+        finishPrevious(account, libraryItemId, episodeId)
         this.api = api
         this.timeline = timeline
         this.libraryItemId = libraryItemId
@@ -670,7 +670,7 @@ class AudiobookPlaybackCoordinator(
         ctx: PodcastPlaybackContext?,
         episodeId: String?,
     ) {
-        finishPrevious(offline.libraryItemId, episodeId)
+        finishPrevious(account, offline.libraryItemId, episodeId)
         this.api = api
         this.timeline = offline.timeline
         this.libraryItemId = offline.libraryItemId
@@ -1273,14 +1273,15 @@ class AudiobookPlaybackCoordinator(
     }
 
     /** The next item is about to start: sends what was heard of the previous one since [syncPrevious]. */
-    private fun finishPrevious(nextItemId: String, nextEpisodeId: String?) {
+    private fun finishPrevious(nextAccount: Account, nextItemId: String, nextEpisodeId: String?) {
         if (ended && (libraryItemId != nextItemId || episodeId != nextEpisodeId)) deletePlayed()
         ended = false
         chosenNext = null
         val final = finalState() ?: return
         remember(final)
         val reopened = final.sessionId != closedSessionId
-        if (final.libraryItemId == nextItemId && final.episodeId == nextEpisodeId) { // its place is set anew
+        // Its place is set anew; on another account it is another place (beads_adagio-6ix4).
+        if (final.account.id == nextAccount.id && final.libraryItemId == nextItemId && final.episodeId == nextEpisodeId) {
             if (reopened) final.sessionId?.let { scope.launch { final.api.closeSession(it) } }
         } else if (reopened || final.global != lastSyncedGlobal) {
             scope.launch {

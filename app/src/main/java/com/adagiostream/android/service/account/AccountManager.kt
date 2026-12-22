@@ -23,6 +23,7 @@ import com.adagiostream.android.service.metadata.SxmAdHold
 import com.adagiostream.android.service.parsing.EPGParser
 import com.adagiostream.android.service.parsing.M3UParser
 import com.adagiostream.android.service.parsing.XtreamCodesApi
+import com.adagiostream.android.service.audiobookshelf.ABSProgressSyncQueue
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfAuth
 import com.adagiostream.android.service.persistence.AccountStorageException
 import com.adagiostream.android.service.persistence.AccountsUnreadableException
@@ -68,6 +69,8 @@ class AccountManager @Inject constructor(
     private val espnScoreService: ESPNScoreService,
     private val customPlaylistManager: CustomPlaylistManager,
     private val audiobookDownloads: AudiobookDownloadActions,
+    /** Queued audiobook places, which follow an account's edited address. Lazy: the queue reads the accounts. */
+    private val bookPlaces: dagger.Lazy<ABSProgressSyncQueue>? = null,
 ) : AccountRepository {
     companion object {
         /** [short] wins over every programme it overlaps (a changed start counts); the rest of [full] stays. */
@@ -607,7 +610,13 @@ class AccountManager @Inject constructor(
     suspend fun updateAccount(account: Account) {
         // Evict caches BEFORE the accounts flow re-emits so collectors never
         // resolve against a stale API instance (beads_adagio-59p.1.4 B1).
-        changeAccounts(onSaved = { noteSignIn(account); notifyAccountEdited(account.id) }) { accounts ->
+        var before: Account? = null
+        changeAccounts(onSaved = {
+            noteSignIn(account)
+            notifyAccountEdited(account.id)
+            before?.let { bookPlaces?.get()?.accountEdited(it, account) } // beads_adagio-ousq
+        }) { accounts ->
+            before = accounts.find { it.id == account.id }
             accounts.map { if (it.id == account.id) account else it }
         }
         loadAllChannels()
