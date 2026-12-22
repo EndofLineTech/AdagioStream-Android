@@ -44,6 +44,19 @@ class NavidromeApi(
 ) {
     private val auth = SubsonicAuth(username = username, password = password)
 
+    /**
+     * True if [text] holds this account's user name (as a whole word, any case) or its
+     * password, so server text can be checked against the account that got it
+     * (beads_adagio-qvab). A blank user name matches nothing.
+     */
+    internal fun holdsCredentials(text: String): Boolean {
+        val login = username.trim()
+        if (login.isNotEmpty() &&
+            Regex("""(?<!\w)${Regex.escape(login)}(?!\w)""", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        ) return true
+        return password.isNotEmpty() && text.contains(password)
+    }
+
     private val json = Json { ignoreUnknownKeys = true }
 
     // -------------------------------------------------------------------------

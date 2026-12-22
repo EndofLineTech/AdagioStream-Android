@@ -91,9 +91,6 @@ class NavidromePlaylistViewModel @Inject constructor(
 
     /** Account the current [_api] belongs to; star changes from another account are ignored (beads_adagio-x32). */
     private var starScope: String? = null
-
-    /** The account's user name: server text that holds it is never shown (beads_adagio-qvab). */
-    private var login: String? = null
     val api: StateFlow<NavidromeApi?> = _api.asStateFlow()
 
     init {
@@ -103,7 +100,6 @@ class NavidromePlaylistViewModel @Inject constructor(
                     .filter { it.isEnabled }
                     .firstNotNullOfOrNull { it.type as? AccountType.Subsonic }
                 starScope = subsonic?.starScope
-                login = subsonic?.username
                 _api.value = subsonic?.let { s ->
                     navidromeApiFactory.create(s.host, s.username, s.password)
                 }
@@ -198,7 +194,7 @@ class NavidromePlaylistViewModel @Inject constructor(
                 _playlistDetailState.value =
                     if (tracks.isEmpty()) LoadState.Empty else LoadState.Loaded
             } catch (e: NavidromeApiException) {
-                if (gen == detailGen) _playlistDetailState.value = LoadState.Error(e.playlistUserMessage(login))
+                if (gen == detailGen) _playlistDetailState.value = LoadState.Error(e.userMessage(currentApi))
             } catch (e: Exception) {
                 if (gen == detailGen) _playlistDetailState.value = LoadState.Error(loadErrorMessage(e))
             }
@@ -261,7 +257,7 @@ class NavidromePlaylistViewModel @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 apply(wasStarred)
-                _starError.value = (e as? NavidromeApiException)?.userMessage ?: STAR_FAILED_MESSAGE
+                _starError.value = (e as? NavidromeApiException)?.userMessage(currentApi) ?: STAR_FAILED_MESSAGE
             } finally {
                 starsInFlight.remove(track.id)
             }
@@ -348,7 +344,7 @@ class NavidromePlaylistViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                showEditError(playlistEditMessage(e, fallback, login))
+                showEditError(playlistEditMessage(e, fallback, currentApi))
                 onError(currentApi)
                 false
             }
@@ -553,51 +549,31 @@ class NavidromePlaylistViewModel @Inject constructor(
             if (stale()) return
             _playlistTracks.value = emptyList()
             _playlistDetailState.value =
-                LoadState.Error((e as? NavidromeApiException)?.playlistUserMessage(login) ?: loadErrorMessage(e))
+                LoadState.Error((e as? NavidromeApiException)?.userMessage(currentApi) ?: loadErrorMessage(e))
         }
     }
 
-    /** Internal load that uses an already-resolved [api]; a list already shown stays shown while it loads. */
+    /**
+     * Internal load that uses an already-resolved [currentApi]. A list already shown stays
+     * shown while it loads, and stays if the refresh fails: the error then comes as the
+     * "Error" alert instead of replacing the list (PR #123 review).
+     */
     private suspend fun loadPlaylistsInternal(currentApi: NavidromeApi) {
-        if (_playlistsState.value != LoadState.Loaded && _playlistsState.value != LoadState.Empty) {
-            _playlistsState.value = LoadState.Loading
-        }
+        val shown = _playlistsState.value == LoadState.Loaded || _playlistsState.value == LoadState.Empty
+        if (!shown) _playlistsState.value = LoadState.Loading
         try {
             val loaded = currentApi.getPlaylists()
                 .sortedBy { it.name.lowercase() }
             _playlists.value = loaded
             _playlistsState.value = if (loaded.isEmpty()) LoadState.Empty else LoadState.Loaded
-        } catch (e: NavidromeApiException) {
-            _playlistsState.value = LoadState.Error(e.playlistUserMessage(login))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            _playlistsState.value = LoadState.Error(loadErrorMessage(e))
+            val message = (e as? NavidromeApiException)?.userMessage(currentApi) ?: loadErrorMessage(e)
+            if (shown) showEditError(message) else _playlistsState.value = LoadState.Error(message)
         }
     }
 }
-
-// -------------------------------------------------------------------------
-// NavidromeApiException user-facing message (playlist scope)
-// -------------------------------------------------------------------------
-
-private fun NavidromeApiException.playlistUserMessage(login: String?): String =
-    when (this) {
-        is NavidromeApiException.AuthFailed ->
-            "Authentication failed. Check your username and password in Settings → Accounts."
-        is NavidromeApiException.Unreachable ->
-            "Cannot reach the server. Check your network and server address."
-        is NavidromeApiException.TimedOut ->
-            "The request timed out. Check your network connection."
-        is NavidromeApiException.ServerError ->
-            "Server error (HTTP $statusCode). Try again later."
-        is NavidromeApiException.NotSubsonicServer ->
-            "The server didn't respond as expected. Verify the server URL in Settings."
-        is NavidromeApiException.SubsonicError ->
-            serverText(login)?.let { "Subsonic error $code: $it" } ?: "Subsonic error $code."
-        is NavidromeApiException.InvalidUrl ->
-            "Invalid server URL. Check the address in Settings → Accounts."
-        is NavidromeApiException.DecodingError ->
-            "Unexpected server response. The server may need updating."
-    }
 
 internal const val PLAYLIST_CHANGED_MESSAGE = "The playlist changed. It has been reloaded."
 
@@ -620,29 +596,10 @@ internal const val PLAYLIST_OFFLINE_MESSAGE = "You're offline. Turn off Offline 
 /**
  * What to show for a failed playlist edit: the API error's own words, else iOS's
  * [fallback] ("Failed to create playlist." …). Never the text of other errors,
- * which can hold the address or login, nor server text holding [login].
+ * which can hold the address or login, nor server text holding [api]'s login or password.
  */
-internal fun playlistEditMessage(e: Throwable, fallback: String, login: String? = null): String = when (e) {
-    is NavidromeApiException.SubsonicError -> e.serverText(login)?.let { "Subsonic error ${e.code}: $it" } ?: fallback
-    is NavidromeApiException -> e.playlistUserMessage(login)
+internal fun playlistEditMessage(e: Throwable, fallback: String, api: NavidromeApi? = null): String = when (e) {
+    is NavidromeApiException.SubsonicError -> e.serverText(api)?.let { "Subsonic error ${e.code}: $it" } ?: fallback
+    is NavidromeApiException -> e.userMessage(api)
     else -> fallback
 }
-
-/**
- * Anything that looks like a login, query, address or host, a URL-encoded character,
- * a user named by the server ("User bob is not authorized"), or something already hidden.
- * ponytail: a plain word host such as `localhost` passes; good enough while every login and dotted name is caught.
- */
-private val addressOrLogin = Regex(
-    """@|://|=|%[0-9A-Fa-f]{2}|(?i:\buser)|\*\*\*\*|\(hidden\)|[\w-]\.[A-Za-z]{2,}|\d{1,3}(\.\d{1,3}){3}|[0-9A-Fa-f]*:[0-9A-Fa-f]*:|\w:\d{2,5}\b""",
-)
-
-/**
- * The server's error text when it is safe and short enough to show; null otherwise
- * (beads_adagio-mod1). Text holding the account's [login] is never shown (beads_adagio-qvab).
- */
-private fun NavidromeApiException.SubsonicError.serverText(login: String?): String? =
-    message.trim().takeIf {
-        it.isNotEmpty() && it.length <= 200 && !addressOrLogin.containsMatchIn(it) &&
-            (login.isNullOrBlank() || !it.contains(login, ignoreCase = true))
-    }

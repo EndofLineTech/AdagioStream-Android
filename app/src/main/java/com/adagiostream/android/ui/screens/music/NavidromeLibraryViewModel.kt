@@ -219,7 +219,7 @@ class NavidromeLibraryViewModel @Inject constructor(
                 _artists.value = loaded
                 _artistsState.value = if (loaded.isEmpty()) LoadState.Empty else LoadState.Loaded
             } catch (e: NavidromeApiException) {
-                _artistsState.value = LoadState.Error(e.userMessage)
+                _artistsState.value = LoadState.Error(e.userMessage(api))
             } catch (e: Exception) {
                 _artistsState.value = LoadState.Error(loadErrorMessage(e))
             }
@@ -303,7 +303,7 @@ class NavidromeLibraryViewModel @Inject constructor(
                 _artistAlbums.value = sorted
                 _albumsState.value = if (sorted.isEmpty()) LoadState.Empty else LoadState.Loaded
             } catch (e: NavidromeApiException) {
-                _albumsState.value = LoadState.Error(e.userMessage)
+                _albumsState.value = LoadState.Error(e.userMessage(api))
             } catch (e: Exception) {
                 _albumsState.value = LoadState.Error(loadErrorMessage(e))
             }
@@ -393,7 +393,7 @@ class NavidromeLibraryViewModel @Inject constructor(
                 )
                 _tracksState.value = if (tracks.isEmpty()) LoadState.Empty else LoadState.Loaded
             } catch (e: NavidromeApiException) {
-                _tracksState.value = LoadState.Error(e.userMessage)
+                _tracksState.value = LoadState.Error(e.userMessage(api))
             } catch (e: Exception) {
                 _tracksState.value = LoadState.Error(loadErrorMessage(e))
             }
@@ -501,7 +501,7 @@ class NavidromeLibraryViewModel @Inject constructor(
                 _albumBrowseList.value = loaded
                 _albumBrowseState.value = if (loaded.isEmpty()) LoadState.Empty else LoadState.Loaded
             } catch (e: NavidromeApiException) {
-                _albumBrowseState.value = LoadState.Error(e.userMessage)
+                _albumBrowseState.value = LoadState.Error(e.userMessage(api))
             } catch (e: Exception) {
                 _albumBrowseState.value = LoadState.Error(loadErrorMessage(e))
             }
@@ -547,7 +547,7 @@ class NavidromeLibraryViewModel @Inject constructor(
                 _genres.value = loaded
                 _genresState.value = if (loaded.isEmpty()) LoadState.Empty else LoadState.Loaded
             } catch (e: NavidromeApiException) {
-                _genresState.value = LoadState.Error(e.userMessage)
+                _genresState.value = LoadState.Error(e.userMessage(api))
             } catch (e: Exception) {
                 _genresState.value = LoadState.Error(loadErrorMessage(e))
             }
@@ -595,7 +595,7 @@ class NavidromeLibraryViewModel @Inject constructor(
                 _genreTracks.value = loaded
                 _genreTracksState.value = if (loaded.isEmpty()) LoadState.Empty else LoadState.Loaded
             } catch (e: NavidromeApiException) {
-                _genreTracksState.value = LoadState.Error(e.userMessage)
+                _genreTracksState.value = LoadState.Error(e.userMessage(api))
             } catch (e: Exception) {
                 _genreTracksState.value = LoadState.Error(loadErrorMessage(e))
             }
@@ -675,7 +675,7 @@ class NavidromeLibraryViewModel @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 apply(current)
-                _starError.value = (e as? NavidromeApiException)?.userMessage ?: STAR_FAILED_MESSAGE
+                _starError.value = (e as? NavidromeApiException)?.userMessage(api) ?: STAR_FAILED_MESSAGE
             } finally {
                 starsInFlight.remove(target to id)
             }
@@ -734,10 +734,12 @@ class NavidromeLibraryViewModel @Inject constructor(
 
 /**
  * Maps a [NavidromeApiException] to a short user-facing message suitable for
- * display in error states.  Never leaks internal server details.
+ * display in error states. A Subsonic error shows the server's own text only when
+ * [serverText] lets it through (no address, login or password of [api]'s account);
+ * otherwise just its code.
  */
-internal val NavidromeApiException.userMessage: String
-    get() = when (this) {
+internal fun NavidromeApiException.userMessage(api: NavidromeApi?): String =
+    when (this) {
         is NavidromeApiException.AuthFailed ->
             "Authentication failed. Check your username and password in Settings → Accounts."
         is NavidromeApiException.Unreachable ->
@@ -749,9 +751,29 @@ internal val NavidromeApiException.userMessage: String
         is NavidromeApiException.NotSubsonicServer ->
             "The server didn't respond as expected. Verify the server URL in Settings."
         is NavidromeApiException.SubsonicError ->
-            message ?: "Subsonic error $code"
+            serverText(api)?.let { "Subsonic error $code: $it" } ?: "Subsonic error $code."
         is NavidromeApiException.InvalidUrl ->
             "Invalid server URL. Check the address in Settings → Accounts."
         is NavidromeApiException.DecodingError ->
             "Unexpected server response. The server may need updating."
+    }
+
+/**
+ * Anything that looks like a query, address or host, a URL-encoded character, a user
+ * named by the server ("User bob is not authorized", but not Navidrome's standard
+ * "User not authorized for the given operation"), or something already hidden.
+ * ponytail: a plain word host such as `localhost` passes; good enough while every login and dotted name is caught.
+ */
+private val addressOrLogin = Regex(
+    """@|://|=|%[0-9A-Fa-f]{2}|(?i:\buser(?:name)?[\s:'"]+(?!(?:is\s+)?not\b)\w)|\*\*\*\*|\(hidden\)|[\w-]\.[A-Za-z]{2,}|\d{1,3}(\.\d{1,3}){3}|[0-9A-Fa-f]*:[0-9A-Fa-f]*:|\w:\d{2,5}\b""",
+)
+
+/**
+ * The server's error text when it is safe and short enough to show; null otherwise
+ * (beads_adagio-mod1, -qvab). Checked against [api], the account that got the error,
+ * so after an account switch it is still that account's login and password.
+ */
+internal fun NavidromeApiException.SubsonicError.serverText(api: NavidromeApi?): String? =
+    message.trim().takeIf {
+        it.isNotEmpty() && it.length <= 200 && !addressOrLogin.containsMatchIn(it) && api?.holdsCredentials(it) != true
     }

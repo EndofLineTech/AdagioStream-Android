@@ -1412,6 +1412,56 @@ class NavidromePlaylistViewModelTest {
     }
 
     @Test
+    fun `an error is checked against the login of the account that sent the edit`() = runTest {
+        val release = java.util.concurrent.CountDownLatch(1)
+        server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
+                release.await(5, TimeUnit.SECONDS)
+                return failed(50, "Playlist of alice is locked")
+            }
+        }
+        setSubsonicAccount() // alice
+        val add = viewModel.addTrackToPlaylist("pl1", "t1")
+        fakeAccountsFlow.value = listOf(
+            Account(
+                id = "other",
+                name = "Other",
+                type = AccountType.Subsonic(host = server.url("/").toString().trimEnd('/'), username = "bob", password = "hunter2"),
+            ),
+        )
+        release.countDown()
+
+        assertEquals(false, add.await())
+        assertEquals("Failed to add track to playlist.", viewModel.playlistEditError.value)
+    }
+
+    @Test
+    fun `a failed refresh keeps the list on screen and says why`() = runTest {
+        setSubsonicAccount()
+        loadList()
+        server.enqueue(MockResponse.Builder().code(500).build())
+
+        viewModel.loadPlaylists()
+        val message = viewModel.playlistEditError.first { it != null }
+
+        assertEquals("Server error (HTTP 500). Try again later.", message)
+        assertEquals(NavidromePlaylistViewModel.LoadState.Loaded, viewModel.playlistsState.value)
+        assertEquals(2, viewModel.playlists.value.size)
+    }
+
+    @Test
+    fun `a star error never shows server text holding the login`() = runTest {
+        setSubsonicAccount()
+        openPlaylist()
+        server.enqueue(failed(50, "Stars of alice are locked"))
+
+        viewModel.toggleStar(viewModel.playlistTracks.value.first())
+        val message = viewModel.starError.first { it != null }
+
+        assertNoAddressOrLogin(message)
+    }
+
+    @Test
     fun `two failed edits show both errors, one after the other`() = runTest {
         setSubsonicAccount()
         server.enqueue(failed(70, "Playlist not found"))

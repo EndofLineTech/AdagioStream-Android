@@ -276,6 +276,19 @@ class NavidromeLibraryViewModelTest {
     }
 
     @Test
+    fun `a load error never shows server text holding the login`() = runTest {
+        setSubsonicAccount()
+        server.enqueue(
+            mockOk("""{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":50,"message":"Library of alice is locked"}}}"""),
+        )
+
+        viewModel.loadArtists()
+        val state = viewModel.artistsState.first { it is NavidromeLibraryViewModel.LoadState.Error }
+
+        assertEquals("Subsonic error 50.", (state as NavidromeLibraryViewModel.LoadState.Error).message)
+    }
+
+    @Test
     fun `loadArtists is no-op when no Subsonic account configured`() = runTest {
         // No setSubsonicAccount() call
 
