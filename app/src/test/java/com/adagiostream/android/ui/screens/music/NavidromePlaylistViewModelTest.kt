@@ -1614,6 +1614,7 @@ class NavidromePlaylistViewModelTest {
 
         fakeAccountsFlow.value = listOf(account("bob"))
         release.countDown()
+        assertEquals(1, star.size)
         star.forEach { it.join() }
 
         assertEquals(null, viewModel.starError.value)
@@ -1660,7 +1661,7 @@ class NavidromePlaylistViewModelTest {
     }
 
     @Test
-    fun `the account id, and only the id, is saved for a restore`() = runTest {
+    fun `only a hash of the account is saved for a restore, never its server or user name`() = runTest {
         val handle = androidx.lifecycle.SavedStateHandle()
         setSubsonicAccount()
         val vm = savedStateViewModel(handle)
@@ -1668,10 +1669,68 @@ class NavidromePlaylistViewModelTest {
 
         assertEquals(false, vm.leaveDetail.value)
         assertEquals(setOf(PLAYLIST_ACCOUNT_KEY), handle.keys())
-        assertEquals("test-subsonic", handle.get<String>(PLAYLIST_ACCOUNT_KEY))
+        val saved = handle.get<String>(PLAYLIST_ACCOUNT_KEY)!!
+        assertTrue("a SHA-256 hex: $saved", Regex("[0-9a-f]{64}").matches(saved))
+        assertEquals(playlistAccountKey(fakeAccountsFlow.value.single()), saved)
         val restored = savedStateViewModel(handle)
         restored.api.first { it != null }
         assertEquals("the same account restores normally", false, restored.leaveDetail.value)
+    }
+
+    @Test
+    fun `restored after the same account was edited to another server or user, the screen leaves`() = runTest {
+        setSubsonicAccount() // test-subsonic, alice, on the test server
+        val sameId = fakeAccountsFlow.value.single()
+        for (before in listOf(
+            sameId.copy(type = AccountType.Subsonic(host = "https://old.example.test", username = "alice", password = "sesame")),
+            sameId.copy(type = AccountType.Subsonic(host = server.url("/").toString().trimEnd('/'), username = "carol", password = "sesame")),
+        )) {
+            val vm = savedStateViewModel(androidx.lifecycle.SavedStateHandle(mapOf(PLAYLIST_ACCOUNT_KEY to playlistAccountKey(before))))
+            vm.api.first { it != null }
+            vm.loadPlaylistDetail(com.adagiostream.android.service.navidrome.NavidromePlaylist(id = "p1", name = "", songCount = 0))
+
+            assertEquals("edited host or user name", true, vm.leaveDetail.value)
+        }
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `restored with no account, a different account turned on makes the screen leave`() = runTest {
+        val handle = androidx.lifecycle.SavedStateHandle(mapOf(PLAYLIST_ACCOUNT_KEY to playlistAccountKey(account("alice"))))
+        val vm = savedStateViewModel(handle)
+
+        fakeAccountsFlow.value = listOf(account("bob"))
+        vm.api.first { it != null }
+
+        assertEquals(true, vm.leaveDetail.value)
+        assertEquals(playlistAccountKey(account("bob")), handle.get<String>(PLAYLIST_ACCOUNT_KEY))
+    }
+
+    @Test
+    fun `restored with no account, the same account turned back on loads normally`() = runTest {
+        val handle = androidx.lifecycle.SavedStateHandle(mapOf(PLAYLIST_ACCOUNT_KEY to playlistAccountKey(account("alice"))))
+        val vm = savedStateViewModel(handle)
+        server.enqueue(mockOk(PLAYLIST_DETAIL_FIXTURE))
+
+        fakeAccountsFlow.value = listOf(account("alice"))
+        vm.api.first { it != null }
+        vm.loadPlaylistDetail(com.adagiostream.android.service.navidrome.NavidromePlaylist(id = "p1", name = "", songCount = 0))
+        vm.playlistDetailState.first { it == NavidromePlaylistViewModel.LoadState.Loaded }
+
+        assertEquals(false, vm.leaveDetail.value)
+    }
+
+    @Test
+    fun `the saved key follows every account change`() = runTest {
+        val handle = androidx.lifecycle.SavedStateHandle()
+        fakeAccountsFlow.value = listOf(account("alice"))
+        val vm = savedStateViewModel(handle)
+        vm.api.first { it != null }
+
+        fakeAccountsFlow.value = listOf(account("bob"))
+        vm.api.first { it != null }
+
+        assertEquals(playlistAccountKey(account("bob")), handle.get<String>(PLAYLIST_ACCOUNT_KEY))
     }
 
     @Test

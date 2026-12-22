@@ -3,6 +3,7 @@ package com.adagiostream.android.ui.screens.music
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.network.loadErrorMessage
 import com.adagiostream.android.service.account.AccountRepository
@@ -139,13 +140,14 @@ class NavidromePlaylistViewModel @Inject constructor(
                 // Another account (or none): nothing loaded for the old one may stay, or a tap
                 // would send its playlist ids to the new server (PR #123 review).
                 if (account != null) forgetLoaded()
-                // First account after a restore: a detail screen saved under another account
-                // (switched while the app was gone) must leave, not load its id here. Only the
-                // id is saved: saved state is written to disk.
-                if (account == null && enabled != null) {
+                // First account after a restore: a detail screen saved under another account, or
+                // this one edited to another server or user while the app was gone, must leave,
+                // not load its id here. Only a hash is saved ([playlistAccountKey]).
+                if (enabled != null) {
+                    val key = playlistAccountKey(enabled)
                     val saved = savedStateHandle.get<String>(PLAYLIST_ACCOUNT_KEY)
-                    if (saved != null && saved != enabled.id) _leaveDetail.value = true
-                    savedStateHandle[PLAYLIST_ACCOUNT_KEY] = enabled.id
+                    if (account == null && saved != null && saved != key) _leaveDetail.value = true
+                    savedStateHandle[PLAYLIST_ACCOUNT_KEY] = key
                 }
                 account = subsonic
                 starScope = subsonic?.starScope
@@ -631,8 +633,21 @@ class NavidromePlaylistViewModel @Inject constructor(
     }
 }
 
-/** SavedStateHandle key holding only the Account.id the ViewModel was made for (never the type or password). */
+/** SavedStateHandle key holding [playlistAccountKey] of the account the ViewModel was made for. */
 internal const val PLAYLIST_ACCOUNT_KEY = "playlistAccountId"
+
+/**
+ * What the playlist ViewModel saves to know, after a restore, whether it is still the same
+ * account on the same server: a SHA-256 hex of the account id, host and user name. Editing
+ * an account keeps its id, so the id alone is not enough; the hash keeps the host and user
+ * name out of saved state, which is written to disk (PR #123 review).
+ */
+internal fun playlistAccountKey(account: Account): String {
+    val subsonic = account.type as? AccountType.Subsonic
+    val text = "${account.id}|${subsonic?.host}|${subsonic?.username}"
+    return java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
+        .joinToString("") { "%02x".format(it) }
+}
 
 internal const val PLAYLIST_CHANGED_MESSAGE = "The playlist changed. It has been reloaded."
 
