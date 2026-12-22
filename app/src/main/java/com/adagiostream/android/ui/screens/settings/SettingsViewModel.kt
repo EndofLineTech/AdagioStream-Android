@@ -377,6 +377,18 @@ class SettingsViewModel @Inject constructor(
         _dataDeleted.value = false
     }
 
+    /**
+     * A server's base address for the export, never with a login in it: as it is if it has no `@`, query or
+     * fragment and at most one path segment (`https://h/navidrome`), else [UrlSanitizer.address].
+     * ponytail: a longer base path (`/apps/navidrome`) is dropped too, as two segments can be a user and password.
+     */
+    private fun exportedHost(host: String): String {
+        val uri = runCatching { java.net.URI(host) }.getOrNull()
+        val safe = uri != null && uri.host != null && '@' !in host && uri.rawQuery == null && uri.rawFragment == null &&
+            uri.rawPath.orEmpty().split('/').count { it.isNotEmpty() } <= 1
+        return if (safe) host else UrlSanitizer.address(host)
+    }
+
     fun exportMyData() {
         _isExporting.value = true
         viewModelScope.launch {
@@ -415,20 +427,20 @@ class SettingsViewModel @Inject constructor(
                                     }
                                     is AccountType.XtreamCodes -> {
                                         put("type", JsonPrimitive("xtream"))
-                                        put("host", JsonPrimitive(UrlSanitizer.redact(type.host)))
+                                        put("host", JsonPrimitive(exportedHost(type.host)))
                                         put("username", JsonPrimitive(type.username))
                                         // Password intentionally omitted
                                     }
                                     // Subsonic accounts: type only; credentials omitted intentionally.
                                     is AccountType.Subsonic -> {
                                         put("type", JsonPrimitive("subsonic"))
-                                        put("host", JsonPrimitive(UrlSanitizer.redact(type.host)))
+                                        put("host", JsonPrimitive(exportedHost(type.host)))
                                         put("username", JsonPrimitive(type.username))
                                         // Password intentionally omitted from diagnostic export
                                     }
                                     is AccountType.Audiobookshelf -> {
                                         put("type", JsonPrimitive("audiobookshelf"))
-                                        put("host", JsonPrimitive(UrlSanitizer.redact(type.host)))
+                                        put("host", JsonPrimitive(exportedHost(type.host)))
                                         type.username?.let { put("username", JsonPrimitive(it)) }
                                         // Tokens intentionally omitted from diagnostic export
                                     }
