@@ -888,8 +888,8 @@ class AudioPlaybackService : MediaLibraryService() {
         ): MediaSession.ConnectionResult {
             DebugLogger.log("onConnect() - controller: pkg=${controller.packageName}, uid=${controller.uid}, pid=${controller.controllerVersion}", AUTO)
             // First, before anything is read or played: see mayConnect for who is let in.
-            if (!mayConnect(controller)) {
-                DebugLogger.log("onConnect() - refused ${controller.packageName}: not a car, system or Google media caller", AUTO)
+            if (!mayConnect(controller, packageName)) {
+                DebugLogger.log("onConnect() - refused ${controller.packageName}: not a car, system, navigation or Google media caller", AUTO)
                 return MediaSession.ConnectionResult.reject()
             }
 
