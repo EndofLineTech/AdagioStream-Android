@@ -1087,6 +1087,7 @@ class AudiobookPlaybackCoordinator(
 
     private fun startTicker() {
         tickerJob?.cancel()
+        if (!active) return // loadFileAt may have ended the book already
         tickerJob = scope.launch {
             while (true) {
                 delay(TICK_MS)
