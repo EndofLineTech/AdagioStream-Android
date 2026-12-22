@@ -148,4 +148,33 @@ class CustomPlaylistManagerSaveTest {
         assertEquals(listOf("New"), onDisk.map { it.name })
         assertNull(manager.saveError.value)
     }
+
+    /** beads_adagio-g9c: a later change that does work must not hide that the channel was not added. */
+    @Test
+    fun `a channel for a playlist or group that was not saved is reported, not dropped without a word`() = runTest {
+        var full = true
+        val persistence = mockk<PersistenceService> {
+            coEvery { loadCustomPlaylistsResult() } answers { Result.success(onDisk) }
+            coEvery { saveCustomPlaylists(any()) } answers {
+                if (full) throw IOException("full")
+                onDisk = firstArg()
+            }
+        }
+        val manager = CustomPlaylistManager(persistence)
+        val entry = CustomPlaylistEntry(name = "Shared", streamURL = "https://a.example/1")
+
+        val playlist = manager.createPlaylist("New")
+        full = false
+        val group = manager.addGroup("Group", playlist.id)!!
+        manager.addEntry(entry, group.id, playlist.id)
+        assertEquals("Could not save your playlists.", manager.saveError.value)
+        assertEquals(listOf(old), onDisk)
+
+        // In a playlist that is there, a group that is not.
+        manager.renamePlaylist(old.id, "Old")
+        assertNull(manager.saveError.value)
+        manager.addEntry(entry, "missing", old.id)
+        assertEquals("Could not save your playlists.", manager.saveError.value)
+        assertEquals(listOf("Old"), onDisk.map { it.name })
+    }
 }
