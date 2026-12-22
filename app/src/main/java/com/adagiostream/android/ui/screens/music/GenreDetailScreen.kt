@@ -31,6 +31,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +73,8 @@ fun GenreDetailScreen(
     val tracks by viewModel.genreTracks.collectAsStateWithLifecycle()
 
     var addToPlaylistTrackId by remember { mutableStateOf<String?>(null) }
+    // Set once a sheet opens: only then can an edit error come, so only then is the playlist ViewModel made.
+    var sheetUsed by rememberSaveable { mutableStateOf(false) }
 
     // Genre name comes from nav args (URL-decoded by NavBackStackEntry).
     val genreNameArg = backStackEntry?.arguments?.getString("genreName")
@@ -159,7 +162,7 @@ fun GenreDetailScreen(
                             track = track,
                             onClick = { viewModel.playGenreTrack(track) },
                             onToggleStar = { viewModel.toggleStar(track) },
-                            onAddToPlaylist = { addToPlaylistTrackId = track.id },
+                            onAddToPlaylist = { addToPlaylistTrackId = track.id; sheetUsed = true },
                         )
                         HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
                     }
@@ -177,7 +180,7 @@ fun GenreDetailScreen(
     }
 
     // A failed playlist add, also when the sheet is already gone (beads_adagio-mod1).
-    PlaylistEditErrorDialog()
+    if (sheetUsed) PlaylistEditErrorDialog()
 }
 
 /**

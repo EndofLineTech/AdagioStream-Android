@@ -27,6 +27,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -37,15 +38,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.launch
 import com.adagiostream.android.service.navidrome.NavidromePlaylist
 import com.adagiostream.android.service.navidrome.Track
 
@@ -76,12 +77,22 @@ fun NavidromePlaylistDetailScreen(
     val tracks by viewModel.playlistTracks.collectAsStateWithLifecycle()
     val downloadStates by downloadsViewModel.downloadStates.collectAsStateWithLifecycle()
     val isRemovingTrack by viewModel.isRemovingTrack.collectAsStateWithLifecycle()
+    val isDeleting by viewModel.isDeletingPlaylist.collectAsStateWithLifecycle()
+    val deletedId by viewModel.deletedPlaylistId.collectAsStateWithLifecycle()
 
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var addToPlaylistTrackId by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
+
+    // Leave once the server has deleted it; on failure the error shows here. Read from the
+    // ViewModel, so it still happens after a rotation (beads_adagio-qvab).
+    // Also leave when the account changed, so the old account's playlist id is never loaded
+    // from the new account's server (PR #123 review).
+    val leave by viewModel.leaveDetail.collectAsStateWithLifecycle()
+    LaunchedEffect(deletedId, leave) {
+        if (deletedId == playlistId || leave) onBack()
+    }
 
     // Load playlist detail on first appearance.
     LaunchedEffect(api, playlistId) {
@@ -133,7 +144,8 @@ fun NavidromePlaylistDetailScreen(
                 }
                 // Overflow: rename / delete.
                 Box {
-                    IconButton(onClick = { showOverflowMenu = true }) {
+                    // Busy while a delete is in flight, so it can't be renamed or deleted twice.
+                    IconButton(onClick = { showOverflowMenu = true }, enabled = !isDeleting) {
                         Icon(
                             imageVector = Icons.Default.MoreVert,
                             contentDescription = "More options",
@@ -166,6 +178,13 @@ fun NavidromePlaylistDetailScreen(
                 }
             },
         )
+        if (isDeleting) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { contentDescription = "Deleting playlist" },
+            )
+        }
 
         when (detailState) {
             NavidromePlaylistViewModel.LoadState.Idle,
@@ -220,6 +239,8 @@ fun NavidromePlaylistDetailScreen(
             }
 
             NavidromePlaylistViewModel.LoadState.Loaded -> {
+                // The rows as drawn now, not as they are when a menu is tapped (beads_adagio-9qnw).
+                val drawnIds = remember(tracks) { tracks.map { it.id } }
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
                     // Composite key (index + id): playlists can contain the same song
                     // more than once, so the id alone is not a stable/unique key.
@@ -234,7 +255,7 @@ fun NavidromePlaylistDetailScreen(
                             // checks them against the server's list before removing, so an out-of-date
                             // list or a song that is in it twice never loses the wrong row.
                             onRemoveFromPlaylist = {
-                                selectedPlaylist?.let { pl -> viewModel.removeTrackAt(pl, index, track.id, tracks.map { it.id }) }
+                                selectedPlaylist?.let { pl -> viewModel.removeTrackAt(pl, index, track.id, drawnIds) }
                             },
                             // Disabled while a removal is in flight (baw.16) — indices
                             // shift once the server call lands, so a second tap before
@@ -294,9 +315,8 @@ fun NavidromePlaylistDetailScreen(
             confirmButton = {
                 TextButton(onClick = {
                     showDeleteDialog = false
-                    // Leave only once the server has deleted it: on failure the error shows here, and the
-                    // request is not cancelled by this screen's ViewModel going away (beads_adagio-5piu).
-                    scope.launch { if (viewModel.deletePlaylist(playlist).await()) onBack() }
+                    // The screen leaves when deletedPlaylistId says so (above).
+                    viewModel.deletePlaylist(playlist)
                 }) {
                     Text("Delete", color = MaterialTheme.colorScheme.error)
                 }

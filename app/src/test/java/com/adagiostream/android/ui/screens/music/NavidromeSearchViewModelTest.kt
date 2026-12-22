@@ -20,6 +20,7 @@ import com.adagiostream.android.testutil.testHttpClient
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
@@ -354,6 +355,19 @@ class NavidromeSearchViewModelTest {
             assertTrue("Expected Error state", result is NavidromeSearchViewModel.SearchState.Error)
             cancelAndIgnoreRemainingEvents()
         }
+    }
+
+    @Test
+    fun `a search error never shows server text holding the login`() = runTest {
+        setSubsonicAccount()
+        server.enqueue(
+            mockOk("""{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":50,"message":"Search for alice is locked"}}}"""),
+        )
+
+        viewModel.onQueryChanged("rock")
+        val state = viewModel.searchState.first { it is NavidromeSearchViewModel.SearchState.Error }
+
+        assertEquals("Subsonic error 50.", (state as NavidromeSearchViewModel.SearchState.Error).message)
     }
 
     @Test

@@ -401,7 +401,9 @@ fun MainScreen(
                 ) { backStackEntry ->
                     val playlistId = backStackEntry.arguments?.getString("playlistId") ?: ""
                     NavidromePlaylistDetailScreen(
-                        onBack = { navController.popBackStack() },
+                        // Pop only while this screen is on top: a leave signal landing during the
+                        // exit animation must not pop the list screen too (PR #123 review).
+                        onBack = { if (navController.currentBackStackEntry == backStackEntry) navController.popBackStack() },
                         playlistId = playlistId,
                     )
                 }

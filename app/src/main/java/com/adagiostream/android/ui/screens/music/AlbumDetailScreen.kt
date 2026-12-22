@@ -32,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +79,8 @@ fun AlbumDetailScreen(
     val downloadStates by downloadsViewModel.downloadStates.collectAsStateWithLifecycle()
 
     var addToPlaylistTrackId by remember { mutableStateOf<String?>(null) }
+    // Set once a sheet opens: only then can an edit error come, so only then is the playlist ViewModel made.
+    var sheetUsed by rememberSaveable { mutableStateOf(false) }
 
     // The albumId comes from nav args. loadTracks fetches by ID — this screen's
     // ViewModel is nav-scoped and fresh, so the previous screen's album list is
@@ -189,7 +192,7 @@ fun AlbumDetailScreen(
                             downloadState = downloadStates[track.id] ?: DownloadUiState.NOT_DOWNLOADED,
                             onClick = { viewModel.playTrack(track) },
                             onToggleStar = { viewModel.toggleStar(track) },
-                            onAddToPlaylist = { addToPlaylistTrackId = track.id },
+                            onAddToPlaylist = { addToPlaylistTrackId = track.id; sheetUsed = true },
                             onDownloadTap = { state -> downloadsViewModel.onButtonTap(track, state) },
                         )
                         HorizontalDivider(modifier = Modifier.padding(start = 64.dp))
@@ -208,7 +211,7 @@ fun AlbumDetailScreen(
     }
 
     // A failed playlist add, also when the sheet is already gone (beads_adagio-mod1).
-    PlaylistEditErrorDialog()
+    if (sheetUsed) PlaylistEditErrorDialog()
 }
 
 @Composable

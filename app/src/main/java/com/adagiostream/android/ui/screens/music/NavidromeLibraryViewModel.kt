@@ -12,6 +12,7 @@ import com.adagiostream.android.service.navidrome.AlbumListType
 import com.adagiostream.android.service.navidrome.Artist
 import com.adagiostream.android.service.navidrome.NavidromeApi
 import com.adagiostream.android.service.navidrome.NavidromeApiException
+import com.adagiostream.android.service.navidrome.userMessage
 import com.adagiostream.android.service.navidrome.NavidromeApiFactory
 import com.adagiostream.android.service.library.starScope
 import com.adagiostream.android.service.library.withStar
@@ -219,9 +220,9 @@ class NavidromeLibraryViewModel @Inject constructor(
                 _artists.value = loaded
                 _artistsState.value = if (loaded.isEmpty()) LoadState.Empty else LoadState.Loaded
             } catch (e: NavidromeApiException) {
-                _artistsState.value = LoadState.Error(e.userMessage)
+                _artistsState.value = LoadState.Error(e.userMessage(api))
             } catch (e: Exception) {
-                _artistsState.value = LoadState.Error(loadErrorMessage(e))
+                _artistsState.value = LoadState.Error(loadErrorMessage(e, api))
             }
         }
     }
@@ -303,9 +304,9 @@ class NavidromeLibraryViewModel @Inject constructor(
                 _artistAlbums.value = sorted
                 _albumsState.value = if (sorted.isEmpty()) LoadState.Empty else LoadState.Loaded
             } catch (e: NavidromeApiException) {
-                _albumsState.value = LoadState.Error(e.userMessage)
+                _albumsState.value = LoadState.Error(e.userMessage(api))
             } catch (e: Exception) {
-                _albumsState.value = LoadState.Error(loadErrorMessage(e))
+                _albumsState.value = LoadState.Error(loadErrorMessage(e, api))
             }
         }
     }
@@ -393,9 +394,9 @@ class NavidromeLibraryViewModel @Inject constructor(
                 )
                 _tracksState.value = if (tracks.isEmpty()) LoadState.Empty else LoadState.Loaded
             } catch (e: NavidromeApiException) {
-                _tracksState.value = LoadState.Error(e.userMessage)
+                _tracksState.value = LoadState.Error(e.userMessage(api))
             } catch (e: Exception) {
-                _tracksState.value = LoadState.Error(loadErrorMessage(e))
+                _tracksState.value = LoadState.Error(loadErrorMessage(e, api))
             }
         }
     }
@@ -412,7 +413,7 @@ class NavidromeLibraryViewModel @Inject constructor(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                LoadState.Error(loadErrorMessage(e))
+                LoadState.Error(loadErrorMessage(e, _api.value))
             }
         }
     }
@@ -501,9 +502,9 @@ class NavidromeLibraryViewModel @Inject constructor(
                 _albumBrowseList.value = loaded
                 _albumBrowseState.value = if (loaded.isEmpty()) LoadState.Empty else LoadState.Loaded
             } catch (e: NavidromeApiException) {
-                _albumBrowseState.value = LoadState.Error(e.userMessage)
+                _albumBrowseState.value = LoadState.Error(e.userMessage(api))
             } catch (e: Exception) {
-                _albumBrowseState.value = LoadState.Error(loadErrorMessage(e))
+                _albumBrowseState.value = LoadState.Error(loadErrorMessage(e, api))
             }
         }
     }
@@ -547,9 +548,9 @@ class NavidromeLibraryViewModel @Inject constructor(
                 _genres.value = loaded
                 _genresState.value = if (loaded.isEmpty()) LoadState.Empty else LoadState.Loaded
             } catch (e: NavidromeApiException) {
-                _genresState.value = LoadState.Error(e.userMessage)
+                _genresState.value = LoadState.Error(e.userMessage(api))
             } catch (e: Exception) {
-                _genresState.value = LoadState.Error(loadErrorMessage(e))
+                _genresState.value = LoadState.Error(loadErrorMessage(e, api))
             }
         }
     }
@@ -595,9 +596,9 @@ class NavidromeLibraryViewModel @Inject constructor(
                 _genreTracks.value = loaded
                 _genreTracksState.value = if (loaded.isEmpty()) LoadState.Empty else LoadState.Loaded
             } catch (e: NavidromeApiException) {
-                _genreTracksState.value = LoadState.Error(e.userMessage)
+                _genreTracksState.value = LoadState.Error(e.userMessage(api))
             } catch (e: Exception) {
-                _genreTracksState.value = LoadState.Error(loadErrorMessage(e))
+                _genreTracksState.value = LoadState.Error(loadErrorMessage(e, api))
             }
         }
     }
@@ -675,7 +676,7 @@ class NavidromeLibraryViewModel @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 apply(current)
-                _starError.value = (e as? NavidromeApiException)?.userMessage ?: STAR_FAILED_MESSAGE
+                _starError.value = (e as? NavidromeApiException)?.userMessage(api) ?: STAR_FAILED_MESSAGE
             } finally {
                 starsInFlight.remove(target to id)
             }
@@ -727,31 +728,3 @@ class NavidromeLibraryViewModel @Inject constructor(
         )
     }
 }
-
-// -------------------------------------------------------------------------
-// NavidromeApiException user-facing message
-// -------------------------------------------------------------------------
-
-/**
- * Maps a [NavidromeApiException] to a short user-facing message suitable for
- * display in error states.  Never leaks internal server details.
- */
-internal val NavidromeApiException.userMessage: String
-    get() = when (this) {
-        is NavidromeApiException.AuthFailed ->
-            "Authentication failed. Check your username and password in Settings → Accounts."
-        is NavidromeApiException.Unreachable ->
-            "Cannot reach the server. Check your network and server address."
-        is NavidromeApiException.TimedOut ->
-            "The request timed out. Check your network connection."
-        is NavidromeApiException.ServerError ->
-            "Server error (HTTP $statusCode). Try again later."
-        is NavidromeApiException.NotSubsonicServer ->
-            "The server didn't respond as expected. Verify the server URL in Settings."
-        is NavidromeApiException.SubsonicError ->
-            message ?: "Subsonic error $code"
-        is NavidromeApiException.InvalidUrl ->
-            "Invalid server URL. Check the address in Settings → Accounts."
-        is NavidromeApiException.DecodingError ->
-            "Unexpected server response. The server may need updating."
-    }

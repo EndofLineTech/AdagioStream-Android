@@ -73,11 +73,10 @@ fun NavidromePlaylistListScreen(
     // Playlist pending delete confirmation (null = no dialog shown).
     var deleteTarget by remember { mutableStateOf<NavidromePlaylist?>(null) }
 
-    // Load playlists on first appearance when an API is available.
+    // Load playlists each time the screen shows, so one deleted from its detail screen (which
+    // has its own ViewModel) goes; a list already shown stays while it refreshes (iOS reloads).
     LaunchedEffect(api) {
-        if (api != null && playlistsState == NavidromePlaylistViewModel.LoadState.Idle) {
-            viewModel.loadPlaylists()
-        }
+        if (api != null) viewModel.loadPlaylists()
     }
 
     Scaffold(

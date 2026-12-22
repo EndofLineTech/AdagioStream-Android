@@ -3,6 +3,7 @@ package com.adagiostream.android.testutil
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.job
@@ -29,7 +30,13 @@ class MainDispatcherRule : TestWatcher() {
      * MockWebServer) resumes onto a reset Main, throws, and runTest blames
      * the NEXT test with UncaughtExceptionsBeforeTest.
      */
-    fun <T : ViewModel> track(viewModel: T): T = viewModel.also { viewModels += it }
+    fun <T : ViewModel> track(viewModel: T, vararg moreJobs: Job): T = viewModel.also {
+        viewModels += it
+        jobs += moreJobs
+    }
+
+    /** Jobs that outlive their ViewModel on purpose (an edit that must finish after Back); cancelled the same way. */
+    private val jobs = mutableListOf<Job>()
 
     override fun starting(description: Description) {
         Dispatchers.setMain(dispatcher)
@@ -43,10 +50,12 @@ class MainDispatcherRule : TestWatcher() {
             runBlocking {
                 withTimeout(10.seconds) {
                     viewModels.forEach { it.viewModelScope.coroutineContext.job.cancelAndJoin() }
+                    jobs.forEach { it.cancelAndJoin() }
                 }
             }
         } finally {
             viewModels.clear()
+            jobs.clear()
             Dispatchers.resetMain()
         }
     }

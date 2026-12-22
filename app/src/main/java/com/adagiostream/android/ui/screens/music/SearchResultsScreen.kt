@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,6 +77,8 @@ fun SearchResultsScreen(
 
     // trackId currently waiting for "Add to Playlist" bottom sheet (null = sheet hidden)
     var addToPlaylistTrackId by remember { mutableStateOf<String?>(null) }
+    // Set once a sheet opens: only then can an edit error come, so only then is the playlist ViewModel made.
+    var sheetUsed by rememberSaveable { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
@@ -189,7 +192,7 @@ fun SearchResultsScreen(
                         onArtistClick = onArtistClick,
                         onAlbumClick = onAlbumClick,
                         onTrackClick = { viewModel.playSearchTrack(it) },
-                        onTrackAddToPlaylist = { trackId -> addToPlaylistTrackId = trackId },
+                        onTrackAddToPlaylist = { trackId -> addToPlaylistTrackId = trackId; sheetUsed = true },
                     )
                 }
             }
@@ -205,7 +208,7 @@ fun SearchResultsScreen(
     }
 
     // A failed playlist add, also when the sheet is already gone (beads_adagio-mod1).
-    PlaylistEditErrorDialog()
+    if (sheetUsed) PlaylistEditErrorDialog()
 }
 
 @Composable

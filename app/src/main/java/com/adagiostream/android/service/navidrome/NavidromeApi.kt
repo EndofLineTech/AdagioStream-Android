@@ -44,6 +44,19 @@ class NavidromeApi(
 ) {
     private val auth = SubsonicAuth(username = username, password = password)
 
+    /**
+     * True if [text] holds this account's user name (as a whole word, any case) or its
+     * password, so server text can be checked against the account that got it
+     * (beads_adagio-qvab). A blank user name matches nothing.
+     */
+    internal fun holdsCredentials(text: String): Boolean {
+        val login = username.trim()
+        if (login.isNotEmpty() &&
+            Regex("""(?<!\w)${Regex.escape(login)}(?!\w)""", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        ) return true
+        return password.isNotEmpty() && text.contains(password, ignoreCase = true)
+    }
+
     private val json = Json { ignoreUnknownKeys = true }
 
     // -------------------------------------------------------------------------
@@ -312,7 +325,8 @@ class NavidromeApi(
                 IllegalStateException("Missing 'playlist' in getPlaylist response"),
             )
         val body = payload.response
-        val playlist = dto.toRecord().copy(navidromeVersion = body.serverVersion.takeIf { body.type == "navidrome" })
+        // A Navidrome answer without a version counts as old (unreadable), like iOS (beads_adagio-aonx).
+        val playlist = dto.toRecord().copy(navidromeVersion = if (body.type == "navidrome") body.serverVersion.orEmpty() else null)
         val tracks = dto.songs.map { it.toRecord(updatedAt = now) }
         return playlist to tracks
     }

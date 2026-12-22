@@ -10,6 +10,7 @@ import com.adagiostream.android.service.library.starScope
 import com.adagiostream.android.service.library.withStar
 import com.adagiostream.android.service.navidrome.NavidromeApi
 import com.adagiostream.android.service.navidrome.NavidromeApiException
+import com.adagiostream.android.service.navidrome.userMessage
 import com.adagiostream.android.service.navidrome.NavidromeApiFactory
 import com.adagiostream.android.service.navidrome.NavidromeSearchResult
 import com.adagiostream.android.service.navidrome.Track
@@ -169,9 +170,9 @@ class NavidromeSearchViewModel @Inject constructor(
                 _searchState.value =
                     if (results.isEmpty) SearchState.Empty else SearchState.Loaded(results)
             } catch (e: NavidromeApiException) {
-                _searchState.value = SearchState.Error(e.searchUserMessage)
+                _searchState.value = SearchState.Error(e.userMessage(currentApi))
             } catch (e: Exception) {
-                _searchState.value = SearchState.Error(loadErrorMessage(e))
+                _searchState.value = SearchState.Error(loadErrorMessage(e, currentApi))
             }
         }
     }
@@ -211,27 +212,3 @@ class NavidromeSearchViewModel @Inject constructor(
         )
     }
 }
-
-// -------------------------------------------------------------------------
-// NavidromeApiException user-facing message (search scope)
-// -------------------------------------------------------------------------
-
-private val NavidromeApiException.searchUserMessage: String
-    get() = when (this) {
-        is NavidromeApiException.AuthFailed ->
-            "Authentication failed. Check your username and password in Settings → Accounts."
-        is NavidromeApiException.Unreachable ->
-            "Cannot reach the server. Check your network and server address."
-        is NavidromeApiException.TimedOut ->
-            "The request timed out. Check your network connection."
-        is NavidromeApiException.ServerError ->
-            "Server error (HTTP $statusCode). Try again later."
-        is NavidromeApiException.NotSubsonicServer ->
-            "The server didn't respond as expected. Verify the server URL in Settings."
-        is NavidromeApiException.SubsonicError ->
-            message ?: "Subsonic error $code"
-        is NavidromeApiException.InvalidUrl ->
-            "Invalid server URL. Check the address in Settings → Accounts."
-        is NavidromeApiException.DecodingError ->
-            "Unexpected server response. The server may need updating."
-    }
