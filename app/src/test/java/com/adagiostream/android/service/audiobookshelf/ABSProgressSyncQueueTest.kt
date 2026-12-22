@@ -819,21 +819,27 @@ class ABSProgressSyncQueueTest {
     }
 
     @Test
-    fun `an old place goes to the one account on a host whose server has the item`() = runTest {
+    fun `an old place stays held when the other account on the host has a newer place`() = runTest {
+        // One server two ways: Bob's newer place marks the old one, which may still be Ann's or Bob's.
         val annOnPort = account("a", "http://nas.example:13378", "ann")
         val bobProxied = account("b", "https://nas.example", "bob")
         accounts = listOf(annOnPort, bobProxied)
         writeOldFile("book1" to 50.0)
         val queue = queue()
+        queue.enqueue(update("book1", 80.0, 2_000, readOrder = 1), bobProxied)
+        assertNull(queue.pendingPosition(annOnPort, "book1"))
         assertTrue(queue.flush(server(), annOnPort))
-        assertEquals("Bob's server was not asked yet", emptyList<Any>(), batches)
-        val down = mockk<AudiobookshelfApi> { coEvery { getItem(any()) } throws AudiobookshelfApiException.ServerError(500) }
-        queue.flush(down, bobProxied)
-        assertTrue(queue.flush(server(), annOnPort))
-        assertEquals("a server that fails may still have it", emptyList<Any>(), batches)
-        assertTrue(queue.flush(server("elsewhere"), bobProxied))
         assertEquals(emptyList<Any>(), batches)
-        assertTrue(queue().flush(server(), annOnPort)) // also after a restart
+    }
+
+    @Test
+    fun `an old place of the only account is still sent after its server once said not found`() = runTest {
+        accounts = listOf(ann)
+        writeOldFile("book1" to 50.0)
+        val queue = queue()
+        assertFalse(queue.flush(server("elsewhere"), ann)) // a proxy's 404 while the server restarts
+        assertEquals(50.0, queue.pendingPosition(ann, "book1")!!, 0.0)
+        assertTrue(queue.flush(server(), ann))
         assertEquals(50.0, sent.single().currentTime, 0.0)
     }
 
@@ -848,7 +854,7 @@ class ABSProgressSyncQueueTest {
         accounts = listOf(ann, account("c", "https://one.example.:8443", "carl"))
         writeOldFile("book1" to 50.0)
         assertTrue(queue().flush(server(), ann))
-        assertEquals("held: carl's server was not asked", emptyList<Any>(), batches)
+        assertEquals("held: another account is on that host", emptyList<Any>(), batches)
     }
 
     // ---- an account's address edited (beads_adagio-ousq) ----------------------
@@ -887,7 +893,72 @@ class ABSProgressSyncQueueTest {
         assertEquals(emptyList<Any>(), batches)
     }
 
+    @Test
+    fun `an address edit waits for a flush to the old address, and the places it sent are not sent again`() = runTest {
+        val queue = queue()
+        queue.enqueue(update("book1", 10.0, 1_000), ann)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val api = server()
+        coEvery { api.batchUpdateProgress(any()) } coAnswers { batches += firstArg<List<AbsProgressUpdate>>(); gate.await() }
+        val moved = account("a", "https://one.example:8443", "ann")
+        val flushing = async { queue.flush(api, ann) }
+        runCurrent()
+        val editing = async { queue.accountEdited(ann, moved) }
+        runCurrent()
+        gate.complete(Unit)
+        flushing.await()
+        editing.await()
+        accounts = listOf(moved, other)
+        assertTrue(queue.flush(server(), moved))
+        assertEquals(1, batches.size)
+    }
+
+    @Test
+    fun `after an address edit an older place than the one the server has is still refused`() = runTest {
+        val queue = queue()
+        queue.synced(update("book1", 50.0, 2_000, readOrder = 2), ann)
+        val moved = account("a", "https://one.example:8443", "ann")
+        queue.accountEdited(ann, moved)
+        accounts = listOf(moved, other)
+        queue.enqueue(update("book1", 20.0, 1_500, readOrder = 1), moved)
+        assertNull(queue.pendingPosition(moved, "book1"))
+    }
+
     // ---- one user, two accounts; two flushes at once (beads_adagio-e9h7) -------
+
+    @Test
+    fun `the same user's newest place on a server is there for both of their accounts`() = runTest {
+        val ann2 = account("a2", "https://one.example", "Ann")
+        accounts = listOf(ann, ann2)
+        val queue = queue()
+        queue.enqueue(update("book1", 60.0, 1_000, readOrder = 1), ann2)
+        queue.enqueue(update("book1", 90.0, 2_000, readOrder = 2), ann)
+        assertEquals(90.0, queue.pendingPosition(ann2, "book1")!!, 0.0)
+        assertTrue(queue.flush(server(), ann2))
+        assertEquals(listOf(90.0), batches.flatten().map { it.currentTime })
+        assertTrue(queue.isEmpty)
+    }
+
+    @Test
+    fun `the same user's two accounts on a server flush one at a time, so the newer place lands last`() = runTest {
+        val ann2 = account("a2", "https://one.example", "Ann")
+        accounts = listOf(ann, ann2)
+        val queue = queue()
+        queue.enqueue(update("book1", 10.0, 1_000, readOrder = 1), ann)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val slow = server()
+        coEvery { slow.batchUpdateProgress(any()) } coAnswers { gate.await(); batches += firstArg<List<AbsProgressUpdate>>() }
+        val first = async { queue.flush(slow, ann) }
+        runCurrent()
+        queue.enqueue(update("book1", 20.0, 2_000, readOrder = 2), ann2)
+        val second = async { queue.flush(server(), ann2) }
+        runCurrent()
+        gate.complete(Unit)
+        first.await()
+        second.await()
+        assertEquals(20.0, batches.last().single().currentTime, 0.0)
+    }
+
 
     @Test
     fun `the same user's newest place wins over their other account's older one on that server`() = runTest {

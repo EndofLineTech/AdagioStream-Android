@@ -18,7 +18,6 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -320,10 +319,10 @@ class AccountManagerAccountSafetyTest {
         val edited = abs.copy(type = signIn.copy(host = "https://abs.example:8443"))
         writable = false
         storageError { manager.updateAccount(edited) }
-        verify(exactly = 0) { places.accountEdited(any(), any()) }
+        coVerify(exactly = 0) { places.accountEdited(any(), any()) }
         writable = true
         manager.updateAccount(edited)
-        verify(exactly = 1) { places.accountEdited(abs, edited) }
+        coVerify(exactly = 1) { places.accountEdited(abs, edited) }
     }
 
     @Test

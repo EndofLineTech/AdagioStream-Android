@@ -611,14 +611,12 @@ class AccountManager @Inject constructor(
         // Evict caches BEFORE the accounts flow re-emits so collectors never
         // resolve against a stale API instance (beads_adagio-59p.1.4 B1).
         var before: Account? = null
-        changeAccounts(onSaved = {
-            noteSignIn(account)
-            notifyAccountEdited(account.id)
-            before?.let { bookPlaces?.get()?.accountEdited(it, account) } // beads_adagio-ousq
-        }) { accounts ->
+        changeAccounts(onSaved = { noteSignIn(account); notifyAccountEdited(account.id) }) { accounts ->
             before = accounts.find { it.id == account.id }
             accounts.map { if (it.id == account.id) account else it }
         }
+        // Once stored, and to the end: its queued book places follow it (beads_adagio-ousq).
+        before?.let { withContext(NonCancellable) { bookPlaces?.get()?.accountEdited(it, account) } }
         loadAllChannels()
     }
 
