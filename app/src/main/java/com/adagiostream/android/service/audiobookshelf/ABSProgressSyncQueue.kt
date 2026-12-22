@@ -171,8 +171,9 @@ class ABSProgressSyncQueue(
      *  - The same account, unless it was changed to another user since.
      *  - The same user's new account, when the one it was read with is gone (deleted and added again, or a new phone).
      *  - A place queued by an older version doesn't say whose it is. It is [who]'s unless another account is on the same
-     *    server: then it could be another person's, so it is kept but goes to neither.
-     *    ponytail: compares [server]s, so two people on one server under two addresses are not told apart.
+     *    host, on any port or path, as that may be the same server behind a proxy: then it could be another person's,
+     *    so it is kept but goes to neither. Holding back is safe; sending to the wrong one loses a place.
+     *    ponytail: compares host names, so two people on one server under two host names are not told apart.
      */
     private fun AbsProgressUpdate.isFor(who: PlaceOwner): Boolean {
         val id = owner?.accountId
@@ -180,7 +181,7 @@ class ABSProgressSyncQueue(
         val stored = accounts()
         val account = stored.find { it.id == who.accountId } ?: return false
         if (id != null) return owner?.user != null && owner.user == who.user && stored.none { it.id == id }
-        return who.accountId !in owner?.notFor.orEmpty() && stored.none { it.id != account.id && it.server() == account.server() }
+        return who.accountId !in owner?.notFor.orEmpty() && stored.none { it.id != account.id && it.host() == account.host() }
     }
 
     /**
@@ -190,10 +191,14 @@ class ABSProgressSyncQueue(
      */
     private fun Account.server() = (type as? AccountType.Audiobookshelf)?.let { abs ->
         abs.host.toHttpUrlOrNull()?.let { url ->
+            val host = if (':' in url.host) "[${url.host}]" else url.host // IPv6: its port stays apart
             val port = url.port.takeIf { it != HttpUrl.defaultPort(url.scheme) }?.let { ":$it" }.orEmpty()
-            url.host + port + url.encodedPath.trimEnd('/')
+            host + port + url.encodedPath.trimEnd('/')
         } ?: ""
     }
+
+    /** Only the host name, for holding back an old place: a wider match only keeps places waiting. */
+    private fun Account.host() = (type as? AccountType.Audiobookshelf)?.let { it.host.toHttpUrlOrNull()?.host ?: "" }
 
     private fun record(update: AbsProgressUpdate, kept: Boolean) {
         val before = pending

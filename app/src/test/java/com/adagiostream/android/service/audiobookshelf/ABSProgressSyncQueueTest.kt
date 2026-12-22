@@ -743,14 +743,35 @@ class ABSProgressSyncQueueTest {
             assertTrue(queue.flush(server(), again))
             assertEquals(host, listOfNotNull(expected), batches.flatten().map { it.currentTime })
         }
-        // A path with or without a slash at the end is one server.
-        queueFile().delete()
-        batches.clear()
-        val proxied = account("p", "https://one.example/abs/", "ann")
-        accounts = listOf(proxied)
-        queue().enqueue(update("book1", 10.0, 1_000), proxied)
-        val again = account("new", "https://one.example/abs", "ann")
-        accounts = listOf(again)
-        assertEquals(10.0, queue().pendingPosition(again, "book1")!!, 0.0)
+        // A path with or without a slash at the end is one server; an IPv6 host's port is not part of its address.
+        for ((first, then, same) in listOf(
+            Triple("https://one.example/abs/", "https://one.example/abs", true),
+            Triple("http://[::1]:8080", "http://[::1]:8080/", true),
+            Triple("http://[::1]:8080", "http://[::1:8080]", false),
+        )) {
+            queueFile().delete()
+            val mine = account("p", first, "ann")
+            accounts = listOf(mine)
+            queue().enqueue(update("book1", 10.0, 1_000), mine)
+            val again = account("new", then, "ann")
+            accounts = listOf(again)
+            assertEquals("$first then $then", if (same) 10.0 else null, queue().pendingPosition(again, "book1"))
+        }
+    }
+
+    @Test
+    fun `an old place is held while two accounts are on one host, also on other ports`() = runTest {
+        // Maybe one server under two addresses (a proxy): the place could be either person's.
+        val annOnPort = account("a", "http://nas.example:13378", "ann")
+        val bobProxied = account("b", "https://nas.example", "bob")
+        accounts = listOf(annOnPort, bobProxied)
+        writeOldFile("book1" to 50.0)
+        val queue = queue()
+        for (account in accounts) {
+            assertNull(queue.pendingPosition(account, "book1"))
+            assertTrue(queue.flush(server(), account))
+        }
+        assertEquals(emptyList<Any>(), batches)
+        assertEquals(50.0, queue().snapshot().single().currentTime, 0.0)
     }
 }
