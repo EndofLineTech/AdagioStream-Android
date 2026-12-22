@@ -403,12 +403,17 @@ object UrlSanitizer {
 
     /**
      * The stream URL in free text shared in from another app, with any words around it (a title, a note), or null
-     * when there is no URL or more than one, as nothing says which was meant (b9s8).
+     * when there is no URL, more than one, or one longer than [MAX_SHARED_URL_LENGTH], as nothing says which was meant
+     * (b9s8).
      * ponytail: split on blanks, so a URL with a space in it, or one with a full stop typed after it, is not found
      * as the sender meant; parse like Patterns.WEB_URL if shares like that turn up.
      */
+    /** The longest URL taken from a share: 8 KB, about what servers accept, and small enough to keep in saved state. */
+    const val MAX_SHARED_URL_LENGTH = 8192
+
     fun sharedStreamUrl(text: String): String? =
-        text.split(Regex("(?U)\\s+")).filter { isSharableStreamUrl(it) }.singleOrNull()
+        text.split(Regex("(?U)\\s+")).filter { it.length <= MAX_SHARED_URL_LENGTH && isSharableStreamUrl(it) }
+            .distinct().singleOrNull()
 
     /**
      * `scheme://` at the very start plus a non-empty authority, no control characters anywhere. Not

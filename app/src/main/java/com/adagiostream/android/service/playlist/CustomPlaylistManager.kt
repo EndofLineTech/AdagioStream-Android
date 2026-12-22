@@ -88,7 +88,12 @@ class CustomPlaylistManager @Inject constructor(
             try {
                 if (unread) read()
                 check(!unread)
-                val updated = _playlists.value.toMutableList().apply(block)
+                val current = _playlists.value
+                val updated = current.toMutableList().apply(block)
+                // Nothing changed (a stale screen's change): nothing to store, and an earlier error stays.
+                if (updated.size == current.size && updated.indices.all { updated[it] === current[it] }) {
+                    return@withLock true
+                }
                 persistenceService.saveCustomPlaylists(updated)
                 _playlists.value = updated
                 _saveError.value = null
@@ -230,7 +235,8 @@ class CustomPlaylistManager @Inject constructor(
     /**
      * When the playlist is not there, a change that [adds] fails, as a save does (as after the playlist's creation
      * could not be saved): saving nothing would clear [saveError], and what was to be added would be gone without a
-     * word. Any other change has nothing left to change, as on a screen left open after a delete (deuc.3).
+     * word. Any other change has nothing left to change, as on a screen left open after a delete (deuc.3), and so
+     * stores nothing.
      */
     private fun mutatePlaylist(
         playlistId: String,

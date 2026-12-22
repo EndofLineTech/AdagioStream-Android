@@ -221,4 +221,30 @@ class CustomPlaylistManagerSaveTest {
         assertEquals("Could not save your playlists.", manager.saveError.value)
         assertEquals(listOf(old), onDisk)
     }
+
+    /** PR #117 review: a stale change has nothing to store, so it must not hide an earlier failure. */
+    @Test
+    fun `a change to a playlist that is gone stores nothing and keeps an earlier error`() = runTest {
+        var full = true
+        var saves = 0
+        val persistence = mockk<PersistenceService> {
+            coEvery { loadCustomPlaylistsResult() } answers { Result.success(onDisk) }
+            coEvery { saveCustomPlaylists(any()) } answers {
+                saves++
+                if (full) throw IOException("full")
+                onDisk = firstArg()
+            }
+        }
+        val manager = CustomPlaylistManager(persistence)
+        manager.createPlaylist("Lost")
+        assertEquals("Could not save your playlists.", manager.saveError.value)
+        full = false
+        saves = 0
+
+        manager.deleteGroup("g", "gone")
+        manager.renameGroup("g", "Renamed", "gone")
+        manager.deletePlaylist("gone")
+        assertEquals(0, saves)
+        assertEquals("Could not save your playlists.", manager.saveError.value)
+    }
 }

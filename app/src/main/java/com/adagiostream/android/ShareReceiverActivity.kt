@@ -145,7 +145,7 @@ internal fun ShareReceiverScreen(
         ) {
             OutlinedTextField(
                 value = streamName,
-                onValueChange = { streamName = it },
+                onValueChange = { streamName = it.take(MAX_STREAM_NAME_LENGTH) },
                 label = { Text("Stream name") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -274,5 +274,8 @@ internal fun ShareReceiverScreen(
     }
 }
 
+/** The longest stream name: the name is kept in saved state, which a huge one would crash (PR #117). */
+internal const val MAX_STREAM_NAME_LENGTH = 200
+
 /** The name a shared stream starts with: its host alone, as a login can be anywhere else in the address (tkxx). */
-internal fun defaultStreamName(url: String): String = UrlSanitizer.host(url) ?: "Shared Stream"
+internal fun defaultStreamName(url: String): String = (UrlSanitizer.host(url) ?: "Shared Stream").take(MAX_STREAM_NAME_LENGTH)

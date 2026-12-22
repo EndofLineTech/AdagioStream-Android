@@ -104,6 +104,13 @@ class ShareReceiverScreenTest {
     }
 
     @Test
+    fun `a typed name is cut to the longest a name may be, so the saved state stays small (PR 117)`() {
+        show()
+        compose.onNodeWithText("Stream name").performTextReplacement("n".repeat(MAX_STREAM_NAME_LENGTH + 50))
+        compose.onNodeWithText("n".repeat(MAX_STREAM_NAME_LENGTH)).assertExists()
+    }
+
+    @Test
     fun `rotation keeps the name and the chosen playlist (b9s8_3)`() {
         val restore = StateRestorationTester(compose)
         restore.setContent { ShareReceiverScreen(url, manager, onDone = { closed++ }) }

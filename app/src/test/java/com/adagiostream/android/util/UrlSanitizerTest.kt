@@ -895,6 +895,15 @@ class UrlSanitizerTest {
     }
 
     @Test
+    fun `sharedStreamUrl takes the same URL shared twice, and refuses one too long to keep (PR 117)`() {
+        assertEquals("http://h/a", UrlSanitizer.sharedStreamUrl("http://h/a Jazz http://h/a"))
+        val longest = "http://h/" + "a".repeat(UrlSanitizer.MAX_SHARED_URL_LENGTH - 9)
+        assertEquals(longest, UrlSanitizer.sharedStreamUrl(longest))
+        assertNull(UrlSanitizer.sharedStreamUrl(longest + "a"))
+        assertNull(UrlSanitizer.sharedStreamUrl("http://" + "a".repeat(300_000)))
+    }
+
+    @Test
     fun `sharedStreamUrl finds nothing in text with no URL or more than one (b9s8)`() {
         for (t in listOf(
             "", "My Station", "ftp://h/x", "see ftp://h/x", "http://h/a http://h/b", "One http://h/a\nTwo https://h/b",
