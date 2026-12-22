@@ -10,6 +10,9 @@
     <!-- E6 offline downloads run as a dataSync foreground service via WorkManager. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- No media or storage access on purpose. CoverProvider hands a typed content: logo to the car and any
+         media controller with this app's rights: adding media access (READ_MEDIA_IMAGES), a photo picker or
+         SAF grants would make those pictures readable through it. Check CoverProvider first. -->
 
     <!-- Android Auto connection state (beads_adagio-6ir), as androidx.car.app declares it. -->
     <queries>

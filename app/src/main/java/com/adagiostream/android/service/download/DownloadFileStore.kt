@@ -82,6 +82,11 @@ object DownloadPaths {
 
     fun audiobookCoverFileName(recordId: String): String = name("abs_${safeRecordId(recordId)}_cover", "webp")
 
+    /** True for a name [audiobookCoverFileName] gives. */
+    fun isAudiobookCoverFileName(name: String?): Boolean = name != null && AUDIOBOOK_COVER.matches(name)
+
+    private val AUDIOBOOK_COVER = Regex("abs_[A-Za-z0-9_-]+_cover\\.webp")
+
     fun isSafeRecordId(recordId: String): Boolean = recordId.split(':').all(::isSafeComponent)
 
     private fun safeRecordId(recordId: String): String =

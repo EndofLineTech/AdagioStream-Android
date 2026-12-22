@@ -190,7 +190,8 @@ class VLCSessionPlayer(
                             trackMeta != null && !liveGameWins -> {
                                 displayTitle = trackMeta.title
                                 displayArtist = trackMeta.artist
-                                artworkUri = (trackMeta.albumArtURL ?: channel.logoURL)?.let(CoverProvider::uriFor)
+                                artworkUri = trackMeta.albumArtURL?.let(CoverProvider::uriFor)
+                                    ?: channel.logoURL?.let(CoverProvider::uriFor)
                             }
                             espnGame != null -> {
                                 displayTitle = espnGame.nowPlayingTitle
