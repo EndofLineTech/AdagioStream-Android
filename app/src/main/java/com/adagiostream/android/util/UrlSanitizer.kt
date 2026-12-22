@@ -321,6 +321,10 @@ object UrlSanitizer {
     private val loggedExtensions =
         setOf("ts", "m3u8", "m3u", "pls", "mp3", "aac", "m4a", "ogg", "opus", "flac", "mp4", "mkv", "png", "jpg", "jpeg", "webp")
 
+    /** [addressPattern]'s match, or null if an `@` follows it: then the host may be a user name, with a `/ ? # \` in the password. */
+    private fun addressMatch(url: String): MatchResult? =
+        addressPattern.find(url)?.takeIf { '@' !in url.substring(it.range.last + 1) }
+
     /**
      * What the log may say of an address: `http://host:8080 (ts)`. Never its user name, path, query or fragment, as
      * a login can be in any of them. No host either if an `@` follows it: it may be the user name, with a `/`, `?`
@@ -329,12 +333,21 @@ object UrlSanitizer {
     fun address(url: String?): String {
         if (url == null) return "none"
         val scheme = url.substringBefore("://", "").lowercase()
-        val match = addressPattern.find(url)
-        if (match == null || '@' in url.substring(match.range.last + 1)) {
-            return if (scheme in sharableStreamSchemes) "$scheme://(hidden)" else "(hidden)"
-        }
+        val match = addressMatch(url) ?: return if (scheme in sharableStreamSchemes) "$scheme://(hidden)" else "(hidden)"
         val extension = url.substringBefore('?').substringBefore('#').substringAfterLast('/').substringAfterLast('.', "").lowercase()
         return "$scheme://${match.groupValues[2]}" + if (extension in loggedExtensions) " ($extension)" else ""
+    }
+
+    /**
+     * What a screen may show of an address: its host alone (`tv.example.com`), as [address] reads it, without scheme
+     * or port. Null if it has no host, or if an `@` after the host makes it unclear where a password ends.
+     */
+    fun host(url: String?): String? {
+        if (url == null) return null
+        val match = addressMatch(url) ?: return null
+        val hostAndPort = match.groupValues[2]
+        val host = if (hostAndPort.startsWith('[')) hostAndPort.substringBefore(']') + "]" else hostAndPort.substringBefore(':')
+        return host.ifEmpty { null }
     }
 
     fun requireHttpUrl(url: String) {

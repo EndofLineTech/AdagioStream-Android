@@ -53,6 +53,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.adagiostream.android.model.CustomPlaylistEntry
 import com.adagiostream.android.model.CustomPlaylistGroup
 import com.adagiostream.android.ui.components.RetryableAsyncImage
+import com.adagiostream.android.util.UrlSanitizer
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -279,15 +280,18 @@ private fun EntryRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = entry.streamURL,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    // Visible, but never spoken: the address can carry a username, password or token (matches iOS).
-                    modifier = Modifier.clearAndSetSemantics { },
-                )
+                // The host alone: the full address can carry a user name, password or token (q0vo, matches iOS).
+                UrlSanitizer.host(entry.streamURL)?.let { host ->
+                    Text(
+                        text = host,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        // Visible, but never spoken (matches iOS).
+                        modifier = Modifier.clearAndSetSemantics { },
+                    )
+                }
             }
             IconButton(onClick = onDelete) {
                 Icon(Icons.Default.Delete, contentDescription = "Remove ${entry.name}", modifier = Modifier.size(20.dp))
