@@ -337,6 +337,19 @@ object UrlSanitizer {
         return "$scheme://${match.groupValues[2]}" + if (extension in loggedExtensions) " ($extension)" else ""
     }
 
+    /**
+     * What a screen may show of an address: its host alone (`tv.example.com`), as [address] reads it, without scheme
+     * or port. Null if it has no host, or if an `@` after the host makes it unclear where a password ends.
+     */
+    fun host(url: String?): String? {
+        if (url == null) return null
+        val match = addressPattern.find(url) ?: return null
+        if ('@' in url.substring(match.range.last + 1)) return null
+        val hostAndPort = match.groupValues[2]
+        val host = if (hostAndPort.startsWith('[')) hostAndPort.substringBefore(']') + "]" else hostAndPort.substringBefore(':')
+        return host.ifEmpty { null }
+    }
+
     fun requireHttpUrl(url: String) {
         if (!isHttpUrl(url)) {
             throw IllegalArgumentException("Invalid URL scheme: only http and https are allowed")

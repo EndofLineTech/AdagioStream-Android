@@ -941,4 +941,34 @@ class UrlSanitizerTest {
             assertFalse(u + " -> " + r, r.contains("secret") || r.contains("bob"))
         }
     }
+
+    // --- host(): what a custom playlist row shows under the name (q0vo) ---
+
+    @Test
+    fun `host shows only the host of an Xtream address (q0vo)`() {
+        assertEquals("tv.example.com", UrlSanitizer.host("http://tv.example.com:8080/live/alice/s3cret/12345.ts"))
+        assertEquals("tv.example.com", UrlSanitizer.host("http://tv.example.com:8080/get.php?username=alice&password=s3cret&type=m3u_plus"))
+    }
+
+    @Test
+    fun `host drops a user name and password before the host (q0vo)`() {
+        assertEquals("iptv.example.com", UrlSanitizer.host("https://alice:s3cret@iptv.example.com/playlist.m3u8"))
+        assertEquals("iptv.example.com", UrlSanitizer.host("http://alice@iptv.example.com/x.ts"))
+    }
+
+    @Test
+    fun `host drops scheme port path query and fragment (q0vo)`() {
+        assertEquals("192.168.1.20", UrlSanitizer.host("http://192.168.1.20:8000/stream?token=s3cret#frag"))
+        assertEquals("radio.example.org", UrlSanitizer.host("rtsp://radio.example.org"))
+        assertEquals("[2001:db8::1]", UrlSanitizer.host("http://[2001:db8::1]:8080/x"))
+    }
+
+    @Test
+    fun `host is null when there is no host or the address is unclear (q0vo)`() {
+        for (u in listOf(
+            null, "", "not a url", "tv.example.com/live/alice/s3cret/1.ts", "file:///sdcard/a.mp3", "http://",
+            // A / in the password: the part before it looks like a host.
+            "http://alice:s3/cret@tv.example.com/x",
+        )) assertEquals(u.toString(), null, UrlSanitizer.host(u))
+    }
 }
