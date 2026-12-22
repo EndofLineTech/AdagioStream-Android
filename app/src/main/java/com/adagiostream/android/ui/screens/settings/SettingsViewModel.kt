@@ -461,7 +461,10 @@ class SettingsViewModel @Inject constructor(
                     val redactedPlaylists = playlists.map { p ->
                         p.copy(groups = p.groups.map { g ->
                             g.copy(entries = g.entries.map {
-                                it.copy(streamURL = UrlSanitizer.address(it.streamURL), logoURL = it.logoURL?.let(UrlSanitizer::redact))
+                                it.copy(
+                                    name = UrlSanitizer.redact(it.name),
+                                    streamURL = UrlSanitizer.address(it.streamURL),
+                                    logoURL = it.logoURL?.let(UrlSanitizer::redact))
                             })
                         })
                     }

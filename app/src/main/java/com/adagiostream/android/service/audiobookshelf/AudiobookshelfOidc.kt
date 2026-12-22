@@ -262,9 +262,8 @@ class AudiobookshelfOidc @Inject constructor(client: OkHttpClient) {
      * body, so it can't leak a token payload.
      */
     internal fun safeErrorDetail(body: String): String? {
-        // Cut before cleaning, at a space so no half login is left; the cleaner never sees a whole server page.
-        val head = if (body.length > MAX_DETAIL_INPUT) body.take(MAX_DETAIL_INPUT).substringBeforeLast(' ', "") else body
-        val oneLine = UrlSanitizer.redact(head).trim().replace('\n', ' ').replace('\r', ' ')
+        // Cleaned whole, then cut: a cut first can leave half a login. The cleaner caps its own work.
+        val oneLine = UrlSanitizer.redact(body).trim().replace('\n', ' ').replace('\r', ' ')
         if (oneLine.isEmpty()) return null
         return if (oneLine.length > 200) oneLine.take(200) + "…" else oneLine
     }
@@ -282,7 +281,6 @@ class AudiobookshelfOidc @Inject constructor(client: OkHttpClient) {
         /** Custom scheme the intent filter on MainActivity is registered for. */
         const val REDIRECT_URI = "adagiostream://oauth"
         const val CLIENT_ID = "AdagioStream"
-        private const val MAX_DETAIL_INPUT = 4_096
 
         private val secureRandom = SecureRandom()
 

@@ -414,7 +414,7 @@ class SettingsViewModelTest {
                             streamURL = "http://tv.example/gina/s3 cret/43.ts",
                         ),
                         com.adagiostream.android.model.CustomPlaylistEntry(
-                            name = "Port-like",
+                            name = "http://mona:pw11@tv.example/x",
                             streamURL = "http://hank:123/s3cret@tv.example/x",
                         ),
                     ),
@@ -462,7 +462,7 @@ class SettingsViewModelTest {
         val json = requireNotNull(vm.exportJson.value)
         for (secret in listOf(
             "alice", "hunter2", "bob", "sesame", "carol", "pw3", "dave", "pw4", "erin", "pw5", "pw6", "tok1", "frank", "tok2",
-            "salt2", "gina", "s3 cret", "hank", "s3cret", "ivan", "1234#", "jill", "pw7", "kate", "pw8", "leo", "pw9", "tok3", "pw10",
+            "salt2", "gina", "s3 cret", "hank", "s3cret", "ivan", "1234#", "jill", "pw7", "kate", "pw8", "leo", "pw9", "tok3", "pw10", "mona", "pw11",
         )) {
             assertTrue("leaked '$secret' in export", !json.contains(secret))
         }

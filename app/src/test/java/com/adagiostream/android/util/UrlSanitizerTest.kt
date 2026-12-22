@@ -740,6 +740,10 @@ class UrlSanitizerTest {
     fun `redact hides a run without spaces that is too long to clean, and keeps the rest (fy56)`() {
         val long = "http://h/" + "a/".repeat(10_000) + "alice/s3cret/1.ts"
         assertEquals("before (hidden) after", UrlSanitizer.redact("before $long after"))
+        // A login split over lines is hidden with the long run it is joined to (fy56 F1).
+        val x = "x".repeat(9_000)
+        assertEquals("open (hidden) failed", UrlSanitizer.redact("open http://alice:s3cr\net@h/$x failed"))
+        assertEquals("open (hidden) failed", UrlSanitizer.redact("open http://alice:s3cr \n et@h/x\n$x failed"))
         val log = "line http://h/a.mp3 ok\n".repeat(100_000)
         assertEquals(log, UrlSanitizer.redact(log))
     }

@@ -132,10 +132,37 @@ object UrlSanitizer {
     /** Longer than any address worth showing, far below what overflows ICU's stack (~300k chars). */
     private const val MAX_RUN = 8_192
 
-    /** A run without whitespace longer than [MAX_RUN] is hidden before cleaning, so no match can grow past it. */
+    /**
+     * A run without whitespace longer than [MAX_RUN] is hidden before cleaning, so no match can grow past it. So are
+     * the runs joined to it by line breaks: [hideSplitLogins] would have joined them, and one may hold half a login.
+     * ponytail: any line break joins here, also an empty line; hides a little more than the join would.
+     */
     private fun hideLongRuns(text: String): String {
         if (text.length <= MAX_RUN) return text
-        return tokenPattern.replace(text) { if (it.value.length > MAX_RUN) HIDDEN else it.value }
+        val runs = tokenPattern.findAll(text).map { it.range }.toList()
+        fun joined(i: Int) = (runs[i - 1].last + 1 until runs[i].first).any { text[it] == '\n' || text[it] == '\r' }
+        val hide = BooleanArray(runs.size)
+        for (i in runs.indices) {
+            if (hide[i] || runs[i].last - runs[i].first < MAX_RUN) continue
+            var a = i
+            while (a > 0 && joined(a)) a--
+            var b = i
+            while (b + 1 < runs.size && joined(b + 1)) b++
+            for (k in a..b) hide[k] = true
+        }
+        if (hide.none { it }) return text
+        val out = StringBuilder(text.length)
+        var copied = 0
+        var i = 0
+        while (i < runs.size) {
+            if (!hide[i]) { i++; continue }
+            var j = i
+            while (j + 1 < runs.size && hide[j + 1] && joined(j + 1)) j++
+            out.append(text, copied, runs[i].first).append(HIDDEN)
+            copied = runs[j].last + 1
+            i = j + 1
+        }
+        return out.append(text, copied, text.length).toString()
     }
 
     private const val MAX_DECODE_DEPTH = 3
