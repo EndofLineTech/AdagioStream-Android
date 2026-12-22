@@ -1539,11 +1539,11 @@ class NavidromePlaylistViewModelTest {
         val release = java.util.concurrent.CountDownLatch(1)
         server.dispatcher = twoAccountServer(release, { it.url.queryParameter("u") == "alice" }) { mockOk(PLAYLISTS_OK_FIXTURE) }
         fakeAccountsFlow.value = listOf(account("alice"))
-        viewModel.loadPlaylists()
+        val load = viewModel.loadPlaylists()!!
 
         fakeAccountsFlow.value = listOf(account("bob"))
         release.countDown()
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Thread.sleep(300) }
+        load.join()
 
         assertEquals(emptyList<String>(), viewModel.playlists.value.map { it.id })
         assertEquals(NavidromePlaylistViewModel.LoadState.Idle, viewModel.playlistsState.value)
@@ -1561,17 +1561,117 @@ class NavidromePlaylistViewModelTest {
         viewModel.playlistsState.first { it == NavidromePlaylistViewModel.LoadState.Loaded }
         val (aliceP1, aliceP2) = viewModel.playlists.value
         val delete = viewModel.deletePlaylist(aliceP2)
-        viewModel.renamePlaylist(aliceP1, "Renamed")
+        val rename = viewModel.renamePlaylist(aliceP1, "Renamed")
 
         fakeAccountsFlow.value = listOf(account("bob"))
         viewModel.loadPlaylists()
         viewModel.playlists.first { l -> l.map { it.id } == listOf("p1", "p9") }
         release.countDown()
         assertEquals(false, delete.await())
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Thread.sleep(300) }
+        assertEquals(false, rename.await())
 
         assertEquals(listOf("Bob Mix", "Bob Two"), viewModel.playlists.value.map { it.name })
         assertEquals(null, viewModel.playlistEditError.value)
+    }
+
+    @Test
+    fun `edits from the old account that succeed after a switch leave the new list alone`() = runTest {
+        val release = java.util.concurrent.CountDownLatch(1)
+        server.dispatcher = twoAccountServer(
+            release,
+            { it.url.queryParameter("u") == "alice" && (it.url.encodedPath.contains("deletePlaylist") || it.url.queryParameter("name") != null) },
+        ) { statusOk() }
+        fakeAccountsFlow.value = listOf(account("alice"))
+        viewModel.loadPlaylists()
+        viewModel.playlistsState.first { it == NavidromePlaylistViewModel.LoadState.Loaded }
+        val (aliceP1, aliceP2) = viewModel.playlists.value
+        val delete = viewModel.deletePlaylist(aliceP1)
+        val rename = viewModel.renamePlaylist(aliceP2.copy(id = "p1"), "Renamed") // both users have a p1
+
+        fakeAccountsFlow.value = listOf(account("bob"))
+        viewModel.loadPlaylists()
+        viewModel.playlists.first { l -> l.map { it.id } == listOf("p1", "p9") }
+        release.countDown()
+        assertEquals(true, delete.await())
+        assertEquals(true, rename.await())
+
+        assertEquals(listOf("Bob Mix", "Bob Two"), viewModel.playlists.value.map { it.name })
+        assertEquals(null, viewModel.deletedPlaylistId.value)
+        assertEquals(false, viewModel.isDeletingPlaylist.value)
+    }
+
+    @Test
+    fun `a star from the old account that fails after a switch reverts and reports nothing`() = runTest {
+        val release = java.util.concurrent.CountDownLatch(1)
+        server.dispatcher = twoAccountServer(release, { it.url.encodedPath.contains("star") }) { failed(70, "Song not found") }
+        fakeAccountsFlow.value = listOf(account("alice"))
+        viewModel.api.first { it != null }
+        viewModel.loadPlaylistDetail(com.adagiostream.android.service.navidrome.NavidromePlaylist(id = "p1", name = "My Mix", songCount = 2))
+        viewModel.playlistDetailState.first { it == NavidromePlaylistViewModel.LoadState.Loaded }
+        val preexisting = viewModel.viewModelScope.coroutineContext.job.children.toSet()
+        viewModel.toggleStar(viewModel.playlistTracks.value.first())
+        val star = viewModel.viewModelScope.coroutineContext.job.children.toSet() - preexisting
+
+        fakeAccountsFlow.value = listOf(account("bob"))
+        release.countDown()
+        star.forEach { it.join() }
+
+        assertEquals(null, viewModel.starError.value)
+        assertEquals(emptyList<String>(), viewModel.playlistTracks.value.map { it.id })
+    }
+
+    @Test
+    fun `a create from the old account that finishes after a switch never leaves the new list Loading`() = runTest {
+        val release = java.util.concurrent.CountDownLatch(1)
+        server.dispatcher = twoAccountServer(release, { it.url.encodedPath.contains("createPlaylist") }) { statusOk() }
+        fakeAccountsFlow.value = listOf(account("alice"))
+        viewModel.api.first { it != null }
+        val create = viewModel.createPlaylist("Road Trip")
+
+        fakeAccountsFlow.value = listOf(account("bob"))
+        viewModel.loadPlaylists()
+        viewModel.playlistsState.first { it == NavidromePlaylistViewModel.LoadState.Loaded }
+        release.countDown()
+        assertEquals(true, create.await())
+
+        assertEquals(NavidromePlaylistViewModel.LoadState.Loaded, viewModel.playlistsState.value)
+        assertEquals(listOf("Bob Mix", "Bob Two"), viewModel.playlists.value.map { it.name })
+    }
+
+    private fun savedStateViewModel(handle: androidx.lifecycle.SavedStateHandle) = NavidromePlaylistViewModel(
+        accountRepository = fakeAccountRepository,
+        navidromeApiFactory = NavidromeApiFactory { host, user, pass -> NavidromeApi(client = testHttpClient(), host = host, username = user, password = pass) },
+        musicPlaybackCoordinator = MusicPlaybackCoordinator(MusicQueueManager(), fakeTrackPlayer),
+        persistenceService = fakePersistenceService,
+        libraryRepository = fakeLibraryRepository,
+        savedStateHandle = handle,
+    ).also { mainDispatcherRule.track(it, it.editJob) }
+
+    @Test
+    fun `restored for another account, the detail screen leaves and loads nothing`() = runTest {
+        setSubsonicAccount() // test-subsonic
+        val vm = savedStateViewModel(androidx.lifecycle.SavedStateHandle(mapOf(PLAYLIST_ACCOUNT_KEY to "acct-other")))
+        vm.api.first { it != null }
+
+        vm.loadPlaylistDetail(com.adagiostream.android.service.navidrome.NavidromePlaylist(id = "p1", name = "", songCount = 0))
+
+        assertEquals(true, vm.leaveDetail.value)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `the account id, and only the id, is saved for a restore`() = runTest {
+        val handle = androidx.lifecycle.SavedStateHandle()
+        setSubsonicAccount()
+        val vm = savedStateViewModel(handle)
+        vm.api.first { it != null }
+
+        assertEquals(false, vm.leaveDetail.value)
+        assertEquals(setOf(PLAYLIST_ACCOUNT_KEY), handle.keys())
+        assertEquals("test-subsonic", handle.get<String>(PLAYLIST_ACCOUNT_KEY))
+        val restored = savedStateViewModel(handle)
+        restored.api.first { it != null }
+        assertEquals("the same account restores normally", false, restored.leaveDetail.value)
     }
 
     @Test

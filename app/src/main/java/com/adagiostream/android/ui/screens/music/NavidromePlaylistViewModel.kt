@@ -1,5 +1,6 @@
 package com.adagiostream.android.ui.screens.music
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.model.AccountType
@@ -62,6 +63,7 @@ class NavidromePlaylistViewModel @Inject constructor(
     private val musicPlaybackCoordinator: MusicPlaybackCoordinator,
     private val persistenceService: PersistenceService,
     private val libraryRepository: MusicLibraryRepository,
+    private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
 ) : ViewModel() {
 
     /**
@@ -131,13 +133,20 @@ class NavidromePlaylistViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             accountRepository.accounts.collect { accounts ->
-                val subsonic = accounts
-                    .filter { it.isEnabled }
-                    .firstNotNullOfOrNull { it.type as? AccountType.Subsonic }
+                val enabled = accounts.filter { it.isEnabled }.firstOrNull { it.type is AccountType.Subsonic }
+                val subsonic = enabled?.type as? AccountType.Subsonic
                 if (subsonic == account) return@collect
                 // Another account (or none): nothing loaded for the old one may stay, or a tap
                 // would send its playlist ids to the new server (PR #123 review).
                 if (account != null) forgetLoaded()
+                // First account after a restore: a detail screen saved under another account
+                // (switched while the app was gone) must leave, not load its id here. Only the
+                // id is saved: saved state is written to disk.
+                if (account == null && enabled != null) {
+                    val saved = savedStateHandle.get<String>(PLAYLIST_ACCOUNT_KEY)
+                    if (saved != null && saved != enabled.id) _leaveDetail.value = true
+                    savedStateHandle[PLAYLIST_ACCOUNT_KEY] = enabled.id
+                }
                 account = subsonic
                 starScope = subsonic?.starScope
                 _api.value = subsonic?.let { s ->
@@ -167,10 +176,10 @@ class NavidromePlaylistViewModel @Inject constructor(
      * reloads each time it shows, so a playlist deleted from its detail screen goes
      * (iOS reloads the list after a delete).
      */
-    fun loadPlaylists() {
-        val currentApi = browseApi() ?: return
-        if (listLoad?.isActive == true) return
-        listLoad = viewModelScope.launch { loadPlaylistsInternal(currentApi) }
+    fun loadPlaylists(): Job? {
+        val currentApi = browseApi() ?: return null
+        if (listLoad?.isActive == true) return listLoad
+        return viewModelScope.launch { loadPlaylistsInternal(currentApi) }.also { listLoad = it }
     }
 
     fun retryPlaylists() {
@@ -421,7 +430,7 @@ class NavidromePlaylistViewModel @Inject constructor(
      * old one. On API error only the name is put back, and only where it is still
      * [newName], so newer changes (a reload, another edit) stay (beads_adagio-qvab).
      */
-    fun renamePlaylist(playlist: NavidromePlaylist, newName: String) {
+    fun renamePlaylist(playlist: NavidromePlaylist, newName: String): Deferred<Boolean> =
         edit(
             "Failed to rename playlist.",
             optimistic = { showName(playlist.id, newName) },
@@ -430,7 +439,6 @@ class NavidromePlaylistViewModel @Inject constructor(
             api.updatePlaylist(id = playlist.id, name = newName)
             if (api.isCurrent()) showName(playlist.id, newName)
         }
-    }
 
     private val _isDeletingPlaylist = MutableStateFlow(false)
 
@@ -622,6 +630,9 @@ class NavidromePlaylistViewModel @Inject constructor(
         }
     }
 }
+
+/** SavedStateHandle key holding only the Account.id the ViewModel was made for (never the type or password). */
+internal const val PLAYLIST_ACCOUNT_KEY = "playlistAccountId"
 
 internal const val PLAYLIST_CHANGED_MESSAGE = "The playlist changed. It has been reloaded."
 
