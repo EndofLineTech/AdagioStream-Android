@@ -6,7 +6,6 @@ import com.adagiostream.android.service.persistence.SafeFiles
 import com.adagiostream.android.util.DebugLogger
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -74,7 +73,7 @@ class ABSProgressSyncQueue(
      * of it is kept when it is replaced.
      */
     private fun read() {
-        if (unread.isEmpty()) return
+        if (settled) return // else also a failed move from [meanwhile] is tried again
         var merged = false
         for (source in unread.toList()) {
             val stored = load(source) ?: continue
@@ -142,12 +141,13 @@ class ABSProgressSyncQueue(
     private fun owner(account: Account, libraryItemId: String) = PlaceOwner(
         accountId = account.id,
         user = (account.type as? AccountType.Audiobookshelf)?.let { userOf(it) }
-            ?.let { UUID.nameUUIDFromBytes("$libraryItemId $it".toByteArray()).toString() },
+            ?.let { UUID.nameUUIDFromBytes("$libraryItemId ${account.host()} $it".toByteArray()).toString() },
     )
 
     /**
      * Who signed in, for the same user's account added again or on a new phone: the server's user ID, which every
      * Audiobookshelf sign-in names, also a single sign-on one; else the user name. Null: held for this account only.
+     * [owner] adds the server: the same name or ID on another one is someone else (beads_adagio-h16b).
      */
     private fun userOf(abs: AccountType.Audiobookshelf): String? =
         listOfNotNull(abs.accessToken, abs.refreshToken).firstNotNullOfOrNull(::userIdIn)?.let { "id $it" }
@@ -156,7 +156,7 @@ class ABSProgressSyncQueue(
     /** The `userId` in a sign-in token's payload; its signature is not checked: the token is the app's own. */
     private fun userIdIn(token: String): String? = runCatching {
         val payload = String(Base64.getUrlDecoder().decode(token.split('.')[1].trimEnd('=')))
-        json.parseToJsonElement(payload).jsonObject["userId"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
+        json.parseToJsonElement(payload).jsonObject["userId"]?.jsonPrimitive?.takeIf { it.isString }?.content?.ifBlank { null }
     }.getOrNull()
 
     /**
@@ -213,14 +213,18 @@ class ABSProgressSyncQueue(
         }
     }
 
-    /** [account]'s server has [update]: an older one, queued or still to come, must not rewind it. */
+    /**
+     * [account]'s server has [update]: an older one, queued or still to come, must not rewind it. While a file is not
+     * read, it is kept as a marker that stops older places but is never sent: the server takes any place it gets,
+     * so sending it again would set back a newer one from another device (beads_adagio-h16b).
+     */
     fun synced(update: AbsProgressUpdate, account: Account) {
         val own = update.copy(owner = owner(account, update.libraryItemId))
         synchronized(lock) {
             read()
             noteSent(own)
             // Kept while there may be an older one in a file: after a restart that one would be sent.
-            record(own, kept = !settled)
+            record(own.copy(onServer = true), kept = !settled)
         }
     }
 
@@ -233,7 +237,7 @@ class ABSProgressSyncQueue(
         return synchronized(lock) {
             read()
             pending.filter { it.libraryItemId == libraryItemId && it.episodeId == episodeId && it.isFor(who) }.maxOrNull()
-        }?.currentTime
+        }?.takeUnless { it.onServer }?.currentTime
     }
 
     /** Current queue contents (immutable snapshot). */
@@ -253,6 +257,13 @@ class ABSProgressSyncQueue(
             read()
             // Sent and cleared now, a newer place would be forgotten when an older one in a file can be read.
             if (!settled) return false
+            // All is read now, and the markers stopped what they had to: [sent] takes over.
+            val markers = pending.filter { it.onServer }
+            if (markers.isNotEmpty()) {
+                markers.forEach(::noteSent)
+                pending = pending - markers.toSet()
+                persist()
+            }
             pending.filter { it.isFor(owner(account, it.libraryItemId)) }
         }
         if (own.isEmpty()) return true

@@ -272,7 +272,7 @@ data class AbsAudioTrack(
 data class PlaceOwner(
     /** Null: not known. */
     val accountId: String? = null,
-    /** Stands for the server's user ID, or else the user name, which are not stored; null when neither is known. */
+    /** Stands for the server and its user ID, or else the user name, which are not stored; null when neither is known. */
     val user: String? = null,
     /** Accounts with a newer place for the item, when it is not known whose this is. */
     val notFor: Set<String> = emptySet(),
@@ -300,6 +300,8 @@ data class AbsProgressUpdate(
     @Transient val readOrder: Long = 0,
     /** Only for [ABSProgressSyncQueue], never sent; null for one queued before it was recorded (beads_adagio-10ev). */
     val owner: PlaceOwner? = null,
+    /** The server has it: kept only to stop an older place, never sent or resumed from (beads_adagio-h16b). */
+    val onServer: Boolean = false,
 ) : Comparable<AbsProgressUpdate> {
     override fun compareTo(other: AbsProgressUpdate) = compareValuesBy(this, other, { it.readOrder }, { it.lastUpdate })
 
