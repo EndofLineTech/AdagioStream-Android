@@ -389,16 +389,22 @@ class ABSProgressSyncQueueTest {
     }
 
     @Test
-    fun `a place sent while the file can't be read is not followed by the older stored one`() = runTest {
-        queue().enqueue(update("book1", 50.0, 1_000), ann)
-        makeUnreadable()
-        queue().synced(update("book1", 80.0, 500, readOrder = 1), ann) // with the clock set back
-        makeReadable()
-        val queue = queue()
-        assertEquals(80.0, queue.pendingPosition(ann, "book1")!!, 0.0)
-        assertTrue(queue.flush(server(), ann))
-        assertEquals(80.0, sent.single().currentTime, 0.0)
-        assertTrue(queue().isEmpty)
+    fun `a place sent while the file can't be read is not followed by the older stored one, nor sent again`() = runTest {
+        for (restart in listOf(false, true)) {
+            queueFile().delete()
+            queue().enqueue(update("book1", 50.0, 1_000), ann)
+            makeUnreadable()
+            var queue = queue()
+            queue.synced(update("book1", 80.0, 500, readOrder = 1), ann) // with the clock set back
+            makeReadable()
+            if (restart) queue = queue()
+            // Another device moves the book on meanwhile: sending 80 again would set the server back.
+            assertNull("the server's place is the one to resume from", queue.pendingPosition(ann, "book1"))
+            assertTrue(queue.flush(server(), ann))
+            assertEquals("restart: $restart", emptyList<Any>(), batches)
+            assertTrue(queue().isEmpty)
+            assertFalse(meanwhileFile.exists())
+        }
     }
 
     @Test
@@ -515,6 +521,22 @@ class ABSProgressSyncQueueTest {
     }
 
     @Test
+    fun `when the file fails to take the other file's places, the next flush tries again`() = runTest {
+        fileAndMeanwhile()
+        makeMeanwhileUnreadable()
+        val queue = queue()
+        queue.enqueue(update("book1", 70.0, 100, readOrder = 1), ann)
+        assertTrue(queueFile().renameTo(aside) && File(queueFile(), "x").mkdirs()) // the move fails
+        makeMeanwhileReadable()
+        assertFalse(queue.flush(server(), ann))
+        assertTrue(queueFile().deleteRecursively() && aside.renameTo(queueFile()))
+        assertTrue("no new place needed", queue.flush(server(), ann))
+        assertEquals(listOf(70.0), batches.flatten().map { it.currentTime })
+        assertFalse(meanwhileFile.exists())
+        assertTrue(queue().isEmpty)
+    }
+
+    @Test
     fun `killed at each step of taking the other file's places, the newest one wins`() = runTest {
         fileAndMeanwhile() // killed before the two are read together
         assertEquals(60.0, queue().pendingPosition(ann, "book1")!!, 0.0)
@@ -536,8 +558,8 @@ class ABSProgressSyncQueueTest {
         listOf("""{"alg":"HS256","typ":"JWT"}""", """{"userId":"$userId","username":"sso-$n","jti":"j$n","type":"access"}""")
             .joinToString(".") { base64(it) } + ".c2lnbmF0dXJl"
 
-    private fun sso(id: String, userId: String, n: Int = 1) =
-        Account(id, id, AccountType.Audiobookshelf("https://one.example", null, accessToken = token(userId, n), refreshToken = token(userId, n + 100)))
+    private fun sso(id: String, userId: String, n: Int = 1, host: String = "https://one.example") =
+        Account(id, id, AccountType.Audiobookshelf(host, null, accessToken = token(userId, n), refreshToken = token(userId, n + 100)))
 
     private val dee = sso("d", "11111111-aaaa-4aaa-8aaa-000000000001")
 
@@ -572,5 +594,50 @@ class ABSProgressSyncQueueTest {
         }
         val text = queueFile().readText()
         for (secret in listOf("11111111", "sso-", dee.type.let { (it as AccountType.Audiobookshelf).accessToken!! })) assertFalse(secret in text)
+    }
+
+    @Test
+    fun `a place never goes to the same user on another server`() = runTest {
+        val root = "root" // what older servers named their first user, on every server
+        for ((mine, theirs) in listOf(ann to other, sso("r", root) to sso("r2", root, host = "https://two.example"))) {
+            queueFile().delete()
+            accounts = listOf(mine)
+            queue().enqueue(update("book1", 10.0, 1_000), mine)
+            accounts = listOf(theirs) // the account it was read with is gone
+            val queue = queue()
+            assertNull(queue.pendingPosition(theirs, "book1"))
+            assertTrue(queue.flush(server(), theirs))
+            assertEquals(emptyList<Any>(), batches)
+            assertEquals(1, queue.snapshot().size)
+        }
+    }
+
+    @Test
+    fun `an odd sign-in token never breaks the queue, and the user name is used`() {
+        fun payload(text: String) = "e30.${base64(text)}.c2lnbmF0dXJl"
+        val odd = mapOf(
+            "no dots" to "nodots",
+            "empty" to "",
+            "only dots" to "..",
+            "bad base64" to "e30.%%%!.c2ln",
+            "not JSON" to payload("not json"),
+            "a JSON array" to payload("""["userId"]"""),
+            "a number" to payload("""{"userId":5}"""),
+            "true" to payload("""{"userId":true}"""),
+            "null" to payload("""{"userId":null}"""),
+            "an object" to payload("""{"userId":{"id":"x"}}"""),
+            "blank" to payload("""{"userId":"  "}"""),
+            "huge" to "e30." + "QUFB".repeat(1_000_000) + ".c2ln",
+            "deeply nested" to payload("""{"userId":${"[".repeat(100_000)}${"]".repeat(100_000)}}"""),
+        )
+        for ((what, token) in odd) {
+            queueFile().delete()
+            val mine = Account("x", "x", AccountType.Audiobookshelf("https://one.example", "ann", accessToken = token, refreshToken = token))
+            accounts = listOf(mine)
+            queue().enqueue(update("book1", 10.0, 1_000), mine)
+            val again = account("new", "https://one.example", "Ann")
+            accounts = listOf(again)
+            assertEquals(what, 10.0, queue().pendingPosition(again, "book1") ?: -1.0, 0.0)
+        }
     }
 }
