@@ -25,8 +25,12 @@ object UrlSanitizer {
         RegexOption.IGNORE_CASE,
     )
 
-    /** From a `/` to the query, as a `#` can be part of a password: [hideBarePath] looks for `<user>/<pass>/<id>` in it. */
-    private val pathPattern = Regex("""/[^\s?]*""")
+    /**
+     * From a `/` to the query, as a `#` can be part of a password: [hideBarePath] looks for `<user>/<pass>/<id>` in it.
+     * A space goes on only in a segment a stream id follows (`s3 cret/123`), so `/My Music/Artist/01` ends at `My`.
+     * ponytail: a space in the user name is not followed; the bounded look keeps long space runs linear.
+     */
+    private val pathPattern = Regex("""/(?:[^\s?]| (?=[^/?\r\n]{0,256}+/\d++(?![A-Za-z0-9])))*+""")
 
     /** A stream id: a number, with anything but a letter or digit after it (`123.ts.m3u8`, `123-hd`; not `100x100bb.jpg`). */
     private val streamIdPattern = Regex("""^\d++(?![A-Za-z0-9])""")
@@ -41,10 +45,14 @@ object UrlSanitizer {
     private val userInfoPattern = Regex("""(?<![a-zA-Z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]*://)[^/?#\s]+@""")
 
     /**
-     * The same with an unencoded `/`, `?` or `#` in the password. Not `host:8080/x@y`: a port is digits up to
-     * the path. The password is capped like in [bareUserInfoPattern].
+     * The same with an unencoded `/`, `?` or `#` in the password. Not `host:8080/x@y`: digits up to a `/` or `?`
+     * are a port, unless the `@` is followed by a host and then `/`, `?`, `#` or `:` (`alice:123/s3cret@h/x`).
+     * Digits up to a `#` are always a password. The password is capped like in [bareUserInfoPattern].
+     * ponytail: `h:8080/x@y.example/z` is taken for a login too; `alice:123/s3cret@h` with nothing after the host is not.
      */
-    private val looseUserInfoPattern = Regex("""(?<=://)[^/?#\s:@]+:(?!\d{1,5}(?:[/?#\s]|$))\S{0,256}@""")
+    private val looseUserInfoPattern = Regex(
+        """(?<=://)[^/?#\s:@]+:(?:(?!\d{1,5}(?:[/?\s]|$))\S{0,256}@|\d{1,5}[/?]\S{0,256}@(?=[\w.-]+[/?#:]))""",
+    )
 
     /**
      * Scheme-less `user:pass@host`. Must start a token (after start, whitespace, `=`, `,`, `;`, `|` or an opening

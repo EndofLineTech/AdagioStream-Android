@@ -707,6 +707,31 @@ class UrlSanitizerTest {
     }
 
     @Test
+    fun `redact strips a password that starts with digits like a port (fy56)`() {
+        assertEquals("http://****@h/get.php?type=m3u", UrlSanitizer.redact("http://alice:1234#s3cret@h/get.php?type=m3u"))
+        assertEquals("http://****@h/x", UrlSanitizer.redact("http://alice:123/s3cret@h/x"))
+        assertEquals("http://****@h:8080/x", UrlSanitizer.redact("http://alice:123?s3cret@h:8080/x"))
+        // A real port with an '@' later in the path or query stays.
+        for (text in listOf("http://h:8080/x@y", "http://h:8080/get.php?email=a@b.example", "http://h:8080?email=a@b.example&x=1")) {
+            assertEquals(text, UrlSanitizer.redact(text))
+        }
+    }
+
+    @Test
+    fun `redact strips a bare path with a space in the password (fy56)`() {
+        assertEquals("http://h/****/****/123.ts", UrlSanitizer.redact("http://h/alice/s3 cret/123.ts"))
+        assertEquals("open http://h/****/****/12 failed", UrlSanitizer.redact("open http://h/alice/s3 c ret/12 failed"))
+        // Paths and text with spaces that are not a login stay.
+        for (text in listOf(
+            "http://h/My Music/Artist/01 - Song.mp3",
+            "failed http://h/x/radio.mp3 (attempt 2 of 3)",
+            "http://h/a/b retry later",
+        )) {
+            assertEquals(text, UrlSanitizer.redact(text))
+        }
+    }
+
+    @Test
     fun `redact strips more login params (hgd)`() {
         for (name in listOf("mac", "pw", "login", "usr", "user_name", "sid", "session", "hash", "st", "jwt", "JWT")) {
             assertEquals("http://h/x?a=1&$name=****&b=2", UrlSanitizer.redact("http://h/x?a=1&$name=00:1A:79:s3cret&b=2"))

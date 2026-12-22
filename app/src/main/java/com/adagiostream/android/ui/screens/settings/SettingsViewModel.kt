@@ -408,9 +408,10 @@ class SettingsViewModel @Inject constructor(
                                 when (val type = account.type) {
                                     is AccountType.M3U -> {
                                         put("type", JsonPrimitive("m3u"))
-                                        // M3U URLs often embed credentials; the export has no importer, so redact (ir7.8).
-                                        put("url", JsonPrimitive(UrlSanitizer.redact(type.url)))
-                                        type.epgUrl?.let { put("epgUrl", JsonPrimitive(UrlSanitizer.redact(it))) }
+                                        // M3U URLs often embed a login in any part; nothing imports the export, so
+                                        // only scheme, host, port and extension (ir7.8, fy56).
+                                        put("url", JsonPrimitive(UrlSanitizer.address(type.url)))
+                                        type.epgUrl?.let { put("epgUrl", JsonPrimitive(UrlSanitizer.address(it))) }
                                     }
                                     is AccountType.XtreamCodes -> {
                                         put("type", JsonPrimitive("xtream"))
@@ -443,12 +444,12 @@ class SettingsViewModel @Inject constructor(
                     put("lovedTracks", prettyJson.encodeToJsonElement(
                         lovedTracks.map { it.copy(albumArtURL = it.albumArtURL?.let(UrlSanitizer::redact)) },
                     ))
-                    // Same reason as the M3U url: no importer, so redact. CustomPlaylistManager.exportAsM3U
-                    // stays raw on purpose: it is a working playlist the user chooses to share.
+                    // Same reason as the M3U url. CustomPlaylistManager.exportAsM3U stays raw on purpose:
+                    // it is a working playlist the user chooses to share.
                     val redactedPlaylists = playlists.map { p ->
                         p.copy(groups = p.groups.map { g ->
                             g.copy(entries = g.entries.map {
-                                it.copy(streamURL = UrlSanitizer.redact(it.streamURL), logoURL = it.logoURL?.let(UrlSanitizer::redact))
+                                it.copy(streamURL = UrlSanitizer.address(it.streamURL), logoURL = it.logoURL?.let(UrlSanitizer::redact))
                             })
                         })
                     }

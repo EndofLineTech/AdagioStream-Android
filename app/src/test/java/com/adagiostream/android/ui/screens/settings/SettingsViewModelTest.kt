@@ -409,6 +409,14 @@ class SettingsViewModelTest {
                             name = "TV",
                             streamURL = "http://tv.example:8080/bob/sesame/42.ts",
                         ),
+                        com.adagiostream.android.model.CustomPlaylistEntry(
+                            name = "Spaced",
+                            streamURL = "http://tv.example/gina/s3 cret/43.ts",
+                        ),
+                        com.adagiostream.android.model.CustomPlaylistEntry(
+                            name = "Port-like",
+                            streamURL = "http://hank:123/s3cret@tv.example/x",
+                        ),
                     ),
                 ),
             ),
@@ -425,6 +433,7 @@ class SettingsViewModelTest {
             com.adagiostream.android.model.AccountType.XtreamCodes("http://erin:pw5@h:8080", "x", "pw6"),
             com.adagiostream.android.model.AccountType.Subsonic("http://erin:pw5@h", "x", "pw6"),
             com.adagiostream.android.model.AccountType.Audiobookshelf(host = "http://erin:pw5@h"),
+            com.adagiostream.android.model.AccountType.M3U(url = "http://ivan:1234#s3cret@h/get.php?type=m3u"),
         )
         every { persistenceService.loadSettingsSync() } returns AppSettings()
         coEvery { persistenceService.loadLovedTracks() } returns listOf(
@@ -445,11 +454,16 @@ class SettingsViewModelTest {
         advanceUntilIdle()
 
         val json = requireNotNull(vm.exportJson.value)
-        for (secret in listOf("alice", "hunter2", "bob", "sesame", "carol", "pw3", "dave", "pw4", "erin", "pw5", "pw6", "tok1", "frank", "tok2", "salt2")) {
+        for (secret in listOf(
+            "alice", "hunter2", "bob", "sesame", "carol", "pw3", "dave", "pw4", "erin", "pw5", "pw6", "tok1", "frank", "tok2",
+            "salt2", "gina", "s3 cret", "hank", "s3cret", "ivan", "1234#",
+        )) {
             assertTrue("leaked '$secret' in export", !json.contains(secret))
         }
-        assertTrue(json.contains("cam.example/stream"))
-        assertTrue(json.contains("42.ts"))
+        // M3U and custom playlist addresses keep only scheme, host, port and a known extension (fy56).
+        assertTrue(json, json.contains("\"rtsp://cam.example\""))
+        assertTrue(json, json.contains("\"http://tv.example:8080 (ts)\""))
+        assertTrue(json, json.contains("\"http://(hidden)\""))
         assertTrue(json.contains("logos.example/cam.png"))
         assertTrue(json.contains("art.example"))
         assertTrue(json.contains("\"Cam\""))
