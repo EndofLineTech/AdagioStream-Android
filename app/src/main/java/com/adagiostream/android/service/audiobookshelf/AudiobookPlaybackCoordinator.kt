@@ -560,9 +560,9 @@ class AudiobookPlaybackCoordinator(
         }
         if (session == null) {
             val offline = if (episodeId != null) {
-                offlineBooks?.completeEpisode(libraryItemId, episodeId)
+                offlineBooks?.completeEpisode(account.id, libraryItemId, episodeId)
             } else {
-                offlineBooks?.completeBook(libraryItemId)
+                offlineBooks?.completeBook(account.id, libraryItemId)
             }
             if (offline == null || offline.timeline.files.isEmpty()) {
                 DebugLogger.log("ABS startPlayback: no session and no complete download", DebugLogger.Category.PLAYER)
@@ -1300,7 +1300,8 @@ class AudiobookPlaybackCoordinator(
 
     /** The next item is about to start: sends what was heard of the previous one since [syncPrevious]. */
     private fun finishPrevious(nextAccount: Account, nextItemId: String, nextEpisodeId: String?) {
-        if (ended && (libraryItemId != nextItemId || episodeId != nextEpisodeId)) deletePlayed()
+        // The same episode on another account is another download (beads_adagio-aqd3): the played one still goes.
+        if (ended && (account?.id != nextAccount.id || libraryItemId != nextItemId || episodeId != nextEpisodeId)) deletePlayed()
         ended = false
         chosenNext = null
         val final = finalState() ?: return

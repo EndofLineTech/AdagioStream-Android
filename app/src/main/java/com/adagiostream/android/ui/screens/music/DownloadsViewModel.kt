@@ -37,6 +37,8 @@ data class DownloadedItem(
 /** A downloaded audiobook shown on the storage-management screen (beads_adagio-59p.1.6). */
 data class DownloadedAudiobookItem(
     val libraryItemId: String,
+    /** Whose copy: two accounts can each have one of the same item (beads_adagio-aqd3). */
+    val accountId: String,
     val title: String,
     val author: String,
     val sizeBytes: Long,
@@ -87,6 +89,7 @@ class DownloadsViewModel @Inject constructor(
                 rows.map { row ->
                     DownloadedAudiobookItem(
                         libraryItemId = row.id,
+                        accountId = row.accountId,
                         title = row.title,
                         author = row.author ?: "",
                         sizeBytes = audiobookDownloads.sizeOf(row),
@@ -128,9 +131,9 @@ class DownloadsViewModel @Inject constructor(
 
     fun deleteAll() = viewModelScope.launch { downloadManager.deleteAll() }
 
-    /** Deletes one downloaded audiobook (files + manifest; cancels in-flight work). */
-    fun deleteAudiobook(libraryItemId: String) =
-        viewModelScope.launch { audiobookDownloads.delete(libraryItemId) }
+    /** Deletes one downloaded audiobook (files + manifest; cancels in-flight work): the listed account's copy. */
+    fun deleteAudiobook(accountId: String, libraryItemId: String) =
+        viewModelScope.launch { audiobookDownloads.delete(accountId, libraryItemId) }
 }
 
 /** Maps a stored status string to the button's UI state. */

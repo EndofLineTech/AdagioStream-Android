@@ -19,11 +19,9 @@ interface AudiobookDownloadDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(record: AudiobookDownloadEntity)
 
-    @Query("SELECT * FROM audiobook_downloads WHERE id = :id")
-    suspend fun getById(id: String): AudiobookDownloadEntity?
-
-    @Query("SELECT * FROM audiobook_downloads WHERE id = :id")
-    fun observeById(id: String): Flow<AudiobookDownloadEntity?>
+    /** [accountId]'s copy of [id]: every account has its own (beads_adagio-aqd3). */
+    @Query("SELECT * FROM audiobook_downloads WHERE id = :id AND accountId = :accountId")
+    suspend fun getById(id: String, accountId: String): AudiobookDownloadEntity?
 
     @Query("SELECT * FROM audiobook_downloads ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<AudiobookDownloadEntity>>
@@ -40,30 +38,26 @@ interface AudiobookDownloadDao {
     suspend fun clearPlaces()
 
     /** UPDATE, not upsert: never resurrects a row deleted concurrently. */
-    @Query("UPDATE audiobook_downloads SET status = :status, updatedAt = :updatedAt WHERE id = :id")
-    suspend fun updateStatus(id: String, status: String, updatedAt: Long)
+    @Query("UPDATE audiobook_downloads SET status = :status, updatedAt = :updatedAt WHERE id = :id AND accountId = :accountId")
+    suspend fun updateStatus(id: String, accountId: String, status: String, updatedAt: Long)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIfAbsent(record: AudiobookDownloadEntity)
 
     /**
      * A download request (beads_adagio-cmk6), one statement so a place saved meanwhile is never rolled back.
-     * Another account takes it over and starts from 0 (beads_adagio-odkb), a COMPLETED one with a missing file too:
-     * only the active account can ask, so it must be downloaded for that one. The old owner's place is still in its
-     * progress queue / on its server. A complete one with all its files never gets here (the manager returns first).
+     * [accountId]'s own row only: another account's copy is never touched (beads_adagio-aqd3). A complete one with
+     * all its files never gets here (the manager returns first).
      */
     @Query(
-        """UPDATE audiobook_downloads SET
-            currentTime = CASE WHEN accountId = :accountId THEN currentTime ELSE 0 END,
-            accountId = :accountId,
-            status = '${DownloadStatus.QUEUED}', error = NULL, updatedAt = :updatedAt
-        WHERE id = :id""",
+        """UPDATE audiobook_downloads SET status = '${DownloadStatus.QUEUED}', error = NULL, updatedAt = :updatedAt
+        WHERE id = :id AND accountId = :accountId""",
     )
     suspend fun requestDownload(id: String, accountId: String, updatedAt: Long)
 
     /**
-     * A tap on Download (beads_adagio-rsgs): [stub] if there's no row yet, then [requestDownload] for its account.
-     * One transaction, so a delete in between can't leave the tap doing nothing.
+     * A tap on Download (beads_adagio-rsgs): [stub] if its account has no row yet, then [requestDownload] for that
+     * account. One transaction, so a delete in between can't leave the tap doing nothing.
      */
     @Transaction
     suspend fun insertOrRequestDownload(stub: AudiobookDownloadEntity) {
@@ -71,8 +65,8 @@ interface AudiobookDownloadDao {
         requestDownload(stub.id, stub.accountId, stub.updatedAt)
     }
 
-    // The downloader's writes (beads_adagio-cmk6): download fields only, never currentTime or accountId, and only
-    // while [accountId] still owns the row. 0 rows changed = the owner changed (or the row is gone): stop.
+    // The downloader's writes (beads_adagio-cmk6): download fields only, never currentTime, and only to [accountId]'s
+    // row. 0 rows changed = the row is gone (deleted): stop.
 
     @Query("UPDATE audiobook_downloads SET status = :status, error = :error, updatedAt = :updatedAt WHERE id = :id AND accountId = :accountId")
     suspend fun setDownloadStatus(id: String, accountId: String, status: String, error: String?, updatedAt: Long): Int
@@ -93,10 +87,7 @@ interface AudiobookDownloadDao {
     @Query("UPDATE audiobook_downloads SET coverPath = :coverPath, updatedAt = :updatedAt WHERE id = :id AND accountId = :accountId")
     suspend fun setCoverPath(id: String, accountId: String, coverPath: String, updatedAt: Long): Int
 
-    @Query("DELETE FROM audiobook_downloads WHERE id = :id")
-    suspend fun deleteById(id: String)
-
-    /** 0 = the row is gone or another account owns it now (beads_adagio-j7t6). */
+    /** [accountId]'s copy only; another account's copy of [id] stays (beads_adagio-aqd3). */
     @Query("DELETE FROM audiobook_downloads WHERE id = :id AND accountId = :accountId")
-    suspend fun deleteByIdOwnedBy(id: String, accountId: String): Int
+    suspend fun deleteById(id: String, accountId: String)
 }

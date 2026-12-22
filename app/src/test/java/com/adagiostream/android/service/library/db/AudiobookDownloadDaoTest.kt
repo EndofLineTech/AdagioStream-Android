@@ -51,7 +51,7 @@ class AudiobookDownloadDaoTest {
     @Test
     fun `upsert then getById round-trips the manifest row`() = runTest {
         dao.upsert(row())
-        val read = dao.getById("book1")!!
+        val read = dao.getById("book1", "acct1")!!
         assertEquals(row(), read)
     }
 
@@ -59,7 +59,7 @@ class AudiobookDownloadDaoTest {
     fun `upsert replaces on the same id`() = runTest {
         dao.upsert(row())
         dao.upsert(row().copy(status = DownloadStatus.COMPLETED, updatedAt = 2_000L))
-        assertEquals(DownloadStatus.COMPLETED, dao.getById("book1")!!.status)
+        assertEquals(DownloadStatus.COMPLETED, dao.getById("book1", "acct1")!!.status)
         assertEquals(1, dao.getAll().size)
     }
 
@@ -67,7 +67,7 @@ class AudiobookDownloadDaoTest {
     fun `updateCurrentTime persists the offline resume cache`() = runTest {
         dao.upsert(row())
         dao.updateCurrentTime("book1", row().accountId, 250.0, 3_000L)
-        val read = dao.getById("book1")!!
+        val read = dao.getById("book1", "acct1")!!
         assertEquals(250.0, read.currentTime, 1e-9)
         assertEquals(3_000L, read.updatedAt)
     }
@@ -76,7 +76,7 @@ class AudiobookDownloadDaoTest {
     fun `updateCurrentTime leaves a book downloaded by another account alone`() = runTest {
         dao.upsert(row())
         dao.updateCurrentTime("book1", "acct2", 250.0, 3_000L)
-        assertEquals(row(), dao.getById("book1"))
+        assertEquals(row(), dao.getById("book1", "acct1"))
     }
 
     @Test
@@ -90,21 +90,36 @@ class AudiobookDownloadDaoTest {
     @Test
     fun `deleteById removes the row`() = runTest {
         dao.upsert(row())
-        dao.deleteById("book1")
-        assertNull(dao.getById("book1"))
+        dao.deleteById("book1", "acct1")
+        assertNull(dao.getById("book1", "acct1"))
     }
 
     @Test
     fun `insertOrRequestDownload makes a missing row and re-queues an existing one`() = runTest {
         dao.insertOrRequestDownload(row().copy(status = DownloadStatus.QUEUED, currentTime = 0.0))
-        assertEquals(DownloadStatus.QUEUED, dao.getById("book1")!!.status)
+        assertEquals(DownloadStatus.QUEUED, dao.getById("book1", "acct1")!!.status)
 
         dao.upsert(row().copy(status = DownloadStatus.FAILED, error = "HTTP 500"))
         dao.insertOrRequestDownload(row().copy(title = "Stub", status = DownloadStatus.QUEUED, currentTime = 0.0, updatedAt = 2_000L))
-        val read = dao.getById("book1")!!
+        val read = dao.getById("book1", "acct1")!!
         assertEquals(DownloadStatus.QUEUED, read.status)
         assertNull(read.error)
         assertEquals("My Book", read.title) // the existing manifest is kept
         assertEquals(12.5, read.currentTime, 1e-9) // same account: its place is kept
+    }
+
+    // beads_adagio-aqd3: one row per account, and every write and delete keeps to its account's row.
+    @Test
+    fun `each account has its own row of an item, and requests and deletes keep to it`() = runTest {
+        dao.upsert(row())
+        dao.insertOrRequestDownload(row().copy(accountId = "acct2", title = "Stub", status = DownloadStatus.QUEUED, currentTime = 0.0, filesJson = "[]"))
+        assertEquals(row(), dao.getById("book1", "acct1"))
+        assertEquals("Stub", dao.getById("book1", "acct2")!!.title)
+
+        dao.requestDownload("book1", "acct2", 2_000L)
+        dao.updateStatus("book1", "acct2", DownloadStatus.FAILED, 2_000L)
+        dao.deleteById("book1", "acct2")
+        assertNull(dao.getById("book1", "acct2"))
+        assertEquals(listOf(row()), dao.getAll())
     }
 }

@@ -161,11 +161,15 @@ data class DownloadEntity(
  */
 @Entity(
     tableName = "audiobook_downloads",
+    // beads_adagio-aqd3: one row per account. Two accounts can share an item id (the same server added twice, two
+    // users); each gets its own copy, so one account's request, delete or auto-delete never touches the other's.
+    primaryKeys = ["id", "accountId"],
     indices = [Index(value = ["status"], name = "index_audiobook_downloads_status")],
 )
 data class AudiobookDownloadEntity(
-    /** The ABS library-item id. */
-    @PrimaryKey val id: String,
+    /** The ABS library-item id, or `episode:<show>:<episode>`. */
+    val id: String,
+    /** The account the copy is for. Never changes: another account's request makes its own row. */
     val accountId: String,
     val title: String,
     val author: String? = null,

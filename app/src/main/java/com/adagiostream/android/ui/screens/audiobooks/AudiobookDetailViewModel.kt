@@ -21,7 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -46,10 +46,15 @@ class AudiobookDetailViewModel @Inject constructor(
     /** The library item id (nav arg). */
     val itemId: String = savedStateHandle["itemId"] ?: ""
 
-    /** Download-button state, live from the offline manifest row (59p.1.6). */
+    /**
+     * Download-button state, live from the offline manifest row (59p.1.6): the ABS account's own row only
+     * (beads_adagio-aqd3), another account's copy is not this one's to play or delete.
+     */
     val downloadState: StateFlow<DownloadUiState> =
-        downloadActions.observe(itemId)
-            .map { it.toDownloadUiState() }
+        combine(accountRepository.accounts, downloadActions.observeAll()) { accounts, rows ->
+            val accountId = accounts.firstOrNull { it.isEnabled && it.type is AccountType.Audiobookshelf }?.id
+            rows.firstOrNull { it.id == itemId && it.accountId == accountId }.toDownloadUiState()
+        }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DownloadUiState.NOT_DOWNLOADED)
 
     private val _api = MutableStateFlow<AudiobookshelfApi?>(null)
@@ -119,9 +124,10 @@ class AudiobookDetailViewModel @Inject constructor(
         }
     }
 
-    /** Deletes the offline copy (also cancels an in-flight download). */
+    /** Deletes this account's offline copy (also cancels its in-flight download). No-ops without an account. */
     fun deleteDownload() {
-        viewModelScope.launch { downloadActions.delete(itemId) }
+        val account = absAccount ?: return
+        viewModelScope.launch { downloadActions.delete(account.id, itemId) }
     }
 }
 

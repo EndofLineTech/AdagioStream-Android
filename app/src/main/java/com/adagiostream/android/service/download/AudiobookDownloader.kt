@@ -49,8 +49,8 @@ class AudiobookDownloader(
         data class Failed(val cause: Throwable) : Outcome
 
         /**
-         * The row is no longer [download]'s account's (or it is gone): nothing more was written or fetched
-         * (beads_adagio-cmk6). It stays QUEUED for its new owner, whose request kicked a pass of its own.
+         * [download]'s account's row is gone (deleted): nothing more was written or fetched (beads_adagio-cmk6).
+         * Rows are per account (beads_adagio-aqd3), so another account's request never ends a download.
          */
         data object OwnerChanged : Outcome
     }
@@ -59,16 +59,16 @@ class AudiobookDownloader(
      * Downloads (or resumes) the book [libraryItemId] for [accountId], the owner the worker picked it for.
      * Idempotent: an existing manifest is reused so a re-enqueue never re-fetches the plan or files already present.
      *
-     * beads_adagio-cmk6: writes only the download fields (status, manifest, files, cover), never the place or the
-     * owner, and each write only while [accountId] still owns the row; if another account took it over, it stops
-     * ([Outcome.OwnerChanged]) instead of fetching with this account's connection.
+     * beads_adagio-cmk6: writes only the download fields (status, manifest, files, cover), never the place, and only to
+     * [accountId]'s row; if that row was deleted, it stops ([Outcome.OwnerChanged]). Files carry the account in their
+     * names (beads_adagio-aqd3), so another account's copy of the same item is never overwritten.
      */
     suspend fun download(libraryItemId: String, accountId: String): Outcome {
         // No row means it was deleted: never made again here (beads_adagio-rsgs); every write below then changes 0 rows.
         if (!DownloadPaths.isSafeRecordId(libraryItemId)) {
             return fail(libraryItemId, accountId, UnsafeDownloadPathException("invalid item id"))
         }
-        val existing = dao.getById(libraryItemId) ?: return Outcome.OwnerChanged
+        val existing = dao.getById(libraryItemId, accountId) ?: return Outcome.OwnerChanged
         if (dao.setDownloadStatus(libraryItemId, accountId, DownloadStatus.DOWNLOADING, null, now()) == 0) {
             return Outcome.OwnerChanged
         }
@@ -99,7 +99,7 @@ class AudiobookDownloader(
         if (fetchCover != null && (coverPath == null || !files.exists(coverPath))) {
             try {
                 // Absolute, like every new row (see DownloadFileStore.resolve).
-                val coverDest = files.resolve(DownloadPaths.audiobookCoverFileName(libraryItemId)) ?: error("unresolvable cover")
+                val coverDest = files.resolve(DownloadPaths.audiobookCoverFileName(accountId, libraryItemId)) ?: error("unresolvable cover")
                 fetchCover.invoke(coverDest)
                 dao.setCoverPath(libraryItemId, accountId, coverDest, now())
             } catch (e: CancellationException) {
@@ -115,13 +115,13 @@ class AudiobookDownloader(
             if (presentPath != null && files.exists(presentPath) && files.sizeOf(presentPath) > 0) continue
 
             val dest = try {
-                files.resolve(DownloadPaths.audiobookFileName(libraryItemId, file.ino, file.ext))
+                files.resolve(DownloadPaths.audiobookFileName(accountId, libraryItemId, file.ino, file.ext))
                     ?: throw UnsafeDownloadPathException("unresolvable file ${file.ino}")
             } catch (e: UnsafeDownloadPathException) {
                 return fail(libraryItemId, accountId, e)
             }
-            // Still this account's before each fetch (beads_adagio-rsgs): a takeover stops it here, not a whole file
-            // later. Also shows Downloading again after a same-owner re-tap set it back to Queued.
+            // Still there before each fetch (beads_adagio-rsgs): a delete stops it here, not a whole file later. Also
+            // shows Downloading again after a re-tap set it back to Queued.
             if (dao.setDownloadStatus(libraryItemId, accountId, DownloadStatus.DOWNLOADING, null, now()) == 0) {
                 return Outcome.OwnerChanged
             }
@@ -136,8 +136,8 @@ class AudiobookDownloader(
                 return fail(libraryItemId, accountId, e)
             }
             manifest = manifest.toMutableList().also { it[i] = file.copy(localPath = dest) }
-            // Per-file persist → process death resumes here. The file stays on disk if the owner changed: the new
-            // owner's pass fetches it again whole, and deleting the download removes it by its name.
+            // Per-file persist → process death resumes here. If the row was deleted meanwhile, the delete removes the
+            // file by its name.
             if (dao.setFiles(libraryItemId, accountId, encodeManifestFiles(manifest), now()) == 0) return Outcome.OwnerChanged
         }
 
@@ -155,30 +155,28 @@ class AudiobookDownloader(
 }
 
 /**
- * Deletes a downloaded book's files + cover + manifest row (files FIRST, then
+ * Deletes [accountId]'s copy of a book: files + cover + manifest row (files FIRST, then
  * the row — same crash-ordering rationale as [DownloadManager.delete]).
  * Shared by [AudiobookDownloadManager.delete] and tests.
  *
  * Also deletes each file's and the cover's deterministic name (beads_adagio-8no):
  * a cancel between `fetchFile` returning and the per-file upsert, or during the
- * cover fetch, leaves a file the row doesn't point at.
+ * cover fetch, leaves a file the row doesn't point at. Only this account's names
+ * (beads_adagio-aqd3): another account's copy of the item, under the old shared
+ * names or its own, stays.
  */
 suspend fun removeAudiobookDownload(
     libraryItemId: String,
+    accountId: String,
     dao: AudiobookDownloadDao,
     files: DownloadFileStore,
-    owner: String? = null,
 ) {
-    val row = dao.getById(libraryItemId) ?: return
-    // beads_adagio-j7t6: [owner]'s copy only. Row first, in one statement: a request by another account (which doesn't
-    // take the queue lock) has made the row and its files that account's, so they stay.
-    // ponytail: dying between the two steps leaves files without a row; space, not data, is lost.
-    if (owner != null && dao.deleteByIdOwnedBy(libraryItemId, owner) == 0) return
+    val row = dao.getById(libraryItemId, accountId) ?: return
     val unrecorded = row.manifestFiles().map { f ->
-        runCatching { DownloadPaths.audiobookFileName(libraryItemId, f.ino, f.ext) }.getOrNull()
-    } + runCatching { DownloadPaths.audiobookCoverFileName(libraryItemId) }.getOrNull()
+        runCatching { DownloadPaths.audiobookFileName(accountId, libraryItemId, f.ino, f.ext) }.getOrNull()
+    } + runCatching { DownloadPaths.audiobookCoverFileName(accountId, libraryItemId) }.getOrNull()
     (row.manifestFiles().map { it.localPath } + row.coverPath + unrecorded)
         .filterNotNull()
         .forEach { files.delete(it) }
-    if (owner == null) dao.deleteById(libraryItemId)
+    dao.deleteById(libraryItemId, accountId)
 }

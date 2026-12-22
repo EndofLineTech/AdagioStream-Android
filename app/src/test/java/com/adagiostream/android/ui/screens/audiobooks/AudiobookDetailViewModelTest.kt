@@ -58,20 +58,17 @@ class AudiobookDetailViewModelTest {
     }
 
     /** Manifest row backing the download-state flow (59p.1.6). */
-    private val downloadRows = MutableStateFlow<AudiobookDownloadEntity?>(null)
+    private val downloadRows = MutableStateFlow<List<AudiobookDownloadEntity>>(emptyList())
     private val downloadCalls = mutableListOf<Pair<String, String>>() // (accountId, itemId)
-    private val deleteCalls = mutableListOf<String>()
+    private val deleteCalls = mutableListOf<Pair<String, String>>() // (accountId, itemId)
     private val fakeDownloadActions = object : AudiobookDownloadActions {
-        override fun observe(libraryItemId: String): StateFlow<AudiobookDownloadEntity?> = downloadRows
-        override fun observeAll(): StateFlow<List<AudiobookDownloadEntity>> = MutableStateFlow(emptyList())
+        override fun observeAll(): StateFlow<List<AudiobookDownloadEntity>> = downloadRows
         override suspend fun download(account: Account, libraryItemId: String, title: String?, author: String?) {
             downloadCalls += account.id to libraryItemId
         }
-        override suspend fun delete(libraryItemId: String) {
-            deleteCalls += libraryItemId
+        override suspend fun delete(accountId: String, libraryItemId: String) {
+            deleteCalls += accountId to libraryItemId
         }
-        override fun observeEpisode(showLibraryItemId: String, episodeId: String): StateFlow<AudiobookDownloadEntity?> =
-            MutableStateFlow(null)
         override suspend fun downloadEpisode(
             account: Account,
             showLibraryItemId: String,
@@ -79,7 +76,7 @@ class AudiobookDetailViewModelTest {
             title: String?,
             author: String?,
         ) = Unit
-        override suspend fun deleteEpisode(showLibraryItemId: String, episodeId: String) = Unit
+        override suspend fun deleteEpisode(accountId: String, showLibraryItemId: String, episodeId: String) = Unit
         override suspend fun deleteAllForAccount(accountId: String) = Unit
     }
 
@@ -139,8 +136,7 @@ class AudiobookDetailViewModelTest {
         assertTrue(launched.isEmpty())
     }
 
-    @Test
-    fun `play launches the loaded item through the ABS account with server resume`() = runTest {
+    private fun setAbsAccount() {
         fakeAccountsFlow.value = listOf(
             Account(
                 id = "abs-acct",
@@ -153,6 +149,11 @@ class AudiobookDetailViewModelTest {
                 ),
             ),
         )
+    }
+
+    @Test
+    fun `play launches the loaded item through the ABS account with server resume`() = runTest {
+        setAbsAccount()
 
         viewModel.itemState.test(timeout = 10.seconds) {
             assertEquals(AbsLoadState.Idle, awaitItem())
@@ -179,19 +180,38 @@ class AudiobookDetailViewModelTest {
 
     @Test
     fun `downloadState maps the manifest row to the button state`() = runTest {
+        setAbsAccount()
         viewModel.downloadState.test(timeout = 10.seconds) {
             assertEquals(DownloadUiState.NOT_DOWNLOADED, awaitItem()) // no row
-            downloadRows.value = manifestRow(DownloadStatus.QUEUED)
+            downloadRows.value = listOf(manifestRow(DownloadStatus.QUEUED))
             assertEquals(DownloadUiState.QUEUED, awaitItem())
-            downloadRows.value = manifestRow(DownloadStatus.DOWNLOADING)
+            downloadRows.value = listOf(manifestRow(DownloadStatus.DOWNLOADING))
             assertEquals(DownloadUiState.DOWNLOADING, awaitItem())
-            downloadRows.value = manifestRow(DownloadStatus.COMPLETED)
+            downloadRows.value = listOf(manifestRow(DownloadStatus.COMPLETED))
             assertEquals(DownloadUiState.COMPLETED, awaitItem())
-            downloadRows.value = manifestRow(DownloadStatus.FAILED)
+            downloadRows.value = listOf(manifestRow(DownloadStatus.FAILED))
             assertEquals(DownloadUiState.FAILED, awaitItem())
-            downloadRows.value = null // deleted
+            downloadRows.value = emptyList() // deleted
             assertEquals(DownloadUiState.NOT_DOWNLOADED, awaitItem())
             cancelAndIgnoreRemainingEvents()
         }
+    }
+
+    // beads_adagio-aqd3: another account's copy of this book is not this account's to play or delete.
+    @Test
+    fun `aqd3 - another account's download shows as not downloaded, and delete removes only this account's copy`() = runTest {
+        setAbsAccount() // "abs-acct"
+        viewModel.downloadState.test(timeout = 10.seconds) {
+            assertEquals(DownloadUiState.NOT_DOWNLOADED, awaitItem())
+            downloadRows.value = listOf(manifestRow(DownloadStatus.COMPLETED).copy(accountId = "someone-else"))
+            expectNoEvents()
+            downloadRows.value = downloadRows.value + manifestRow(DownloadStatus.QUEUED)
+            assertEquals(DownloadUiState.QUEUED, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        viewModel.deleteDownload()
+
+        assertEquals(listOf("abs-acct" to "bk1"), deleteCalls)
     }
 }
