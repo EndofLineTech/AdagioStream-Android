@@ -971,4 +971,18 @@ class UrlSanitizerTest {
             "http://alice:s3/cret@tv.example.com/x",
         )) assertEquals(u.toString(), null, UrlSanitizer.host(u))
     }
+
+    @Test
+    fun `host is null when an @ after the host may end a password (q0vo)`() {
+        listOf(
+            "http://alice:1234/x@tv.example.com/", "http://alice:1234/x@h/", "http://alice:12?x@h", "http://alice:1#x@h",
+            "http://alice:1\\x@h", "http://token/x@h",
+        ).associateWith { UrlSanitizer.host(it) }.filterValues { it != null }.let { assertEquals(emptyMap<String, String?>(), it) }
+    }
+
+    @Test
+    fun `host reads past an @ inside the login (q0vo)`() {
+        assertEquals("host", UrlSanitizer.host("http://user@pass@host/x"))
+        assertEquals("host", UrlSanitizer.host("http://alice:p%40ss@host"))
+    }
 }
