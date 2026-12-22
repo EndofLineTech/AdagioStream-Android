@@ -222,7 +222,7 @@ class NavidromeLibraryViewModel @Inject constructor(
             } catch (e: NavidromeApiException) {
                 _artistsState.value = LoadState.Error(e.userMessage(api))
             } catch (e: Exception) {
-                _artistsState.value = LoadState.Error(loadErrorMessage(e))
+                _artistsState.value = LoadState.Error(loadErrorMessage(e, api))
             }
         }
     }
@@ -306,7 +306,7 @@ class NavidromeLibraryViewModel @Inject constructor(
             } catch (e: NavidromeApiException) {
                 _albumsState.value = LoadState.Error(e.userMessage(api))
             } catch (e: Exception) {
-                _albumsState.value = LoadState.Error(loadErrorMessage(e))
+                _albumsState.value = LoadState.Error(loadErrorMessage(e, api))
             }
         }
     }
@@ -396,7 +396,7 @@ class NavidromeLibraryViewModel @Inject constructor(
             } catch (e: NavidromeApiException) {
                 _tracksState.value = LoadState.Error(e.userMessage(api))
             } catch (e: Exception) {
-                _tracksState.value = LoadState.Error(loadErrorMessage(e))
+                _tracksState.value = LoadState.Error(loadErrorMessage(e, api))
             }
         }
     }
@@ -413,7 +413,7 @@ class NavidromeLibraryViewModel @Inject constructor(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                LoadState.Error(loadErrorMessage(e))
+                LoadState.Error(loadErrorMessage(e, _api.value))
             }
         }
     }
@@ -504,7 +504,7 @@ class NavidromeLibraryViewModel @Inject constructor(
             } catch (e: NavidromeApiException) {
                 _albumBrowseState.value = LoadState.Error(e.userMessage(api))
             } catch (e: Exception) {
-                _albumBrowseState.value = LoadState.Error(loadErrorMessage(e))
+                _albumBrowseState.value = LoadState.Error(loadErrorMessage(e, api))
             }
         }
     }
@@ -550,7 +550,7 @@ class NavidromeLibraryViewModel @Inject constructor(
             } catch (e: NavidromeApiException) {
                 _genresState.value = LoadState.Error(e.userMessage(api))
             } catch (e: Exception) {
-                _genresState.value = LoadState.Error(loadErrorMessage(e))
+                _genresState.value = LoadState.Error(loadErrorMessage(e, api))
             }
         }
     }
@@ -598,7 +598,7 @@ class NavidromeLibraryViewModel @Inject constructor(
             } catch (e: NavidromeApiException) {
                 _genreTracksState.value = LoadState.Error(e.userMessage(api))
             } catch (e: Exception) {
-                _genreTracksState.value = LoadState.Error(loadErrorMessage(e))
+                _genreTracksState.value = LoadState.Error(loadErrorMessage(e, api))
             }
         }
     }

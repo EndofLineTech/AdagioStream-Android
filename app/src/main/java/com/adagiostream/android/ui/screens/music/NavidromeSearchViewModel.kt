@@ -172,7 +172,7 @@ class NavidromeSearchViewModel @Inject constructor(
             } catch (e: NavidromeApiException) {
                 _searchState.value = SearchState.Error(e.userMessage(currentApi))
             } catch (e: Exception) {
-                _searchState.value = SearchState.Error(loadErrorMessage(e))
+                _searchState.value = SearchState.Error(loadErrorMessage(e, currentApi))
             }
         }
     }

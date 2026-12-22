@@ -1412,7 +1412,7 @@ class NavidromePlaylistViewModelTest {
     }
 
     @Test
-    fun `an error is checked against the login of the account that sent the edit`() = runTest {
+    fun `an error that lands after an account switch is not shown under the new account`() = runTest {
         val release = java.util.concurrent.CountDownLatch(1)
         server.dispatcher = object : mockwebserver3.Dispatcher() {
             override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
@@ -1432,7 +1432,7 @@ class NavidromePlaylistViewModelTest {
         release.countDown()
 
         assertEquals(false, add.await())
-        assertEquals("Failed to add track to playlist.", viewModel.playlistEditError.value)
+        assertEquals("alice's error (and alice's name) never reaches bob's screen", null, viewModel.playlistEditError.value)
     }
 
     @Test
@@ -1469,6 +1469,122 @@ class NavidromePlaylistViewModelTest {
         assertEquals("alice's playlists must not show under bob", emptyList<String>(), viewModel.playlists.value.map { it.id })
         assertEquals(null, viewModel.selectedPlaylist.value)
         assertEquals(emptyList<String>(), viewModel.playlistTracks.value.map { it.id })
+        assertEquals(NavidromePlaylistViewModel.LoadState.Idle, viewModel.playlistDetailState.value)
+    }
+
+    private fun account(user: String, enabled: Boolean = true) = Account(
+        id = "acct-$user",
+        name = user,
+        isEnabled = enabled,
+        type = AccountType.Subsonic(host = server.url("/").toString().trimEnd('/'), username = user, password = "pw-$user"),
+    )
+
+    @Test
+    fun `the same account emitted again changes nothing`() = runTest {
+        setSubsonicAccount()
+        loadList()
+        openPlaylist()
+        val apiBefore = viewModel.api.value
+
+        fakeAccountsFlow.value = fakeAccountsFlow.value.toList() // an unrelated account change re-emits the list
+
+        assertTrue(apiBefore === viewModel.api.value)
+        assertEquals(2, viewModel.playlists.value.size)
+        assertEquals("p1", viewModel.selectedPlaylist.value?.id)
+        assertEquals(false, viewModel.leaveDetail.value)
+    }
+
+    @Test
+    fun `turning the account off clears everything`() = runTest {
+        setSubsonicAccount()
+        loadList()
+        openPlaylist()
+        server.enqueue(failed(70, "Playlist not found"))
+        viewModel.addTrackToPlaylist("p9", "t1").await()
+
+        fakeAccountsFlow.value = listOf(account("alice", enabled = false))
+
+        assertEquals(null, viewModel.api.value)
+        assertEquals(emptyList<String>(), viewModel.playlists.value.map { it.id })
+        assertEquals(NavidromePlaylistViewModel.LoadState.Idle, viewModel.playlistsState.value)
+        assertEquals(null, viewModel.selectedPlaylist.value)
+        assertEquals(NavidromePlaylistViewModel.LoadState.Idle, viewModel.playlistDetailState.value)
+        assertEquals(null, viewModel.playlistEditError.value)
+        assertEquals(true, viewModel.leaveDetail.value)
+    }
+
+    /** One server for two accounts: getPlaylists answers per user; [hold] stalls the first held call. */
+    private fun twoAccountServer(hold: java.util.concurrent.CountDownLatch, held: (mockwebserver3.RecordedRequest) -> Boolean, heldAnswer: () -> MockResponse) =
+        object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
+                if (held(request)) {
+                    hold.await(5, TimeUnit.SECONDS)
+                    return heldAnswer()
+                }
+                val url = request.url
+                return when {
+                    url.encodedPath.contains("getPlaylists") && url.queryParameter("u") == "bob" -> mockOk(
+                        """{"subsonic-response":{"status":"ok","version":"1.16.1","playlists":{"playlist":[""" +
+                            """{"id":"p1","name":"Bob Mix","songCount":1},{"id":"p9","name":"Bob Two","songCount":1}]}}}""",
+                    )
+                    url.encodedPath.contains("getPlaylists") -> mockOk(PLAYLISTS_OK_FIXTURE)
+                    url.encodedPath.contains("getPlaylist") -> mockOk(PLAYLIST_DETAIL_FIXTURE)
+                    else -> statusOk()
+                }
+            }
+        }
+
+    @Test
+    fun `a list load in flight for the old account is dropped`() = runTest {
+        val release = java.util.concurrent.CountDownLatch(1)
+        server.dispatcher = twoAccountServer(release, { it.url.queryParameter("u") == "alice" }) { mockOk(PLAYLISTS_OK_FIXTURE) }
+        fakeAccountsFlow.value = listOf(account("alice"))
+        viewModel.loadPlaylists()
+
+        fakeAccountsFlow.value = listOf(account("bob"))
+        release.countDown()
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Thread.sleep(300) }
+
+        assertEquals(emptyList<String>(), viewModel.playlists.value.map { it.id })
+        assertEquals(NavidromePlaylistViewModel.LoadState.Idle, viewModel.playlistsState.value)
+    }
+
+    @Test
+    fun `edits from the old account that finish after a switch never touch the new one`() = runTest {
+        val release = java.util.concurrent.CountDownLatch(1)
+        server.dispatcher = twoAccountServer(
+            release,
+            { it.url.queryParameter("u") == "alice" && (it.url.encodedPath.contains("deletePlaylist") || it.url.queryParameter("name") != null) },
+        ) { failed(70, "Playlist not found") }
+        fakeAccountsFlow.value = listOf(account("alice"))
+        viewModel.loadPlaylists()
+        viewModel.playlistsState.first { it == NavidromePlaylistViewModel.LoadState.Loaded }
+        val (aliceP1, aliceP2) = viewModel.playlists.value
+        val delete = viewModel.deletePlaylist(aliceP2)
+        viewModel.renamePlaylist(aliceP1, "Renamed")
+
+        fakeAccountsFlow.value = listOf(account("bob"))
+        viewModel.loadPlaylists()
+        viewModel.playlists.first { l -> l.map { it.id } == listOf("p1", "p9") }
+        release.countDown()
+        assertEquals(false, delete.await())
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Thread.sleep(300) }
+
+        assertEquals(listOf("Bob Mix", "Bob Two"), viewModel.playlists.value.map { it.name })
+        assertEquals(null, viewModel.playlistEditError.value)
+    }
+
+    @Test
+    fun `after a switch the detail screen leaves and never loads the old id on the new account`() = runTest {
+        setSubsonicAccount()
+        openPlaylist()
+
+        fakeAccountsFlow.value = listOf(account("bob"))
+        val before = server.requestCount
+        viewModel.loadPlaylistDetail(com.adagiostream.android.service.navidrome.NavidromePlaylist(id = "p1", name = "", songCount = 0))
+
+        assertEquals(true, viewModel.leaveDetail.value)
+        assertEquals("no request with the old id", before, server.requestCount)
         assertEquals(NavidromePlaylistViewModel.LoadState.Idle, viewModel.playlistDetailState.value)
     }
 

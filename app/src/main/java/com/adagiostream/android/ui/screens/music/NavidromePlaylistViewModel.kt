@@ -95,6 +95,17 @@ class NavidromePlaylistViewModel @Inject constructor(
     private var starScope: String? = null
     val api: StateFlow<NavidromeApi?> = _api.asStateFlow()
 
+    private val _leaveDetail = MutableStateFlow(false)
+
+    /**
+     * True once the account changed under an open playlist: the detail screen leaves, and
+     * [loadPlaylistDetail] no longer loads, so the old account's playlist id is never sent
+     * to the new account's server (PR #123 review).
+     */
+    val leaveDetail: StateFlow<Boolean> = _leaveDetail.asStateFlow()
+
+    /** True while [this] is still the account's API; work for an older one must not touch the screen. */
+    private fun NavidromeApi.isCurrent() = _api.value === this
     /** The Subsonic account [_api] was made for; null when none. */
     private var account: AccountType.Subsonic? = null
 
@@ -107,6 +118,14 @@ class NavidromePlaylistViewModel @Inject constructor(
         _selectedPlaylist.value = null
         _playlistTracks.value = emptyList()
         _playlistDetailState.value = LoadState.Idle
+        _leaveDetail.value = true
+        _playlistEditError.value = null
+        pendingEditErrors.clear()
+        _starError.value = null
+        starsInFlight.clear()
+        _isRemovingTrack.value = false
+        _isDeletingPlaylist.value = false
+        _deletedPlaylistId.value = null
     }
 
     init {
@@ -199,6 +218,7 @@ class NavidromePlaylistViewModel @Inject constructor(
         if (_selectedPlaylist.value?.id == playlist.id &&
             _playlistDetailState.value == LoadState.Loaded
         ) return
+        if (_leaveDetail.value) return
         val currentApi = browseApi() ?: return
         if (_playlistDetailState.value is LoadState.Loading) return
 
@@ -217,7 +237,7 @@ class NavidromePlaylistViewModel @Inject constructor(
             } catch (e: NavidromeApiException) {
                 if (gen == detailGen) _playlistDetailState.value = LoadState.Error(e.userMessage(currentApi))
             } catch (e: Exception) {
-                if (gen == detailGen) _playlistDetailState.value = LoadState.Error(loadErrorMessage(e))
+                if (gen == detailGen) _playlistDetailState.value = LoadState.Error(loadErrorMessage(e, currentApi))
             }
         }
     }
@@ -277,6 +297,7 @@ class NavidromePlaylistViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (!currentApi.isCurrent()) return@launch // the account changed: its tracks are gone
                 apply(wasStarred)
                 _starError.value = (e as? NavidromeApiException)?.userMessage(currentApi) ?: STAR_FAILED_MESSAGE
             } finally {
@@ -365,8 +386,11 @@ class NavidromePlaylistViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                showEditError(playlistEditMessage(e, fallback, currentApi))
-                onError(currentApi)
+                // Undo and report only while it is still this account's screen (PR #123 review).
+                if (currentApi.isCurrent()) {
+                    showEditError(playlistEditMessage(e, fallback, currentApi))
+                    onError(currentApi)
+                }
                 false
             }
         }
@@ -404,7 +428,7 @@ class NavidromePlaylistViewModel @Inject constructor(
             onError = { showName(playlist.id, playlist.name, from = newName) },
         ) { api ->
             api.updatePlaylist(id = playlist.id, name = newName)
-            showName(playlist.id, newName)
+            if (api.isCurrent()) showName(playlist.id, newName)
         }
     }
 
@@ -439,7 +463,7 @@ class NavidromePlaylistViewModel @Inject constructor(
         },
     ) { api ->
         api.deletePlaylist(playlist.id)
-        _deletedPlaylistId.value = playlist.id
+        if (api.isCurrent()) _deletedPlaylistId.value = playlist.id
     }.also { it.invokeOnCompletion { _isDeletingPlaylist.value = false } }
 
     /**
@@ -524,7 +548,7 @@ class NavidromePlaylistViewModel @Inject constructor(
                     null
                 }
             }
-            refusal?.let(::showEditError)
+            if (refusal != null && api.isCurrent()) showEditError(refusal)
             reloadPlaylistDetail(api, playlist.id)
         }.invokeOnCompletion { _isRemovingTrack.value = false }
     }
@@ -555,9 +579,9 @@ class NavidromePlaylistViewModel @Inject constructor(
      */
     private suspend fun reloadPlaylistDetail(currentApi: NavidromeApi, id: String) {
         // Only the open playlist: a remove on A that answers after B was opened must not show A's rows in B.
-        if (_selectedPlaylist.value?.id != id) return
+        if (_selectedPlaylist.value?.id != id || !currentApi.isCurrent()) return
         val gen = ++detailGen
-        fun stale() = gen != detailGen || _selectedPlaylist.value?.id != id
+        fun stale() = gen != detailGen || _selectedPlaylist.value?.id != id || !currentApi.isCurrent()
         try {
             val (updatedPlaylist, tracks) = currentApi.getPlaylist(id)
             if (stale()) return
@@ -570,7 +594,7 @@ class NavidromePlaylistViewModel @Inject constructor(
             if (stale()) return
             _playlistTracks.value = emptyList()
             _playlistDetailState.value =
-                LoadState.Error((e as? NavidromeApiException)?.userMessage(currentApi) ?: loadErrorMessage(e))
+                LoadState.Error((e as? NavidromeApiException)?.userMessage(currentApi) ?: loadErrorMessage(e, currentApi))
         }
     }
 
@@ -580,19 +604,20 @@ class NavidromePlaylistViewModel @Inject constructor(
      * "Error" alert instead of replacing the list (PR #123 review).
      */
     private suspend fun loadPlaylistsInternal(currentApi: NavidromeApi) {
+        if (!currentApi.isCurrent()) return // never mark the new account's list Loading for the old one
         val shown = _playlistsState.value == LoadState.Loaded || _playlistsState.value == LoadState.Empty
         if (!shown) _playlistsState.value = LoadState.Loading
         try {
             val loaded = currentApi.getPlaylists()
                 .sortedBy { it.name.lowercase() }
-            if (_api.value !== currentApi) return // the account changed meanwhile
+            if (!currentApi.isCurrent()) return // the account changed meanwhile
             _playlists.value = loaded
             _playlistsState.value = if (loaded.isEmpty()) LoadState.Empty else LoadState.Loaded
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (_api.value !== currentApi) return
-            val message = (e as? NavidromeApiException)?.userMessage(currentApi) ?: loadErrorMessage(e)
+            if (!currentApi.isCurrent()) return
+            val message = (e as? NavidromeApiException)?.userMessage(currentApi) ?: loadErrorMessage(e, currentApi)
             if (shown) showEditError(message) else _playlistsState.value = LoadState.Error(message)
         }
     }

@@ -87,8 +87,11 @@ fun NavidromePlaylistDetailScreen(
 
     // Leave once the server has deleted it; on failure the error shows here. Read from the
     // ViewModel, so it still happens after a rotation (beads_adagio-qvab).
-    LaunchedEffect(deletedId) {
-        if (deletedId == playlistId) onBack()
+    // Also leave when the account changed, so the old account's playlist id is never loaded
+    // from the new account's server (PR #123 review).
+    val leave by viewModel.leaveDetail.collectAsStateWithLifecycle()
+    LaunchedEffect(deletedId, leave) {
+        if (deletedId == playlistId || leave) onBack()
     }
 
     // Load playlist detail on first appearance.
