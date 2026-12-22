@@ -916,6 +916,28 @@ class ABSProgressSyncQueueTest {
     }
 
     @Test
+    fun `after an address edit a flush to the new address waits for one still sending to the old address`() = runTest {
+        val queue = queue()
+        queue.enqueue(update("book1", 10.0, 1_000, readOrder = 1), ann)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val slow = server()
+        coEvery { slow.batchUpdateProgress(any()) } coAnswers { batches += firstArg<List<AbsProgressUpdate>>(); gate.await() }
+        val old = async { queue.flush(slow, ann) }
+        runCurrent()
+        val moved = account("a", "https://one.example:8443", "ann")
+        accounts = listOf(moved, other)
+        queue.accountEdited(ann, moved)
+        queue.enqueue(update("book1", 20.0, 2_000, readOrder = 2), moved)
+        val new = async { queue.flush(server(), moved) }
+        runCurrent()
+        assertEquals("nothing sent to the new address before the old send lands", 1, batches.size)
+        gate.complete(Unit)
+        old.await()
+        assertTrue(new.await())
+        assertEquals(20.0, batches.last().single().currentTime, 0.0)
+    }
+
+    @Test
     fun `places from playback that started before an address edit go to the new address`() = runTest {
         val queue = queue()
         queue.enqueue(update("book1", 10.0, 1_000, readOrder = 1), ann)

@@ -336,7 +336,7 @@ class AccountManagerAccountSafetyTest {
         manager.awaitInitialLoad()
         val edited = abs.copy(type = signIn.copy(host = "https://abs.example:8443"))
         var seen: List<Account>? = null
-        coEvery { places.accountEdited(abs, edited) } answers { seen = manager.accounts.value }
+        coEvery { places.accountEdited(abs, edited) } coAnswers { kotlinx.coroutines.yield(); seen = manager.accounts.value }
         val editing = launch(mainDispatcherRule.dispatcher) { manager.updateAccount(edited) }
         val other = launch(mainDispatcherRule.dispatcher) { manager.toggleAccountEnabled("a") }
         editing.cancel()

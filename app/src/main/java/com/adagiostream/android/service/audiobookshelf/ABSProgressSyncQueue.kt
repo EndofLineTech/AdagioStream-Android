@@ -80,6 +80,12 @@ class ABSProgressSyncQueue(
      */
     private val flushes = ConcurrentHashMap<String, Mutex>()
 
+    /**
+     * One flush at a time per account as well, taken before [flushes]: after an address edit its key differs, and a
+     * send still on its way to the old address must not land after a newer one to the new address (beads_adagio-h0fp).
+     */
+    private val accountFlushes = ConcurrentHashMap<String, Mutex>()
+
     private val reads = AtomicLong()
 
     /** The last [nextReadOrder] handed out before [deleteAll]: a place read by then is never taken again. */
@@ -298,8 +304,9 @@ class ABSProgressSyncQueue(
      * (a stale update never replaces a newer queued one).
      */
     fun enqueue(update: AbsProgressUpdate, account: Account) {
-        val own = update.copy(owner = owner(current(account), update.libraryItemId))
         synchronized(lock) {
+            // In the lock: an edit moving the places meanwhile would miss it (beads_adagio-h0fp).
+            val own = update.copy(owner = owner(current(account), update.libraryItemId))
             if (own.fromBeforeDeletion) return
             read()
             sent[sentKey(own)]?.let { if (own < it) return }
@@ -313,8 +320,8 @@ class ABSProgressSyncQueue(
      * so sending it again would set back a newer one from another device (beads_adagio-h16b).
      */
     fun synced(update: AbsProgressUpdate, account: Account) {
-        val own = update.copy(owner = owner(current(account), update.libraryItemId))
         synchronized(lock) {
+            val own = update.copy(owner = owner(current(account), update.libraryItemId))
             if (own.fromBeforeDeletion) return
             read()
             noteSent(own)
@@ -328,8 +335,8 @@ class ABSProgressSyncQueue(
      * when nothing is queued for it — resume precedence level 2 (bead .1.5).
      */
     fun pendingPosition(account: Account, libraryItemId: String, episodeId: String? = null): Double? {
-        val who = owner(current(account), libraryItemId)
         return synchronized(lock) {
+            val who = owner(current(account), libraryItemId)
             read()
             pending.filter { it.libraryItemId == libraryItemId && it.episodeId == episodeId && it.isFor(who) }.maxOrNull()
         }?.takeUnless { it.onServer }?.currentTime
@@ -394,7 +401,9 @@ class ABSProgressSyncQueue(
      * to the server (trivially true when it has none).
      */
     suspend fun flush(api: AudiobookshelfApi, account: Account): Boolean =
-        flushes.computeIfAbsent(flushKey(account)) { Mutex() }.withLock { send(api, account) }
+        accountFlushes.computeIfAbsent(account.id) { Mutex() }.withLock {
+            flushes.computeIfAbsent(flushKey(account)) { Mutex() }.withLock { send(api, account) }
+        }
 
     private suspend fun send(api: AudiobookshelfApi, account: Account): Boolean {
         val own = synchronized(lock) {
