@@ -297,7 +297,7 @@ class NavidromePlaylistViewModel @Inject constructor(
      */
     private fun edit(
         fallback: String,
-        onError: () -> Unit = {},
+        onError: suspend (NavidromeApi) -> Unit = {},
         block: suspend (NavidromeApi) -> Unit,
     ): Deferred<Boolean> {
         val currentApi = browseApi()
@@ -313,8 +313,8 @@ class NavidromePlaylistViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                onError()
                 _playlistEditError.value = playlistEditMessage(e, fallback)
+                onError(currentApi)
                 false
             }
         }
@@ -420,7 +420,10 @@ class NavidromePlaylistViewModel @Inject constructor(
      * Optimistically removes the row locally, then — once the server call
      * succeeds — refreshes the playlist from the server so the client converges
      * on canonical state (e.g. if another client edited the playlist concurrently).
-     * On API failure the optimistic removal is reverted and the user told.
+     * On API failure the user is told and the playlist is reloaded from the server,
+     * never put back: the server may have removed the song even though its answer
+     * was lost (timeout, connection reset), and a restored list would make the next
+     * index-based removal hit the wrong song (PR #107 review, P1).
      *
      * Ignores calls while a removal is already in flight ([isRemovingTrack]) —
      * without this, a fast double-tap could fire a second `updatePlaylist` whose
@@ -438,7 +441,8 @@ class NavidromePlaylistViewModel @Inject constructor(
         _isRemovingTrack.value = true
         _playlistTracks.value = oldTracks.toMutableList().apply { removeAt(index) }
 
-        edit("Failed to remove track.", onError = { _playlistTracks.value = oldTracks }) { api ->
+        // isRemovingTrack stays true through the reload, so no row can be removed from a stale list.
+        edit("Failed to remove track.", onError = { api -> reloadPlaylistDetail(api, playlist.id) }) { api ->
             api.updatePlaylist(id = playlist.id, indicesToRemove = listOf(index))
             // Refresh from server afterward for canonical state (baw.9.2).
             reloadPlaylistDetail(api, playlist.id)
@@ -450,8 +454,9 @@ class NavidromePlaylistViewModel @Inject constructor(
     // -------------------------------------------------------------------------
 
     /**
-     * Reloads the open playlist after an edit that worked (iOS `loadPlaylist`). A failed
-     * reload shows on the detail screen as a load error, not as a failed edit.
+     * Reloads the open playlist after an edit (iOS `loadPlaylist`). A failed reload
+     * shows on the detail screen as a load error and empties the list, so no stale
+     * row is left to remove by index.
      */
     private suspend fun reloadPlaylistDetail(currentApi: NavidromeApi, id: String) {
         try {
@@ -461,10 +466,10 @@ class NavidromePlaylistViewModel @Inject constructor(
             _playlistDetailState.value = if (tracks.isEmpty()) LoadState.Empty else LoadState.Loaded
         } catch (e: CancellationException) {
             throw e
-        } catch (e: NavidromeApiException) {
-            _playlistDetailState.value = LoadState.Error(e.playlistUserMessage)
         } catch (e: Exception) {
-            _playlistDetailState.value = LoadState.Error(loadErrorMessage(e))
+            _playlistTracks.value = emptyList()
+            _playlistDetailState.value =
+                LoadState.Error((e as? NavidromeApiException)?.playlistUserMessage ?: loadErrorMessage(e))
         }
     }
 
