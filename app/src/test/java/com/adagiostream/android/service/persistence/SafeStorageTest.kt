@@ -392,7 +392,7 @@ class SafeStorageTest {
         val playlists = listOf(CustomPlaylist(name = "P"))
         service.saveCustomPlaylists(playlists)
         service.saveSettings(AppSettings(debugLoggingEnabled = true, sxmChannelGroups = emptySet()))
-        assertEquals(StoredForExport(songs, playlists, service.loadSettings()), service.loadForExport())
+        assertEquals(StoredForExport(songs, playlists, service.loadSettings(), listOf("old")), service.loadForExport())
         assertTrue(service.loadForExport().settings.debugLoggingEnabled)
 
         val way = "start over with Settings → Advanced → Delete All My Data."
@@ -418,5 +418,28 @@ class SafeStorageTest {
             assertTrue(file.delete() && good.renameTo(file))
         }
         assertEquals(songs, service.loadForExport().lovedTracks)
+    }
+
+    /** beads_adagio-lqf4: as on iOS, an export without the accounts this version can't read would look complete. */
+    @Test
+    fun `the export is refused while an account of an unknown type is stored`() = runTest {
+        writeAccountsFile("[$fromNewerVersion,${json.encodeToString(m3u)}]")
+        assertEquals(
+            "Some of your saved accounts can't be read by this version of the app, so nothing was exported. " +
+                "Update the app and try again.",
+            runCatching { service.loadForExport() }.exceptionOrNull()?.message,
+        )
+        writeAccountsFile(json.encodeToString(listOf(m3u)))
+        assertEquals(emptyList<String>(), service.loadForExport().favorites)
+        // A disabled account is known, so not refused.
+        writeAccountsFile(json.encodeToString(all))
+        assertEquals(emptyList<String>(), service.loadForExport().favorites)
+    }
+
+    /** beads_adagio-lqf4: the stored favourites, also those of accounts that are off or failed to load. */
+    @Test
+    fun `the export takes the favourites from the stored file`() = runTest {
+        service.saveFavoriteIds(listOf("Jazz FM|http://tv.example/1.ts", "Off Air|http://off.example/2.ts"))
+        assertEquals(listOf("Jazz FM|http://tv.example/1.ts", "Off Air|http://off.example/2.ts"), service.loadForExport().favorites)
     }
 }

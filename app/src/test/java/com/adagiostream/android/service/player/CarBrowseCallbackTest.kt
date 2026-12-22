@@ -4,13 +4,23 @@ import androidx.media3.session.LibraryResult
 import com.adagiostream.android.model.EPGEntry
 import com.adagiostream.android.model.epgKey
 import com.adagiostream.android.testutil.TestFixtures.makeChannel
+import android.os.Looper
+import io.mockk.coEvery
 import io.mockk.every
+import io.mockk.verify
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaSession
+import com.adagiostream.android.model.ChannelGroup
+import com.adagiostream.android.model.CustomPlaylist
+import com.adagiostream.android.model.CustomPlaylistEntry
+import com.adagiostream.android.model.CustomPlaylistGroup
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 
 @RunWith(RobolectricTestRunner::class)
 class CarBrowseCallbackTest {
@@ -40,5 +50,69 @@ class CarBrowseCallbackTest {
 
         val found = callback.onGetSearchResult(mockk(), mockk(relaxed = true), "jazz", 0, 10, null).get().value!!
         assertEquals(listOf("Late Night"), found.map { it.mediaMetadata.subtitle.toString() })
+    }
+
+    private fun root(
+        accountsProblem: String?,
+        shownGroups: List<ChannelGroup> = emptyList(),
+        shownPlaylists: List<CustomPlaylist> = emptyList(),
+    ): List<Pair<String, String>> {
+        service.accountManager = mockk(relaxed = true) {
+            every { groups } returns MutableStateFlow(shownGroups)
+            every { channels } returns MutableStateFlow(emptyList())
+            every { accounts } returns MutableStateFlow(emptyList())
+            every { lovedTracks } returns MutableStateFlow(emptyList())
+            coEvery { storedAccountsProblem() } returns accountsProblem
+        }
+        service.customPlaylistManager = mockk { every { playlists } returns MutableStateFlow(shownPlaylists) }
+        val result = callback.onGetChildren(mockk(), mockk(relaxed = true), "root", 0, 100, null)
+        shadowOf(Looper.getMainLooper()).idle()
+        return result.get().value!!.map { it.mediaMetadata.title.toString() to it.mediaMetadata.subtitle.toString() }
+    }
+
+    /** beads_adagio-4gk: as CarPlay says, not an ordinary empty list. */
+    @Test
+    fun `the car says when the saved accounts can't be read`() {
+        assertEquals(listOf("Can't read your accounts" to "Open Adagio Stream on your phone"), root("Your saved accounts can't be read"))
+        assertEquals(listOf("Favorites" to "No favorites yet"), root(null))
+    }
+
+    /** As on CarPlay: only when nothing else is there. */
+    @Test
+    fun `the car shows playlists and groups that are there, not the accounts message`() {
+        val problem = "Your saved accounts can't be read"
+        val playlist = CustomPlaylist(
+            name = "Mine",
+            groups = listOf(CustomPlaylistGroup(name = "G", entries = listOf(CustomPlaylistEntry(name = "Cam", streamURL = "http://h/1.ts")))),
+        )
+        assertEquals(listOf("Favorites" to "No favorites yet", "Mine" to "1 streams"), root(problem, shownPlaylists = listOf(playlist)))
+        val group = ChannelGroup(name = "News", channels = listOf(makeChannel()))
+        assertEquals(listOf("Favorites" to "No favorites yet", "News" to "1 channels"), root(problem, shownGroups = listOf(group)))
+    }
+
+    @Test
+    fun `the car's root is refreshed when the accounts become unreadable or readable again`() {
+        val problem = MutableStateFlow<String?>(null)
+        service.accountManager = mockk(relaxed = true) {
+            every { unreadableAccountsError } returns problem
+            every { groups } returns MutableStateFlow(emptyList())
+            every { accounts } returns MutableStateFlow(emptyList())
+        }
+        service.customPlaylistManager = mockk { every { playlists } returns MutableStateFlow(emptyList()) }
+        val car = mockk<MediaSession.ControllerInfo>()
+        val session = mockk<MediaLibraryService.MediaLibrarySession>(relaxed = true) {
+            every { connectedControllers } returns listOf(car)
+        }
+        service.mediaLibrarySession = session
+
+        service.refreshRootWhenAccountsProblemChanges()
+        shadowOf(Looper.getMainLooper()).idle()
+        verify(exactly = 0) { session.notifyChildrenChanged(car, "root", any(), any()) }
+
+        problem.value = "Your saved accounts can't be read"
+        shadowOf(Looper.getMainLooper()).idle()
+        problem.value = null
+        shadowOf(Looper.getMainLooper()).idle()
+        verify(exactly = 2) { session.notifyChildrenChanged(car, "root", 1, null) }
     }
 }
