@@ -267,6 +267,17 @@ data class AbsAudioTrack(
 // Batched progress upload (PATCH /api/me/progress/batch/update)
 // -----------------------------------------------------------------------------
 
+/** Whose place a queued [AbsProgressUpdate] is; see [ABSProgressSyncQueue]. */
+@Serializable
+data class PlaceOwner(
+    /** Null: not known. */
+    val accountId: String? = null,
+    /** Stands for the server's user ID, or else the user name, which are not stored; null when neither is known. */
+    val user: String? = null,
+    /** Accounts with a newer place for the item, when it is not known whose this is. */
+    val notFor: Set<String> = emptySet(),
+)
+
 /**
  * One item's progress for `PATCH /api/me/progress/batch/update`. The request
  * body is a BARE JSON array of these.
@@ -287,6 +298,8 @@ data class AbsProgressUpdate(
     val lastUpdate: Long,
     /** Which was read first since the app started, whatever the clock does; 0 for one from before. */
     @Transient val readOrder: Long = 0,
+    /** Only for [ABSProgressSyncQueue], never sent; null for one queued before it was recorded (beads_adagio-10ev). */
+    val owner: PlaceOwner? = null,
 ) : Comparable<AbsProgressUpdate> {
     override fun compareTo(other: AbsProgressUpdate) = compareValuesBy(this, other, { it.readOrder }, { it.lastUpdate })
 

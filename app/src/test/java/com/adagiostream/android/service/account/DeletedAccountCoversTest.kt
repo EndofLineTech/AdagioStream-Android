@@ -97,7 +97,7 @@ class DeletedAccountCoversTest {
         CoverProvider.forget()
         manager.awaitInitialLoad()
         assertEquals(4, manager.channels.value.size)
-        uris = covers.mapValues { CoverProvider.uriFor(it.value) }
+        uris = covers.mapValues { CoverProvider.uriFor(it.value)!! }
         assertEquals(covers.keys, known())
     }
 

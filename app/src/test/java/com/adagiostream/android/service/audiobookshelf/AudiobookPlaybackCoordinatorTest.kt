@@ -182,7 +182,7 @@ class AudiobookPlaybackCoordinatorTest {
     @Before
     fun setUp() {
         player = FakeAudiobookFilePlayer()
-        queue = ABSProgressSyncQueue(File(tmp.root, "queue.json"))
+        queue = ABSProgressSyncQueue(File(tmp.root, "queue.json").apply { delete() }) // some tests set up more than once
         playerState = MutableStateFlow(PlaybackState.Playing)
         sourceFlow = MutableStateFlow(null)
         player.sourceFlow = sourceFlow
@@ -193,6 +193,7 @@ class AudiobookPlaybackCoordinatorTest {
         coEvery { api.syncSession(any(), any(), any(), any()) } returns Unit
         coEvery { api.closeSession(any()) } returns Unit
         coEvery { api.batchUpdateProgress(any()) } returns Unit
+        coEvery { api.getItem(any()) } answers { AbsLibraryItem(id = firstArg()) }
         every { api.resolveContentUrl(any()) } answers {
             ("https://abs.example" + firstArg<String>() + "?token=x").toHttpUrl()
         }
@@ -275,7 +276,7 @@ class AudiobookPlaybackCoordinatorTest {
     fun `pending offline queue position beats the session currentTime`() = runTest {
         // Flush fails (batch endpoint down) so the queued position survives.
         coEvery { api.batchUpdateProgress(any()) } throws AudiobookshelfApiException.ServerError(503)
-        queue.enqueue(AbsProgressUpdate.of("book1", currentTime = 200.0, duration = 400.0, lastUpdate = 1L))
+        queue.enqueue(AbsProgressUpdate.of("book1", currentTime = 200.0, duration = 400.0, lastUpdate = 1L), account)
         coEvery { api.openPlaybackSession(any(), any(), any(), any()) } returns session(currentTime = 50.0)
 
         coordinator().playAudiobook(account, "book1")
@@ -295,7 +296,7 @@ class AudiobookPlaybackCoordinatorTest {
 
     @Test
     fun `queued progress is flushed before the session opens`() = runTest {
-        queue.enqueue(AbsProgressUpdate.of("book1", currentTime = 200.0, duration = 400.0, lastUpdate = 1L))
+        queue.enqueue(AbsProgressUpdate.of("book1", currentTime = 200.0, duration = 400.0, lastUpdate = 1L), account)
         coordinator().playAudiobook(account, "book1")
         // Successful flush cleared the queue, so resume fell through to the
         // session currentTime (0.0) — never rewound, the server got 200 first.
@@ -487,7 +488,7 @@ class AudiobookPlaybackCoordinatorTest {
         player.positionMs = 30_000
 
         c.seekTo(30.0)
-        assertEquals(30.0, queue.pendingPosition("book1")!!, 1e-9)
+        assertEquals(30.0, queue.pendingPosition(account, "book1")!!, 1e-9)
     }
 
     // ---- cross-source takeover (review B1) --------------------------------
@@ -612,7 +613,7 @@ class AudiobookPlaybackCoordinatorTest {
             AudiobookshelfApiException.Unreachable(IOException("no route"))
         coEvery { api.batchUpdateProgress(any()) } throws
             AudiobookshelfApiException.Unreachable(IOException("no route"))
-        queue.enqueue(AbsProgressUpdate.of("book1", currentTime = 200.0, duration = 400.0, lastUpdate = 1L))
+        queue.enqueue(AbsProgressUpdate.of("book1", currentTime = 200.0, duration = 400.0, lastUpdate = 1L), account)
 
         coordinator(FakeOfflineSource(offlineBook(currentTime = 50.0))).playAudiobook(account, "book1")
 
@@ -633,7 +634,7 @@ class AudiobookPlaybackCoordinatorTest {
 
         c.seekTo(30.0)
         coVerify(exactly = 0) { api.syncSession(any(), any(), any(), any()) }
-        assertEquals(30.0, queue.pendingPosition("book1")!!, 1e-9)
+        assertEquals(30.0, queue.pendingPosition(account, "book1")!!, 1e-9)
         assertTrue(offline.savedPositions.contains("book1" to 30.0))
     }
 
@@ -793,12 +794,12 @@ class AudiobookPlaybackCoordinatorTest {
         assertEquals("ep1", queued.episodeId)
         assertEquals(30.0, queued.currentTime, 1e-9)
         // Strictly keyed (itemId, episodeId) — never collapsed onto the show key.
-        assertEquals(30.0, queue.pendingPosition("show1", "ep1")!!, 1e-9)
-        assertNull(queue.pendingPosition("show1"))
+        assertEquals(30.0, queue.pendingPosition(account, "show1", "ep1")!!, 1e-9)
+        assertNull(queue.pendingPosition(account, "show1"))
 
         // The batch flush body carries the episodeId through to the server.
         coEvery { api.syncSession(any(), any(), any(), any()) } returns Unit
-        queue.flush(api)
+        queue.flush(api, account)
         coVerify(exactly = 1) {
             api.batchUpdateProgress(match { it.single().episodeId == "ep1" })
         }
@@ -810,6 +811,7 @@ class AudiobookPlaybackCoordinatorTest {
         coEvery { api.batchUpdateProgress(any()) } throws AudiobookshelfApiException.ServerError(503)
         queue.enqueue(
             AbsProgressUpdate.of("show1", episodeId = "ep1", currentTime = 900.0, duration = 1800.0, lastUpdate = 1L),
+            account,
         )
         coEvery { api.openPlaybackSession("show1", "ep1", any(), any()) } returns
             episodeSession("esess1", currentTime = 50.0)
@@ -824,6 +826,7 @@ class AudiobookPlaybackCoordinatorTest {
         coEvery { api.batchUpdateProgress(any()) } throws AudiobookshelfApiException.ServerError(503)
         queue.enqueue(
             AbsProgressUpdate.of("show1", episodeId = "ep2", currentTime = 900.0, duration = 1800.0, lastUpdate = 1L),
+            account,
         )
         coEvery { api.openPlaybackSession("show1", "ep1", any(), any()) } returns
             episodeSession("esess1", currentTime = 50.0)
@@ -1373,8 +1376,8 @@ class AudiobookPlaybackCoordinatorTest {
             },
             "end not sent yet" to {
                 coEvery { api.batchUpdateProgress(any()) } throws IOException("offline")
-                queue.enqueue(AbsProgressUpdate.of("book1", currentTime = 400.0, duration = 400.0, isFinished = true, lastUpdate = 1))
-                queue.enqueue(AbsProgressUpdate.of("show1", "ep1", currentTime = 1_800.0, duration = 1_800.0, isFinished = true, lastUpdate = 1))
+                queue.enqueue(AbsProgressUpdate.of("book1", currentTime = 400.0, duration = 400.0, isFinished = true, lastUpdate = 1), account)
+                queue.enqueue(AbsProgressUpdate.of("show1", "ep1", currentTime = 1_800.0, duration = 1_800.0, isFinished = true, lastUpdate = 1), account)
             },
             "offline" to { coEvery { api.openPlaybackSession(any(), any(), any(), any()) } throws IOException("offline") },
             "can't tell" to {
@@ -1799,6 +1802,26 @@ class AudiobookPlaybackCoordinatorTest {
         offline = true
         listenTo(80)
         assertEquals("newer", 80.0, queue.snapshot().single().currentTime, 0.0)
+    }
+
+    @Test
+    fun `a place from one account waits while another one is used, and goes out with its own`() = runTest {
+        coEvery { api.syncSession("sess1", any(), any(), any()) } throws IOException("offline")
+        coEvery { api.openPlaybackSession("book2", any(), any(), any()) } returns session("sess2")
+        coEvery { api.openPlaybackSession("book3", any(), any(), any()) } returns session("sess3")
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        player.positionMs = 30_000
+        c.onTick()
+
+        c.stop()
+        c.playAudiobook(account.copy(id = "acct2"), "book2")
+        c.onAppBackground()
+        coVerify(exactly = 0) { api.batchUpdateProgress(any()) }
+
+        c.playAudiobook(account, "book3")
+        coVerify(exactly = 1) { api.batchUpdateProgress(match { it.single().currentTime == 30.0 }) }
+        assertTrue(queue.isEmpty)
     }
 
     @Test

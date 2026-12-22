@@ -1,8 +1,18 @@
 package com.adagiostream.android.service.audiobookshelf
 
+import com.adagiostream.android.model.Account
+import com.adagiostream.android.model.AccountType
+import com.adagiostream.android.service.persistence.SafeFiles
+import com.adagiostream.android.util.DebugLogger
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
+import java.util.Base64
+import java.util.UUID
 
 /**
  * Disk-persisted offline progress queue for Audiobookshelf — port of iOS
@@ -14,122 +24,264 @@ import java.io.File
  * background, or before opening a new playback session).
  *
  * Semantics:
- *  - ONE entry per `(libraryItemId, episodeId)` pair — the place read last wins,
+ *  - ONE entry per account and `(libraryItemId, episodeId)` pair — the place read last wins,
  *    by [AbsProgressUpdate.readOrder] and only then by `lastUpdate`, so neither a
  *    late stale update nor a clock set back can rewind a newer position, queued
  *    or already on the server ([synced]).
+ *  - [flush] sends an account's own entries only ([isFor]), and of those only the ones for items its
+ *    server has. The rest wait: an account that is off, signed out or deleted loses nothing.
  *  - [flush] clears ONLY the exact snapshot it sent: entries enqueued while
  *    the batch request is in flight survive for the next flush.
  *  - [pendingPosition] seeds resume so reconnecting never rewinds behind a
  *    position reached offline.
  *
- * Persistence is a plain JSON array in [file] (app files dir), loaded on
- * construction; the file is deleted when the queue drains. Corrupt/unreadable
- * files degrade to an empty queue.
+ * Persistence is a plain JSON array in [file] (app files dir), read at the first use and
+ * deleted when the queue drains; see [read] and [persist] for a file that can't be read.
  */
-class ABSProgressSyncQueue(private val file: File) {
+class ABSProgressSyncQueue(
+    private val file: File,
+    /** For temporary files and copies of damaged ones; see [SafeFiles]. */
+    asideDir: File = file.parentFile!!,
+    /** All stored accounts; empty while they are not read. */
+    private val accounts: () -> List<Account> = { emptyList() },
+) {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val lock = Any()
-    private var pending: List<AbsProgressUpdate> = load()
+    private val files = SafeFiles { asideDir }
 
-    /** The newest place the server has, by item and episode. */
-    private val sent = mutableMapOf<Pair<String, String?>, AbsProgressUpdate>()
+    /** Takes the places while [file] can't be read, until [file] takes them all ([persist]). */
+    private val meanwhile = File(file.parentFile, "${file.name}.meanwhile")
 
-    private fun noteSent(update: AbsProgressUpdate) =
-        sent.merge(update.libraryItemId to update.episodeId, update, ::maxOf)
+    /** Those of the two that were not read yet. They are not written. */
+    private val unread = mutableSetOf(file, meanwhile)
 
-    private fun load(): List<AbsProgressUpdate> = try {
-        if (file.exists()) json.decodeFromString(file.readText()) else emptyList()
-    } catch (_: Exception) {
-        emptyList()
-    }
+    /** Both are read and [file] holds all: only then are places sent, or dropped because the server has newer ones. */
+    private val settled get() = unread.isEmpty() && !meanwhile.exists()
+    private var pending = emptyList<AbsProgressUpdate>()
+
+    /** The newest place each account's server has, by account, item and episode. */
+    private val sent = mutableMapOf<Triple<String?, String, String?>, AbsProgressUpdate>()
+
+    private fun sentKey(update: AbsProgressUpdate) = Triple(update.owner?.accountId, update.libraryItemId, update.episodeId)
+
+    private fun noteSent(update: AbsProgressUpdate) = sent.merge(sentKey(update), update, ::maxOf)
 
     /**
-     * Best-effort persist — a failed disk write must never break playback.
-     * Writes a sibling temp file then renames it over the target (review M3):
-     * [load] degrades corrupt JSON to an empty queue, so a crash mid-write on
-     * the real file would silently drop ALL queued progress.
+     * Reads what was not read yet (beads_adagio-2y9). Call before every use of [pending], with [lock] held. A file
+     * that can't be read for the moment is tried again at the next use, and until then not written: places go to
+     * [meanwhile], or stay in memory if that one can't be read either. A damaged one counts as empty, and a copy
+     * of it is kept when it is replaced.
      */
-    private fun persist() {
-        try {
-            if (pending.isEmpty()) {
-                file.delete()
-                return
+    private fun read() {
+        if (unread.isEmpty()) return
+        var merged = false
+        for (source in unread.toList()) {
+            val stored = load(source) ?: continue
+            unread -= source
+            if (stored.isEmpty() && (pending.isEmpty() || source == meanwhile)) continue
+            val before = pending
+            if (before.isEmpty()) {
+                pending = stored // nothing to merge: no write
+                continue
             }
-            val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.writeText(json.encodeToString(pending))
-            if (!tmp.renameTo(file)) {
-                // Some filesystems refuse rename-over-existing; fall back.
-                file.delete()
-                tmp.renameTo(file)
-            }
-        } catch (_: Exception) {
-            // Best-effort.
+            // What is in [meanwhile] or was read since the start is newer than what is in [file], whatever the clock
+            // says: [persist] never writes [file] while [meanwhile] is there.
+            val (older, newer) = if (source == file) stored to before else before to stored
+            pending = emptyList()
+            (older.map { if (it.readOrder == 0L) it.copy(readOrder = -1) else it } + newer).forEach(::add)
+            merged = true
+        }
+        if (merged || unread.isEmpty() && meanwhile.exists()) persist()
+    }
+
+    /** Null when [source] can't be read for the moment. */
+    private fun load(source: File): List<AbsProgressUpdate>? = try {
+        files.tracked(source) {
+            if (source.exists()) json.decodeFromString<List<AbsProgressUpdate>>(source.readText()) else emptyList()
+        }
+    } catch (_: IllegalArgumentException) {
+        emptyList()
+    } catch (_: Exception) {
+        null
+    }
+
+    /** A place from a file, which the server or [pending] may have a newer one for. */
+    private fun add(stored: AbsProgressUpdate) {
+        if (stored.owner?.accountId == null) {
+            if (stored !in pending) pending = pending + stored
+        } else if (sent[sentKey(stored)]?.let { stored < it } != true) {
+            replace(stored, kept = true)
         }
     }
 
     /**
-     * Adds [update], deduping to one entry per `(libraryItemId, episodeId)`
+     * Best-effort: a failed write must never break playback. It leaves the file as it was; the next one brings all.
+     * Until [settled], all goes to [meanwhile], and once both are read [file] takes it in one step. So [meanwhile] is
+     * never older than [file], whatever is killed or fails when. Nothing is written while [meanwhile] is not read.
+     */
+    private fun persist() {
+        if (meanwhile in unread) return
+        try {
+            if (file in unread || meanwhile.exists()) {
+                files.write(meanwhile, json.encodeToString(pending).toByteArray())
+                if (file !in unread) files.move(meanwhile, file)
+            } else if (pending.isEmpty()) {
+                files.delete(file)
+            } else {
+                files.write(file, json.encodeToString(pending).toByteArray())
+            }
+        } catch (e: Exception) {
+            DebugLogger.log("Saving the audiobook places failed: ${e::class.simpleName}", DebugLogger.Category.PLAYER)
+        }
+    }
+
+    // ---- Whose place it is (beads_adagio-10ev) -----------------------------
+
+    /** [account] as the owner of a place in [libraryItemId]. The item in the hash keeps it from being looked up in a list. */
+    private fun owner(account: Account, libraryItemId: String) = PlaceOwner(
+        accountId = account.id,
+        user = (account.type as? AccountType.Audiobookshelf)?.let { userOf(it) }
+            ?.let { UUID.nameUUIDFromBytes("$libraryItemId $it".toByteArray()).toString() },
+    )
+
+    /**
+     * Who signed in, for the same user's account added again or on a new phone: the server's user ID, which every
+     * Audiobookshelf sign-in names, also a single sign-on one; else the user name. Null: held for this account only.
+     */
+    private fun userOf(abs: AccountType.Audiobookshelf): String? =
+        listOfNotNull(abs.accessToken, abs.refreshToken).firstNotNullOfOrNull(::userIdIn)?.let { "id $it" }
+            ?: abs.username?.let { "name ${it.lowercase()}" }
+
+    /** The `userId` in a sign-in token's payload; its signature is not checked: the token is the app's own. */
+    private fun userIdIn(token: String): String? = runCatching {
+        val payload = String(Base64.getUrlDecoder().decode(token.split('.')[1].trimEnd('=')))
+        json.parseToJsonElement(payload).jsonObject["userId"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
+    }.getOrNull()
+
+    /**
+     * Whether [who] may send this place or go on from it; both need the item on their server as well.
+     *  - The same account, unless it was changed to another user since.
+     *  - The same user's new account, when the one it was read with is gone (deleted and added again, or a new phone).
+     *  - A place queued by an older version doesn't say whose it is. It is [who]'s unless another account is on the same
+     *    server: then it could be another person's, so it is kept but goes to neither.
+     *    ponytail: compares host names, so two people on one server under two addresses are not told apart.
+     */
+    private fun AbsProgressUpdate.isFor(who: PlaceOwner): Boolean {
+        val id = owner?.accountId
+        if (id == who.accountId) return owner?.user == null || who.user == null || owner.user == who.user
+        val stored = accounts()
+        val account = stored.find { it.id == who.accountId } ?: return false
+        if (id != null) return owner?.user != null && owner.user == who.user && stored.none { it.id == id }
+        return who.accountId !in owner?.notFor.orEmpty() && stored.none { it.id != account.id && it.host() == account.host() }
+    }
+
+    private fun Account.host() = (type as? AccountType.Audiobookshelf)?.let { it.host.toHttpUrlOrNull()?.host ?: "" }
+
+    private fun record(update: AbsProgressUpdate, kept: Boolean) {
+        val before = pending
+        replace(update, kept)
+        if (pending != before) persist()
+    }
+
+    /** Puts [update] in the place of its owner's older ones, if it is to be [kept] and none is newer. */
+    private fun replace(update: AbsProgressUpdate, kept: Boolean) {
+        val who = update.owner ?: return
+        val (own, others) = pending.partition { it.sameItemAs(update) && it.isFor(who) }
+        val newer = own.filter { it > update }
+        pending = others.map { if (it.sameItemAs(update)) it.notFor(who) else it } + newer +
+            listOfNotNull(update.takeIf { kept && newer.isEmpty() })
+    }
+
+    /** [who] has a newer place: if it ever turns out that this one could only be theirs, it must not set them back. */
+    private fun AbsProgressUpdate.notFor(who: PlaceOwner): AbsProgressUpdate {
+        if (owner?.accountId != null || who.accountId == null) return this
+        return copy(owner = PlaceOwner(notFor = owner?.notFor.orEmpty() + who.accountId))
+    }
+
+    /**
+     * Adds [update], read with [account], deduping to one entry per account and `(libraryItemId, episodeId)`
      * and keeping the newest entry
      * (a stale update never replaces a newer queued one).
      */
-    fun enqueue(update: AbsProgressUpdate) {
+    fun enqueue(update: AbsProgressUpdate, account: Account) {
+        val own = update.copy(owner = owner(account, update.libraryItemId))
         synchronized(lock) {
-            sent[update.libraryItemId to update.episodeId]?.let { if (update < it) return }
-            val existing = pending.firstOrNull { it.sameItemAs(update) }
-            if (existing != null && existing >= update) return
-            pending = pending.filterNot { it.sameItemAs(update) } + update
-            persist()
+            read()
+            sent[sentKey(own)]?.let { if (own < it) return }
+            record(own, kept = true)
         }
     }
 
-    /** The server has [update]: an older one, queued or still to come, must not rewind it. */
-    fun synced(update: AbsProgressUpdate) {
+    /** [account]'s server has [update]: an older one, queued or still to come, must not rewind it. */
+    fun synced(update: AbsProgressUpdate, account: Account) {
+        val own = update.copy(owner = owner(account, update.libraryItemId))
         synchronized(lock) {
-            noteSent(update)
-            val left = pending.filterNot { it.sameItemAs(update) && it <= update }
-            if (left.size == pending.size) return
-            pending = left
-            persist()
+            read()
+            noteSent(own)
+            // Kept while there may be an older one in a file: after a restart that one would be sent.
+            record(own, kept = !settled)
         }
     }
 
     /**
-     * The queued (not yet flushed) global position for a book/episode, or null
+     * The queued (not yet flushed) global position for a book/episode that is opened with [account], or null
      * when nothing is queued for it — resume precedence level 2 (bead .1.5).
      */
-    fun pendingPosition(libraryItemId: String, episodeId: String? = null): Double? =
-        synchronized(lock) {
-            pending.firstOrNull { it.libraryItemId == libraryItemId && it.episodeId == episodeId }
+    fun pendingPosition(account: Account, libraryItemId: String, episodeId: String? = null): Double? {
+        val who = owner(account, libraryItemId)
+        return synchronized(lock) {
+            read()
+            pending.filter { it.libraryItemId == libraryItemId && it.episodeId == episodeId && it.isFor(who) }.maxOrNull()
         }?.currentTime
+    }
 
     /** Current queue contents (immutable snapshot). */
-    fun snapshot(): List<AbsProgressUpdate> = synchronized(lock) { pending }
+    fun snapshot(): List<AbsProgressUpdate> = synchronized(lock) { read(); pending }
 
-    val isEmpty: Boolean get() = synchronized(lock) { pending.isEmpty() }
+    val isEmpty: Boolean get() = snapshot().isEmpty()
 
     /**
-     * Sends the current queue in one batch request. On success (2xx) removes
+     * Sends [account]'s entries in one batch request through its [api]. On success (2xx) removes
      * ONLY the entries that were in the sent snapshot — anything enqueued
      * during the in-flight request survives. On any failure the whole queue is
-     * kept for the next attempt. Returns whether the queue's snapshot made it
-     * to the server (trivially true when empty).
+     * kept for the next attempt. Returns whether all of the account's entries made it
+     * to the server (trivially true when it has none).
      */
-    suspend fun flush(api: AudiobookshelfApi): Boolean {
-        val batch = synchronized(lock) { pending }
-        if (batch.isEmpty()) return true
+    suspend fun flush(api: AudiobookshelfApi, account: Account): Boolean {
+        val own = synchronized(lock) {
+            read()
+            // Sent and cleared now, a newer place would be forgotten when an older one in a file can be read.
+            if (!settled) return false
+            pending.filter { it.isFor(owner(account, it.libraryItemId)) }
+        }
+        if (own.isEmpty()) return true
         return try {
+            // The batch request is answered with 200 also for an item the server doesn't have.
+            val known = own.map { it.libraryItemId }.distinct().filter { hasItem(api, it) }
+            val done = own.filter { it.libraryItemId in known }
+            if (done.isEmpty()) return false
+            val batch = done.groupBy { it.libraryItemId to it.episodeId }.map { (_, places) -> places.max() }
             api.batchUpdateProgress(batch)
             synchronized(lock) {
-                batch.forEach(::noteSent)
-                pending = pending.filterNot { it in batch }
+                batch.forEach { noteSent(it.copy(owner = owner(account, it.libraryItemId))) }
+                pending = pending.filterNot { it in done }
                 persist()
             }
-            true
+            done.size == own.size
         } catch (_: Exception) {
             false
         }
+    }
+
+    /** Throws when the server can't be reached, so that not every item waits for it in vain. */
+    private suspend fun hasItem(api: AudiobookshelfApi, id: String): Boolean = try {
+        api.getItem(id)
+        true
+    } catch (_: AudiobookshelfApiException.ServerError) {
+        false
+    } catch (_: AudiobookshelfApiException.DecodingError) {
+        false // not Audiobookshelf's answer, for example a Wi-Fi's sign-in page
     }
 
     private fun AbsProgressUpdate.sameItemAs(other: AbsProgressUpdate): Boolean =

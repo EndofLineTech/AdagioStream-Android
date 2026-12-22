@@ -327,7 +327,7 @@ class AudiobookshelfApiTest {
                     currentTime = 100.0,
                     duration = 200.0,
                     lastUpdate = 1700000000000L,
-                ),
+                ).copy(owner = PlaceOwner("account", "user")),
                 AbsProgressUpdate.of(
                     libraryItemId = "show1",
                     episodeId = "ep9",
@@ -347,6 +347,7 @@ class AudiobookshelfApiTest {
 
         val book = array[0].jsonObject
         assertFalse("Books must omit the episodeId key entirely", "episodeId" in book)
+        assertFalse("Whose it is stays on the phone", "owner" in book)
         assertEquals("\"book1\"", book["libraryItemId"].toString())
         assertEquals("0.5", book["progress"].toString())
         assertEquals("1700000000000", book["lastUpdate"].toString())

@@ -251,7 +251,7 @@ class AudiobookshelfApi(
      */
     suspend fun batchUpdateProgress(updates: List<AbsProgressUpdate>) {
         if (updates.isEmpty()) return
-        val body = json.encodeToString(updates)
+        val body = json.encodeToString(updates.map { it.copy(owner = null) })
         val request = Request.Builder()
             .url(buildUrl("/api/me/progress/batch/update"))
             .header("Content-Type", "application/json")
