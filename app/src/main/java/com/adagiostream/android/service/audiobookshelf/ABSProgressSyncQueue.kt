@@ -8,6 +8,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 import java.util.Base64
@@ -58,6 +59,9 @@ class ABSProgressSyncQueue(
     /** Both are read and [file] holds all: only then are places sent, or dropped because the server has newer ones. */
     private val settled get() = unread.isEmpty() && !meanwhile.exists()
     private var pending = emptyList<AbsProgressUpdate>()
+
+    /** What was last written to [meanwhile], so that a move that keeps failing doesn't write it again each time. */
+    private var inMeanwhile: List<AbsProgressUpdate>? = null
 
     /** The newest place each account's server has, by account, item and episode. */
     private val sent = mutableMapOf<Triple<String?, String, String?>, AbsProgressUpdate>()
@@ -123,7 +127,10 @@ class ABSProgressSyncQueue(
         if (meanwhile in unread) return
         try {
             if (file in unread || meanwhile.exists()) {
-                files.write(meanwhile, json.encodeToString(pending).toByteArray())
+                if (pending != inMeanwhile) {
+                    files.write(meanwhile, json.encodeToString(pending).toByteArray())
+                    inMeanwhile = pending
+                }
                 if (file !in unread) files.move(meanwhile, file)
             } else if (pending.isEmpty()) {
                 files.delete(file)
@@ -141,7 +148,7 @@ class ABSProgressSyncQueue(
     private fun owner(account: Account, libraryItemId: String) = PlaceOwner(
         accountId = account.id,
         user = (account.type as? AccountType.Audiobookshelf)?.let { userOf(it) }
-            ?.let { UUID.nameUUIDFromBytes("$libraryItemId ${account.host()} $it".toByteArray()).toString() },
+            ?.let { UUID.nameUUIDFromBytes("$libraryItemId ${account.server()} $it".toByteArray()).toString() },
     )
 
     /**
@@ -165,7 +172,7 @@ class ABSProgressSyncQueue(
      *  - The same user's new account, when the one it was read with is gone (deleted and added again, or a new phone).
      *  - A place queued by an older version doesn't say whose it is. It is [who]'s unless another account is on the same
      *    server: then it could be another person's, so it is kept but goes to neither.
-     *    ponytail: compares host names, so two people on one server under two addresses are not told apart.
+     *    ponytail: compares [server]s, so two people on one server under two addresses are not told apart.
      */
     private fun AbsProgressUpdate.isFor(who: PlaceOwner): Boolean {
         val id = owner?.accountId
@@ -173,10 +180,20 @@ class ABSProgressSyncQueue(
         val stored = accounts()
         val account = stored.find { it.id == who.accountId } ?: return false
         if (id != null) return owner?.user != null && owner.user == who.user && stored.none { it.id == id }
-        return who.accountId !in owner?.notFor.orEmpty() && stored.none { it.id != account.id && it.host() == account.host() }
+        return who.accountId !in owner?.notFor.orEmpty() && stored.none { it.id != account.id && it.server() == account.server() }
     }
 
-    private fun Account.host() = (type as? AccountType.Audiobookshelf)?.let { it.host.toHttpUrlOrNull()?.host ?: "" }
+    /**
+     * The server as typed in, in any case and with or without its scheme's port or a slash at the end: host, port and
+     * path, as two servers can be on one machine (beads_adagio-e9h7). Changing it strands the queued places of
+     * accounts whose user name or ID is in the owner hash.
+     */
+    private fun Account.server() = (type as? AccountType.Audiobookshelf)?.let { abs ->
+        abs.host.toHttpUrlOrNull()?.let { url ->
+            val port = url.port.takeIf { it != HttpUrl.defaultPort(url.scheme) }?.let { ":$it" }.orEmpty()
+            url.host + port + url.encodedPath.trimEnd('/')
+        } ?: ""
+    }
 
     private fun record(update: AbsProgressUpdate, kept: Boolean) {
         val before = pending
