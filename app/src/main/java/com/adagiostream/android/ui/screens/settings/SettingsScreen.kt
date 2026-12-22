@@ -536,7 +536,7 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(8.dp))
 
         StartupStreamPicker(
-            selectedId = settings.startupStreamID,
+            selectedId = settings.startupStreamID?.let { viewModel.startupChannelId() },
             favorites = favoriteChannels,
             onSelected = { viewModel.updateStartupStream(it) },
         )

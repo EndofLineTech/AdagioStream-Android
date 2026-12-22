@@ -59,6 +59,7 @@ class SavedChannelIdTest {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
                 "/jazz.m3u", "/jazz-copy.m3u" -> ok(m3u("jazz", "Jazz"))
                 "/news.m3u" -> ok(m3u("news", "News"))
+                "/numbered.m3u" -> ok(m3u("1234", "Numbered"))
                 else -> MockResponse.Builder().code(500).build()
             }
         }
@@ -132,6 +133,15 @@ class SavedChannelIdTest {
         val manager = loaded(account("a", "/jazz.m3u"), account("b", "/broken.m3u"))
         advanceUntilIdle()
         assertEquals("jazz", manager.currentChannelId("jazz"))
+    }
+
+    // An old Xtream ID is a bare stream number, the same on many providers: one from an account deleted since could
+    // otherwise find another login's channel. So an ID of only digits never matches, whatever account has it now.
+    @Test
+    fun `an ID of only digits stays unmatched, as an old Xtream ID could be another login's`() = runTest {
+        val manager = loaded(account("a", "/numbered.m3u"))
+        advanceUntilIdle()
+        assertEquals("1234", manager.currentChannelId("1234"))
     }
 
     @Test

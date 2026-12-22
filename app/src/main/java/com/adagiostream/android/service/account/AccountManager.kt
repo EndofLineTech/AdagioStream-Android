@@ -1524,9 +1524,11 @@ class AccountManager @Inject constructor(
      * The ID a saved channel (startup stream, last played) has now. Up to v1.0.98 channel IDs weren't scoped by account
      * (c636b60), so an old one is a bare provider ID: it gets its account's prefix only when every account loaded and
      * exactly one of them, on or off, has it. Otherwise it stays as it is and matches nothing (beads_adagio-t5c6).
+     * An ID of only digits never matches: an old Xtream ID is a bare stream number, which many providers share, so one
+     * saved from an account deleted since would find another login's channel. Nothing saved tells which account it was.
      */
     fun currentChannelId(savedId: String): String {
-        if (!providerInventoryLoaded || channelLoadErrors.isNotEmpty()) return savedId
+        if (!providerInventoryLoaded || channelLoadErrors.isNotEmpty() || savedId.all(Char::isDigit)) return savedId
         return rawProviderChannels.filter { it.id == "${it.accountId}:$savedId" }.singleOrNull()?.id ?: savedId
     }
 

@@ -325,6 +325,18 @@ class SettingsViewModelTest {
         verify { vlcPlayerWrapper.playStartupStation(jazz, listOf(jazz)) }
     }
 
+    /** beads_adagio-t5c6: the picker names the stream that plays, not None. */
+    @Test
+    fun `the startup station's ID is the one its channel has now`() = runTest {
+        every { accountManager.currentChannelId("jazz") } returns "acct:jazz"
+        coEvery { persistenceService.loadSettings() } returns AppSettings(startupStreamID = "jazz")
+        val vm = createViewModel()
+        advanceUntilIdle()
+        assertEquals("acct:jazz", vm.startupChannelId())
+        vm.updateStartupStream(null)
+        assertNull(vm.startupChannelId())
+    }
+
     // --- Clear Favorites ---
 
     @Test

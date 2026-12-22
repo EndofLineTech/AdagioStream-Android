@@ -348,10 +348,13 @@ class SettingsViewModel @Inject constructor(
     // Here, not in the screen, which a rotation recreates: it must not start again after Stop.
     private var hasAttemptedStartupStream = false
 
+    /** The startup stream's ID as its channel has it now, also one saved before IDs were scoped (beads_adagio-t5c6). */
+    fun startupChannelId(): String? = _settings.value.startupStreamID?.let(accountManager::currentChannelId)
+
     fun playStartupStream() {
         if (hasAttemptedStartupStream) return
         hasAttemptedStartupStream = true
-        val streamId = _settings.value.startupStreamID?.let(accountManager::currentChannelId) ?: return
+        val streamId = startupChannelId() ?: return
         val channel = accountManager.channels.value.find { it.id == streamId } ?: return
         vlcPlayerWrapper.playStartupStation(channel, accountManager.listWithoutTap(channel))
     }
