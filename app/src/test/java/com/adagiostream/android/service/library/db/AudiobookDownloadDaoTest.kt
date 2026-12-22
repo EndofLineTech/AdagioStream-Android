@@ -73,6 +73,13 @@ class AudiobookDownloadDaoTest {
     }
 
     @Test
+    fun `updateCurrentTime leaves a book downloaded by another account alone`() = runTest {
+        dao.upsert(row())
+        dao.updateCurrentTime("book1", "acct2", 250.0, 3_000L)
+        assertEquals(row(), dao.getById("book1"))
+    }
+
+    @Test
     fun `deleteById removes the row`() = runTest {
         dao.upsert(row())
         dao.deleteById("book1")

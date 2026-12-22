@@ -2425,4 +2425,44 @@ class AudiobookPlaybackCoordinatorTest {
         c.playAudiobook(account, "book1")
         assertEquals(50_000L, player.lastPlay!!.startPositionMs)
     }
+
+    // ---- beads_adagio-7xku -------------------------------------------------
+
+    @Test
+    fun `a book that ends while its file loads leaves no ticker running`() = runTest {
+        every { api.resolveContentUrl(any()) } returns null
+        every { api.hostBase } returns "not a host" // no address at all: the book ends
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        assertNull(c.nowPlaying.value)
+        var ticks = 0
+        beforeMain = { ticks++ }
+        testScope.advanceTimeBy(5_000)
+        assertEquals(0, ticks)
+    }
+
+    @Test
+    fun `a tick's sync still waiting for Main never replaces the place the stop kept`() = runTest {
+        val waiting = ArrayDeque<Runnable>()
+        val queuedMain = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) { waiting += block }
+        }
+        fun runMain() { while (waiting.isNotEmpty()) waiting.removeFirst().run() }
+        val server = mutableListOf<Double>()
+        coEvery { api.syncSession("sess1", any(), any(), any()) } answers { server += arg<Double>(1) }
+        val c = coordinator(mainDispatcher = queuedMain)
+        testScope.launch { c.playAudiobook(account, "book1") }
+        runMain()
+        nowMs = 20_000; player.positionMs = 30_000
+        c.onTick() // its sync waits for Main
+        player.positionMs = 40_000
+        c.onTick() // so does this one: Main hasn't reset the throttle yet
+        c.stop() // ends at 40
+        runMain()
+        assertEquals(listOf(40.0), server)
+        coEvery { api.openPlaybackSession(any(), any(), any(), any()) } returns session(currentTime = null)
+        testScope.launch { c.playAudiobook(account, "book1") }
+        runMain()
+        assertEquals(40_000L, player.lastPlay!!.startPositionMs)
+    }
 }
