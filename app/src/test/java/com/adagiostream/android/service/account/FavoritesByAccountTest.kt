@@ -473,4 +473,35 @@ class FavoritesByAccountTest {
                 .map(::favoriteId),
         )
     }
+
+    /** F1: on Main and under the favourites lock, so nothing is worked out while every account is still there. */
+    @Test
+    fun `matching again does nothing while every favourite's account is there`() {
+        var finders = 0
+        val entries = listOf("a:1\nh\nhash\n1\nOne", "c1", "old:0")
+        val channels = listOf(channel("a:1", "One", "http://h/1", "a"), channel("a:2", "Two", "http://h/2", "a"))
+        val result = AccountManager.rematchFavorites(entries, setOf("a"), channels) { finders++; null }
+        assertEquals(entries, result)
+        assertEquals(0, finders)
+    }
+
+    /** B1: a deleted account's favourites never go to an account that was already there, only to one added later. */
+    @Test
+    fun `a deleted account's favourites go only to an account added after it`() = runTest {
+        needsConversion = false
+        accounts = listOf(xtream("d"), xtream("e"))
+        val manager = manager()
+        manager.awaitInitialLoad()
+        manager.toggleFavorite(manager.channels.value.single { it.id == "d:1" })
+
+        manager.deleteAccount("d")
+        assertEquals(emptySet<String>(), manager.favoriteIds())
+        assertEquals(listOf("d:1"), stored.map(::favoriteId))
+        manager.loadAllChannels()
+        assertEquals(emptySet<String>(), manager.favoriteIds())
+
+        manager.addAccount(xtream("f"))
+        assertEquals(setOf("f:1"), manager.favoriteIds())
+        assertNoLogin(stored)
+    }
 }

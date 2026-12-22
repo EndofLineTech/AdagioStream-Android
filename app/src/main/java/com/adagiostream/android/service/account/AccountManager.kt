@@ -94,15 +94,22 @@ class AccountManager @Inject constructor(
          * transfer, or deleted and added again: parity-1wr): the server's host, a hash of the [login] salted with the
          * host, the ID sent and the name. Never the login itself. Null for a playlist entry.
          */
-        internal fun channelFinder(channel: Channel, login: String?): String? {
+        internal fun channelFinder(
+            channel: Channel,
+            login: String?,
+            hash: (host: String, login: String) -> String = ::loginHash,
+        ): String? {
             val account = channel.accountId ?: return null
             val host = channel.streamURL.toHttpUrlOrNull()?.host.orEmpty()
-            val user = login?.let { sha256("$host\u0000$it") }.orEmpty()
+            val user = login?.let { hash(host, it) }.orEmpty()
             return listOf(host, user, channel.id.removePrefix("$account:"), channel.name.replace('\n', ' ')).joinToString("\n")
         }
 
-        private fun sha256(text: String) = java.security.MessageDigest.getInstance("SHA-256")
-            .digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+        private fun loginHash(host: String, login: String): String {
+            val bytes = java.security.MessageDigest.getInstance("SHA-256").digest("$host\u0000$login".toByteArray())
+            val hex = "0123456789abcdef"
+            return buildString(bytes.size * 2) { bytes.forEach { append(hex[(it.toInt() shr 4) and 15]).append(hex[it.toInt() and 15]) } }
+        }
 
         /** Of an [account]: what tells its login from others on the server. Only ever hashed ([channelFinder]). */
         internal fun loginOf(account: Account): String? = when (val type = account.type) {
@@ -115,7 +122,8 @@ class AccountManager @Inject constructor(
 
         /**
          * A stored favourite, in lines: the channel ID ([favoriteId]); for an account's channel its [channelFinder]
-         * (four lines); then the IDs it had before it was matched again.
+         * (four lines); then the IDs it had before it was matched again, and "!<account ID>" for each account that
+         * was there when its own was deleted: those never get it (B1).
          */
         private fun favoriteEntry(id: String, finder: String?, formerIds: List<String> = emptyList()) =
             (listOfNotNull(id, finder) + formerIds).joinToString("\n")
@@ -123,12 +131,22 @@ class AccountManager @Inject constructor(
         private fun entryFinder(entry: String): String? =
             entry.split('\n').takeIf { it.size >= 5 }?.subList(1, 5)?.joinToString("\n")
 
-        private fun formerIds(entry: String): List<String> = entry.split('\n').drop(5)
+        private fun formerIds(entry: String): List<String> = entry.split('\n').drop(5).filterNot { it.startsWith('!') }
+
+        private fun accountsBefore(entry: String): Set<String> =
+            entry.split('\n').drop(5).filter { it.startsWith('!') }.mapTo(HashSet()) { it.drop(1) }
+
+        /** [entry], which no account of [accountIds] may get when matched again. */
+        private fun notFor(entry: String, accountIds: Collection<String>): String {
+            val before = accountsBefore(entry)
+            return (listOf(entry) + accountIds.filter { it !in before }.map { "!$it" }).joinToString("\n")
+        }
 
         /**
          * [entries] whose account is not one of [accountIds] go to the one channel of [channels] with their
-         * [channelFinder] (by [finderOf]), keeping their old ID as a former one. Never a guess between two: else
-         * they stay, hidden.
+         * [channelFinder] (by [finderOf]), keeping their old ID as a former one, of an account added since theirs
+         * went ([notFor]). Never a guess between two: else they stay, hidden. Nothing is worked out while every
+         * entry's account is there, which is the usual case: this runs on Main.
          */
         internal fun rematchFavorites(
             entries: List<String>,
@@ -136,12 +154,15 @@ class AccountManager @Inject constructor(
             channels: List<Channel>,
             finderOf: (Channel) -> String?,
         ): List<String> {
+            fun isGone(entry: String) = entryFinder(entry) != null && favoriteId(entry).substringBefore(':') !in accountIds
+            if (entries.none(::isGone)) return entries
             val byFinder = channels.mapNotNull { channel -> finderOf(channel)?.let { it to channel } }.groupBy({ it.first }, { it.second })
             return entries.map { entry ->
+                if (!isGone(entry)) return@map entry
                 val id = favoriteId(entry)
                 val finder = entryFinder(entry) ?: return@map entry
-                if (id.substringBefore(':') in accountIds) return@map entry
-                val channel = byFinder[finder]?.singleOrNull() ?: return@map entry
+                val before = accountsBefore(entry)
+                val channel = byFinder[finder]?.filter { it.accountId !in before }?.singleOrNull() ?: return@map entry
                 favoriteEntry(channel.id, finder, formerIds(entry) + id)
             }.distinctBy(::favoriteId)
         }
@@ -786,6 +807,7 @@ class AccountManager @Inject constructor(
 
     /** An account whose removal can't be stored stays; see [accountsError]. */
     suspend fun deleteAccount(accountId: String) {
+        keepFavoritesFromAccountsHere(accountId)
         var deleted: Account? = null
         val saved = tryChangeAccounts(onSaved = { notifyAccountEdited(accountId) }) { accounts ->
             deleted = accounts.find { it.id == accountId }
@@ -800,6 +822,24 @@ class AccountManager @Inject constructor(
         } finally {
             // Last: until the reload the car can still list the old channels, which gives their logos an address.
             deleted?.let { forgetCovers(it, logos) }
+        }
+    }
+
+    /**
+     * B1: the favourites of the account [accountId], about to be deleted, never go to an account that is here now
+     * when they are matched again: only to one added later, such as the same account added again (parity-1wr).
+     * Before the deletion: what is marked and then kept is harmless, unlike a deletion not marked.
+     */
+    private suspend fun keepFavoritesFromAccountsHere(accountId: String) {
+        fun isOwn(entry: String) = favoriteId(entry).substringBefore(':') == accountId && entryFinder(entry) != null
+        if (favoriteIds.none(::isOwn)) return
+        changeSaved("favorites", ::favoritesUnread) {
+            val here = _accounts.value.map { it.id }.filter { it != accountId }
+            val updated = favoriteIds.map { if (isOwn(it)) notFor(it, here) else it }
+            if (updated != favoriteIds) {
+                persistenceService.saveFavoriteIds(updated)
+                setFavorites(updated)
+            }
         }
     }
 
@@ -980,16 +1020,16 @@ class AccountManager @Inject constructor(
         }
         try {
             if (favoritesByAddress) {
-                val ids = matchOldFavorites(favoriteIds.indices.map { "$OLD_FAVORITE$it" }, favoriteIds, channels, ::channelFinder)
+                val ids = matchOldFavorites(favoriteIds.indices.map { "$OLD_FAVORITE$it" }, favoriteIds, channels, channelFinders())
                 persistenceService.convertFavorites(ids)
                 favoritesByAddress = false
                 setFavorites(ids)
             } else {
                 var ids: List<String> = favoriteIds
                 if (ids.any { oldFavoriteIndex(it) != null }) {
-                    ids = matchOldFavorites(ids, persistenceService.loadOldFavorites(), channels, ::channelFinder)
+                    ids = matchOldFavorites(ids, persistenceService.loadOldFavorites(), channels, channelFinders())
                 }
-                ids = rematchFavorites(ids, _accounts.value.mapTo(HashSet()) { it.id }, providerChannels, ::channelFinder)
+                ids = rematchFavorites(ids, _accounts.value.mapTo(HashSet()) { it.id }, providerChannels, channelFinders())
                 if (ids != favoriteIds) {
                     persistenceService.saveFavoriteIds(ids)
                     setFavorites(ids)
@@ -1721,6 +1761,15 @@ class AccountManager @Inject constructor(
 
     private fun channelFinder(channel: Channel): String? =
         channelFinder(channel, _accounts.value.find { it.id == channel.accountId }?.let(::loginOf))
+
+    /** [channelFinder] for many channels: each account's login looked up, and hashed, once. */
+    private fun channelFinders(): (Channel) -> String? {
+        val logins = _accounts.value.associate { it.id to loginOf(it) }
+        val hashes = HashMap<Pair<String, String>, String>()
+        return { channel ->
+            channelFinder(channel, logins[channel.accountId]) { host, login -> hashes.getOrPut(host to login) { loginHash(host, login) } }
+        }
+    }
 
     /** The channel a playlist entry was copied from. ponytail: a scan of the playlists, which are small. */
     private fun favoriteSource(channel: Channel): String? = if (channel.accountId != null) null else
