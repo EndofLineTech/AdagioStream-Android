@@ -557,7 +557,7 @@ class AudiobookPlaybackCoordinatorTest {
         }
         /** The account each delete was asked for: only that account's download may go (beads_adagio-j7t6). */
         val deleters = mutableListOf<String>()
-        override suspend fun deleteEpisode(accountId: String, showLibraryItemId: String, episodeId: String) {
+        override suspend fun deleteEpisodeOwnedBy(accountId: String, showLibraryItemId: String, episodeId: String) {
             deleters += accountId
             deletedEpisodes += showLibraryItemId to episodeId
         }
@@ -757,7 +757,7 @@ class AudiobookPlaybackCoordinatorTest {
                 if (seconds == 10.0) gate.await()
                 saved += seconds
             }
-            override suspend fun deleteEpisode(accountId: String, showLibraryItemId: String, episodeId: String) = Unit
+            override suspend fun deleteEpisodeOwnedBy(accountId: String, showLibraryItemId: String, episodeId: String) = Unit
             override suspend fun forgetPlaces() = Unit
         }
         val c = coordinator(offline)
@@ -1330,7 +1330,9 @@ class AudiobookPlaybackCoordinatorTest {
             if (online) episodeSession("esess2") else throw IOException("offline")
         }
         val offline = FakeOfflineSource()
-        val c = coordinator(offline, fakePersistence(AppSettings(autoDeleteEpisodeAfterPlayed = true)))
+        val settings = AppSettings(autoDeleteEpisodeAfterPlayed = true)
+        val ps = fakePersistence(settings)
+        val c = coordinator(offline, ps)
         c.playPodcastEpisode(account, "show1", "ep1", podcastContext())
         player.positionMs = 1_800_000
         playerState.value = PlaybackState.Buffering
@@ -1338,8 +1340,13 @@ class AudiobookPlaybackCoordinatorTest {
         pass(10_000)
         assertEquals(emptyList<Any>(), offline.deletedEpisodes)
         online = true
+        // The delete's settings read finishes only once the next episode has started on the other account: an account
+        // read after it would be the next one's.
+        val settingsRead = CompletableDeferred<Unit>()
+        coEvery { ps.loadSettings() } coAnswers { settingsRead.await(); settings }
 
         c.playPodcastEpisode(other, "show1", "ep2", podcastContext())
+        settingsRead.complete(Unit)
 
         assertEquals(listOf("show1" to "ep1"), offline.deletedEpisodes)
         assertEquals(listOf(account.id), offline.deleters)
