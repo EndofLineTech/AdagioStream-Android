@@ -43,7 +43,7 @@ import org.junit.Test
  *  - createPlaylist: refreshes list on success
  *  - renamePlaylist: optimistic update + rollback on error
  *  - deletePlaylist: optimistic removal + rollback on error
- *  - addTrackToPlaylist: fires API call (fire-and-forget)
+ *  - addTrackToPlaylist: reports success, or an error message on failure
  */
 class NavidromePlaylistViewModelTest {
 
@@ -705,6 +705,44 @@ class NavidromePlaylistViewModelTest {
             originalSize,
             viewModel.playlists.value.size,
         )
+    }
+
+    // -------------------------------------------------------------------------
+    // addTrackToPlaylist — error reaches the user (beads_adagio-n0jg)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `addTrackToPlaylist sends the song and reports success`() = runTest {
+        setSubsonicAccount()
+        server.enqueue(statusOk())
+        val added = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+        viewModel.addTrackToPlaylist("pl1", "t1") { added.complete(Unit) }
+        added.await()
+
+        val url = server.takeRequest().url
+        assertTrue(url.encodedPath.contains("updatePlaylist"))
+        assertEquals("pl1", url.queryParameter("playlistId"))
+        assertEquals("t1", url.queryParameter("songIdToAdd"))
+        assertEquals(null, viewModel.playlistEditError.value)
+    }
+
+    @Test
+    fun `addTrackToPlaylist failure shows a message without the address or login`() = runTest {
+        setSubsonicAccount()
+        server.enqueue(
+            mockOk("""{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":40,"message":"Forbidden"}}}"""),
+        )
+        var added = false
+
+        viewModel.addTrackToPlaylist("pl1", "t1") { added = true }
+        val message = viewModel.playlistEditError.first { it != null }!!
+
+        assertEquals("Authentication failed. Check your username and password in Settings → Accounts.", message)
+        assertTrue("must not leak the address or login: $message", listOf(server.hostName, "alice", "sesame").none { message.contains(it) })
+        assertEquals("a failed add must not close the sheet as a success", false, added)
+        viewModel.clearPlaylistEditError()
+        assertEquals(null, viewModel.playlistEditError.value)
     }
 
     // -------------------------------------------------------------------------
