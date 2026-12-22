@@ -617,6 +617,7 @@ class AccountManager @Inject constructor(
         // Evict caches BEFORE the accounts flow re-emits so collectors never
         // resolve against a stale API instance (beads_adagio-59p.1.4 B1).
         var before: Account? = null
+        val logos = _channels.value.filter { it.accountId == account.id }.mapNotNullTo(mutableSetOf()) { it.logoURL }
         changeAccounts(
             onSaved = { noteSignIn(account); notifyAccountEdited(account.id) },
             // Its queued book places follow it, with the edit and before the next one (beads_adagio-ousq, -h0fp).
@@ -625,7 +626,12 @@ class AccountManager @Inject constructor(
             before = accounts.find { it.id == account.id }
             accounts.map { if (it.id == account.id) account else it }
         }
-        loadAllChannels()
+        try {
+            loadAllChannels()
+        } finally {
+            // Its old addresses can hold the old login (beads_adagio-ycic). After the reload, which gives the new ones.
+            before?.takeIf { it.type != account.type }?.let { forgetCovers(it, logos) }
+        }
     }
 
     /** An edit with another token is another sign-in. */
@@ -691,7 +697,8 @@ class AccountManager @Inject constructor(
     }
 
     /**
-     * Ends the cover addresses of a [deleted] account: its channels' [logos] and all else on its server. The
+     * Ends the cover addresses of a [deleted] account, or of one as it was before an edit: its channels' [logos] and
+     * all else on its server. The
      * logos of the channels that remain stay, so that what is playing or listed in the car keeps its cover.
      */
     private fun forgetCovers(deleted: Account, logos: Set<String>) {

@@ -102,10 +102,15 @@ class ABSProgressSyncQueue(
         inMeanwhile = null
         unread.clear() // nothing left to read
         // Not through [files]: that keeps a copy of a file it could not read.
-        val ours = listOf(file, meanwhile) + asideDir.listFiles().orEmpty().filter { it.name.startsWith(file.name) }
+        // The temporary file beside it is from v1.0.127-157, which wrote it there.
+        val ours = listOf(file, meanwhile, File(file.parentFile, file.name + SafeFiles.TEMPORARY)) +
+            asideDir.listFiles().orEmpty().filter { it.name.startsWith(file.name) }
         ours.forEach { it.delete() }
         if (ours.any { it.exists() }) throw IOException("The audiobook places could not be deleted")
     }
+
+    /** What the servers are known to have, for tests: none of it from before [deleteAll]. */
+    internal fun sentPlaces(): List<AbsProgressUpdate> = synchronized(lock) { sent.values.toList() }
 
     private fun sentKey(update: AbsProgressUpdate) =
         Triple(update.owner?.user ?: update.owner?.accountId, update.libraryItemId, update.episodeId)
