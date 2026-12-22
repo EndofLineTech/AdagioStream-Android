@@ -54,7 +54,7 @@ class NavidromeApi(
         if (login.isNotEmpty() &&
             Regex("""(?<!\w)${Regex.escape(login)}(?!\w)""", RegexOption.IGNORE_CASE).containsMatchIn(text)
         ) return true
-        return password.isNotEmpty() && text.contains(password)
+        return password.isNotEmpty() && text.contains(password, ignoreCase = true)
     }
 
     private val json = Json { ignoreUnknownKeys = true }

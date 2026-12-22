@@ -10,6 +10,7 @@ import com.adagiostream.android.service.library.starScope
 import com.adagiostream.android.service.library.withStar
 import com.adagiostream.android.service.navidrome.NavidromeApi
 import com.adagiostream.android.service.navidrome.NavidromeApiException
+import com.adagiostream.android.service.navidrome.userMessage
 import com.adagiostream.android.service.navidrome.NavidromeApiFactory
 import com.adagiostream.android.service.navidrome.NavidromeSearchResult
 import com.adagiostream.android.service.navidrome.Track

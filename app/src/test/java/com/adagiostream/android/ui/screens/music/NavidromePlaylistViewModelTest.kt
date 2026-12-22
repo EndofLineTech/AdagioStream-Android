@@ -1450,6 +1450,29 @@ class NavidromePlaylistViewModelTest {
     }
 
     @Test
+    fun `switching accounts drops the old account's playlists, even when the new one fails to load`() = runTest {
+        setSubsonicAccount() // alice
+        loadList()
+        openPlaylist()
+        fakeAccountsFlow.value = listOf(
+            Account(
+                id = "other",
+                name = "Other",
+                type = AccountType.Subsonic(host = server.url("/").toString().trimEnd('/'), username = "bob", password = "hunter2"),
+            ),
+        )
+        server.enqueue(MockResponse.Builder().code(500).build())
+
+        viewModel.loadPlaylists()
+        viewModel.playlistsState.first { it is NavidromePlaylistViewModel.LoadState.Error }
+
+        assertEquals("alice's playlists must not show under bob", emptyList<String>(), viewModel.playlists.value.map { it.id })
+        assertEquals(null, viewModel.selectedPlaylist.value)
+        assertEquals(emptyList<String>(), viewModel.playlistTracks.value.map { it.id })
+        assertEquals(NavidromePlaylistViewModel.LoadState.Idle, viewModel.playlistDetailState.value)
+    }
+
+    @Test
     fun `a star error never shows server text holding the login`() = runTest {
         setSubsonicAccount()
         openPlaylist()

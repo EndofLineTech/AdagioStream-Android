@@ -2,6 +2,8 @@ package com.adagiostream.android.ui.screens.music
 
 import com.adagiostream.android.service.navidrome.NavidromeApi
 import com.adagiostream.android.service.navidrome.NavidromeApiException
+import com.adagiostream.android.service.navidrome.serverText
+import com.adagiostream.android.service.navidrome.userMessage
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -45,6 +47,21 @@ class NavidromeServerTextTest {
     @Test
     fun `text holding the password is never shown`() {
         assertEquals(null, shown("bad token for sesame1", password = "sesame1"))
+        assertEquals(null, shown("bad token for SESAME1", password = "sesame1"))
+    }
+
+    @Test
+    fun `a user name in form-encoded text is never shown`() {
+        assertEquals(null, shown("User+bob+is+not+authorized"))
+        assertEquals("User+not+authorized+for+the+given+operation", shown("User+not+authorized+for+the+given+operation"))
+    }
+
+    @Test
+    fun `loadErrorMessage never shows unfiltered Navidrome server text`() {
+        assertEquals(
+            "Subsonic error 50.",
+            com.adagiostream.android.network.loadErrorMessage(NavidromeApiException.SubsonicError(50, "User bob is not authorized")),
+        )
     }
 
     @Test

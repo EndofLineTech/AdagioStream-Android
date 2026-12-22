@@ -10,6 +10,8 @@ import com.adagiostream.android.service.library.starScope
 import com.adagiostream.android.service.library.withStar
 import com.adagiostream.android.service.navidrome.NavidromeApi
 import com.adagiostream.android.service.navidrome.NavidromeApiException
+import com.adagiostream.android.service.navidrome.serverText
+import com.adagiostream.android.service.navidrome.userMessage
 import com.adagiostream.android.service.navidrome.NavidromeApiFactory
 import com.adagiostream.android.service.navidrome.NavidromePlaylist
 import com.adagiostream.android.service.navidrome.StarTarget
@@ -93,12 +95,31 @@ class NavidromePlaylistViewModel @Inject constructor(
     private var starScope: String? = null
     val api: StateFlow<NavidromeApi?> = _api.asStateFlow()
 
+    /** The Subsonic account [_api] was made for; null when none. */
+    private var account: AccountType.Subsonic? = null
+
+    /** Drops every list and playlist loaded for the previous account; loads still in flight are ignored. */
+    private fun forgetLoaded() {
+        listLoad?.cancel()
+        _playlists.value = emptyList()
+        _playlistsState.value = LoadState.Idle
+        detailGen++
+        _selectedPlaylist.value = null
+        _playlistTracks.value = emptyList()
+        _playlistDetailState.value = LoadState.Idle
+    }
+
     init {
         viewModelScope.launch {
             accountRepository.accounts.collect { accounts ->
                 val subsonic = accounts
                     .filter { it.isEnabled }
                     .firstNotNullOfOrNull { it.type as? AccountType.Subsonic }
+                if (subsonic == account) return@collect
+                // Another account (or none): nothing loaded for the old one may stay, or a tap
+                // would send its playlist ids to the new server (PR #123 review).
+                if (account != null) forgetLoaded()
+                account = subsonic
                 starScope = subsonic?.starScope
                 _api.value = subsonic?.let { s ->
                     navidromeApiFactory.create(s.host, s.username, s.password)
@@ -564,11 +585,13 @@ class NavidromePlaylistViewModel @Inject constructor(
         try {
             val loaded = currentApi.getPlaylists()
                 .sortedBy { it.name.lowercase() }
+            if (_api.value !== currentApi) return // the account changed meanwhile
             _playlists.value = loaded
             _playlistsState.value = if (loaded.isEmpty()) LoadState.Empty else LoadState.Loaded
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (_api.value !== currentApi) return
             val message = (e as? NavidromeApiException)?.userMessage(currentApi) ?: loadErrorMessage(e)
             if (shown) showEditError(message) else _playlistsState.value = LoadState.Error(message)
         }
