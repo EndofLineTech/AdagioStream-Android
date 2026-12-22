@@ -115,6 +115,7 @@ fun SettingsScreen(
     var showDeleteStep2 by remember { mutableStateOf(false) }
     val isExporting by viewModel.isExporting.collectAsStateWithLifecycle()
     val exportJson by viewModel.exportJson.collectAsStateWithLifecycle()
+    val exportError by viewModel.exportError.collectAsStateWithLifecycle()
     val dataDeleted by viewModel.dataDeleted.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
@@ -971,6 +972,17 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(32.dp))
+    }
+
+    exportError?.let { message ->
+        AlertDialog(
+            onDismissRequest = viewModel::clearExportError,
+            title = { Text("Data Not Exported") },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = viewModel::clearExportError) { Text("OK") }
+            },
+        )
     }
 
     if (showClearFavoritesDialog) {

@@ -12,6 +12,8 @@ import com.adagiostream.android.service.account.AccountManager
 import com.adagiostream.android.service.metadata.ESPNScoreService
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.SettingsLoadException
+import com.adagiostream.android.service.persistence.StoredDataUnreadableException
+import com.adagiostream.android.service.persistence.StoredForExport
 import com.adagiostream.android.service.player.VLCPlayerWrapper
 import com.adagiostream.android.testutil.MainDispatcherRule
 import com.adagiostream.android.testutil.TestFixtures
@@ -49,7 +51,9 @@ class SettingsViewModelTest {
             firstArg<(AppSettings) -> AppSettings>().invoke(AppSettings()).also(updatedSettings::add)
         }
     }
-    private val accountManager = mockk<AccountManager>(relaxed = true)
+    private val accountManager = mockk<AccountManager>(relaxed = true) {
+        coEvery { storedAccountsProblem() } returns null
+    }
     private val vlcPlayerWrapper = mockk<VLCPlayerWrapper>(relaxed = true)
     private val espnScoreService = mockk<ESPNScoreService>(relaxed = true)
     private val downloadManager = mockk<com.adagiostream.android.service.download.DownloadManager>(relaxed = true)
@@ -358,9 +362,7 @@ class SettingsViewModelTest {
         val selected = setOf("SiriusXM", "Arbitrary Group")
         val persisted = AppSettings(sxmChannelGroups = selected)
         every { persistenceService.loadSettingsSync() } returns persisted
-        coEvery { persistenceService.loadSettings() } returns persisted
-        coEvery { persistenceService.loadLovedTracks() } returns emptyList()
-        coEvery { persistenceService.loadCustomPlaylists() } returns emptyList()
+        coEvery { persistenceService.loadForExport() } returns StoredForExport(emptyList(), emptyList(), persisted)
         every { accountManager.accounts } returns MutableStateFlow(emptyList())
         every { accountManager.channels } returns MutableStateFlow(emptyList())
         val vm = createViewModel()
@@ -381,9 +383,7 @@ class SettingsViewModelTest {
     fun `data export includes explicit empty SXM group selection`() = runTest {
         val persisted = AppSettings(sxmChannelGroups = emptySet())
         every { persistenceService.loadSettingsSync() } returns persisted
-        coEvery { persistenceService.loadSettings() } returns persisted
-        coEvery { persistenceService.loadLovedTracks() } returns emptyList()
-        coEvery { persistenceService.loadCustomPlaylists() } returns emptyList()
+        coEvery { persistenceService.loadForExport() } returns StoredForExport(emptyList(), emptyList(), persisted)
         every { accountManager.accounts } returns MutableStateFlow(emptyList())
         every { accountManager.channels } returns MutableStateFlow(emptyList())
         val vm = createViewModel()
@@ -396,6 +396,60 @@ class SettingsViewModelTest {
             .jsonObject.getValue("settings").jsonObject
         assertTrue(settings.containsKey("sxmChannelGroups"))
         assertTrue(settings.getValue("sxmChannelGroups").jsonArray.isEmpty())
+    }
+
+    /** beads_adagio-g9c: an export that leaves out what can't be read would look complete, so there is none. */
+    @Test
+    fun `an export that can't read a part says which, and makes no file`() = runTest {
+        coEvery { persistenceService.loadForExport() } throws StoredDataUnreadableException("loved songs", forGood = false)
+        every { accountManager.accounts } returns MutableStateFlow(emptyList())
+        every { accountManager.channels } returns MutableStateFlow(emptyList())
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        vm.exportMyData()
+        advanceUntilIdle()
+
+        assertNull(vm.exportJson.value)
+        assertFalse(vm.isExporting.value)
+        assertEquals(
+            "Your loved songs can't be read right now. Try again later. " +
+                "If this keeps happening, start over with Settings → Advanced → Delete All My Data.",
+            vm.exportError.value,
+        )
+        vm.clearExportError()
+        assertNull(vm.exportError.value)
+    }
+
+    @Test
+    fun `an export while the accounts can't be read says so, and makes no file`() = runTest {
+        val problem = com.adagiostream.android.service.persistence.AccountsUnreadableException().message
+        coEvery { accountManager.storedAccountsProblem() } returns problem
+        every { accountManager.accounts } returns MutableStateFlow(emptyList())
+        every { accountManager.channels } returns MutableStateFlow(emptyList())
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        vm.exportMyData()
+        advanceUntilIdle()
+
+        assertNull(vm.exportJson.value)
+        assertEquals(problem, vm.exportError.value)
+    }
+
+    @Test
+    fun `an export that fails otherwise says so, without the cause`() = runTest {
+        coEvery { persistenceService.loadForExport() } throws java.io.IOException("https://u:p@secret.example")
+        every { accountManager.accounts } returns MutableStateFlow(emptyList())
+        every { accountManager.channels } returns MutableStateFlow(emptyList())
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        vm.exportMyData()
+        advanceUntilIdle()
+
+        assertNull(vm.exportJson.value)
+        assertEquals("Your data could not be exported. Try again.", vm.exportError.value)
     }
 
     @Test
@@ -448,13 +502,16 @@ class SettingsViewModelTest {
             com.adagiostream.android.model.AccountType.Subsonic("https://music.example/x%3Fpassword%3Dpw10", "x", "pw6"),
         )
         every { persistenceService.loadSettingsSync() } returns AppSettings()
-        coEvery { persistenceService.loadLovedTracks() } returns listOf(
-            com.adagiostream.android.model.LovedTrack(
-                artist = "A", title = "T", channelName = "C",
-                albumArtURL = "http://art.example/rest/getCoverArt.view?u=frank&t=tok2&s=salt2&id=1",
+        coEvery { persistenceService.loadForExport() } returns StoredForExport(
+            listOf(
+                com.adagiostream.android.model.LovedTrack(
+                    artist = "A", title = "T", channelName = "C",
+                    albumArtURL = "http://art.example/rest/getCoverArt.view?u=frank&t=tok2&s=salt2&id=1",
+                ),
             ),
+            listOf(playlist),
+            AppSettings(),
         )
-        coEvery { persistenceService.loadCustomPlaylists() } returns listOf(playlist)
         every { accountManager.accounts } returns MutableStateFlow(
             listOf(account) + types.mapIndexed { i, type -> account.copy(id = "b$i", type = type) },
         )

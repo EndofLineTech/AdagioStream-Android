@@ -198,7 +198,7 @@ class SafeStorageTest {
 
         assertEquals(listOf(broken, broken, broken, broken), keptCopies().map { it.readText() })
         assertEquals(listOf("b"), service.loadFavoriteIds())
-        assertEquals("P", service.loadCustomPlaylists().single().name)
+        assertEquals("P", service.loadCustomPlaylistsResult().getOrThrow().single().name)
     }
 
     private fun keptCopies() = context.noBackupFilesDir.listFiles().orEmpty().filter { it.name.endsWith(".unreadable") }
@@ -322,7 +322,7 @@ class SafeStorageTest {
 
         assertTrue(runCatching { service.deleteAllData() }.isFailure)
         assertFalse(accountsFile.exists())
-        assertEquals(emptyList<CustomPlaylist>(), service.loadCustomPlaylists())
+        assertEquals(emptyList<CustomPlaylist>(), service.loadCustomPlaylistsResult().getOrThrow())
 
         assertTrue(inIt.delete())
         service.deleteAllData()
@@ -338,5 +338,43 @@ class SafeStorageTest {
         assertTrue(runCatching { service.deleteAllData() }.isFailure)
         assertFalse(accountsFile.exists())
         assertFalse(settingsFile.exists())
+    }
+
+    /** beads_adagio-g9c: an export without a part the user has would look complete, so there is none (as on iOS). */
+    @Test
+    fun `the export reads everything stored, or says which part can't be read`() = runTest {
+        assertEquals(StoredForExport(emptyList(), emptyList(), service.loadSettings()), service.loadForExport())
+        service.saveFavoriteIds(listOf("old"))
+        val songs = listOf(LovedTrack(artist = "A", title = "T", channelName = "C"))
+        service.saveLovedTracks(songs)
+        val playlists = listOf(CustomPlaylist(name = "P"))
+        service.saveCustomPlaylists(playlists)
+        service.saveSettings(AppSettings(debugLoggingEnabled = true, sxmChannelGroups = emptySet()))
+        assertEquals(StoredForExport(songs, playlists, service.loadSettings()), service.loadForExport())
+        assertTrue(service.loadForExport().settings.debugLoggingEnabled)
+
+        val way = "start over with Settings → Advanced → Delete All My Data."
+        for ((name, what) in listOf(
+            "favorites.json" to "favorites",
+            "loved_tracks.json" to "loved songs",
+            "custom_playlists.json" to "playlists",
+            "settings.json" to "settings",
+        )) {
+            val file = File(context.filesDir, name)
+            val good = File(context.filesDir, "good")
+            assertTrue(file.renameTo(good) && file.mkdir()) // exists, but reading it fails
+            assertEquals(
+                "Your $what can't be read right now. Try again later. If this keeps happening, $way",
+                runCatching { service.loadForExport() }.exceptionOrNull()?.message,
+            )
+            assertTrue(file.delete())
+            file.writeText("{broken")
+            assertEquals(
+                "Your $what can't be read by this version of the app. Update the app, or $way",
+                runCatching { service.loadForExport() }.exceptionOrNull()?.message,
+            )
+            assertTrue(file.delete() && good.renameTo(file))
+        }
+        assertEquals(songs, service.loadForExport().lovedTracks)
     }
 }

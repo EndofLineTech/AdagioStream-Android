@@ -374,9 +374,18 @@ class AccountManagerAccountSafetyTest {
 
         manager.toggleFavorite(x)
         manager.clearAllFavorites()
-        assertEquals("Could not save your favorites.", manager.error.value)
+        // beads_adagio-g9c: with the way out, as for accounts.
+        assertEquals(
+            "Your favorites can't be read right now. Try again later. " +
+                "If this keeps happening, start over with Settings → Advanced → Delete All My Data.",
+            manager.error.value,
+        )
         manager.toggleLovedTrack(song, "C")
-        assertEquals("Could not save your saved songs.", manager.error.value)
+        assertEquals(
+            "Your saved songs can't be read right now. Try again later. " +
+                "If this keeps happening, start over with Settings → Advanced → Delete All My Data.",
+            manager.error.value,
+        )
         assertEquals(listOf("old"), favorites)
         assertEquals(listOf("Old"), songs.map { it.artist })
 
