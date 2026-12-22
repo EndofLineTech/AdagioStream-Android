@@ -274,7 +274,10 @@ data class PlaceOwner(
     val accountId: String? = null,
     /** Stands for the server and its user ID, or else the user name, which are not stored; null when neither is known. */
     val user: String? = null,
-    /** Accounts with a newer place for the item, when it is not known whose this is. */
+    /**
+     * Where a newer place for the item is, when it is not known whose this is: servers (hashed with the item), or
+     * account IDs, as older versions wrote them and for an account not stored at the time.
+     */
     val notFor: Set<String> = emptySet(),
 )
 
