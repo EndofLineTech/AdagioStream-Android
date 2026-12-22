@@ -68,6 +68,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1032,6 +1033,9 @@ class AudioPlaybackService : MediaLibraryService() {
             val job = serviceScope.launch {
                 try {
                     answer = playTaps(mediaItems)
+                } catch (e: CancellationException) {
+                    DebugLogger.log("onAddMediaItems() - given up", AUTO)
+                    throw e
                 } catch (e: Exception) {
                     DebugLogger.log("onAddMediaItems() - nothing played: ${e::class.simpleName}", AUTO)
                 }
@@ -1042,7 +1046,7 @@ class AudioPlaybackService : MediaLibraryService() {
                 sessionPlayer?.ignoresPlay = answer.zip(mediaItems).all { (out, asked) -> out === asked }
                 try {
                     future.set(answer)
-                } finally {
+                } finally { // only for an Error: Guava catches a listener's exceptions
                     sessionPlayer?.ignoresPlay = false
                 }
             }
@@ -1087,7 +1091,7 @@ class AudioPlaybackService : MediaLibraryService() {
                 sessionPlayer?.ignoresPlay = answer.mediaItems.isEmpty()
                 try {
                     future.set(answer) // Media3 plays inside this call
-                } finally {
+                } finally { // only for an Error: Guava catches a listener's exceptions
                     sessionPlayer?.ignoresPlay = false
                 }
             }

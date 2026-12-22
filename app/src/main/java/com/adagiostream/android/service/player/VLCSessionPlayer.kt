@@ -65,8 +65,8 @@ class VLCSessionPlayer(
 
     /**
      * The items set last were an answer that gave up. A Media3 controller (AAOS, Wear) sends its play() after
-     * setting them, not inside the answer, so that play is ignored too (beads_adagio-51j8). The next play or
-     * pause ends it.
+     * setting them, not inside the answer, so that play is ignored too (beads_adagio-51j8). The next session
+     * command, or the wrapper playing (the phone plays straight through it), ends it.
      */
     private var ignoresNextPlay = false
 
@@ -149,6 +149,7 @@ class VLCSessionPlayer(
                 }
                 currentPlayWhenReady = state is PlaybackState.Playing || state is PlaybackState.Buffering || state is PlaybackState.CatchingUp
                 currentPlayerError = sessionPlayerError(currentPlayerError, state)
+                if (state is PlaybackState.Playing) ignoresNextPlay = false
 
                 // Track when playback started so we can report stable elapsed time
                 if (currentPlaybackState == STATE_READY && prevState != STATE_READY) {
@@ -493,6 +494,7 @@ class VLCSessionPlayer(
 
     override fun handleStop(): ListenableFuture<*> {
         DebugLogger.log("handleStop()", AUTO)
+        ignoresNextPlay = false
         vlcWrapper.stop()
         return Futures.immediateVoidFuture()
     }
@@ -503,6 +505,7 @@ class VLCSessionPlayer(
         seekCommand: Int,
     ): ListenableFuture<*> {
         DebugLogger.log("handleSeek() - index=$mediaItemIndex, pos=$positionMs, command=$seekCommand, source=${vlcWrapper.playbackSource.value}", AUTO)
+        ignoresNextPlay = false
 
         // Audiobook (beads_adagio-59p.1.5): next/prev = chapter skip (with the
         // >3s restart rule in the coordinator's timeline); positional seek is
@@ -588,9 +591,9 @@ class VLCSessionPlayer(
      */
     fun stopWatching() = scope.cancel()
 
+    /** Releases nothing: the wrapper is the app's one player and outlives the session (beads_adagio-abrl). */
     override fun handleRelease(): ListenableFuture<*> {
         DebugLogger.log("handleRelease()", AUTO)
-        vlcWrapper.release()
         return Futures.immediateVoidFuture()
     }
 }

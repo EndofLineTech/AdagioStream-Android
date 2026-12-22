@@ -62,6 +62,53 @@ class VLCSessionPlayerTest {
         io.mockk.verify(exactly = 1) { wrapper.resume() }
     }
 
+    /** A player whose last set found nothing; [state] is the wrapper's. */
+    private fun waitingToIgnorePlay(state: MutableStateFlow<PlaybackState>): Pair<VLCSessionPlayer, VLCPlayerWrapper> {
+        val wrapper = TestFixtures.vlcWrapper(playbackState = state)
+        val player = VLCSessionPlayer(wrapper)
+        shadowOf(Looper.getMainLooper()).idle()
+        player.ignoresPlay = true
+        player.setMediaItems(listOf(androidx.media3.common.MediaItem.Builder().setMediaId("gone").build()))
+        player.ignoresPlay = false
+        return player to wrapper
+    }
+
+    /** beads_adagio-51j8 (PR #122 review): the phone plays straight through the wrapper, not the session. */
+    @Test
+    fun `a play from the phone ends the wait to ignore a play`() {
+        val state = MutableStateFlow<PlaybackState>(PlaybackState.Paused)
+        val (player, wrapper) = waitingToIgnorePlay(state)
+        state.value = PlaybackState.Playing
+        shadowOf(Looper.getMainLooper()).idle()
+        state.value = PlaybackState.Paused
+        shadowOf(Looper.getMainLooper()).idle()
+        player.play()
+        io.mockk.verify(exactly = 1) { wrapper.resume() }
+    }
+
+    /** beads_adagio-51j8 (PR #122 review) */
+    @Test
+    fun `a stop or a skip ends the wait to ignore a play`() {
+        val (stopped, stoppedWrapper) = waitingToIgnorePlay(MutableStateFlow(PlaybackState.Paused))
+        stopped.stop()
+        stopped.play()
+        io.mockk.verify(exactly = 1) { stoppedWrapper.resume() }
+
+        val (skipped, skippedWrapper) = waitingToIgnorePlay(MutableStateFlow(PlaybackState.Paused))
+        skipped.seekToNext()
+        skipped.play()
+        io.mockk.verify(exactly = 1) { skippedWrapper.resume() }
+    }
+
+    /** beads_adagio-51j8 (PR #122 review): a set that found something is a new request. */
+    @Test
+    fun `a set that found something ends the wait to ignore a play`() {
+        val (player, wrapper) = waitingToIgnorePlay(MutableStateFlow(PlaybackState.Paused))
+        player.setMediaItems(listOf(androidx.media3.common.MediaItem.Builder().setMediaId("a:1").build()))
+        player.play()
+        io.mockk.verify(exactly = 1) { wrapper.resume() }
+    }
+
     @Test
     fun `playing state with no content reports IDLE instead of crashing`() {
         val wrapper = TestFixtures.vlcWrapper(
