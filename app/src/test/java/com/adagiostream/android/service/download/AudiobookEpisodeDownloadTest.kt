@@ -65,14 +65,14 @@ class AudiobookEpisodeDownloadTest {
     }
 
     /** Inserts a COMPLETE single-file episode manifest with its file on disk. */
-    private suspend fun seedEpisode(showId: String, episodeId: String, currentTime: Double = 0.0) {
+    private suspend fun seedEpisode(showId: String, episodeId: String, currentTime: Double = 0.0, owner: String = "acct") {
         val recordId = AudiobookDownloadManager.episodeRecordId(showId, episodeId)
         val path = "/dl/${recordId}.m4b"
         files.append(path, byteArrayOf(1, 2, 3), 3)
         dao.upsert(
             AudiobookDownloadEntity(
                 id = recordId,
-                accountId = "acct",
+                accountId = owner,
                 title = "Episode $episodeId",
                 author = "The Show",
                 coverPath = null,
@@ -256,6 +256,42 @@ class AudiobookEpisodeDownloadTest {
         val before = dao.getById(recordId)!!
         manager.downloadEpisode(account("other"), "show1", "ep1")
         assertEquals(before, dao.getById(recordId))
+        assertTrue(files.exists("/dl/$recordId.m4b"))
+    }
+
+    // beads_adagio-j7t6: two accounts can share an episode id (the same server added twice, two users). Finishing it
+    // on one must not delete the other's download.
+    @Test
+    fun `j7t6 - finishing on account A keeps account B's download`() = runTest {
+        seedEpisode("show1", "ep1", owner = "acct-b")
+        val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
+
+        manager.deleteEpisode("acct-a", "show1", "ep1")
+
+        assertEquals("acct-b", dao.getById(recordId)?.accountId)
+        assertTrue(files.exists("/dl/$recordId.m4b"))
+    }
+
+    @Test
+    fun `j7t6 - finishing on the account that owns the download deletes it`() = runTest {
+        seedEpisode("show1", "ep1", owner = "acct-a")
+        val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
+
+        manager.deleteEpisode("acct-a", "show1", "ep1")
+
+        assertNull(dao.getById(recordId))
+        assertTrue(!files.exists("/dl/$recordId.m4b"))
+    }
+
+    // No owner on record: we can't tell whose it is, so it is kept. A kept file costs space; a wrong delete loses it.
+    @Test
+    fun `j7t6 - a download with no owner on record is kept`() = runTest {
+        seedEpisode("show1", "ep1", owner = "")
+        val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
+
+        manager.deleteEpisode("acct-a", "show1", "ep1")
+
+        assertEquals("", dao.getById(recordId)?.accountId)
         assertTrue(files.exists("/dl/$recordId.m4b"))
     }
 }

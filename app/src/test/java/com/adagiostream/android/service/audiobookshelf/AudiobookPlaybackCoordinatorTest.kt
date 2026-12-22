@@ -555,7 +555,10 @@ class AudiobookPlaybackCoordinatorTest {
             if (episodeId == null) savedPositions += libraryItemId to seconds
             else savedEpisodePositions += Triple(libraryItemId, episodeId, seconds)
         }
-        override suspend fun deleteEpisode(showLibraryItemId: String, episodeId: String) {
+        /** The account each delete was asked for: only that account's download may go (beads_adagio-j7t6). */
+        val deleters = mutableListOf<String>()
+        override suspend fun deleteEpisode(accountId: String, showLibraryItemId: String, episodeId: String) {
+            deleters += accountId
             deletedEpisodes += showLibraryItemId to episodeId
         }
         var forgotten = 0
@@ -754,7 +757,7 @@ class AudiobookPlaybackCoordinatorTest {
                 if (seconds == 10.0) gate.await()
                 saved += seconds
             }
-            override suspend fun deleteEpisode(showLibraryItemId: String, episodeId: String) = Unit
+            override suspend fun deleteEpisode(accountId: String, showLibraryItemId: String, episodeId: String) = Unit
             override suspend fun forgetPlaces() = Unit
         }
         val c = coordinator(offline)
@@ -1311,6 +1314,35 @@ class AudiobookPlaybackCoordinatorTest {
         c.onFileEnded() // natural finish
 
         assertEquals(listOf("show1" to "ep1"), offline.deletedEpisodes)
+        assertEquals(listOf(account.id), offline.deleters)
+    }
+
+    // beads_adagio-j7t6: the delete is for the account that finished it, also when the next episode is on another one.
+    @Test
+    fun `a finished episode is deleted for the account that played it, not the next one`() = runTest {
+        stubEpisodeSessions()
+        val other = account.copy(
+            id = "acct2",
+            type = AccountType.Audiobookshelf(host = "https://abs.example", username = "u2", accessToken = "at2", refreshToken = "rt2"),
+        )
+        var online = false // the auto-advance to ep2 on this account fails, so the listener picks it on the other
+        coEvery { api.openPlaybackSession("show1", "ep2", any(), any()) } coAnswers {
+            if (online) episodeSession("esess2") else throw IOException("offline")
+        }
+        val offline = FakeOfflineSource()
+        val c = coordinator(offline, fakePersistence(AppSettings(autoDeleteEpisodeAfterPlayed = true)))
+        c.playPodcastEpisode(account, "show1", "ep1", podcastContext())
+        player.positionMs = 1_800_000
+        playerState.value = PlaybackState.Buffering
+        c.onFileEnded()
+        pass(10_000)
+        assertEquals(emptyList<Any>(), offline.deletedEpisodes)
+        online = true
+
+        c.playPodcastEpisode(other, "show1", "ep2", podcastContext())
+
+        assertEquals(listOf("show1" to "ep1"), offline.deletedEpisodes)
+        assertEquals(listOf(account.id), offline.deleters)
     }
 
     @Test

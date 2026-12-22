@@ -1268,9 +1268,10 @@ class AudiobookPlaybackCoordinator(
     private fun deletePlayed() {
         val showId = libraryItemId ?: return
         val epId = episodeId ?: return
+        val owner = account?.id ?: return // read now: the next item may be on another account (beads_adagio-j7t6)
         scope.launch {
             if (shouldAutoDeleteEpisode(finished = true, settingOn = persistenceService?.loadSettings()?.autoDeleteEpisodeAfterPlayed == true)) {
-                runCatching { offlineBooks?.deleteEpisode(showId, epId) }
+                runCatching { offlineBooks?.deleteEpisode(owner, showId, epId) }
             }
         }
     }
