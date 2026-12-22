@@ -2465,4 +2465,67 @@ class AudiobookPlaybackCoordinatorTest {
         runMain()
         assertEquals(40_000L, player.lastPlay!!.startPositionMs)
     }
+
+    // ---- beads_adagio-wrmk -------------------------------------------------
+
+    @Test
+    fun `a tick's place that reaches Main after the pause's newer one changes neither the server nor the kept place`() = runTest {
+        val waiting = ArrayDeque<Runnable>()
+        val queuedMain = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) { waiting += block }
+        }
+        fun runMain() { while (waiting.isNotEmpty()) waiting.removeFirst().run() }
+        val server = mutableListOf<Double>()
+        val listened = mutableListOf<Double>()
+        coEvery { api.syncSession("sess1", any(), any(), any()) } answers { server += arg<Double>(1); listened += arg<Double>(2) }
+        val c = coordinator(mainDispatcher = queuedMain)
+        testScope.launch { c.playAudiobook(account, "book1") }
+        runMain()
+        nowMs = 20_000; player.positionMs = 30_000
+        c.onTick() // reads 30; its sync waits for Main
+        val tick = waiting.single().also { waiting.clear() }
+        player.positionMs = 40_000
+        playerState.value = PlaybackState.Paused // its sync reads 40 and gets Main first
+        runMain()
+        assertEquals(listOf(40.0), server)
+        tick.run() // the same book still plays: only the read order tells 30 is older
+        runMain()
+        assertEquals(listOf(40.0), server)
+        assertEquals(40.0, c.lastKnownPlace(account, "book1", null)!!, 1e-9)
+        playerState.value = PlaybackState.Playing
+        runMain()
+        nowMs = 40_000; player.positionMs = 50_000
+        c.onTick()
+        runMain()
+        assertEquals(listOf(40.0, 50.0), server)
+        assertEquals("heard since 40, not since 30", 10.0, listened.last(), 1e-9)
+    }
+
+    @Test
+    fun `a book whose address can't be built says so, without the address`() = runTest {
+        every { api.resolveContentUrl(any()) } returns null
+        every { api.hostBase } returns "not a host"
+        val c = coordinator()
+        assertEquals(listOf("Could not build audiobook stream URL."), shownWhile(c) { c.playAudiobook(account, "book1") })
+        assertNull(c.nowPlaying.value)
+    }
+
+    @Test
+    fun `a book that ends while its file loads, online or downloaded, leaves the sleep timer alone`() = runTest {
+        every { api.resolveContentUrl(any()) } returns null
+        every { api.hostBase } returns "not a host"
+        // A download whose files aren't local paths: they need the server's address too.
+        val download = offlineBook().copy(timeline = AudiobookTimeline(audioTracks, chapters))
+        coordinator().playAudiobook(account, "book1")
+        assertEquals("online", emptyList<Double?>(), player.retargets)
+        coEvery { api.openPlaybackSession(any(), any(), any(), any()) } throws AudiobookshelfApiException.Unreachable(IOException("no route"))
+        val c = coordinator(FakeOfflineSource(download))
+        c.playAudiobook(account, "book1")
+        assertNull(c.nowPlaying.value)
+        assertEquals("downloaded", emptyList<Double?>(), player.retargets)
+        var ticks = 0
+        beforeMain = { ticks++ }
+        testScope.advanceTimeBy(5_000)
+        assertEquals(0, ticks)
+    }
 }

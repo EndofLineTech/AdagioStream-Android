@@ -1036,12 +1036,12 @@ class AudioPlaybackService : MediaLibraryService() {
             // opens the session, so the returned item is only the tap echo.
             if (tappedItem != null && tappedItem.mediaId.startsWith(AudiobookAutoMediaMapper.AUDIOBOOK_BOOK_PREFIX)) {
                 val bookId = AudiobookAutoMediaMapper.bookIdFrom(tappedItem.mediaId)
-                val account = accountManager.accounts.value
-                    .firstOrNull { it.isEnabled && it.type is AccountType.Audiobookshelf }
+                // The account the row was browsed from (beads_adagio-wrmk, CarPlay parity).
+                val account = AudiobookAutoMediaMapper.accountFor(AudiobookAutoMediaMapper.accountIdFrom(tappedItem.mediaId), accountManager.accounts.value)
                 if (account != null) {
                     audiobookPlaybackLauncher.play(account, bookId, null) // the coordinator handles its errors
                 } else {
-                    DebugLogger.log("ABS Auto book tap: no enabled Audiobookshelf account", AUTO)
+                    DebugLogger.log("ABS Auto book tap: its Audiobookshelf account is gone or turned off", AUTO)
                 }
                 return Futures.immediateFuture(listOf(tappedItem))
             }
@@ -1053,8 +1053,7 @@ class AudioPlaybackService : MediaLibraryService() {
             // media id carries BOTH show and episode id.
             if (tappedItem != null && tappedItem.mediaId.startsWith(PodcastAutoMediaMapper.PODCAST_EPISODE_PREFIX)) {
                 val (showId, episodeId) = PodcastAutoMediaMapper.episodeIdsFrom(tappedItem.mediaId)
-                val account = accountManager.accounts.value
-                    .firstOrNull { it.isEnabled && it.type is AccountType.Audiobookshelf }
+                val account = AudiobookAutoMediaMapper.accountFor(PodcastAutoMediaMapper.accountIdFrom(tappedItem.mediaId), accountManager.accounts.value)
                 if (account != null) {
                     serviceScope.launch {
                         // Cached episodes were populated when the episode-list
@@ -1072,7 +1071,7 @@ class AudioPlaybackService : MediaLibraryService() {
                         podcastPlaybackLauncher.play(account, showId, episodeId, context) // the coordinator handles its errors
                     }
                 } else {
-                    DebugLogger.log("ABS Auto episode tap: no enabled Audiobookshelf account", AUTO)
+                    DebugLogger.log("ABS Auto episode tap: its Audiobookshelf account is gone or turned off", AUTO)
                 }
                 return Futures.immediateFuture(listOf(tappedItem))
             }
@@ -1641,6 +1640,7 @@ class AudioPlaybackService : MediaLibraryService() {
                         bookLibraries = libraries,
                         booksFor = { libraryId -> absBooksOrFetch(libraryId, parentId) },
                         coverArtUri = ::absCoverArtUri,
+                        accountId = absAccountId(),
                     )
                 }
             }
@@ -1648,6 +1648,7 @@ class AudioPlaybackService : MediaLibraryService() {
                 val libraryId = AudiobookAutoMediaMapper.libraryIdFrom(parentId)
                 AudiobookAutoMediaMapper.bookItems(
                     absBooksOrFetch(libraryId, parentId) ?: emptyList(),
+                    absAccountId(),
                     ::absCoverArtUri,
                 )
             }
@@ -1732,6 +1733,7 @@ class AudioPlaybackService : MediaLibraryService() {
                     showId = showId,
                     showTitle = cachedPodcastShows.values.flatten().firstOrNull { it.id == showId }?.title,
                     episodes = episodes ?: emptyList(),
+                    accountId = absAccountId(),
                     coverArtUri = ::absCoverArtUri,
                 )
             }
@@ -1833,6 +1835,13 @@ class AudioPlaybackService : MediaLibraryService() {
      */
     private fun resolveAbsApiNow(): AudiobookshelfApi? =
         absApi ?: audiobookshelfApiProvider.apiFrom(accountManager.accounts.value)?.also { absApi = it }
+
+    /**
+     * The account the browse lists come from, the same one [resolveAbsApiNow] picks: its rows carry it, so a tap
+     * plays through it (beads_adagio-wrmk). ponytail: read when the rows are built, not when they were fetched;
+     * an account swap drops the caches, so the two match.
+     */
+    private fun absAccountId(): String? = audiobookshelfAccounts().firstOrNull()?.id
 
     /** Cover [Uri] for an ABS library item, without the access token; see [CoverProvider]. */
     private fun absCoverArtUri(itemId: String): Uri? =

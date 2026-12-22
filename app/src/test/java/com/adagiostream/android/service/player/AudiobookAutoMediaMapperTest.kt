@@ -1,6 +1,8 @@
 package com.adagiostream.android.service.player
 
 import android.net.Uri
+import com.adagiostream.android.model.Account
+import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.service.audiobookshelf.AbsLibrary
 import com.adagiostream.android.service.audiobookshelf.AbsLibraryItem
 import com.adagiostream.android.service.audiobookshelf.AbsMedia
@@ -274,5 +276,42 @@ class AudiobookAutoMediaMapperTest {
     @Test
     fun `subtitle is null when neither author nor progress exists`() {
         assertNull(AudiobookAutoMediaMapper.bookSubtitle(book("b1", author = null)))
+    }
+
+    // =========================================================================
+    // The account a browsed item came from (beads_adagio-wrmk)
+    // =========================================================================
+
+    private fun abs(id: String, enabled: Boolean = true) = Account(
+        id = id, name = "ABS $id", isEnabled = enabled,
+        type = AccountType.Audiobookshelf(host = "https://abs.example", username = "user-$id", accessToken = "at", refreshToken = "rt"),
+    )
+
+    @Test
+    fun `a book row carries the account it was browsed from`() {
+        val item = AudiobookAutoMediaMapper.bookItems(listOf(book("b_1")), accountId = "acct-b")[0]
+        assertEquals("b_1", AudiobookAutoMediaMapper.bookIdFrom(item.mediaId))
+        assertEquals("acct-b", AudiobookAutoMediaMapper.accountIdFrom(item.mediaId))
+    }
+
+    @Test
+    fun `the root's flat book list carries the account too`() {
+        val items = AudiobookAutoMediaMapper.audiobooksRootChildren(listOf(library("l1")), { listOf(book("b1")) }, accountId = "acct-b")
+        assertEquals("acct-b", AudiobookAutoMediaMapper.accountIdFrom(items[0].mediaId))
+    }
+
+    @Test
+    fun `a book id from before rows carried an account names none`() {
+        assertEquals("b1", AudiobookAutoMediaMapper.bookIdFrom("audiobooks_book_b1"))
+        assertNull(AudiobookAutoMediaMapper.accountIdFrom("audiobooks_book_b1"))
+    }
+
+    @Test
+    fun `a tap plays through the row's account, not the first one`() {
+        val accounts = listOf(abs("acct-a"), abs("acct-b"))
+        assertEquals("acct-b", AudiobookAutoMediaMapper.accountFor("acct-b", accounts)?.id)
+        assertEquals("a row without one: the first, as before", "acct-a", AudiobookAutoMediaMapper.accountFor(null, accounts)?.id)
+        assertNull("gone", AudiobookAutoMediaMapper.accountFor("acct-c", accounts))
+        assertNull("turned off", AudiobookAutoMediaMapper.accountFor("acct-b", listOf(abs("acct-a"), abs("acct-b", enabled = false))))
     }
 }

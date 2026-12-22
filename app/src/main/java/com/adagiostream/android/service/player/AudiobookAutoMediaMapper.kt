@@ -3,6 +3,8 @@ package com.adagiostream.android.service.player
 import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import com.adagiostream.android.model.Account
+import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.service.audiobookshelf.AbsLibrary
 import com.adagiostream.android.service.audiobookshelf.AbsLibraryItem
 import com.adagiostream.android.ui.screens.audiobooks.progressBadge
@@ -44,8 +46,24 @@ object AudiobookAutoMediaMapper {
     /** Extracts the raw library ID from an `audiobooks_library_<id>` media ID. */
     fun libraryIdFrom(mediaId: String): String = mediaId.removePrefix(AUDIOBOOK_LIBRARY_PREFIX)
 
-    /** Extracts the raw library-item ID from an `audiobooks_book_<id>` media ID. */
-    fun bookIdFrom(mediaId: String): String = mediaId.removePrefix(AUDIOBOOK_BOOK_PREFIX)
+    /** Extracts the raw library-item ID from an `audiobooks_book_<id>[|<accountId>]` media ID. */
+    fun bookIdFrom(mediaId: String): String = mediaId.removePrefix(AUDIOBOOK_BOOK_PREFIX).substringBefore(ACCOUNT_SEPARATOR)
+
+    /** The account a book row was browsed from, or null for a row from before rows carried it. */
+    fun accountIdFrom(mediaId: String): String? = mediaId.substringAfter(ACCOUNT_SEPARATOR, "").ifEmpty { null }
+
+    /**
+     * The account a tap plays through: the one the row was browsed from, as CarPlay keeps the list's account
+     * (beads_adagio-wrmk). Null when it is gone or turned off. A row without one: the first, as the browse uses.
+     */
+    fun accountFor(accountId: String?, accounts: List<Account>): Account? =
+        accounts.filter { it.isEnabled && it.type is AccountType.Audiobookshelf }
+            .firstOrNull { accountId == null || it.id == accountId }
+
+    /** Never in an ABS id (nanoid `A-Za-z0-9_-`) or an account id (UUID). */
+    internal const val ACCOUNT_SEPARATOR = '|'
+
+    private fun withAccount(id: String, accountId: String?) = accountId?.let { "$id$ACCOUNT_SEPARATOR$it" } ?: id
 
     // -------------------------------------------------------------------------
     // Root node — the "Audiobooks" entry in the Root browse list
@@ -72,12 +90,13 @@ object AudiobookAutoMediaMapper {
         bookLibraries: List<AbsLibrary>,
         booksFor: (String) -> List<AbsLibraryItem>?,
         coverArtUri: (String) -> Uri? = { null },
+        accountId: String? = null,
     ): List<MediaItem> = when {
         bookLibraries.size > 1 -> bookLibraries.map { library ->
             buildBrowsable("$AUDIOBOOK_LIBRARY_PREFIX${library.id}", library.name, null)
         }
         bookLibraries.size == 1 ->
-            bookItems(booksFor(bookLibraries[0].id) ?: emptyList(), coverArtUri)
+            bookItems(booksFor(bookLibraries[0].id) ?: emptyList(), accountId, coverArtUri)
         else -> emptyList()
     }
 
@@ -90,11 +109,11 @@ object AudiobookAutoMediaMapper {
      * progress-hint subtitle ([bookSubtitle]), and cover art resolved through
      * [coverArtUri] (account-derived tokened URL — never logged).
      */
-    fun bookItems(books: List<AbsLibraryItem>, coverArtUri: (String) -> Uri? = { null }): List<MediaItem> =
+    fun bookItems(books: List<AbsLibraryItem>, accountId: String? = null, coverArtUri: (String) -> Uri? = { null }): List<MediaItem> =
         books.map { book ->
             val subtitle = bookSubtitle(book)
             MediaItem.Builder()
-                .setMediaId("$AUDIOBOOK_BOOK_PREFIX${book.id}")
+                .setMediaId(withAccount("$AUDIOBOOK_BOOK_PREFIX${book.id}", accountId))
                 .setMediaMetadata(
                     MediaMetadata.Builder()
                         .setTitle(book.media?.metadata?.title ?: "Untitled")

@@ -60,9 +60,9 @@ object PodcastAutoMediaMapper {
     /** Extracts the raw show (library-item) ID from a `podcasts_show_<id>` media ID. */
     fun showIdFrom(mediaId: String): String = mediaId.removePrefix(PODCAST_SHOW_PREFIX)
 
-    /** Builds the episode node id carrying BOTH the show id and the episode id. */
-    fun episodeMediaId(showId: String, episodeId: String): String =
-        "$PODCAST_EPISODE_PREFIX$showId$EPISODE_ID_SEPARATOR$episodeId"
+    /** Builds the episode node id carrying BOTH the show id and the episode id, then the account it was browsed from. */
+    fun episodeMediaId(showId: String, episodeId: String, accountId: String? = null): String =
+        "$PODCAST_EPISODE_PREFIX$showId$EPISODE_ID_SEPARATOR$episodeId" + (accountId?.let { "$EPISODE_ID_SEPARATOR$it" } ?: "")
 
     /**
      * Splits a `podcasts_episode_<show>|<episode>` media ID back into its
@@ -72,9 +72,13 @@ object PodcastAutoMediaMapper {
     fun episodeIdsFrom(mediaId: String): Pair<String, String> {
         val body = mediaId.removePrefix(PODCAST_EPISODE_PREFIX)
         val showId = body.substringBefore(EPISODE_ID_SEPARATOR)
-        val episodeId = body.substringAfter(EPISODE_ID_SEPARATOR)
+        val episodeId = body.substringAfter(EPISODE_ID_SEPARATOR).substringBefore(EPISODE_ID_SEPARATOR)
         return showId to episodeId
     }
+
+    /** The account an episode row was browsed from, or null for a row from before rows carried it. */
+    fun accountIdFrom(mediaId: String): String? =
+        mediaId.split(EPISODE_ID_SEPARATOR).getOrNull(2)?.ifEmpty { null }
 
     // -------------------------------------------------------------------------
     // Root node — the "Podcasts" entry in the Root browse list
@@ -150,11 +154,12 @@ object PodcastAutoMediaMapper {
         showId: String,
         showTitle: String?,
         episodes: List<AbsEpisode>,
+        accountId: String? = null,
         coverArtUri: (String) -> Uri? = { null },
     ): List<MediaItem> = episodes.map { episode ->
         val subtitle = episodeSubtitle(episode)
         MediaItem.Builder()
-            .setMediaId(episodeMediaId(showId, episode.id))
+            .setMediaId(episodeMediaId(showId, episode.id, accountId))
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(episode.title ?: "Episode")
