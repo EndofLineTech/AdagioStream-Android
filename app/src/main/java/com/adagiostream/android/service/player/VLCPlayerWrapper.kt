@@ -1575,14 +1575,15 @@ class VLCPlayerWrapper(
         startPositionMs: Long,
         rate: Float,
         renewUrl: Boolean,
+        paused: Boolean,
     ) {
-        listenerPause = 0
+        if (!paused) listenerPause = 0
         val last = _playbackSource.value as? PlaybackSource.Audiobook
         if (last == null || last.libraryItemId != source.libraryItemId || last.episodeId != source.episodeId ||
             last.fileStartSeconds != source.fileStartSeconds
         ) lastCut = null
         lastCut?.reopenUntilMs = 0
-        openAudiobookFile(streamUrl, source, startPositionMs, rate, renewUrl)
+        openAudiobookFile(streamUrl, source, startPositionMs, rate, renewUrl, paused)
     }
 
     /** [playAudiobookFile], also for the same file again after a break: that keeps what is known about it. */
@@ -1592,9 +1593,10 @@ class VLCPlayerWrapper(
         startPositionMs: Long,
         rate: Float,
         renewUrl: Boolean,
+        paused: Boolean = false,
     ) {
         DebugLogger.log(
-            "playAudiobookFile(): book=${source.bookTitle}, startPositionMs=$startPositionMs, rate=$rate",
+            "playAudiobookFile(): book=${source.bookTitle}, startPositionMs=$startPositionMs, rate=$rate, paused=$paused",
             DebugLogger.Category.PLAYER,
         )
         pendingPlayJob?.cancel()
@@ -1622,6 +1624,8 @@ class VLCPlayerWrapper(
         // On-demand, not radio: clear the channel so live-only logic stays dormant.
         _currentChannel.value = null
         _playbackSource.value = source
+        // beads_adagio-zd9v: loaded but not opened, as after a pause while opening; play opens it at the new place.
+        if (paused) return run { _playbackState.value = PlaybackState.Paused }
         _playbackState.value = PlaybackState.Buffering
         _bitrateKbps.value = 0f
         peakBitrateKbps = 0f
