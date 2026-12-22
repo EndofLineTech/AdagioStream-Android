@@ -5,10 +5,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.json.Json
+import okhttp3.ConnectionPool
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.util.concurrent.TimeUnit
 import java.io.IOException
 import java.net.SocketTimeoutException
 
@@ -633,11 +635,24 @@ class NavidromeApi(
      * and returns raw response bytes.
      */
     /**
-     * The same client, but OkHttp never resends a request whose connection failed: a playlist change
-     * may already be applied when the answer is lost, and resending an index-based remove removes the
-     * next song (beads_adagio-95yu). Reads keep OkHttp's resend. No request is retried on HTTP 5xx.
+     * The same client, but a playlist change is sent at most once (beads_adagio-95yu): it may already
+     * be applied when the answer is lost, and resending an index-based remove removes the next song.
+     * - no resend after a connection failure;
+     * - its own pool that keeps no idle connection, so a change never goes on a pooled connection the
+     *   server or a proxy has already closed (nginx keep-alive 75 s), which without the resend would fail;
+     * - `Retry-After` dropped from a 503, which OkHttp would otherwise follow (`Retry-After: 0`).
+     * Reads keep the shared pool and OkHttp's resend. NavidromeApi itself never retries.
      */
-    private val changeClient by lazy { client.newBuilder().retryOnConnectionFailure(false).build() }
+    private val changeClient by lazy {
+        client.newBuilder()
+            .retryOnConnectionFailure(false)
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .addNetworkInterceptor { chain ->
+                val response = chain.proceed(chain.request())
+                if (response.code == 503) response.newBuilder().removeHeader("Retry-After").build() else response
+            }
+            .build()
+    }
 
     /** [change]: the request changes something on the server, so it is sent at most once. */
     private suspend fun fetchRawData(url: HttpUrl, change: Boolean = false): ByteArray = withContext(Dispatchers.IO) {

@@ -393,10 +393,11 @@ class NavidromePlaylistViewModelTest {
         assertEquals("s1", tracks[2].id) // duplicate of index 0
 
         // Remove the SECOND occurrence (index 2), not the first.
+        server.enqueue(mockOk(PLAYLIST_WITH_DUPLICATE_FIXTURE)) // the server's list, checked before sending
         server.enqueue(statusOk()) // updatePlaylist response
         server.enqueue(mockOk(PLAYLIST_AFTER_REMOVE_DUPLICATE_FIXTURE)) // refresh
 
-        viewModel.removeTrackAt(fakePlaylist, index = 2)
+        viewModel.removeTrackAt(fakePlaylist, index = 2, songId = "s1")
 
         // Optimistic removal — the tapped row (index 2) is gone immediately.
         assertEquals(2, viewModel.playlistTracks.value.size)
@@ -404,7 +405,8 @@ class NavidromePlaylistViewModelTest {
         // The updatePlaylist request must target index 2, never index 0.
         val playlistsRequest = server.takeRequest() // consumed by loadPlaylistDetail (getPlaylist)
         assertTrue(playlistsRequest.url.encodedPath.contains("getPlaylist"))
-        val updateRequest = server.takeRequest()
+        assertTrue(server.takeRequest(5, TimeUnit.SECONDS)!!.url.encodedPath.contains("getPlaylist")) // the check
+        val updateRequest = server.takeRequest(5, TimeUnit.SECONDS)!!
         assertTrue(updateRequest.url.encodedPath.contains("updatePlaylist"))
         assertEquals("2", updateRequest.url.queryParameter("songIndexToRemove"))
 
@@ -437,12 +439,13 @@ class NavidromePlaylistViewModelTest {
         val originalTracks = viewModel.playlistTracks.value
         assertEquals(2, originalTracks.size)
 
+        server.enqueue(mockOk(PLAYLIST_DETAIL_FIXTURE)) // the server's list, checked before sending
         server.enqueue(
             mockOk("""{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":70,"message":"Not found"}}}"""),
         )
         server.enqueue(mockOk(PLAYLIST_DETAIL_FIXTURE)) // reload: the server still holds both songs
 
-        viewModel.removeTrackAt(fakePlaylist, index = 0)
+        viewModel.removeTrackAt(fakePlaylist, index = 0, songId = "s1")
 
         // Wait for the revert.
         viewModel.playlistTracks.test(timeout = 10.seconds) {
@@ -473,7 +476,7 @@ class NavidromePlaylistViewModelTest {
         }
 
         val before = viewModel.playlistTracks.value
-        viewModel.removeTrackAt(fakePlaylist, index = 99)
+        viewModel.removeTrackAt(fakePlaylist, index = 99, songId = "s1")
 
         assertEquals(before, viewModel.playlistTracks.value)
     }
@@ -497,18 +500,19 @@ class NavidromePlaylistViewModelTest {
         // Only ONE updatePlaylist + refresh pair queued: if the in-flight guard
         // didn't fire, the second removeTrackAt() below would send a SECOND
         // updatePlaylist request that finds no response queued and times out.
+        server.enqueue(mockOk(PLAYLIST_WITH_DUPLICATE_FIXTURE)) // the server's list, checked before sending
         server.enqueue(statusOk()) // updatePlaylist for the first (and only) removal
         server.enqueue(mockOk(PLAYLIST_AFTER_REMOVE_DUPLICATE_FIXTURE)) // refresh
 
         assertTrue(!viewModel.isRemovingTrack.value)
-        viewModel.removeTrackAt(fakePlaylist, index = 0)
+        viewModel.removeTrackAt(fakePlaylist, index = 0, songId = "s1")
         // The flag flips synchronously, before the network call suspends.
         assertTrue(viewModel.isRemovingTrack.value)
 
         // Second call arrives while the first is still in flight — must be
         // ignored, even though index 0 is still in range of the
         // (optimistically-shrunk) local list.
-        viewModel.removeTrackAt(fakePlaylist, index = 0)
+        viewModel.removeTrackAt(fakePlaylist, index = 0, songId = "s1")
 
         // Wait for the in-flight removal to finish.
         viewModel.isRemovingTrack.test(timeout = 10.seconds) {
@@ -517,8 +521,8 @@ class NavidromePlaylistViewModelTest {
             cancelAndIgnoreRemainingEvents()
         }
 
-        // getPlaylist (initial load) + updatePlaylist + getPlaylist (refresh) = 3 total.
-        assertEquals(3, server.requestCount)
+        // getPlaylist (load) + getPlaylist (check) + updatePlaylist + getPlaylist (refresh) = 4 total.
+        assertEquals(4, server.requestCount)
         assertEquals(2, viewModel.playlistTracks.value.size)
     }
 
@@ -934,13 +938,13 @@ class NavidromePlaylistViewModelTest {
         vm.loadPlaylistDetail(com.adagiostream.android.service.navidrome.NavidromePlaylist(id = "p1", name = "My Mix", songCount = 4))
         vm.playlistDetailState.first { it == NavidromePlaylistViewModel.LoadState.Loaded }
 
-        vm.removeTrackAt(vm.selectedPlaylist.value!!, 1) // B: the server removes it, the answer is lost
+        vm.removeTrackAt(vm.selectedPlaylist.value!!, 1, "B") // B: the server removes it, the answer is lost
         vm.playlistEditError.first { it != null }
         vm.isRemovingTrack.first { !it }
         assertEquals("the screen shows what the server holds", listOf("A", "C", "D"), vm.playlistTracks.value.map { it.id })
 
         val c = vm.playlistTracks.value.indexOfFirst { it.id == "C" }
-        vm.removeTrackAt(vm.selectedPlaylist.value!!, c)
+        vm.removeTrackAt(vm.selectedPlaylist.value!!, c, "C")
         vm.playlistTracks.first { it.size == 2 }
         vm.isRemovingTrack.first { !it }
 
@@ -963,7 +967,7 @@ class NavidromePlaylistViewModelTest {
         try {
             val add = vm.addTrackToPlaylist("p1", "X") // its reload answer, [A,B,C,D,X], stalls
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { fake.reloadHeld.await(5, TimeUnit.SECONDS) }
-            vm.removeTrackAt(vm.selectedPlaylist.value!!, 1) // B
+            vm.removeTrackAt(vm.selectedPlaylist.value!!, 1, "B") // B
             vm.playlistTracks.first { l -> l.map { it.id } == listOf("A", "C", "D", "X") }
             vm.isRemovingTrack.first { !it }
 
@@ -975,7 +979,7 @@ class NavidromePlaylistViewModelTest {
         }
 
         val c = vm.playlistTracks.value.indexOfFirst { it.id == "C" }
-        vm.removeTrackAt(vm.selectedPlaylist.value!!, c)
+        vm.removeTrackAt(vm.selectedPlaylist.value!!, c, "C")
         vm.playlistTracks.first { it.size == 3 }
         vm.isRemovingTrack.first { !it }
         assertEquals("the second remove must target C", listOf("A", "D", "X"), fake.songs)
@@ -995,7 +999,7 @@ class NavidromePlaylistViewModelTest {
         fake.holdNextUpdate = release
 
         try {
-            vm.removeTrackAt(vm.selectedPlaylist.value!!, 1) // B of p1; the answer stalls
+            vm.removeTrackAt(vm.selectedPlaylist.value!!, 1, "B") // B of p1; the answer stalls
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { fake.updateHeld.await(5, TimeUnit.SECONDS) }
             vm.loadPlaylistDetail(com.adagiostream.android.service.navidrome.NavidromePlaylist(id = "p2", name = "Other", songCount = 3))
             vm.playlistTracks.first { l -> l.map { it.id } == listOf("E", "F", "G") }
@@ -1009,6 +1013,65 @@ class NavidromePlaylistViewModelTest {
         assertEquals(listOf("E", "F", "G"), vm.playlistTracks.value.map { it.id })
     }
 
+    private suspend fun openOnFake(vm: NavidromePlaylistViewModel) {
+        vm.api.first { it != null }
+        vm.loadPlaylistDetail(com.adagiostream.android.service.navidrome.NavidromePlaylist(id = "p1", name = "My Mix", songCount = 4))
+        vm.playlistDetailState.first { it == NavidromePlaylistViewModel.LoadState.Loaded }
+    }
+
+    @Test
+    fun `a playlist edited elsewhere between load and remove still loses only the tapped song`() = runTest {
+        val fake = PlaylistServer(mutableListOf("A", "B", "C", "D"), lostAnswers = 0)
+        server.dispatcher = fake
+        setSubsonicAccount()
+        val vm = noRetryViewModel()
+        openOnFake(vm)
+        synchronized(fake) { fake.songs.removeAt(1) } // another client removes B; this screen still shows it
+
+        vm.removeTrackAt(vm.selectedPlaylist.value!!, 2, "C") // C is row 2 here, 1 on the server
+        vm.playlistTracks.first { l -> l.map { it.id } == listOf("A", "D") }
+        vm.isRemovingTrack.first { !it }
+
+        assertEquals("C, not D, must go", listOf("A", "D"), fake.songs)
+        assertEquals(null, vm.playlistEditError.value)
+    }
+
+    @Test
+    fun `a tapped song already gone from the server is not removed, and the playlist is reloaded`() = runTest {
+        val fake = PlaylistServer(mutableListOf("A", "B", "C", "D"), lostAnswers = 0)
+        server.dispatcher = fake
+        setSubsonicAccount()
+        val vm = noRetryViewModel()
+        openOnFake(vm)
+        synchronized(fake) { fake.songs.remove("C") }
+
+        vm.removeTrackAt(vm.selectedPlaylist.value!!, 2, "C")
+        vm.playlistEditError.first { it != null }
+        vm.isRemovingTrack.first { !it }
+
+        assertEquals("The playlist changed. It has been reloaded.", vm.playlistEditError.value)
+        assertEquals("nothing may be removed", emptyList<Int>(), fake.removedIndexes)
+        assertEquals(listOf("A", "B", "D"), vm.playlistTracks.value.map { it.id })
+    }
+
+    @Test
+    fun `a tapped song that moved and is in the playlist twice is not removed`() = runTest {
+        val fake = PlaylistServer(mutableListOf("A", "B", "A"), lostAnswers = 0)
+        server.dispatcher = fake
+        setSubsonicAccount()
+        val vm = noRetryViewModel()
+        openOnFake(vm)
+        synchronized(fake) { fake.songs.add(0, "Z") } // [Z, A, B, A]: row 2 (A) is now B on the server
+
+        vm.removeTrackAt(vm.selectedPlaylist.value!!, 2, "A")
+        vm.playlistEditError.first { it != null }
+        vm.isRemovingTrack.first { !it }
+
+        assertEquals("The playlist changed. It has been reloaded.", vm.playlistEditError.value)
+        assertEquals(listOf("Z", "A", "B", "A"), fake.songs)
+        assertEquals(listOf("Z", "A", "B", "A"), vm.playlistTracks.value.map { it.id })
+    }
+
     @Test
     fun `a failed remove whose reload also fails leaves no stale list to remove from by index`() = runTest {
         val fake = PlaylistServer(mutableListOf("A", "B", "C", "D"), lostAnswers = 1)
@@ -1020,24 +1083,25 @@ class NavidromePlaylistViewModelTest {
         vm.playlistDetailState.first { it == NavidromePlaylistViewModel.LoadState.Loaded }
         fake.reloadFails = true
 
-        vm.removeTrackAt(vm.selectedPlaylist.value!!, 1)
+        vm.removeTrackAt(vm.selectedPlaylist.value!!, 1, "B")
         vm.playlistEditError.first { it != null }
         vm.isRemovingTrack.first { !it }
 
         assertEquals(emptyList<String>(), vm.playlistTracks.value.map { it.id })
         assertTrue(vm.playlistDetailState.value is NavidromePlaylistViewModel.LoadState.Error)
-        vm.removeTrackAt(vm.selectedPlaylist.value!!, 1) // nothing left to remove by index
-        assertEquals(listOf(1), fake.removedIndexes)
+        vm.removeTrackAt(vm.selectedPlaylist.value!!, 1, "B") // nothing left to remove by index
+        assertEquals("nothing reached the server", emptyList<Int>(), fake.removedIndexes)
     }
 
     @Test
     fun `removeTrackAt failure with an empty server text shows iOS's message`() = runTest {
         setSubsonicAccount()
         openPlaylist()
+        server.enqueue(mockOk(PLAYLIST_DETAIL_FIXTURE)) // the server's list, checked before sending
         server.enqueue(failed(0, ""))
         server.enqueue(mockOk(PLAYLIST_DETAIL_FIXTURE)) // reload
 
-        viewModel.removeTrackAt(viewModel.selectedPlaylist.value!!, 0)
+        viewModel.removeTrackAt(viewModel.selectedPlaylist.value!!, 0, "s1")
         val message = viewModel.playlistEditError.first { it != null }
 
         assertEquals("Failed to remove track.", message)

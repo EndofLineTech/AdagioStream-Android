@@ -45,7 +45,8 @@ import javax.inject.Inject
  *  - On API error [playlistEditError] says what failed. Rename and delete are put back;
  *    a failed remove-track reloads the playlist from the server instead (the server may
  *    have applied it).
- *  - Only the newest playlist load or reload may write the track list ([detailGen]).
+ *  - Remove-track works out the position from the server's list just before sending,
+ *    so an out-of-date screen never removes the wrong song.
  */
 @HiltViewModel
 class NavidromePlaylistViewModel @Inject constructor(
@@ -161,9 +162,9 @@ class NavidromePlaylistViewModel @Inject constructor(
     }
 
     /**
-     * Bumped by every playlist load, reload and optimistic removal. An answer is used only if
-     * nothing newer started meanwhile: an older one landing last would show rows the server no
-     * longer holds, and removing by index from them hits the wrong song (PR #107 review).
+     * Bumped by every playlist load and reload; an answer is shown only if nothing newer started
+     * meanwhile, so the screen does not fall back to an older list. Display only: [removeTrackAt]
+     * checks the server's list itself, so a stale screen can no longer remove the wrong song.
      */
     private var detailGen = 0
 
@@ -410,38 +411,30 @@ class NavidromePlaylistViewModel @Inject constructor(
     private val _isRemovingTrack = MutableStateFlow(false)
 
     /**
-     * True while a [removeTrackAt] call is in flight (baw.16). The removal touches
-     * every row's index (a second concurrent removal would race against the
-     * server refresh and could target the wrong row once indices shift), so the
-     * UI disables the "Remove from Playlist" action for the whole list until this
-     * one completes.
+     * True while a [removeTrackAt] call is in flight (baw.16); the UI disables
+     * "Remove from Playlist" meanwhile. Needed for correctness: a second removal
+     * could change the server's list between the first one's check and its send.
      */
     val isRemovingTrack: StateFlow<Boolean> = _isRemovingTrack.asStateFlow()
 
     /**
-     * Removes the track at [index] in the currently-displayed [playlistTracks] from
+     * Removes the tapped row — position [index] on screen, song [songId] — from
      * [playlist] (baw.9.2).
      *
-     * CRITICAL: `updatePlaylist`'s `songIndexToRemove` param is INDEX-based, not
-     * song-ID-based. With duplicate tracks in a playlist (the same song appearing
-     * twice), removing by ID would be ambiguous — the server has no way to know
-     * which occurrence to drop. This method always sends the exact 0-based [index]
-     * of the row the user tapped/swiped in the list currently on screen, so
-     * duplicates are handled correctly regardless of which occurrence is removed.
+     * `updatePlaylist` removes by position (`songIndexToRemove`), and the list on
+     * screen can be out of date (another client, an overlapping reload). So just
+     * before sending, the playlist is fetched and the position is worked out from
+     * the server's list: the tapped [index] if [songId] is still there, else the
+     * song's position if it is in the playlist exactly once. If it is gone or is
+     * there more than once, nothing is sent: the user is told the playlist changed
+     * and it is reloaded (PR #107 review, P1). The tapped position is kept when it
+     * matches, so the right copy of a song that is in the playlist twice goes.
      *
-     * Optimistically removes the row locally, then — once the server call
-     * succeeds — refreshes the playlist from the server so the client converges
-     * on canonical state (e.g. if another client edited the playlist concurrently).
-     * On API failure the user is told and the playlist is reloaded from the server,
-     * never put back: the server may have removed the song even though its answer
-     * was lost (timeout, connection reset), and a restored list would make the next
-     * index-based removal hit the wrong song (PR #107 review, P1).
-     *
-     * Ignores calls while a removal is already in flight ([isRemovingTrack]) —
-     * without this, a fast double-tap could fire a second `updatePlaylist` whose
-     * index no longer matches the (already-shifted) server-side list.
+     * The row goes at once; afterwards, and after any failure, the playlist is
+     * reloaded from the server, never put back (the server may have applied a
+     * removal whose answer was lost). Ignored while a removal is in flight.
      */
-    fun removeTrackAt(playlist: NavidromePlaylist, index: Int) {
+    fun removeTrackAt(playlist: NavidromePlaylist, index: Int, songId: String) {
         if (browseApi() == null) {
             edit("Failed to remove track.") {}
             return
@@ -451,13 +444,20 @@ class NavidromePlaylistViewModel @Inject constructor(
         if (index !in oldTracks.indices) return
 
         _isRemovingTrack.value = true
-        detailGen++ // an older reload landing now must not bring the removed row back
         _playlistTracks.value = oldTracks.toMutableList().apply { removeAt(index) }
 
-        // isRemovingTrack stays true through the reload, so no row can be removed from a stale list.
         edit("Failed to remove track.", onError = { api -> reloadPlaylistDetail(api, playlist.id) }) { api ->
-            api.updatePlaylist(id = playlist.id, indicesToRemove = listOf(index))
-            // Refresh from server afterward for canonical state (baw.9.2).
+            val (_, onServer) = api.getPlaylist(playlist.id)
+            val position = when {
+                onServer.getOrNull(index)?.id == songId -> index
+                onServer.count { it.id == songId } == 1 -> onServer.indexOfFirst { it.id == songId }
+                else -> null
+            }
+            if (position == null) {
+                _playlistEditError.value = PLAYLIST_CHANGED_MESSAGE
+            } else {
+                api.updatePlaylist(id = playlist.id, indicesToRemove = listOf(position))
+            }
             reloadPlaylistDetail(api, playlist.id)
         }.invokeOnCompletion { _isRemovingTrack.value = false }
     }
@@ -531,6 +531,8 @@ private val NavidromeApiException.playlistUserMessage: String
         is NavidromeApiException.DecodingError ->
             "Unexpected server response. The server may need updating."
     }
+
+internal const val PLAYLIST_CHANGED_MESSAGE = "The playlist changed. It has been reloaded."
 
 internal const val PLAYLIST_OFFLINE_MESSAGE = "You're offline. Turn off Offline Mode to change playlists."
 

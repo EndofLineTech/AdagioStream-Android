@@ -234,7 +234,7 @@ fun NavidromePlaylistDetailScreen(
                             // position in THIS list, never the track id, so
                             // duplicate tracks remove the exact tapped occurrence.
                             onRemoveFromPlaylist = {
-                                selectedPlaylist?.let { viewModel.removeTrackAt(it, index) }
+                                selectedPlaylist?.let { viewModel.removeTrackAt(it, index, track.id) }
                             },
                             // Disabled while a removal is in flight (baw.16) — indices
                             // shift once the server call lands, so a second tap before

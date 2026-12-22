@@ -110,6 +110,32 @@ class NavidromeApiSearchAndPlaylistTest {
         assertEquals(1, server.requestCount)
     }
 
+    @Test
+    fun `each playlist change goes on a fresh connection, never an idle pooled one`() = runTest {
+        repeat(3) { server.enqueue(mockOk(statusOk)) }
+        api.ping() // leaves an idle pooled connection, as a server or proxy may close at any time
+
+        api.updatePlaylist(id = "p1", indicesToRemove = listOf(1))
+        api.deletePlaylist("p2")
+
+        server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS) // ping
+        repeat(2) {
+            val change = server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS)!!
+            assertEquals("first request on its connection: ${change.url.encodedPath}", 0, change.exchangeIndex)
+        }
+    }
+
+    @Test
+    fun `updatePlaylist is not resent on HTTP 503 with Retry-After 0`() = runTest {
+        server.enqueue(MockResponse.Builder().code(503).addHeader("Retry-After", "0").build())
+        server.enqueue(mockOk(statusOk))
+
+        val error = runCatching { api.updatePlaylist(id = "p1", indicesToRemove = listOf(1)) }.exceptionOrNull()
+
+        assertTrue("$error", error is NavidromeApiException.ServerError)
+        assertEquals(1, server.requestCount)
+    }
+
     // -------------------------------------------------------------------------
     // search3 (baw.4.1)
     // -------------------------------------------------------------------------
