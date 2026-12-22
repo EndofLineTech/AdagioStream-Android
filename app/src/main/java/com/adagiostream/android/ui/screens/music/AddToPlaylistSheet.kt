@@ -232,7 +232,9 @@ fun AddToPlaylistSheet(
  * iOS's "Error" alert for a failed playlist edit (create, rename, delete, add or
  * remove a song). Shown by the screen, not the sheet, so a failure that comes back
  * after the sheet is gone is still seen. The default [viewModel] is the one the
- * screen's [AddToPlaylistSheet] uses (same nav entry).
+ * screen's [AddToPlaylistSheet] uses (same nav entry). Screens that only edit through
+ * the sheet show it only once a sheet was opened, so they don't make that
+ * ViewModel just to show nothing.
  */
 @Composable
 fun PlaylistEditErrorDialog(viewModel: NavidromePlaylistViewModel = hiltViewModel()) {

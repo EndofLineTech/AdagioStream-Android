@@ -582,7 +582,7 @@ data class NavidromePlaylist(
     val coverArt: String? = null,
     val public: Boolean = false,
     val owner: String? = null,
-    /** Navidrome's `serverVersion` from the `getPlaylist` answer; null from other servers and endpoints. */
+    /** Navidrome's `serverVersion` from the `getPlaylist` answer, "" when Navidrome sent none; null from other servers and endpoints. */
     val navidromeVersion: String? = null,
 )
 

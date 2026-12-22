@@ -19,7 +19,11 @@ import com.adagiostream.android.service.player.MusicPlaybackCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,9 +46,10 @@ import javax.inject.Inject
  *
  * CRUD (baw.4.3):
  *  - Rename, delete and remove-track are optimistic — local state updates immediately.
- *  - On API error [playlistEditError] says what failed. Rename and delete are put back;
- *    a failed remove-track reloads the playlist from the server instead (the server may
- *    have applied it).
+ *  - On API error [playlistEditError] says what failed. Only the failed rename or delete
+ *    is put back; a failed remove-track reloads the playlist from the server instead (the
+ *    server may have applied it).
+ *  - Edits run in a scope that outlives this ViewModel, so leaving a screen never abandons one.
  *  - Remove-track works out the position from the server's list just before sending,
  *    so an out-of-date screen never removes the wrong song.
  */
@@ -86,6 +91,9 @@ class NavidromePlaylistViewModel @Inject constructor(
 
     /** Account the current [_api] belongs to; star changes from another account are ignored (beads_adagio-x32). */
     private var starScope: String? = null
+
+    /** The account's user name: server text that holds it is never shown (beads_adagio-qvab). */
+    private var login: String? = null
     val api: StateFlow<NavidromeApi?> = _api.asStateFlow()
 
     init {
@@ -95,6 +103,7 @@ class NavidromePlaylistViewModel @Inject constructor(
                     .filter { it.isEnabled }
                     .firstNotNullOfOrNull { it.type as? AccountType.Subsonic }
                 starScope = subsonic?.starScope
+                login = subsonic?.username
                 _api.value = subsonic?.let { s ->
                     navidromeApiFactory.create(s.host, s.username, s.password)
                 }
@@ -112,28 +121,20 @@ class NavidromePlaylistViewModel @Inject constructor(
     private val _playlistsState = MutableStateFlow<LoadState>(LoadState.Idle)
     val playlistsState: StateFlow<LoadState> = _playlistsState.asStateFlow()
 
+    private var listLoad: Job? = null
+
     /**
      * Loads all playlists from the active Navidrome API.
      *
      * Results are sorted alphabetically by name.  Guards against concurrent loads.
+     * A list already shown stays on screen while it is refreshed: the list screen
+     * reloads each time it shows, so a playlist deleted from its detail screen goes
+     * (iOS reloads the list after a delete).
      */
     fun loadPlaylists() {
         val currentApi = browseApi() ?: return
-        if (_playlistsState.value is LoadState.Loading) return
-
-        viewModelScope.launch {
-            _playlistsState.value = LoadState.Loading
-            try {
-                val loaded = currentApi.getPlaylists()
-                    .sortedBy { it.name.lowercase() }
-                _playlists.value = loaded
-                _playlistsState.value = if (loaded.isEmpty()) LoadState.Empty else LoadState.Loaded
-            } catch (e: NavidromeApiException) {
-                _playlistsState.value = LoadState.Error(e.playlistUserMessage)
-            } catch (e: Exception) {
-                _playlistsState.value = LoadState.Error(loadErrorMessage(e))
-            }
-        }
+        if (listLoad?.isActive == true) return
+        listLoad = viewModelScope.launch { loadPlaylistsInternal(currentApi) }
     }
 
     fun retryPlaylists() {
@@ -197,7 +198,7 @@ class NavidromePlaylistViewModel @Inject constructor(
                 _playlistDetailState.value =
                     if (tracks.isEmpty()) LoadState.Empty else LoadState.Loaded
             } catch (e: NavidromeApiException) {
-                if (gen == detailGen) _playlistDetailState.value = LoadState.Error(e.playlistUserMessage)
+                if (gen == detailGen) _playlistDetailState.value = LoadState.Error(e.playlistUserMessage(login))
             } catch (e: Exception) {
                 if (gen == detailGen) _playlistDetailState.value = LoadState.Error(loadErrorMessage(e))
             }
@@ -292,41 +293,62 @@ class NavidromePlaylistViewModel @Inject constructor(
     private val _playlistEditError = MutableStateFlow<String?>(null)
 
     /**
-     * Message of the last failed playlist edit, shown by the screen as iOS's "Error"
-     * alert ([PlaylistEditErrorDialog]); null when none. Never holds the server
-     * address or login (beads_adagio-n0jg, -5piu, -mod1).
+     * Message of the oldest failed playlist edit not yet dismissed, shown by the screen
+     * as iOS's "Error" alert ([PlaylistEditErrorDialog]); null when none. Never holds
+     * the server address or login (beads_adagio-n0jg, -5piu, -mod1, -qvab).
      */
     val playlistEditError: StateFlow<String?> = _playlistEditError.asStateFlow()
 
+    /** Messages waiting behind the one shown, so a second failure is not lost (beads_adagio-qvab). */
+    private val pendingEditErrors = ArrayDeque<String>()
+
+    private fun showEditError(message: String) {
+        when {
+            _playlistEditError.value == null -> _playlistEditError.value = message
+            message != _playlistEditError.value && message !in pendingEditErrors -> pendingEditErrors.addLast(message)
+        }
+    }
+
+    /** Dismisses the shown message; the next one waiting, if any, shows instead. */
     fun clearPlaylistEditError() {
-        _playlistEditError.value = null
+        _playlistEditError.value = pendingEditErrors.removeFirstOrNull()
     }
 
     /**
-     * Runs one playlist edit in [viewModelScope], so it outlives the sheet or screen
-     * that asked for it. Completes with true on success; on failure runs [onError]
-     * and sets [playlistEditError] (iOS's [fallback] unless the error says more).
+     * Cancelled only with the process, never with this ViewModel: an edit that was sent
+     * finishes even when the user leaves the screen or sheet that asked for it
+     * (beads_adagio-qvab). Internal so tests can cancel it.
+     */
+    internal val editJob = SupervisorJob()
+    private val editScope = CoroutineScope(editJob + Dispatchers.Main.immediate)
+
+    /**
+     * Runs one playlist edit in [editScope], so it outlives the sheet or screen that
+     * asked for it. [optimistic] runs first, only when a request will be sent.
+     * Completes with true on success; on failure shows iOS's [fallback] (unless the
+     * error says more) and runs [onError], which undoes only this edit.
      * Offline Mode or no enabled account: no request, a message, and false.
      */
     private fun edit(
         fallback: String,
+        optimistic: () -> Unit = {},
         onError: suspend (NavidromeApi) -> Unit = {},
         block: suspend (NavidromeApi) -> Unit,
     ): Deferred<Boolean> {
         val currentApi = browseApi()
         if (currentApi == null) {
-            _playlistEditError.value =
-                if (persistenceService.settings.value.offlineMode) PLAYLIST_OFFLINE_MESSAGE else fallback
+            showEditError(if (persistenceService.settings.value.offlineMode) PLAYLIST_OFFLINE_MESSAGE else fallback)
             return CompletableDeferred(false)
         }
-        return viewModelScope.async {
+        optimistic()
+        return editScope.async {
             try {
                 block(currentApi)
                 true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _playlistEditError.value = playlistEditMessage(e, fallback)
+                showEditError(playlistEditMessage(e, fallback, login))
                 onError(currentApi)
                 false
             }
@@ -344,58 +366,64 @@ class NavidromePlaylistViewModel @Inject constructor(
             loadPlaylistsInternal(api)
         }
 
+    /** Sets the name of playlist [id] wherever it is shown, if it is now [from] (any name when null). */
+    private fun showName(id: String, to: String, from: String? = null) {
+        fun NavidromePlaylist.renamed() = if (this.id == id && (from == null || name == from)) copy(name = to) else this
+        _playlists.update { l -> l.map { it.renamed() }.sortedBy { it.name.lowercase() } }
+        _selectedPlaylist.update { it?.renamed() }
+    }
+
     /**
      * Renames [playlist] to [newName] with an optimistic local update (baw.4.3).
      *
-     * On API error, reverts the rename in both the playlists list and the
-     * selected-playlist state, and says so.
+     * On success the new name is set again, in case a reload meanwhile brought back the
+     * old one. On API error only the name is put back, and only where it is still
+     * [newName], so newer changes (a reload, another edit) stay (beads_adagio-qvab).
      */
     fun renamePlaylist(playlist: NavidromePlaylist, newName: String) {
-        if (browseApi() == null) {
-            edit("Failed to rename playlist.") {}
-            return
+        edit(
+            "Failed to rename playlist.",
+            optimistic = { showName(playlist.id, newName) },
+            onError = { showName(playlist.id, playlist.name, from = newName) },
+        ) { api ->
+            api.updatePlaylist(id = playlist.id, name = newName)
+            showName(playlist.id, newName)
         }
-        // Snapshot for revert
-        val oldList = _playlists.value
-        val oldSelected = _selectedPlaylist.value
-
-        // Optimistic update
-        val renamed = playlist.copy(name = newName)
-        _playlists.value = _playlists.value
-            .map { if (it.id == playlist.id) renamed else it }
-            .sortedBy { it.name.lowercase() }
-        if (_selectedPlaylist.value?.id == playlist.id) {
-            _selectedPlaylist.value = renamed
-        }
-
-        edit("Failed to rename playlist.", onError = {
-            _playlists.value = oldList
-            _selectedPlaylist.value = oldSelected
-        }) { api -> api.updatePlaylist(id = playlist.id, name = newName) }
     }
+
+    private val _isDeletingPlaylist = MutableStateFlow(false)
+
+    /** True while a delete is in flight; the detail screen shows it busy and blocks a second delete. */
+    val isDeletingPlaylist: StateFlow<Boolean> = _isDeletingPlaylist.asStateFlow()
+
+    private val _deletedPlaylistId = MutableStateFlow<String?>(null)
+
+    /**
+     * Id of the playlist the server deleted; its detail screen leaves when it sees it.
+     * Kept here, not in the screen, so it still leaves after a rotation (beads_adagio-qvab).
+     */
+    val deletedPlaylistId: StateFlow<String?> = _deletedPlaylistId.asStateFlow()
 
     /**
      * Deletes [playlist] with an optimistic local removal (baw.4.3).
      *
-     * On API error, puts the playlist back, restores the list state and says so.
+     * On API error only this playlist is put back and the error is shown.
      */
-    fun deletePlaylist(playlist: NavidromePlaylist): Deferred<Boolean> {
-        if (browseApi() == null) return edit("Failed to delete playlist.") {}
-        // Snapshot for revert
-        val oldList = _playlists.value
-        val oldState = _playlistsState.value
-
-        // Optimistic removal
-        _playlists.value = _playlists.value.filter { it.id != playlist.id }
-        if (_playlists.value.isEmpty()) {
-            _playlistsState.value = LoadState.Empty
-        }
-
-        return edit("Failed to delete playlist.", onError = {
-            _playlists.value = oldList
-            _playlistsState.value = oldState
-        }) { api -> api.deletePlaylist(playlist.id) }
-    }
+    fun deletePlaylist(playlist: NavidromePlaylist): Deferred<Boolean> = edit(
+        "Failed to delete playlist.",
+        optimistic = {
+            _isDeletingPlaylist.value = true
+            _playlists.value = _playlists.value.filter { it.id != playlist.id }
+            if (_playlists.value.isEmpty()) _playlistsState.value = LoadState.Empty
+        },
+        onError = {
+            _playlists.update { l -> if (l.any { it.id == playlist.id }) l else (l + playlist).sortedBy { it.name.lowercase() } }
+            if (_playlistsState.value == LoadState.Empty) _playlistsState.value = LoadState.Loaded
+        },
+    ) { api ->
+        api.deletePlaylist(playlist.id)
+        _deletedPlaylistId.value = playlist.id
+    }.also { it.invokeOnCompletion { _isDeletingPlaylist.value = false } }
 
     /**
      * Adds [trackId] to playlist [playlistId] via a `updatePlaylist` call (baw.4.3),
@@ -433,12 +461,15 @@ class NavidromePlaylistViewModel @Inject constructor(
      *
      * Navidrome before 0.65 leaves missing files and songs from libraries the user
      * can't see out of `getPlaylist` but counts them in `songIndexToRemove`, so a
-     * position could hit a hidden song (fixed in 0.65.0, navidrome PR #6468). On those
-     * servers, if `getPlaylists`' stored count is more than the songs shown, nothing
-     * is sent and [PLAYLIST_HIDDEN_SONGS_MESSAGE] says why (beads_adagio-s55f).
+     * position could hit a hidden song (fixed in 0.65.0, navidrome PR #6468); 0.55-0.60
+     * instead drop every hidden song on any update. On those servers, if `getPlaylists`'
+     * stored count differs from the songs shown, nothing is sent and
+     * [PLAYLIST_HIDDEN_SONGS_MESSAGE] says why (beads_adagio-s55f, see [hiddenSongsRefusal]).
      *
      * Not covered: another client changing the playlist between the check and the
-     * send. Subsonic has no conditional update, so that gap cannot be closed here.
+     * send, or between the `getPlaylist` and `getPlaylists` reads (they are not one
+     * snapshot, so a removal elsewhere in between can make the counts match while a
+     * song is hidden). Subsonic has no conditional update, so that gap cannot be closed here.
      *
      * The row goes at once; afterwards, and after any failure, the playlist is
      * reloaded from the server, never put back (the server may have applied a
@@ -450,50 +481,50 @@ class NavidromePlaylistViewModel @Inject constructor(
         songId: String,
         drawn: List<String> = _playlistTracks.value.map { it.id },
     ) {
-        if (browseApi() == null) {
-            edit("Failed to remove track.") {}
-            return
-        }
         if (_isRemovingTrack.value) return
-        _isRemovingTrack.value = true
-
-        if (drawn.getOrNull(index) != songId) {
-            edit("Failed to remove track.") { api ->
-                _playlistEditError.value = PLAYLIST_CHANGED_MESSAGE
-                reloadPlaylistDetail(api, playlist.id)
-            }.invokeOnCompletion { _isRemovingTrack.value = false }
-            return
-        }
-        val shown = _playlistTracks.value
-        if (shown.map { it.id } == drawn) _playlistTracks.value = shown.toMutableList().apply { removeAt(index) }
-
-        edit("Failed to remove track.", onError = { api -> reloadPlaylistDetail(api, playlist.id) }) { api ->
-            val (fetched, tracks) = api.getPlaylist(playlist.id)
-            val onServer = tracks.map { it.id }
-            val position = when {
-                hasHiddenSongs(api, fetched, onServer.size) -> null
-                // Unchanged: the tapped row is exactly the row on the server.
-                onServer == drawn && onServer.getOrNull(index) == songId -> index
-                // Changed: only a song that is in both lists exactly once can be found again.
-                drawn.count { it == songId } == 1 && onServer.count { it == songId } == 1 -> onServer.indexOf(songId)
-                else -> null.also { _playlistEditError.value = PLAYLIST_CHANGED_MESSAGE }
+        val tapped = drawn.getOrNull(index) == songId
+        edit(
+            "Failed to remove track.",
+            optimistic = {
+                _isRemovingTrack.value = true
+                val shown = _playlistTracks.value
+                if (tapped && shown.map { it.id } == drawn) _playlistTracks.value = shown.toMutableList().apply { removeAt(index) }
+            },
+            onError = { api -> reloadPlaylistDetail(api, playlist.id) },
+        ) { api ->
+            val refusal = if (!tapped) PLAYLIST_CHANGED_MESSAGE else {
+                val (fetched, tracks) = api.getPlaylist(playlist.id)
+                val onServer = tracks.map { it.id }
+                hiddenSongsRefusal(api, fetched, onServer.size) ?: run {
+                    val position = when {
+                        // Unchanged: the tapped row is exactly the row on the server.
+                        onServer == drawn && onServer.getOrNull(index) == songId -> index
+                        // Changed: only a song that is in both lists exactly once can be found again.
+                        drawn.count { it == songId } == 1 && onServer.count { it == songId } == 1 -> onServer.indexOf(songId)
+                        else -> return@run PLAYLIST_CHANGED_MESSAGE
+                    }
+                    api.updatePlaylist(id = playlist.id, indicesToRemove = listOf(position))
+                    null
+                }
             }
-            if (position != null) api.updatePlaylist(id = playlist.id, indicesToRemove = listOf(position))
+            refusal?.let(::showEditError)
             reloadPlaylistDetail(api, playlist.id)
         }.invokeOnCompletion { _isRemovingTrack.value = false }
     }
 
     /**
-     * True, with [PLAYLIST_HIDDEN_SONGS_MESSAGE] set, if [fetched] comes from Navidrome
-     * before 0.65 and holds songs `getPlaylist` hid. Its own songCount cannot tell
-     * (it is the number shown, navidrome model/playlist.go refreshStats); `getPlaylists`
-     * reads the stored count, which counts every entry.
+     * Why a remove must not be sent because of songs `getPlaylist` hid, or null if it may.
+     * Only Navidrome before 0.65 hides them ([navidromeHidesSongsFromIndex]; a Navidrome
+     * answer with no version counts as old). [fetched]'s own songCount cannot tell (it is
+     * the number shown, navidrome model/playlist.go refreshStats); `getPlaylists` reads the
+     * stored count, which counts every entry. A playlist `getPlaylists` no longer lists
+     * was changed elsewhere (deleted, or made private by another user).
      */
-    private suspend fun hasHiddenSongs(api: NavidromeApi, fetched: NavidromePlaylist, shown: Int): Boolean {
-        val version = fetched.navidromeVersion ?: return false
-        if (!navidromeHidesSongsFromIndex(version)) return false
-        val stored = api.getPlaylists().firstOrNull { it.id == fetched.id }?.songCount
-        return (stored != shown).also { if (it) _playlistEditError.value = PLAYLIST_HIDDEN_SONGS_MESSAGE }
+    private suspend fun hiddenSongsRefusal(api: NavidromeApi, fetched: NavidromePlaylist, shown: Int): String? {
+        val version = fetched.navidromeVersion ?: return null
+        if (!navidromeHidesSongsFromIndex(version)) return null
+        val stored = api.getPlaylists().firstOrNull { it.id == fetched.id } ?: return PLAYLIST_CHANGED_MESSAGE
+        return PLAYLIST_HIDDEN_SONGS_MESSAGE.takeIf { stored.songCount != shown }
     }
 
     // -------------------------------------------------------------------------
@@ -522,20 +553,22 @@ class NavidromePlaylistViewModel @Inject constructor(
             if (stale()) return
             _playlistTracks.value = emptyList()
             _playlistDetailState.value =
-                LoadState.Error((e as? NavidromeApiException)?.playlistUserMessage ?: loadErrorMessage(e))
+                LoadState.Error((e as? NavidromeApiException)?.playlistUserMessage(login) ?: loadErrorMessage(e))
         }
     }
 
-    /** Internal load that uses an already-resolved [api] to avoid null check duplication. */
+    /** Internal load that uses an already-resolved [api]; a list already shown stays shown while it loads. */
     private suspend fun loadPlaylistsInternal(currentApi: NavidromeApi) {
-        _playlistsState.value = LoadState.Loading
+        if (_playlistsState.value != LoadState.Loaded && _playlistsState.value != LoadState.Empty) {
+            _playlistsState.value = LoadState.Loading
+        }
         try {
             val loaded = currentApi.getPlaylists()
                 .sortedBy { it.name.lowercase() }
             _playlists.value = loaded
             _playlistsState.value = if (loaded.isEmpty()) LoadState.Empty else LoadState.Loaded
         } catch (e: NavidromeApiException) {
-            _playlistsState.value = LoadState.Error(e.playlistUserMessage)
+            _playlistsState.value = LoadState.Error(e.playlistUserMessage(login))
         } catch (e: Exception) {
             _playlistsState.value = LoadState.Error(loadErrorMessage(e))
         }
@@ -546,8 +579,8 @@ class NavidromePlaylistViewModel @Inject constructor(
 // NavidromeApiException user-facing message (playlist scope)
 // -------------------------------------------------------------------------
 
-private val NavidromeApiException.playlistUserMessage: String
-    get() = when (this) {
+private fun NavidromeApiException.playlistUserMessage(login: String?): String =
+    when (this) {
         is NavidromeApiException.AuthFailed ->
             "Authentication failed. Check your username and password in Settings → Accounts."
         is NavidromeApiException.Unreachable ->
@@ -559,7 +592,7 @@ private val NavidromeApiException.playlistUserMessage: String
         is NavidromeApiException.NotSubsonicServer ->
             "The server didn't respond as expected. Verify the server URL in Settings."
         is NavidromeApiException.SubsonicError ->
-            serverText?.let { "Subsonic error $code: $it" } ?: "Subsonic error $code."
+            serverText(login)?.let { "Subsonic error $code: $it" } ?: "Subsonic error $code."
         is NavidromeApiException.InvalidUrl ->
             "Invalid server URL. Check the address in Settings → Accounts."
         is NavidromeApiException.DecodingError ->
@@ -572,12 +605,14 @@ internal const val PLAYLIST_HIDDEN_SONGS_MESSAGE =
     "This playlist has songs the server can't play, so songs can't be removed here. Remove them on the server first."
 
 /**
- * True for Navidrome before 0.65.0, whose `songIndexToRemove` counts songs `getPlaylist` hides.
- * A version it cannot read counts as old: the extra check only costs one request.
+ * True for Navidrome before 0.65.0, whose `songIndexToRemove` counts songs `getPlaylist` hides
+ * (fixed by navidrome PR #6468). A version it cannot read ("dev", "" when Navidrome sent none)
+ * counts as old, and so does a 0.65.0 pre-release, which may predate the fix: the extra check
+ * only costs one request.
  */
 internal fun navidromeHidesSongsFromIndex(serverVersion: String): Boolean {
-    val (major, minor) = Regex("""^(\d+)\.(\d+)""").find(serverVersion)?.destructured ?: return true
-    return major.toInt() == 0 && minor.toInt() < 65
+    val (major, minor, preRelease) = Regex("""^(\d+)\.(\d+)(\.0-)?""").find(serverVersion)?.destructured ?: return true
+    return major.toInt() == 0 && (minor.toInt() < 65 || minor.toInt() == 65 && preRelease.isNotEmpty())
 }
 
 internal const val PLAYLIST_OFFLINE_MESSAGE = "You're offline. Turn off Offline Mode to change playlists."
@@ -585,22 +620,29 @@ internal const val PLAYLIST_OFFLINE_MESSAGE = "You're offline. Turn off Offline 
 /**
  * What to show for a failed playlist edit: the API error's own words, else iOS's
  * [fallback] ("Failed to create playlist." …). Never the text of other errors,
- * which can hold the address or login.
+ * which can hold the address or login, nor server text holding [login].
  */
-internal fun playlistEditMessage(e: Throwable, fallback: String): String = when (e) {
-    is NavidromeApiException.SubsonicError -> e.serverText?.let { "Subsonic error ${e.code}: $it" } ?: fallback
-    is NavidromeApiException -> e.playlistUserMessage
+internal fun playlistEditMessage(e: Throwable, fallback: String, login: String? = null): String = when (e) {
+    is NavidromeApiException.SubsonicError -> e.serverText(login)?.let { "Subsonic error ${e.code}: $it" } ?: fallback
+    is NavidromeApiException -> e.playlistUserMessage(login)
     else -> fallback
 }
 
 /**
- * Anything that looks like a login, query, address or host, or something already hidden.
+ * Anything that looks like a login, query, address or host, a URL-encoded character,
+ * a user named by the server ("User bob is not authorized"), or something already hidden.
  * ponytail: a plain word host such as `localhost` passes; good enough while every login and dotted name is caught.
  */
 private val addressOrLogin = Regex(
-    """@|://|=|\*\*\*\*|\(hidden\)|[\w-]\.[A-Za-z]{2,}|\d{1,3}(\.\d{1,3}){3}|[0-9A-Fa-f]*:[0-9A-Fa-f]*:|\w:\d{2,5}\b""",
+    """@|://|=|%[0-9A-Fa-f]{2}|(?i:\buser)|\*\*\*\*|\(hidden\)|[\w-]\.[A-Za-z]{2,}|\d{1,3}(\.\d{1,3}){3}|[0-9A-Fa-f]*:[0-9A-Fa-f]*:|\w:\d{2,5}\b""",
 )
 
-/** The server's error text when it is safe and short enough to show; null otherwise (beads_adagio-mod1). */
-private val NavidromeApiException.SubsonicError.serverText: String?
-    get() = message.trim().takeIf { it.isNotEmpty() && it.length <= 200 && !addressOrLogin.containsMatchIn(it) }
+/**
+ * The server's error text when it is safe and short enough to show; null otherwise
+ * (beads_adagio-mod1). Text holding the account's [login] is never shown (beads_adagio-qvab).
+ */
+private fun NavidromeApiException.SubsonicError.serverText(login: String?): String? =
+    message.trim().takeIf {
+        it.isNotEmpty() && it.length <= 200 && !addressOrLogin.containsMatchIn(it) &&
+            (login.isNullOrBlank() || !it.contains(login, ignoreCase = true))
+    }

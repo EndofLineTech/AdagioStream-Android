@@ -312,7 +312,8 @@ class NavidromeApi(
                 IllegalStateException("Missing 'playlist' in getPlaylist response"),
             )
         val body = payload.response
-        val playlist = dto.toRecord().copy(navidromeVersion = body.serverVersion.takeIf { body.type == "navidrome" })
+        // A Navidrome answer without a version counts as old (unreadable), like iOS (beads_adagio-aonx).
+        val playlist = dto.toRecord().copy(navidromeVersion = if (body.type == "navidrome") body.serverVersion.orEmpty() else null)
         val tracks = dto.songs.map { it.toRecord(updatedAt = now) }
         return playlist to tracks
     }
