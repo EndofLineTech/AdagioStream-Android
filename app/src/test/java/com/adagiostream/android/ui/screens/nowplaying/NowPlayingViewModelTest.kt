@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -242,5 +243,23 @@ class NowPlayingViewModelTest {
         advanceUntilIdle()
 
         assertEquals(listOf("Live Show"), vm.currentEPGEntries.value.map { it.title })
+    }
+
+    /** beads_adagio-bxtw: the star shows the playing channel's favourite, also for a copy in the user's playlist. */
+    @Test
+    fun `the star follows the favourite of what is playing`() = runTest {
+        val copy = TestFixtures.makeChannel(name = "Copy")
+        val keys = kotlinx.coroutines.flow.MutableStateFlow(setOf("a:1"))
+        every { accountManager.favoriteKeys } returns keys
+        every { accountManager.favoriteKey(copy) } returns "a:1"
+        val vm = createViewModel()
+        backgroundScope.launch(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)) { vm.isFavorite.collect {} }
+        currentChannelFlow.value = copy
+        advanceUntilIdle()
+        assertTrue(vm.isFavorite.value)
+
+        keys.value = emptySet()
+        advanceUntilIdle()
+        assertFalse(vm.isFavorite.value)
     }
 }

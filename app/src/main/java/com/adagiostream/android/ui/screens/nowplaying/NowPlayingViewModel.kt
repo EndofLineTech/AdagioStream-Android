@@ -177,10 +177,10 @@ class NowPlayingViewModel @Inject constructor(
 
     val isFavorite: StateFlow<Boolean> = combine(
         vlcPlayer.currentChannel,
-        accountManager.channels,
-    ) { current, channels ->
-        if (current == null) return@combine false
-        channels.any { it.streamURL == current.streamURL && it.isFavorite }
+        accountManager.favoriteKeys,
+    ) { current, keys ->
+        // By favourite, not address: a copy in the user's playlist is its channel's (beads_adagio-bxtw).
+        current != null && accountManager.favoriteKey(current) in keys
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val currentTrackMetadata: StateFlow<TrackMetadata?> = combine(

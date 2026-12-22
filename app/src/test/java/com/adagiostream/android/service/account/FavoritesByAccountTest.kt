@@ -123,8 +123,8 @@ class FavoritesByAccountTest {
     }
 
     private fun host(on: MockWebServer = server) = on.url("/").toString().trimEnd('/')
-    private fun xtream(id: String, pass: String = password, on: MockWebServer = server) =
-        Account(id, id.uppercase(), AccountType.XtreamCodes(host(on), user, pass))
+    private fun xtream(id: String, pass: String = password, on: MockWebServer = server, login: String = user) =
+        Account(id, id.uppercase(), AccountType.XtreamCodes(host(on), login, pass))
     private fun address(stream: Int) = "${host()}/live/$user/$password/$stream.ts"
     private fun oldKey(name: String, stream: Int) = "$name|${address(stream)}"
 
@@ -351,5 +351,126 @@ class FavoritesByAccountTest {
 
         assertTrue(needsConversion)
         assertEquals(setOf("a:1"), manager.favoriteIds())
+    }
+
+    private suspend fun favouriteOnOldPhone(account: Account, vararg ids: String) {
+        accounts = listOf(account)
+        val oldPhone = manager()
+        oldPhone.awaitInitialLoad()
+        ids.forEach { id -> oldPhone.toggleFavorite(oldPhone.channels.value.single { it.id == id }) }
+    }
+
+    /** (a): two logins on one server keep their own favourites through a device transfer. */
+    @Test
+    fun `a re-added login takes back only its own favourites`() = runTest {
+        favouriteOnOldPhone(xtream("a", login = "u1"), "a:1")
+        favouriteOnOldPhone(xtream("b", login = "u2"), "b:2")
+        assertEquals(listOf("a:1", "b:2"), stored.map(::favoriteId))
+        for (login in listOf("u1", "u2")) assertFalse(stored.joinToString().contains(login))
+
+        accounts = listOf(xtream("z", login = "u2"))
+        val newPhone = manager()
+        newPhone.awaitInitialLoad()
+        assertEquals(setOf("z:2"), newPhone.favoriteIds())
+        assertEquals(listOf("a:1", "z:2"), stored.map(::favoriteId))
+
+        newPhone.addAccount(xtream("y", login = "u1"))
+        assertEquals(setOf("y:1", "z:2"), newPhone.favoriteIds())
+        assertEquals(listOf("y:1", "z:2"), stored.map(::favoriteId))
+    }
+
+    /** (b): a hidden favourite that would come back to a channel the user removed goes with it. */
+    @Test
+    fun `a removed favourite does not come back from a hidden one`() = runTest {
+        favouriteOnOldPhone(xtream("a"), "a:1")
+        // The same account added again, while another one fails: nothing is matched again yet.
+        accounts = listOf(xtream("z"), xtream("b", on = slowServer))
+        slowFails = true
+        slowGate.countDown()
+        val manager = manager()
+        manager.awaitInitialLoad()
+        assertEquals(emptySet<String>(), manager.favoriteIds())
+
+        val channel = manager.channels.value.single { it.id == "z:1" }
+        manager.toggleFavorite(channel)
+        manager.toggleFavorite(channel)
+        slowFails = false
+        manager.loadAllChannels()
+
+        assertEquals(emptySet<String>(), manager.favoriteIds())
+        assertEquals(emptyList<String>(), stored)
+    }
+
+    @Test
+    fun `a removed favourite does not come back from an old one not matched yet`() = runTest {
+        accounts = listOf(xtream("a"), xtream("b"))
+        stored = listOf(oldKey("One", 1))
+        val manager = manager()
+        manager.awaitInitialLoad()
+        assertEquals(listOf("old:0"), stored)
+
+        val channel = manager.channels.value.single { it.id == "a:1" }
+        manager.toggleFavorite(channel)
+        manager.toggleFavorite(channel)
+        manager.deleteAccount("b")
+
+        assertEquals(emptySet<String>(), manager.favoriteIds())
+        assertEquals(emptyList<String>(), stored)
+    }
+
+    /** (c): a playlist copy still names the old account's channel; it follows its favourite there. */
+    @Test
+    fun `a playlist copy keeps its star when its account is added again`() = runTest {
+        playlists.value = listOf(CustomPlaylist(name = "P", groups = listOf(CustomPlaylistGroup(name = "G", entries = listOf(copyOf("a:1", "One", 1))))))
+        val copy = playlists.value.single().groups.single().entries.single().asChannel("G")
+        accounts = listOf(xtream("a"))
+        val oldPhone = manager()
+        oldPhone.awaitInitialLoad()
+        oldPhone.toggleFavorite(copy)
+
+        accounts = listOf(xtream("z"))
+        val newPhone = manager()
+        newPhone.awaitInitialLoad()
+
+        assertEquals(setOf("z:1"), newPhone.favoriteIds())
+        assertEquals("z:1", newPhone.favoriteKey(copy))
+        assertTrue(newPhone.groupsWithCustom.value.flatMap { it.channels }.single { it.id == "copy" }.isFavorite)
+        newPhone.toggleFavorite(copy)
+        assertEquals(emptyList<String>(), stored)
+        assertEquals(1, playlists.value.single().groups.single().entries.size)
+    }
+
+    /** (d): an old key holds the login as typed, which can look like an escape ("a%41"). */
+    @Test
+    fun `old favourites of a login with a percent sign show, and toggle, before the conversion`() = runTest {
+        accounts = listOf(xtream("a", pass = "a%41"), xtream("b", on = slowServer))
+        slowFails = true
+        slowGate.countDown()
+        val typed = "One|${host()}/live/$user/a%41/1.ts"
+        stored = listOf(typed)
+        val manager = manager()
+        manager.awaitInitialLoad()
+        assertTrue(needsConversion)
+        assertEquals(setOf("a:1"), manager.favoriteIds())
+
+        val two = manager.channels.value.single { it.id == "a:2" }
+        manager.toggleFavorite(two)
+        assertEquals(setOf("a:1", "a:2"), manager.favoriteIds())
+        manager.toggleFavorite(two)
+        assertEquals(setOf("a:1"), manager.favoriteIds())
+        assertEquals(listOf(typed), stored)
+
+        manager.toggleFavorite(manager.channels.value.single { it.id == "a:1" })
+        assertEquals(emptyList<String>(), stored)
+    }
+
+    @Test
+    fun `an old key with a percent sign is matched as typed`() {
+        val channels = listOf(channel("a:1", "One", "http://h/live/fan/a%2541/1.ts", "a"), channel("a:2", "Two", "http://h/live/fan/aA/2.ts", "a"))
+        assertEquals(
+            listOf("a:1", "old:1"),
+            AccountManager.matchOldFavorites(listOf("old:0", "old:1"), listOf("One|http://h/live/fan/a%41/1.ts", "Two|http://h/live/fan/a%41/2.ts"), channels)
+                .map(::favoriteId),
+        )
     }
 }
