@@ -5,12 +5,22 @@ import java.net.URLEncoder
 
 object UrlSanitizer {
 
-    /** The second group is too short or common to look for inside longer names (`host=`, `latest=`). */
+    /** Names of login parameters, also at the end of a longer name (`apikey`). */
+    private val loginParams = listOf(
+        "username", "password", "passwd", "pass", "pwd", "user", "token", "key", "auth", "api_key", "sig", "signature", "jsessionid",
+    )
+
+    /** Too short or common to look for inside longer names (`host=`, `latest=`). */
+    private val shortLoginParams = listOf("mac", "pw", "login", "usr", "user_name", "sid", "session", "hash", "st", "jwt")
+
     private val queryParamPattern = Regex(
-        """((?:username|password|passwd|pass|pwd|user|token|key|auth|api_key|sig|signature|jsessionid|""" +
-            """(?<![A-Za-z0-9])(?:mac|pw|login|usr|user_name|sid|session|hash|st|jwt))=)[^&\s]+""",
+        """((?:${loginParams.joinToString("|")}|(?<![A-Za-z0-9])(?:${shortLoginParams.joinToString("|")}))=)[^&\s]+""",
         RegexOption.IGNORE_CASE,
     )
+
+    /** Whether a query parameter [name] holds a login, as the cleaner reads it. */
+    fun isLoginParam(name: String): Boolean =
+        name.lowercase().let { n -> loginParams.any { n.endsWith(it) } || n in shortLoginParams }
     /**
      * Xtream `/<kind>/<user>/<pass>`, with or without the stream id after it.
      * ponytail: any /live/a/b is blanked, so a CDN path like /live/jazz/x.mp3 loses its two segments; accepted.

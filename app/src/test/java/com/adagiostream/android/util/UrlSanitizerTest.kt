@@ -1025,4 +1025,12 @@ class UrlSanitizerTest {
         UrlSanitizer.rememberSecrets(listOf("tune", "ab", ""))
         assertEquals("tunes /****/ fortune ab", UrlSanitizer.redact("tunes /tune/ fortune ab"))
     }
+
+    @Test
+    fun `a saved secret with regex characters is matched as it is written (PR 112)`() {
+        val secret = "a(b).*\$\\E[c]+?"
+        UrlSanitizer.rememberSecrets(listOf(secret))
+        assertEquals("pw ****", UrlSanitizer.redact("pw $secret"))
+        assertEquals("pw ab.*", UrlSanitizer.redact("pw ab.*"))
+    }
 }

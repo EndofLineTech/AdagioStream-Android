@@ -103,6 +103,24 @@ class SafeStorageTest {
     }
 
     @Test
+    fun `a failed save keeps the stored accounts' secrets hidden, and logins in a host are hidden too (PR 112)`() = runTest {
+        val accounts = listOf(
+            Account("x", "X", AccountType.XtreamCodes("http://hostUsr1:hostPw1@xt.example", "xtUser7", "xtPass77")),
+            Account("s", "S", AccountType.Subsonic("https://subHost2:subHostPw2@s.example", "u", "subPass9")),
+            Account("a", "A", AccountType.Audiobookshelf("https://absHost3:absHostPw3@abs.example", null, "accTok1", null)),
+            Account("m", "M", AccountType.M3U("http://tv.example/get.php?apikey=apiKey55&mac=00ab11cd")),
+        )
+        val sanitize = { t: String -> com.adagiostream.android.util.UrlSanitizer.redact(t) }
+        val secrets = listOf("hostUsr1", "hostPw1", "subHost2", "subHostPw2", "absHost3", "absHostPw3", "xtPass77", "apiKey55", "00ab11cd")
+        service.saveAccounts(accounts)
+        secrets.forEach { assertFalse(it, sanitize("/$it/").contains(it)) }
+
+        blockWritesOf("accounts_v2.enc")
+        assertNotNull(storageError { service.saveAccounts(listOf(m3u)) })
+        secrets.forEach { assertFalse(it, sanitize("/$it/").contains(it)) }
+    }
+
+    @Test
     fun `accounts saved by the released version load unchanged`() = runTest {
         writeAccountsFile(json.encodeToString(all))
         assertEquals(all, service.loadAccounts())

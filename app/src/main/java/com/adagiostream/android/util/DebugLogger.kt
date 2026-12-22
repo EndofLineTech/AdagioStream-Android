@@ -7,7 +7,9 @@ import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.text.SimpleDateFormat
+import java.util.Collections
 import java.util.Date
+import java.util.IdentityHashMap
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -112,7 +114,7 @@ object DebugLogger {
             val safe = try {
                 withoutLogins(throwable)
             } catch (_: Throwable) {
-                Throwable("(hidden)") // nothing of it could be read safely
+                Throwable("(hidden)").also { runCatching { it.stackTrace = throwable.stackTrace } } // no text could be read safely
             }
             previous?.uncaughtException(thread, safe)
         }
@@ -128,18 +130,20 @@ object DebugLogger {
      */
     internal fun withoutLogins(t: Throwable): Throwable {
         val stack = t.stackTraceToString()
-        return if (UrlSanitizer.redact(stack) == stack) t else RedactedCrash(t, MAX_CAUSES)
+        return if (UrlSanitizer.redact(stack) == stack) t else RedactedCrash(t, Collections.newSetFromMap(IdentityHashMap()))
     }
 
-    private const val MAX_CAUSES = 10
+    /** At most this many throwables in a cleaned crash: a cycle or a wide tree must not hang the crashing thread. */
+    private const val MAX_THROWABLES = 50
 
-    private class RedactedCrash(t: Throwable, causes: Int) : Throwable(
-        UrlSanitizer.redact(t.toString()),
-        t.cause?.takeIf { causes > 0 }?.let { RedactedCrash(it, causes - 1) },
-    ) {
+    /** [seen]: every throwable copied so far, so each is copied once, and a budget. */
+    private class RedactedCrash(t: Throwable, seen: MutableSet<Throwable>) : Throwable(UrlSanitizer.redact(t.toString())) {
         init {
+            seen += t
             stackTrace = t.stackTrace
-            if (causes > 0) t.suppressed.forEach { addSuppressed(RedactedCrash(it, causes - 1)) }
+            fun next(it: Throwable) = seen.size < MAX_THROWABLES && it !in seen
+            t.cause?.takeIf(::next)?.let { initCause(RedactedCrash(it, seen)) }
+            t.suppressed.forEach { if (next(it)) addSuppressed(RedactedCrash(it, seen)) }
         }
 
         /** The original toString(), cleaned: the class name first, or only "(hidden)" if it held a run too long to clean. */

@@ -110,8 +110,38 @@ class DebugLoggerTest {
             assertEquals(1, handedOn.size)
             val text = handedOn[0].message.orEmpty()
             assertFalse(text, text.contains("alice") || text.contains("s3cret"))
+            assertEquals(broken.stackTrace.toList(), handedOn[0].stackTrace.toList())
+
+            // Even its stack trace can't be read: still handed on.
+            val worse = object : RuntimeException("x") {
+                override fun toString(): String = throw IllegalStateException("no text")
+                override fun getStackTrace(): Array<StackTraceElement> = throw IllegalStateException("no stack")
+            }
+            Thread.getDefaultUncaughtExceptionHandler()!!.uncaughtException(Thread.currentThread(), worse)
+            assertEquals(2, handedOn.size)
         } finally {
             Thread.setDefaultUncaughtExceptionHandler(original)
         }
+    }
+
+    @Test(timeout = 10_000)
+    fun `a crash with a cause cycle or many suppressed exceptions is cleaned quickly and once each (PR 112)`() {
+        val a = RuntimeException("http://h/live/alice/s3cret/1.ts")
+        val b = IllegalStateException("b")
+        a.initCause(b)
+        b.initCause(a)
+        val safeA = DebugLogger.withoutLogins(a)
+        assertEquals("java.lang.IllegalStateException: b", safeA.cause.toString())
+        assertEquals(null, safeA.cause!!.cause)
+
+        // Each level holds the next one ten times: 10^10 nodes if every one is followed.
+        var level: Throwable = IllegalStateException("bottom")
+        repeat(10) { val up = IllegalStateException("level $it"); repeat(10) { up.addSuppressed(level) }; level = up }
+        val top = RuntimeException("token=tok999").apply { addSuppressed(level) }
+        DebugLogger.withoutLogins(top)
+
+        // Many distinct ones: kept within a budget.
+        val wide = RuntimeException("token=tok999").apply { repeat(500) { addSuppressed(IllegalStateException("s$it")) } }
+        assertTrue(DebugLogger.withoutLogins(wide).suppressed.size <= 50)
     }
 }

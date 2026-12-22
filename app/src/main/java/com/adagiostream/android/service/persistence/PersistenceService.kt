@@ -121,7 +121,6 @@ class PersistenceService(
         private const val KEYSTORE_ALIAS = "adagio_master_key"
         private const val GCM_TAG_LENGTH = 128
         private const val GCM_IV_LENGTH = 12
-        private val LOGIN_PARAMS = setOf("username", "password", "user", "pass", "pwd", "token", "key", "auth", "api_key", "apikey")
     }
 
     // ponytail: lazy, not eager — AndroidKeyStore is only needed by the
@@ -211,16 +210,24 @@ class PersistenceService(
      */
     private fun loginSecrets(account: Account): List<String> = when (val type = account.type) {
         is AccountType.M3U -> listOfNotNull(type.url, type.epgUrl).flatMap(::urlSecrets)
-        is AccountType.XtreamCodes -> listOf(type.username, type.password)
-        is AccountType.Subsonic -> listOf(type.password)
-        is AccountType.Audiobookshelf -> listOfNotNull(type.accessToken, type.refreshToken)
+        is AccountType.XtreamCodes -> urlSecrets(type.host) + type.username + type.password
+        is AccountType.Subsonic -> urlSecrets(type.host) + type.password
+        is AccountType.Audiobookshelf -> urlSecrets(type.host) + listOfNotNull(type.accessToken, type.refreshToken)
     }
 
-    /** The login of a playlist address: its user info and the values of its login parameters. */
+    /** The login in an address: its user info and the values of its login parameters. */
     private fun urlSecrets(url: String): List<String> {
         val parsed = url.toHttpUrlOrNull() ?: return emptyList()
         return listOf(parsed.username, parsed.password) +
-            parsed.queryParameterNames.filter { it.lowercase() in LOGIN_PARAMS }.flatMap { parsed.queryParameterValues(it).filterNotNull() }
+            parsed.queryParameterNames.filter(UrlSanitizer::isLoginParam).flatMap { parsed.queryParameterValues(it).filterNotNull() }
+    }
+
+    /** The accounts whose secrets the log cleaner hides: the last ones loaded or saved. Guarded by [mutex]. */
+    private var rememberedAccounts: List<Account> = emptyList()
+
+    /** Never in the way of loading or saving. */
+    private fun rememberSecrets(accounts: List<Account>) {
+        runCatching { UrlSanitizer.rememberSecrets(accounts.flatMap(::loginSecrets)) }
     }
 
     /** Null for an account this version can't decode, such as a type added by a newer one. */
@@ -264,7 +271,8 @@ class PersistenceService(
         if (accounts.isEmpty() && stored.isNotEmpty()) {
             throw AccountsUnreadableException(AccountsUnreadableException.NOT_UNDERSTOOD)
         }
-        UrlSanitizer.rememberSecrets(accounts.flatMap(::loginSecrets))
+        rememberedAccounts = accounts
+        rememberSecrets(accounts)
         accounts
     }
 
@@ -280,7 +288,8 @@ class PersistenceService(
      * accounts that this version can't decode are kept, at the end of the list.
      */
     suspend fun saveAccounts(accounts: List<Account>): Unit = mutex.withLock {
-        UrlSanitizer.rememberSecrets(accounts.flatMap(::loginSecrets)) // first: a failed save may log them
+        // Old and new until written: a failed save may log the new ones, and the old ones stay in use.
+        rememberSecrets(rememberedAccounts + accounts)
         withContext(NonCancellable + ioDispatcher) {
             val undecodable = readStoredAccounts().filter { decodeAccount(it) == null }
             try {
@@ -292,6 +301,8 @@ class PersistenceService(
                 )
             }
         }
+        rememberedAccounts = accounts
+        rememberSecrets(accounts)
     }
 
     /**
