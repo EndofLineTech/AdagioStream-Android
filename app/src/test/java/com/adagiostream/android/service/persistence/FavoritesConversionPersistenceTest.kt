@@ -88,4 +88,21 @@ class FavoritesConversionPersistenceTest {
         assertFalse(oldFile.exists())
         assertEquals(listOf("a:1"), service.loadFavoriteIds())
     }
+
+    /** F2: as before this change, a broken file is replaced only by a save, which keeps a copy of it. */
+    @Test
+    fun `a broken old file is not converted, and kept as before`() = runTest {
+        oldFile.writeText("[\"broken")
+        assertEquals(emptyList<String>(), service.loadFavoriteIds())
+
+        assertTrue(runCatching { service.convertFavorites(emptyList()) }.isFailure)
+        assertEquals("[\"broken", oldFile.readText())
+        assertFalse(copy.exists())
+        assertFalse(newFile.exists())
+        assertTrue(service.favoritesNeedConversion())
+
+        service.saveFavoriteIds(listOf("x"))
+        val aside = context.noBackupFilesDir.listFiles().orEmpty().filter { it.name.startsWith("favorites.json.") }
+        assertEquals(listOf("[\"broken"), aside.map { it.readText() })
+    }
 }

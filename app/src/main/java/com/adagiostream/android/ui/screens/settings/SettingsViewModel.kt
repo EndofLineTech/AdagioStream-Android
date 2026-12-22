@@ -28,6 +28,7 @@ import com.adagiostream.android.service.metadata.ESPNScoreService
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.AccountStorageException
 import com.adagiostream.android.service.persistence.StoredDataUnreadableException
+import com.adagiostream.android.service.persistence.favoriteId
 import com.adagiostream.android.service.player.VLCPlayerWrapper
 import com.adagiostream.android.util.DebugLogger
 import com.adagiostream.android.util.UrlSanitizer
@@ -431,11 +432,12 @@ class SettingsViewModel @Inject constructor(
                 val accounts = accountManager.accounts.value
                 val stored = persistenceService.loadForExport()
                 // From the file, as on iOS: also those of accounts that are off or failed to load.
-                // By channel ID since beads_adagio-bxtw: named as before, which parity-a41 may change. A channel
-                // not loaded gives its ID, which holds no login.
-                val byId = accountManager.allChannels.associateBy { it.id }
-                val favorites = stored.favorites.map { stored ->
-                    byId[stored]?.let { exportedFavorite("${it.name}|${it.streamURL}") } ?: exportedFavorite(stored)
+                // By channel ID since beads_adagio-bxtw: named as before, which parity-a41 may change, from the
+                // channels of every account. Never a login, so not what finds an account's channel again either.
+                val byId = accountManager.channelsOfEveryAccount.associateBy { it.id }
+                val favorites = stored.favorites.map { entry ->
+                    byId[favoriteId(entry)]?.let { exportedFavorite("${it.name}|${it.streamURL}") }
+                        ?: if ('\n' in entry) "(channel from a disabled account)" else exportedFavorite(entry)
                 }
                 val lovedTracks = stored.lovedTracks
                 val playlists = stored.playlists

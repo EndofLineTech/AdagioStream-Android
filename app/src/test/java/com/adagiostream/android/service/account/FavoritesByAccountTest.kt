@@ -13,6 +13,7 @@ import com.adagiostream.android.service.metadata.SXMMetadataService
 import com.adagiostream.android.service.persistence.AccountsUnreadableException
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.SettingsLoadResult
+import com.adagiostream.android.service.persistence.favoriteId
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
 import com.adagiostream.android.testutil.MainDispatcherRule
 import io.mockk.coEvery
@@ -152,7 +153,7 @@ class FavoritesByAccountTest {
         manager.awaitInitialLoad()
 
         assertFalse(needsConversion)
-        assertEquals(listOf("a:2", "c1", "a:1"), stored)
+        assertEquals(listOf("a:2", "c1", "a:1"), stored.map(::favoriteId))
         assertEquals(listOf(oldKey("Two", 2), "Mine|https://radio.example/mine", oldKey("One", 1)), keptCopy)
         assertNoLogin(stored)
         assertEquals(setOf("a:1", "a:2"), manager.favoriteIds())
@@ -185,7 +186,7 @@ class FavoritesByAccountTest {
         // Once they can, every account loads and the favourites are converted.
         accountsReadable = true
         later.loadAllChannels()
-        assertEquals(listOf("a:1"), stored)
+        assertEquals(listOf("a:1"), stored.map(::favoriteId))
     }
 
     @Test
@@ -201,7 +202,7 @@ class FavoritesByAccountTest {
 
         manager.deleteAccount("b")
 
-        assertEquals(listOf("a:2", "a:1"), stored)
+        assertEquals(listOf("a:2", "a:1"), stored.map(::favoriteId))
         assertEquals(setOf("a:1", "a:2"), manager.favoriteIds())
     }
 
@@ -229,7 +230,7 @@ class FavoritesByAccountTest {
 
         manager.toggleFavorite(manager.channels.value.single { it.id == "b:1" })
 
-        assertEquals(listOf("b:1"), stored)
+        assertEquals(listOf("b:1"), stored.map(::favoriteId))
         assertEquals(setOf("b:1"), manager.favoriteIds())
     }
 
@@ -251,7 +252,7 @@ class FavoritesByAccountTest {
 
     @Test
     fun `matching old keys`() {
-        val old = listOf("One|http://h/live/fan/p@ss/1.ts", "Gone|http://h/x", "Twice|http://h/t")
+        val old = listOf("One|http://h/live/fan/p@ss/1.ts", "Gone|http://h/x", "Twice|http://h/t", "100% Hits|http://h/live/fan/p@ss/3.ts")
         val channels = listOf(
             // Logins are encoded in Xtream addresses now.
             channel("a:1", "One", "http://h/live/fan/p%40ss/1.ts", "a"),
@@ -260,10 +261,95 @@ class FavoritesByAccountTest {
             channel("a:t#2", "Twice", "http://h/t", "a"),
             // A copy in the user's own playlist was a favourite too.
             channel("c1", "Twice", "http://h/t", null),
+            // Only the address is decoded: "100% Hits" is no escape.
+            channel("a:3", "100% Hits", "http://h/live/fan/p%40ss/3.ts", "a"),
         )
         assertEquals(
-            listOf("a:1", "old:1", "a:t", "a:t#2", "c1", "z:9"),
-            AccountManager.matchOldFavorites(listOf("old:0", "old:1", "old:2", "z:9"), old, channels),
+            listOf("a:1", "old:1", "a:t", "a:t#2", "c1", "a:3", "z:9"),
+            AccountManager.matchOldFavorites(listOf("old:0", "old:1", "old:2", "old:3", "z:9"), old, channels).map(::favoriteId),
         )
+    }
+
+    /** F1: a device transfer keeps the favourites file, not the accounts, which are added again with new IDs. */
+    @Test
+    fun `favourites come back when the same account is added again with a new ID`() = runTest {
+        needsConversion = false
+        accounts = listOf(xtream("a"))
+        val oldPhone = manager()
+        oldPhone.awaitInitialLoad()
+        oldPhone.toggleFavorite(oldPhone.channels.value.single { it.id == "a:2" })
+        assertNoLogin(stored)
+
+        accounts = listOf(xtream("z"))
+        val newPhone = manager()
+        newPhone.awaitInitialLoad()
+
+        assertEquals(setOf("z:2"), newPhone.favoriteIds())
+        assertEquals(listOf("z:2"), stored.map(::favoriteId))
+        assertNoLogin(stored)
+    }
+
+    @Test
+    fun `a favourite of an account that is gone is not guessed between two accounts that have it`() = runTest {
+        needsConversion = false
+        accounts = listOf(xtream("a"))
+        val oldPhone = manager()
+        oldPhone.awaitInitialLoad()
+        oldPhone.toggleFavorite(oldPhone.channels.value.single { it.id == "a:2" })
+        val saved = stored
+
+        accounts = listOf(xtream("y"), xtream("z"))
+        val newPhone = manager()
+        newPhone.awaitInitialLoad()
+
+        assertEquals(emptySet<String>(), newPhone.favoriteIds())
+        assertEquals(saved, stored)
+    }
+
+    private fun copyOf(id: String, name: String, stream: Int) =
+        CustomPlaylistEntry(id = "copy", name = name, streamURL = address(stream), sourceChannelID = id)
+
+    /** F3: as before, a copy in the user's playlist and its channel are one favourite. */
+    @Test
+    fun `a playlist copy is the same favourite as its channel`() = runTest {
+        needsConversion = false
+        accounts = listOf(xtream("a"))
+        playlists.value = listOf(CustomPlaylist(name = "P", groups = listOf(CustomPlaylistGroup(name = "G", entries = listOf(copyOf("a:1", "One", 1))))))
+        val manager = manager()
+        manager.awaitInitialLoad()
+        val copy = playlists.value.single().groups.single().entries.single().asChannel("G")
+
+        manager.toggleFavorite(copy)
+        assertEquals(listOf("a:1"), stored.map(::favoriteId))
+        assertEquals(setOf("a:1"), manager.favoriteIds())
+        assertEquals(manager.favoriteKey(manager.channels.value.single { it.id == "a:1" }), manager.favoriteKey(copy))
+
+        manager.toggleFavorite(copy)
+        assertEquals(emptyList<String>(), stored)
+    }
+
+    @Test
+    fun `an old favourite of a channel and its playlist copy becomes one`() = runTest {
+        accounts = listOf(xtream("a"))
+        playlists.value = listOf(CustomPlaylist(name = "P", groups = listOf(CustomPlaylistGroup(name = "G", entries = listOf(copyOf("a:1", "One", 1))))))
+        stored = listOf(oldKey("One", 1))
+        val manager = manager()
+        manager.awaitInitialLoad()
+
+        assertEquals(listOf("a:1"), stored.map(::favoriteId))
+    }
+
+    /** B2: before the conversion, the old keys hold the login as typed; the addresses now encode it. */
+    @Test
+    fun `old favourites show before the conversion, also with a login the address encodes`() = runTest {
+        accounts = listOf(xtream("a", pass = "made up@pw"), xtream("b", on = slowServer))
+        slowFails = true
+        slowGate.countDown()
+        stored = listOf("One|${host()}/live/$user/made up@pw/1.ts")
+        val manager = manager()
+        manager.awaitInitialLoad()
+
+        assertTrue(needsConversion)
+        assertEquals(setOf("a:1"), manager.favoriteIds())
     }
 }
