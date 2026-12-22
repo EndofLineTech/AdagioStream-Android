@@ -887,6 +887,11 @@ class AudioPlaybackService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
         ): MediaSession.ConnectionResult {
             DebugLogger.log("onConnect() - controller: pkg=${controller.packageName}, uid=${controller.uid}, pid=${controller.controllerVersion}", AUTO)
+            // First, before anything is read or played: see mayConnect for who is let in.
+            if (!mayConnect(controller)) {
+                DebugLogger.log("onConnect() - refused ${controller.packageName}: not a car, system or Google media caller", AUTO)
+                return MediaSession.ConnectionResult.reject()
+            }
 
             if (session.isAutoCompanionController(controller)) {
                 isOpenInCar = true
