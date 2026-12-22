@@ -116,4 +116,17 @@ class GroupManagementViewModelTest {
         val visible = listOf("Bravo", "Removed", "Echo", "Delta")
         assertEquals(listOf("Echo", "Bravo", "Delta"), reorderFavorites(full, visible, 2, 0))
     }
+
+    /** beads_adagio-kid0: a failed toggle or delete on the Accounts screen is not this screen's. */
+    @Test
+    fun `only the accounts that can't be read are shown, not another screen's failed change`() {
+        val accounts = mockk<AccountManager>(relaxed = true) {
+            every { accountsError } returns MutableStateFlow("Could not save the change.")
+            every { unreadableAccountsError } returns MutableStateFlow(null)
+        }
+        assertEquals(null, GroupManagementViewModel(accounts).accountsError.value)
+
+        every { accounts.unreadableAccountsError } returns MutableStateFlow("Your saved accounts can't be read right now.")
+        assertEquals("Your saved accounts can't be read right now.", GroupManagementViewModel(accounts).accountsError.value)
+    }
 }

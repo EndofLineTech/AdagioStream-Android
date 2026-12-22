@@ -133,6 +133,7 @@ class AccountManagerAccountSafetyTest {
         manager.awaitInitialLoad()
         val message = AccountsUnreadableException().message
         assertEquals(message, manager.accountsError.value)
+        assertEquals("Manage Groups says so", message, manager.unreadableAccountsError.value)
         assertEquals("Live says so too", message, manager.error.value)
         assertTrue(manager.storedAccountsUnreadable())
 
@@ -149,6 +150,7 @@ class AccountManagerAccountSafetyTest {
         assertEquals(listOf(a, b, account("c")), stored)
         assertEquals(stored, manager.accounts.value)
         assertNull(manager.accountsError.value)
+        assertNull(manager.unreadableAccountsError.value)
         assertNull(manager.error.value)
     }
 
@@ -173,6 +175,7 @@ class AccountManagerAccountSafetyTest {
         manager.awaitInitialLoad()
         manager.deleteAllData()
         assertNull(manager.accountsError.value)
+        assertNull(manager.unreadableAccountsError.value)
         stored = emptyList()
         manager.addAccount(a)
         assertEquals(listOf(a), stored)
@@ -190,6 +193,7 @@ class AccountManagerAccountSafetyTest {
         assertEquals(listOf(a, b), manager.accounts.value)
         manager.toggleAccountEnabled("a")
         assertEquals("Not saved", manager.accountsError.value)
+        assertNull("not Manage Groups' business (beads_adagio-kid0)", manager.unreadableAccountsError.value)
         manager.deleteAccount("a")
         assertEquals("Not saved", manager.accountsError.value)
         assertEquals(listOf(a, b), manager.accounts.value)

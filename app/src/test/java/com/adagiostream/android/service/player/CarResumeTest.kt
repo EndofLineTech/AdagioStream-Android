@@ -174,7 +174,9 @@ class CarResumeTest {
         settle()
     }
 
-    private fun controller(pkg: String): MediaSession.ControllerInfo = mockk(relaxed = true) { every { packageName } returns pkg }
+    // Trusted, as the app, Bluetooth and System UI are on a phone: a refused one would pass these tests for nothing.
+    private fun controller(pkg: String): MediaSession.ControllerInfo =
+        mockk(relaxed = true) { every { packageName } returns pkg; every { isTrusted } returns true }
 
     private fun session(pkg: String): MediaSession =
         mockk(relaxed = true) { every { isAutoCompanionController(any()) } returns (pkg == AUTO_PACKAGE) }

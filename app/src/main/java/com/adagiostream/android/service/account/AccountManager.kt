@@ -135,6 +135,9 @@ class AccountManager @Inject constructor(
     private val _accountsError = MutableStateFlow<String?>(null)
     /** Why the stored accounts could not be read, or the last toggle or delete not saved; shown with the account lists. */
     val accountsError: StateFlow<String?> = _accountsError.asStateFlow()
+    private val _unreadableAccountsError = MutableStateFlow<String?>(null)
+    /** Only why the stored accounts can't be read: for screens that don't change accounts, such as Manage Groups. */
+    val unreadableAccountsError: StateFlow<String?> = _unreadableAccountsError.asStateFlow()
 
     private val _channels = MutableStateFlow<List<Channel>>(emptyList())
     val channels: StateFlow<List<Channel>> = _channels.asStateFlow()
@@ -375,6 +378,10 @@ class AccountManager @Inject constructor(
     private val signInTokens = mutableMapOf<String, MutableSet<String?>>()
     /** Accounts are stored but could not be read, so the list in memory must not be saved over them. */
     @Volatile private var accountsUnreadable: AccountsUnreadableException? = null
+        set(value) {
+            field = value
+            _unreadableAccountsError.value = value?.message
+        }
 
     /** Whether accounts are stored that can't be read; waits for the read at launch. */
     suspend fun storedAccountsUnreadable(): Boolean = storedAccountsProblem() != null
