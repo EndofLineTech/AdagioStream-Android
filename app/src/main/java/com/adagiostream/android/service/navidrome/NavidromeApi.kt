@@ -5,10 +5,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.json.Json
+import okhttp3.ConnectionPool
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.util.concurrent.TimeUnit
 import java.io.IOException
 import java.net.SocketTimeoutException
 
@@ -319,7 +321,7 @@ class NavidromeApi(
     // -------------------------------------------------------------------------
 
     /**
-     * Creates a new empty playlist via `createPlaylist.view?name=` (baw.4.3).
+     * Creates a playlist via `createPlaylist.view?name=`, holding [songIds] (one `songId` each; iOS) (baw.4.3).
      *
      * Navidrome may return the new playlist in the response body, or it may
      * return a bare `status:ok` envelope — both are accepted; no data is
@@ -327,10 +329,10 @@ class NavidromeApi(
      *
      * Throws [NavidromeApiException] on server or auth failure.
      */
-    suspend fun createPlaylist(name: String) {
-        val url = buildUrlList("createPlaylist", listOf("name" to name))
+    suspend fun createPlaylist(name: String, songIds: List<String> = emptyList()) {
+        val url = buildUrlList("createPlaylist", listOf("name" to name) + songIds.map { "songId" to it })
             ?: throw NavidromeApiException.InvalidUrl("$host/rest/createPlaylist.view")
-        val data = fetchRawData(url)
+        val data = fetchRawData(url, change = true)
         val envelope = decodeEnvelope(data)
         checkStatus(envelope)
         // Status-only response accepted — no further parsing required.
@@ -362,7 +364,7 @@ class NavidromeApi(
         }
         val url = buildUrlList("updatePlaylist", params)
             ?: throw NavidromeApiException.InvalidUrl("$host/rest/updatePlaylist.view")
-        val data = fetchRawData(url)
+        val data = fetchRawData(url, change = true)
         val envelope = decodeEnvelope(data)
         checkStatus(envelope)
     }
@@ -378,7 +380,7 @@ class NavidromeApi(
     suspend fun deletePlaylist(id: String) {
         val url = buildUrl("deletePlaylist", mapOf("id" to id))
             ?: throw NavidromeApiException.InvalidUrl("$host/rest/deletePlaylist.view")
-        val data = fetchRawData(url)
+        val data = fetchRawData(url, change = true)
         val envelope = decodeEnvelope(data)
         checkStatus(envelope)
     }
@@ -629,14 +631,35 @@ class NavidromeApi(
     // -------------------------------------------------------------------------
 
     /**
-     * Executes the HTTP GET, maps network errors to [NavidromeApiException],
-     * and returns raw response bytes.
+     * The same client, but a playlist change is sent at most once (beads_adagio-95yu): it may already
+     * be applied when the answer is lost, and resending an index-based remove removes the next song.
+     * - no resend after a connection failure;
+     * - its own pool that keeps no idle connection, so a change never goes on a pooled connection the
+     *   server or a proxy has already closed (nginx keep-alive 75 s), which without the resend would fail;
+     * - `Retry-After` dropped from a 503, which OkHttp would otherwise follow (`Retry-After: 0`).
+     * Reads keep the shared pool and OkHttp's resend. NavidromeApi itself never retries.
      */
-    private suspend fun fetchRawData(url: HttpUrl): ByteArray = withContext(Dispatchers.IO) {
+    private val changeClient by lazy {
+        client.newBuilder()
+            .retryOnConnectionFailure(false)
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .addNetworkInterceptor { chain ->
+                val response = chain.proceed(chain.request())
+                if (response.code == 503) response.newBuilder().removeHeader("Retry-After").build() else response
+            }
+            .build()
+    }
+
+    /**
+     * Executes the HTTP GET, maps network errors to [NavidromeApiException],
+     * and returns raw response bytes. [change]: the request changes something on
+     * the server, so it goes through [changeClient] and is sent at most once.
+     */
+    private suspend fun fetchRawData(url: HttpUrl, change: Boolean = false): ByteArray = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(url).get().build()
 
         val response = try {
-            client.newCall(request).execute()
+            (if (change) changeClient else client).newCall(request).execute()
         } catch (e: SocketTimeoutException) {
             throw NavidromeApiException.TimedOut
         } catch (e: IOException) {

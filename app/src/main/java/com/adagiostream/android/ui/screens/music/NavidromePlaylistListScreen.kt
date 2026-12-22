@@ -225,6 +225,8 @@ fun NavidromePlaylistListScreen(
         )
     }
 
+    PlaylistEditErrorDialog(viewModel)
+
     // Delete confirmation dialog.
     deleteTarget?.let { playlist ->
         DeletePlaylistDialog(

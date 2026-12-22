@@ -51,6 +51,92 @@ class NavidromeApiSearchAndPlaylistTest {
         MockResponse.Builder().code(200).body(body).build()
 
     // -------------------------------------------------------------------------
+    // Playlist changes are never sent twice (beads_adagio-95yu)
+    // -------------------------------------------------------------------------
+
+    private val statusOk = """{"subsonic-response":{"status":"ok","version":"1.16.1"}}"""
+
+    /** The server got the request (and may have applied it), then the connection died before the answer. */
+    private fun lostAnswer() = MockResponse.Builder().onResponseStart(mockwebserver3.SocketEffect.ShutdownConnection).build()
+
+    /**
+     * Warms a pooled connection, then loses the answer to [call] on it. OkHttp resends a request that failed
+     * on a reused connection; for an index-based remove that removes the next song.
+     */
+    private suspend fun lostAnswerOnPooledConnection(call: suspend () -> Unit): Throwable? {
+        server.enqueue(mockOk(statusOk)) // ping
+        server.enqueue(lostAnswer())
+        server.enqueue(mockOk(statusOk)) // what a resend would get
+        api.ping()
+        return runCatching { call() }.exceptionOrNull()
+    }
+
+    @Test
+    fun `updatePlaylist is not resent when its answer is lost`() = runTest {
+        val error = lostAnswerOnPooledConnection { api.updatePlaylist(id = "p1", indicesToRemove = listOf(1)) }
+
+        assertTrue("the lost answer must reach the caller: $error", error is NavidromeApiException.Unreachable)
+        assertEquals("ping + one updatePlaylist", 2, server.requestCount)
+    }
+
+    @Test
+    fun `createPlaylist is not resent when its answer is lost`() = runTest {
+        assertTrue(lostAnswerOnPooledConnection { api.createPlaylist("Mix", listOf("s1")) } is NavidromeApiException.Unreachable)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `deletePlaylist is not resent when its answer is lost`() = runTest {
+        assertTrue(lostAnswerOnPooledConnection { api.deletePlaylist("p1") } is NavidromeApiException.Unreachable)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `reads are still resent after a lost answer on a reused connection`() = runTest {
+        val error = lostAnswerOnPooledConnection { api.ping() }
+
+        assertEquals(null, error)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun `updatePlaylist is not retried on HTTP 502`() = runTest {
+        server.enqueue(MockResponse.Builder().code(502).build())
+        server.enqueue(mockOk(statusOk))
+
+        val error = runCatching { api.updatePlaylist(id = "p1", indicesToRemove = listOf(1)) }.exceptionOrNull()
+
+        assertTrue("$error", error is NavidromeApiException.ServerError)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `each playlist change goes on a fresh connection, never an idle pooled one`() = runTest {
+        repeat(3) { server.enqueue(mockOk(statusOk)) }
+        api.ping() // leaves an idle pooled connection, as a server or proxy may close at any time
+
+        api.updatePlaylist(id = "p1", indicesToRemove = listOf(1))
+        api.deletePlaylist("p2")
+
+        server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS) // ping
+        repeat(2) {
+            val change = server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS)!!
+            assertEquals("first request on its connection: ${change.url.encodedPath}", 0, change.exchangeIndex)
+        }
+    }
+
+    @Test
+    fun `updatePlaylist is not resent on HTTP 503 with Retry-After 0`() = runTest {
+        server.enqueue(MockResponse.Builder().code(503).addHeader("Retry-After", "0").build())
+        server.enqueue(mockOk(statusOk))
+
+        val error = runCatching { api.updatePlaylist(id = "p1", indicesToRemove = listOf(1)) }.exceptionOrNull()
+
+        assertTrue("$error", error is NavidromeApiException.ServerError)
+        assertEquals(1, server.requestCount)
+    }
+
+    // -------------------------------------------------------------------------
     // search3 (baw.4.1)
     // -------------------------------------------------------------------------
 
