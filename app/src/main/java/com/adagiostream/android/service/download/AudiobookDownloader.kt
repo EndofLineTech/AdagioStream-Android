@@ -167,13 +167,18 @@ suspend fun removeAudiobookDownload(
     libraryItemId: String,
     dao: AudiobookDownloadDao,
     files: DownloadFileStore,
+    owner: String? = null,
 ) {
     val row = dao.getById(libraryItemId) ?: return
+    // beads_adagio-j7t6: [owner]'s copy only. Row first, in one statement: a request by another account (which doesn't
+    // take the queue lock) has made the row and its files that account's, so they stay.
+    // ponytail: dying between the two steps leaves files without a row; space, not data, is lost.
+    if (owner != null && dao.deleteByIdOwnedBy(libraryItemId, owner) == 0) return
     val unrecorded = row.manifestFiles().map { f ->
         runCatching { DownloadPaths.audiobookFileName(libraryItemId, f.ino, f.ext) }.getOrNull()
     } + runCatching { DownloadPaths.audiobookCoverFileName(libraryItemId) }.getOrNull()
     (row.manifestFiles().map { it.localPath } + row.coverPath + unrecorded)
         .filterNotNull()
         .forEach { files.delete(it) }
-    dao.deleteById(libraryItemId)
+    if (owner == null) dao.deleteById(libraryItemId)
 }

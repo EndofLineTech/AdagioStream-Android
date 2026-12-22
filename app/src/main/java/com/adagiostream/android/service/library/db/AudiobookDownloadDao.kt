@@ -95,4 +95,8 @@ interface AudiobookDownloadDao {
 
     @Query("DELETE FROM audiobook_downloads WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    /** 0 = the row is gone or another account owns it now (beads_adagio-j7t6). */
+    @Query("DELETE FROM audiobook_downloads WHERE id = :id AND accountId = :accountId")
+    suspend fun deleteByIdOwnedBy(id: String, accountId: String): Int
 }

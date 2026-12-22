@@ -58,9 +58,18 @@ class AudiobookDownloadQueue @Inject constructor(
      * NonCancellable (review M1): callers run in viewModelScope — a screen
      * closed mid-join must not skip [remove], or the row stays DOWNLOADING with
      * its files and the next pass re-downloads the deleted book.
+     *
+     * [onlyIf] false: nothing is cancelled or removed (beads_adagio-j7t6). Checked under the lock, before the cancel,
+     * which orders it against the drainer's picks only: download requests don't take the lock, so the row can change
+     * hands during the cancel and [remove] must check again.
      */
-    suspend fun cancelAndRemove(recordId: String, remove: suspend () -> Unit) = withContext(NonCancellable) {
+    suspend fun cancelAndRemove(
+        recordId: String,
+        onlyIf: suspend () -> Boolean = { true },
+        remove: suspend () -> Unit,
+    ) = withContext(NonCancellable) {
         lock.withLock {
+            if (!onlyIf()) return@withLock
             inFlight[recordId]?.cancelAndJoin()
             remove()
         }

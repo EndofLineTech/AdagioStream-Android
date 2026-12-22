@@ -213,6 +213,17 @@ class AudiobookDownloadManager @Inject constructor(
         queue.cancelAndRemove(recordId) { removeAudiobookDownload(recordId, dao, fileStore) }
     }
 
+    // beads_adagio-j7t6: accounts can share an episode id, and the row is the one copy on the device. Only its owner's
+    // finish deletes it; a blank owner never matches, so a row we can't place is kept. One check, under the queue lock
+    // and before the cancel: another owner's in-flight download (a takeover) keeps going. Requests don't take that
+    // lock, so the removal checks the owner again as it deletes the row.
+    override suspend fun deleteEpisodeOwnedBy(accountId: String, showLibraryItemId: String, episodeId: String) {
+        val recordId = episodeRecordId(showLibraryItemId, episodeId)
+        queue.cancelAndRemove(recordId, onlyIf = { dao.getById(recordId)?.accountId == accountId }) {
+            removeAudiobookDownload(recordId, dao, fileStore, owner = accountId)
+        }
+    }
+
     // beads_adagio-295: otherwise its rows stay QUEUED forever with no account to drain them.
     // NonCancellable like cancelAndRemove (review M1): the account is already gone, a half-done loop strands rows.
     // IO: callers (AccountsViewModel) run on Main and files.delete blocks.
