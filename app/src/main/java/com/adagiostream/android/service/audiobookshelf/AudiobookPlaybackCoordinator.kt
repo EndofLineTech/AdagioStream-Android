@@ -282,6 +282,9 @@ class AudiobookPlaybackCoordinator(
         }
     }
 
+    /** The item's last-known place. Internal for tests. */
+    internal fun lastKnownPlace(account: Account, itemId: String, episodeId: String?): Double? = lastKnown(placeKey(account, itemId, episodeId))
+
     private var tickerJob: Job? = null
 
     /** Lazy fallback device id when no [persistenceService] is wired (tests). */
@@ -302,7 +305,7 @@ class AudiobookPlaybackCoordinator(
 
     private val _openFailures = MutableSharedFlow<String>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
-    /** Why the listener's choice could not be opened, for the app to show wherever they are (beads_adagio-hd3). */
+    /** Why the listener's choice could not be opened or play stopped, for the app to show wherever they are (beads_adagio-hd3). */
     val openFailures: SharedFlow<String> = _openFailures.asSharedFlow()
 
     init {
@@ -646,6 +649,7 @@ class AudiobookPlaybackCoordinator(
         lastChapterTitle = timeline.chapterAt(resume)?.title
         active = true
         loadFileAt(resume, renewUrl = false)
+        if (!active) return // loadFileAt ended the book
         player.retargetSleepTimer(chapterEndAhead(resume)) // the same book, opened somewhere else
         startTicker()
     }
@@ -693,6 +697,7 @@ class AudiobookPlaybackCoordinator(
         lastChapterTitle = offline.timeline.chapterAt(resume)?.title
         active = true
         loadFileAt(resume)
+        if (!active) return // loadFileAt ended the book
         player.retargetSleepTimer(chapterEndAhead(resume)) // the same book, opened somewhere else
         startTicker()
     }
@@ -1054,6 +1059,7 @@ class AudiobookPlaybackCoordinator(
         val url = signed ?: api?.let { AudiobookshelfUrl.resolve(it.hostBase, path)?.toString() }
         if (url == null) {
             DebugLogger.log("ABS loadFileAt: unresolvable content URL", DebugLogger.Category.PLAYER)
+            _openFailures.tryEmit("Could not build audiobook stream URL.") // iOS's words; never the address
             stop()
             return
         }
@@ -1087,7 +1093,6 @@ class AudiobookPlaybackCoordinator(
 
     private fun startTicker() {
         tickerJob?.cancel()
-        if (!active) return // loadFileAt may have ended the book already
         tickerJob = scope.launch {
             while (true) {
                 delay(TICK_MS)

@@ -291,4 +291,20 @@ class PodcastAutoMediaMapperTest {
             PodcastAutoMediaMapper.episodeSubtitle(episode("e1", pubDate = "garbage", duration = 3120.0)),
         )
     }
+
+    // ---- The account a browsed item came from (beads_adagio-wrmk) ----------
+
+    @Test
+    fun `an episode row carries the account it was browsed from`() {
+        val item = PodcastAutoMediaMapper.episodeItems("li_show_1", "Show", listOf(episode("ep_a")), accountId = "acct-b")[0]
+        assertEquals("li_show_1" to "ep_a", PodcastAutoMediaMapper.episodeIdsFrom(item.mediaId))
+        assertEquals("acct-b", PodcastAutoMediaMapper.accountIdFrom(item.mediaId))
+    }
+
+    @Test
+    fun `an episode id from before rows carried an account names none`() {
+        val old = PodcastAutoMediaMapper.PODCAST_EPISODE_PREFIX + "s1|e1"
+        assertEquals("s1" to "e1", PodcastAutoMediaMapper.episodeIdsFrom(old))
+        assertNull(PodcastAutoMediaMapper.accountIdFrom(old))
+    }
 }
