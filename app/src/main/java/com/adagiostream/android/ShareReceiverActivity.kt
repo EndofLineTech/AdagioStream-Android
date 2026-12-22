@@ -89,7 +89,7 @@ private fun ShareReceiverScreen(
 ) {
     val playlists by playlistManager.playlists.collectAsStateWithLifecycle()
     var selectedPlaylist by remember { mutableStateOf<CustomPlaylist?>(null) }
-    var streamName by remember { mutableStateOf(url.substringAfterLast("/").substringBefore("?").ifBlank { "Shared Stream" }) }
+    var streamName by remember { mutableStateOf(defaultStreamName(url)) }
     var showCreatePlaylist by remember { mutableStateOf(false) }
     var showCreateGroup by remember { mutableStateOf(false) }
 
@@ -236,4 +236,16 @@ private fun ShareReceiverScreen(
             )
         }
     }
+}
+
+/**
+ * The name a shared stream starts with: its last path segment, else its host and port. Never a part of a login: a
+ * segment with an `@` is skipped, and the host comes from [UrlSanitizer.address], which hides it when unsure.
+ */
+internal fun defaultStreamName(url: String): String {
+    val path = url.substringAfter("://").substringBefore('#').substringBefore('?').substringAfter('/', "")
+    path.split('/').lastOrNull { it.isNotBlank() }?.takeIf { '@' !in it }?.let { return it }
+    val address = UrlSanitizer.address(url)
+    if ("(hidden)" in address) return "Shared Stream"
+    return address.substringAfter("://").substringBefore(" (").ifBlank { "Shared Stream" }
 }

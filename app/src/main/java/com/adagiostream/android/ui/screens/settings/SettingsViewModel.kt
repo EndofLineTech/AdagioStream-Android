@@ -378,15 +378,15 @@ class SettingsViewModel @Inject constructor(
     }
 
     /**
-     * A server's base address for the export, never with a login in it: as it is if it has no `@`, query or
-     * fragment and at most one path segment (`https://h/navidrome`), else [UrlSanitizer.address].
+     * A server's base address for the export, never with a login in it: cleaned by [UrlSanitizer.redact] if it has
+     * no `@`, query or fragment and at most one path segment (`https://h/navidrome`), else [UrlSanitizer.address].
      * ponytail: a longer base path (`/apps/navidrome`) is dropped too, as two segments can be a user and password.
      */
     private fun exportedHost(host: String): String {
         val uri = runCatching { java.net.URI(host) }.getOrNull()
         val safe = uri != null && uri.host != null && '@' !in host && uri.rawQuery == null && uri.rawFragment == null &&
             uri.rawPath.orEmpty().split('/').count { it.isNotEmpty() } <= 1
-        return if (safe) host else UrlSanitizer.address(host)
+        return if (safe) UrlSanitizer.redact(host) else UrlSanitizer.address(host)
     }
 
     fun exportMyData() {

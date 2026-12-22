@@ -438,6 +438,8 @@ class SettingsViewModelTest {
             com.adagiostream.android.model.AccountType.Subsonic("https://kate:pw8@music.example/navidrome", "x", "pw6"),
             com.adagiostream.android.model.AccountType.Subsonic("https://music.example/navidrome", "x", "pw6"),
             com.adagiostream.android.model.AccountType.Audiobookshelf(host = "http://h/abs/leo/pw9"),
+            com.adagiostream.android.model.AccountType.Subsonic("https://music.example/rest;token=tok3", "x", "pw6"),
+            com.adagiostream.android.model.AccountType.Subsonic("https://music.example/x%3Fpassword%3Dpw10", "x", "pw6"),
         )
         every { persistenceService.loadSettingsSync() } returns AppSettings()
         coEvery { persistenceService.loadLovedTracks() } returns listOf(
@@ -460,7 +462,7 @@ class SettingsViewModelTest {
         val json = requireNotNull(vm.exportJson.value)
         for (secret in listOf(
             "alice", "hunter2", "bob", "sesame", "carol", "pw3", "dave", "pw4", "erin", "pw5", "pw6", "tok1", "frank", "tok2",
-            "salt2", "gina", "s3 cret", "hank", "s3cret", "ivan", "1234#", "jill", "pw7", "kate", "pw8", "leo", "pw9",
+            "salt2", "gina", "s3 cret", "hank", "s3cret", "ivan", "1234#", "jill", "pw7", "kate", "pw8", "leo", "pw9", "tok3", "pw10",
         )) {
             assertTrue("leaked '$secret' in export", !json.contains(secret))
         }

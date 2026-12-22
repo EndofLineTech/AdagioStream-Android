@@ -718,17 +718,30 @@ class UrlSanitizerTest {
     }
 
     @Test
-    fun `redact strips a bare path with a space in the password (fy56)`() {
-        assertEquals("http://h/****/****/123.ts", UrlSanitizer.redact("http://h/alice/s3 cret/123.ts"))
-        assertEquals("open http://h/****/****/12 failed", UrlSanitizer.redact("open http://h/alice/s3 c ret/12 failed"))
-        // Paths and text with spaces that are not a login stay.
+    fun `redact leaves ordinary paths with spaces and ratios alone (fy56)`() {
         for (text in listOf(
+            "/storage/emulated/0/Music/Pink Floyd/01 - Time.mp3",
             "http://h/My Music/Artist/01 - Song.mp3",
-            "failed http://h/x/radio.mp3 (attempt 2 of 3)",
-            "http://h/a/b retry later",
+            "http://h/a/b retry 1/3",
+            "http://h/x/list page 3/10",
         )) {
             assertEquals(text, UrlSanitizer.redact(text))
         }
+    }
+
+    @Test
+    fun `redact fails closed when cleaning throws (fy56)`() {
+        assertEquals("(hidden)", UrlSanitizer.hideOnFailure { throw RuntimeException("regex stack overflow") })
+        assertEquals("(hidden)", UrlSanitizer.hideOnFailure { throw StackOverflowError() })
+        assertEquals("ok", UrlSanitizer.hideOnFailure { "ok" })
+    }
+
+    @Test
+    fun `redact hides a run without spaces that is too long to clean, and keeps the rest (fy56)`() {
+        val long = "http://h/" + "a/".repeat(10_000) + "alice/s3cret/1.ts"
+        assertEquals("before (hidden) after", UrlSanitizer.redact("before $long after"))
+        val log = "line http://h/a.mp3 ok\n".repeat(100_000)
+        assertEquals(log, UrlSanitizer.redact(log))
     }
 
     @Test

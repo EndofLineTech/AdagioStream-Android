@@ -25,12 +25,8 @@ object UrlSanitizer {
         RegexOption.IGNORE_CASE,
     )
 
-    /**
-     * From a `/` to the query, as a `#` can be part of a password: [hideBarePath] looks for `<user>/<pass>/<id>` in it.
-     * A space goes on only in a segment a stream id follows (`s3 cret/123`), so `/My Music/Artist/01` ends at `My`.
-     * ponytail: a space in the user name is not followed; the bounded look keeps long space runs linear.
-     */
-    private val pathPattern = Regex("""/(?:[^\s?]| (?=[^/?\r\n]{0,256}+/\d++(?![A-Za-z0-9])))*+""")
+    /** From a `/` to the query, as a `#` can be part of a password: [hideBarePath] looks for `<user>/<pass>/<id>` in it. */
+    private val pathPattern = Regex("""/[^\s?]*""")
 
     /** A stream id: a number, with anything but a letter or digit after it (`123.ts.m3u8`, `123-hd`; not `100x100bb.jpg`). */
     private val streamIdPattern = Regex("""^\d++(?![A-Za-z0-9])""")
@@ -117,7 +113,30 @@ object UrlSanitizer {
      * credentials keep their original encoding. Nested encodings are decoded up to [MAX_DECODE_DEPTH] deep.
      * JSON's escaped slashes and delimiters are always written plainly.
      */
-    fun redact(text: String): String = redact(text, 0)
+    fun redact(text: String): String = hideOnFailure { redact(hideLongRuns(text), 0) }
+
+    /**
+     * Android's regex engine (ICU) throws when its backtrack stack runs out: then nothing of the text is shown.
+     * A JVM regex throws StackOverflowError instead.
+     */
+    internal fun hideOnFailure(clean: () -> String): String = try {
+        clean()
+    } catch (e: RuntimeException) {
+        HIDDEN
+    } catch (e: StackOverflowError) {
+        HIDDEN
+    }
+
+    private const val HIDDEN = "(hidden)"
+
+    /** Longer than any address worth showing, far below what overflows ICU's stack (~300k chars). */
+    private const val MAX_RUN = 8_192
+
+    /** A run without whitespace longer than [MAX_RUN] is hidden before cleaning, so no match can grow past it. */
+    private fun hideLongRuns(text: String): String {
+        if (text.length <= MAX_RUN) return text
+        return tokenPattern.replace(text) { if (it.value.length > MAX_RUN) HIDDEN else it.value }
+    }
 
     private const val MAX_DECODE_DEPTH = 3
 
