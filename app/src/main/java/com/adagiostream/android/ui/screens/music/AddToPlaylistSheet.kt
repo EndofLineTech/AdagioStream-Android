@@ -48,8 +48,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
  * screen's nav entry — it loads playlists fresh when the sheet opens.  This is
  * intentional: the sheet is lightweight and infrequently opened.
  *
- * [onDismiss] is called when the sheet is closed (either via selection or dismiss
- * gesture).
+ * [onDismiss] is called when the sheet is closed: after the song is added, after
+ * the user dismisses an add error, or by the dismiss gesture.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -62,10 +62,15 @@ fun AddToPlaylistSheet(
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val playlistsState by viewModel.playlistsState.collectAsStateWithLifecycle()
 
-    var showCreateDialog by remember { mutableStateOf(false) }
+    val editError by viewModel.playlistEditError.collectAsStateWithLifecycle()
 
-    // Load playlists when the sheet opens.
+    var showCreateDialog by remember { mutableStateOf(false) }
+    // True from a tap on a playlist until the add finishes; blocks a second tap.
+    var adding by remember { mutableStateOf(false) }
+
+    // Load playlists when the sheet opens; drop an error left from an earlier sheet.
     LaunchedEffect(Unit) {
+        viewModel.clearPlaylistEditError()
         viewModel.loadPlaylists()
     }
 
@@ -149,12 +154,14 @@ fun AddToPlaylistSheet(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable {
+                                    .clickable(enabled = !adding) {
+                                        adding = true
+                                        // Close only once the server has the song (beads_adagio-n0jg).
                                         viewModel.addTrackToPlaylist(
                                             playlistId = playlist.id,
                                             trackId = trackId,
+                                            onAdded = onDismiss,
                                         )
-                                        onDismiss()
                                     }
                                     .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -189,6 +196,18 @@ fun AddToPlaylistSheet(
             // Bottom padding for home-indicator area.
             Spacer(modifier = Modifier.height(8.dp))
         }
+    }
+
+    // A failed add, with iOS's alert title; OK closes the sheet like iOS does.
+    editError?.let { message ->
+        AlertDialog(
+            onDismissRequest = { viewModel.clearPlaylistEditError(); onDismiss() },
+            title = { Text("Error") },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = { viewModel.clearPlaylistEditError(); onDismiss() }) { Text("OK") }
+            },
+        )
     }
 
     if (showCreateDialog) {

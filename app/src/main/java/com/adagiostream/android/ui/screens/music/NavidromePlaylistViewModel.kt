@@ -353,20 +353,32 @@ class NavidromePlaylistViewModel @Inject constructor(
         }
     }
 
+    private val _playlistEditError = MutableStateFlow<String?>(null)
+
+    /** Message of the last failed add to playlist, shown as an alert; null when none (beads_adagio-n0jg). */
+    val playlistEditError: StateFlow<String?> = _playlistEditError.asStateFlow()
+
+    fun clearPlaylistEditError() {
+        _playlistEditError.value = null
+    }
+
     /**
      * Adds [trackId] to playlist [playlistId] via a `updatePlaylist` call (baw.4.3).
      *
-     * Fire-and-mostly-forget: errors are suppressed because no local state was
-     * optimistically modified.  The caller may choose to show a snackbar on error
-     * by observing a dedicated error flow if needed in a future iteration.
+     * Calls [onAdded] on success. On failure sets [playlistEditError] instead,
+     * with iOS's words; never the server address or login (beads_adagio-n0jg).
      */
-    fun addTrackToPlaylist(playlistId: String, trackId: String) {
-        val currentApi = browseApi() ?: return
+    fun addTrackToPlaylist(playlistId: String, trackId: String, onAdded: () -> Unit = {}) {
+        val currentApi = browseApi() ?: return onAdded()
         viewModelScope.launch {
             try {
                 currentApi.updatePlaylist(id = playlistId, songIdsToAdd = listOf(trackId))
-            } catch (_: Exception) {
-                // Suppressed — no local state was changed.
+                onAdded()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _playlistEditError.value =
+                    (e as? NavidromeApiException)?.playlistUserMessage ?: "Failed to add track to playlist."
             }
         }
     }
