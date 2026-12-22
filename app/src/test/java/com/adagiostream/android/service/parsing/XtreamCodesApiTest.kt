@@ -118,4 +118,90 @@ class XtreamCodesApiTest {
         val original = "First line.\nSecond line."
         assertEquals(original, api.decodeIfBase64(enc(original)))
     }
+
+    // beads_adagio-4jjg: the same checks on bad short-guide data as iOS XtreamCodesAPI.parseShortEPG.
+    private val nowSec = 1_800_000_000L
+
+    private fun listing(title: String, start: Any, stop: Any, description: String? = null) =
+        """{"title":"$title","start_timestamp":$start,"stop_timestamp":$stop""" +
+            (description?.let { ""","description":"$it"""" } ?: "") + "}"
+
+    private fun shortGuide(body: String): List<com.adagiostream.android.model.EPGEntry> {
+        val server = mockwebserver3.MockWebServer()
+        server.enqueue(mockwebserver3.MockResponse.Builder().code(200).body(body).build())
+        server.start()
+        try {
+            val config = com.adagiostream.android.model.AccountType.XtreamCodes(
+                host = server.url("/").toString().trimEnd('/'), username = "demo", password = "demo-pass",
+            )
+            return kotlinx.coroutines.runBlocking { api.getShortEPG(1, config, nowMs = nowSec * 1000) }
+        } finally {
+            server.close()
+        }
+    }
+
+    private fun guide(vararg listings: String) = shortGuide("""{"epg_listings":[${listings.joinToString(",")}]}""")
+
+    @Test
+    fun `short guide keeps the first programme of a repeated start time`() {
+        val entries = guide(
+            listing("First", nowSec + 60, nowSec + 120),
+            listing("Repeat", nowSec + 60, nowSec + 180),
+        )
+        assertEquals(listOf("First"), entries.map { it.title })
+    }
+
+    @Test
+    fun `short guide drops future programmes longer than 48 hours but keeps a long one already on`() {
+        val h = 3_600L
+        val entries = guide(
+            listing("OnNow", nowSec - 100 * h, nowSec + h),
+            listing("Exactly48", nowSec + h, nowSec + 49 * h),
+            listing("TooLong", nowSec + 2 * h, nowSec + 50 * h + 1),
+        )
+        assertEquals(listOf("OnNow", "Exactly48"), entries.map { it.title })
+    }
+
+    @Test
+    fun `short guide drops ended programmes and ones that end before they start`() {
+        val entries = guide(
+            listing("Ended", nowSec - 120, nowSec),
+            listing("Backwards", nowSec + 120, nowSec + 60),
+            listing("Ok", nowSec + 60, nowSec + 120),
+        )
+        assertEquals(listOf("Ok"), entries.map { it.title })
+    }
+
+    @Test
+    fun `short guide rejects timestamps outside 2000 to 2100`() {
+        val entries = guide(
+            listing("Millis", nowSec * 1000, (nowSec + 60) * 1000),
+            listing("Year2100", nowSec, 4_102_444_800L),
+            listing("Year2000", 946_684_800L, nowSec + 60),
+            listing("Ok", nowSec, 4_102_444_799L),
+        )
+        assertEquals(listOf("Ok"), entries.map { it.title })
+    }
+
+    @Test
+    fun `short guide is sorted by start and capped at 100 entries`() {
+        val entries = guide(*(150 downTo 1).map { listing("Show $it", nowSec + it * 60L, nowSec + it * 60L + 60) }.toTypedArray())
+        assertEquals(100, entries.size)
+        assertEquals((1..100).map { "Show $it" }, entries.map { it.title })
+    }
+
+    @Test
+    fun `short guide cuts titles to 200 and descriptions to 2000 characters`() {
+        val entries = guide(listing("t".repeat(250), nowSec, nowSec + 60, description = "d".repeat(2_500)))
+        assertEquals(200, entries.single().title.length)
+        assertEquals(2_000, entries.single().description?.length)
+    }
+
+    @Test
+    fun `short guide over 1 MB is no guide`() {
+        val padding = " ".repeat(1_000_000)
+        val ok = listing("Ok", nowSec, nowSec + 60)
+        assertEquals(emptyList<String>(), shortGuide("""{"epg_listings":[$ok]}$padding""").map { it.title })
+        assertEquals(listOf("Ok"), shortGuide("""{"epg_listings":[$ok]}""".padEnd(1_000_000)).map { it.title })
+    }
 }

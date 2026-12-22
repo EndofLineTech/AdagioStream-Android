@@ -36,6 +36,16 @@ private val NO_ERROR = setOf("", "false", "0")
 /** Some panels send false, 0 or "" for a channel without a guide; as an id, those channels would share one. */
 private fun guideId(value: String?): String? = value?.takeUnless { it.isBlank() || it == "0" || it == "false" }
 
+// Short-guide limits, the same as iOS XtreamCodesAPI.
+private const val MAX_SHORT_EPG_BYTES = 1_000_000L
+private const val MAX_SHORT_EPG_ENTRIES = 100
+private const val MAX_TITLE_LENGTH = 200
+private const val MAX_DESCRIPTION_LENGTH = 2_000
+private const val MAX_PROGRAMME_SECONDS = 48 * 3_600L
+
+/** Unix seconds between 2000 and 2100; milliseconds or junk are rejected. */
+private fun unixSeconds(value: Long?): Long? = value?.takeIf { it in 946_684_801L..4_102_444_799L }
+
 class XtreamCodesApi(private val client: OkHttpClient) {
 
     // Lenient: some panels send ids, ports and names as bare numbers (parity-t68.51).
@@ -93,6 +103,7 @@ class XtreamCodesApi(private val client: OkHttpClient) {
     suspend fun getShortEPG(
         streamId: Long,
         config: AccountType.XtreamCodes,
+        nowMs: Long = System.currentTimeMillis(),
     ): List<EPGEntry> = withContext(Dispatchers.IO) {
         try {
             val baseUrl = config.host.trimEnd('/')
@@ -100,14 +111,23 @@ class XtreamCodesApi(private val client: OkHttpClient) {
             val url = "$baseUrl/player_api.php?username=${config.username}&password=${config.password}&action=get_short_epg&stream_id=$streamId"
             val request = Request.Builder().url(url).build()
             val epgResponse = client.fetch(request) { response ->
-                if (response.isSuccessful) json.decodeFromStream<XtreamEPGResponse>(response.body.byteStream()) else null
+                val body = response.body.source()
+                // Over 1 MB is no guide at all; request() reads at most that much.
+                if (!response.isSuccessful || body.request(MAX_SHORT_EPG_BYTES + 1)) null
+                else json.decodeFromStream<XtreamEPGResponse>(body.inputStream())
             } ?: return@withContext emptyList()
 
+            // As iOS parseShortEPG: ended programmes, future ones over 48 hours and repeats of a start
+            // time are dropped (the first one stays), then the rest is sorted by start and capped.
+            val starts = HashSet<Long>()
             epgResponse.epgListings.mapNotNull { listing ->
-                val title = decodeIfBase64(listing.title)
-                val description = listing.description?.let { decodeIfBase64(it) }
-                val start = listing.startTimestamp ?: return@mapNotNull null
-                val end = listing.stopTimestamp ?: return@mapNotNull null
+                val start = unixSeconds(listing.startTimestamp) ?: return@mapNotNull null
+                val end = unixSeconds(listing.stopTimestamp) ?: return@mapNotNull null
+                if (end <= start || end * 1000L <= nowMs) return@mapNotNull null
+                if (end - start > MAX_PROGRAMME_SECONDS && start * 1000L > nowMs) return@mapNotNull null
+                if (!starts.add(start)) return@mapNotNull null
+                val title = decodeIfBase64(listing.title).take(MAX_TITLE_LENGTH)
+                val description = listing.description?.let { decodeIfBase64(it).take(MAX_DESCRIPTION_LENGTH) }
 
                 EPGEntry(
                     channelID = guideId(listing.epgId) ?: "stream:$streamId", // see Channel.epgKey
@@ -116,7 +136,7 @@ class XtreamCodesApi(private val client: OkHttpClient) {
                     start = start * 1000L, // API returns seconds, EPGEntry uses millis
                     end = end * 1000L,
                 )
-            }
+            }.sortedBy { it.start }.take(MAX_SHORT_EPG_ENTRIES)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
