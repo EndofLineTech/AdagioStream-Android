@@ -869,8 +869,8 @@ class AudiobookPlaybackCoordinator(
      * time reports 40s listened. Seeks pass the pre-seek delta (review B2).
      *
      * On `SessionNotFound` (expired/foreign session) reopens via `/play` at the
-     * current position and retries once; on any other failure the update goes
-     * to the offline queue instead of being dropped. Always resets the
+     * current position and retries once. The place is in the offline queue before it is sent, and [FinalState.sync]
+     * takes it out: a failed send, or one the app dies waiting for, leaves it there. Always resets the
      * throttle timer, so a forced sync (pause/seek/boundary) delays the next
      * periodic one.
      *
@@ -891,14 +891,15 @@ class AudiobookPlaybackCoordinator(
         // resumes at the stale download-time position. A WHERE-id no-op for
         // books that aren't downloaded (and for episodes not downloaded).
         cachePositionToManifest(now)
+        enqueueFinal(now) // the queue keeps the newest read of each item, so this never sets back a newer one
+        if (now.sessionId == null) return
         sends.run(now.placeKey, readOrder) {
-            if (now.sessionId == null) return@run enqueueFinal(now)
             try {
                 now.sync(now.sessionId)
             } catch (e: AudiobookshelfApiException.SessionNotFound) {
                 reopenSession(now, playing)
-            } catch (e: Exception) {
-                enqueueIfCurrent(now, playing)
+            } catch (_: Exception) {
+                // queued already
             }
         }
     }
@@ -916,7 +917,10 @@ class AudiobookPlaybackCoordinator(
         /** Whether [order] is the newest place read for [key] so far. */
         fun take(key: String, order: Long): Boolean = newest.merge(key, order) { a, b -> maxOf(a, b) } == order
 
-        /** [wait] false: at once, for a send the listener waits for; it still keeps every older one from going after it. */
+        /** Whether a place of [key] is being sent in turn. */
+        fun isBusy(key: String): Boolean = turns[key]?.isLocked == true
+
+        /** [wait] false: at once, for a send the listener waits for; it still keeps every older one from starting after it. */
         suspend fun run(key: String, order: Long, wait: Boolean = true, send: suspend () -> Unit) {
             if (!take(key, order)) return
             if (!wait) return send()
@@ -946,13 +950,8 @@ class AudiobookPlaybackCoordinator(
             reopened?.let { now.sync(it) }
             DebugLogger.log("ABS sync: session reopened at ${now.global}s", DebugLogger.Category.PLAYER)
         } catch (_: Exception) {
-            enqueueIfCurrent(now, playing)
+            // queued already
         }
-    }
-
-    /** A play that ended meanwhile has sent or queued its last place: an older one must not replace it. */
-    private suspend fun enqueueIfCurrent(now: FinalState, playing: AudiobookTimeline?) {
-        if (withContext(mainDispatcher) { active && timeline === playing }) enqueueFinal(now)
     }
 
     /**
@@ -1135,23 +1134,27 @@ class AudiobookPlaybackCoordinator(
         return final
     }
 
-    /** [wait] false: see [InOrder.run]. */
+    /**
+     * [wait] false: see [InOrder.run]. A send that was already on its way, or still had its turn, can then land after
+     * this one, also by reopening the session this closes. So once it is done, this place goes back in the queue and
+     * is sent again (beads_adagio-utgc). The queue file has it all along, see [syncAt].
+     */
     private suspend fun runFinalSync(f: FinalState, wait: Boolean = true) {
         lastKnownPositions[progressKey(f.libraryItemId, f.episodeId)] = f.global
         cachePositionToManifest(f) // B1: also on clean finalize
+        enqueueFinal(f)
+        val overtaken = !wait && sends.isBusy(f.placeKey)
         sends.run(f.placeKey, f.readOrder, wait) {
-            try {
-                val sid = f.sessionId
-                if (sid != null) {
-                    f.sync(sid)
-                } else {
-                    enqueueFinal(f)
-                }
-            } catch (_: Exception) {
-                enqueueFinal(f) // incl. SessionNotFound — no point reopening a session we're closing
-            }
+            // SessionNotFound too: no point reopening a session we're closing. Queued already.
+            f.sessionId?.let { runCatching { f.sync(it) } }
         }
         f.sessionId?.let { f.api.closeSession(it) } // best-effort by contract
+        if (overtaken) scope.launch {
+            sends.run(f.placeKey, f.readOrder) {
+                enqueueFinal(f)
+                runCatching { queue.flush(f.api, f.account) }
+            }
+        }
     }
 
     private fun enqueueFinal(f: FinalState) = queue.enqueue(f.update(), f.account)
@@ -1185,9 +1188,7 @@ class AudiobookPlaybackCoordinator(
                 closedSessionId = it.sessionId
             }
         }
-        // ponytail: the next item doesn't wait for a send still on its way (up to OkHttp's timeouts): that one, already
-        // on the wire, can still land after this. Waiting a moment for it would close that gap if it shows up.
-        final?.let { runFinalSync(it, wait = false) }
+        final?.let { runFinalSync(it, wait = false) } // the next item doesn't wait for a send still on its way
     }
 
     /** The next item is about to start: sends what was heard of the previous one since [syncPrevious]. */
