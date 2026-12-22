@@ -11,8 +11,10 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
+import java.io.IOException
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Disk-persisted offline progress queue for Audiobookshelf — port of iOS
@@ -41,7 +43,7 @@ import java.util.UUID
 class ABSProgressSyncQueue(
     private val file: File,
     /** For temporary files and copies of damaged ones; see [SafeFiles]. */
-    asideDir: File = file.parentFile!!,
+    private val asideDir: File = file.parentFile!!,
     /** All stored accounts; empty while they are not read. */
     private val accounts: () -> List<Account> = { emptyList() },
 ) {
@@ -65,6 +67,33 @@ class ABSProgressSyncQueue(
 
     /** The newest place each account's server has, by account, item and episode. */
     private val sent = mutableMapOf<Triple<String?, String, String?>, AbsProgressUpdate>()
+
+    private val reads = AtomicLong()
+
+    /** The last [nextReadOrder] handed out before [deleteAll]: a place read by then is never taken again. */
+    private var deletedUpTo = Long.MIN_VALUE
+
+    /** For [AbsProgressUpdate.readOrder]: which place was read first since the app started, whatever the clock does. */
+    fun nextReadOrder(): Long = reads.incrementAndGet()
+
+    private val AbsProgressUpdate.fromBeforeDeletion get() = readOrder <= deletedUpTo
+
+    /**
+     * "Delete All My Data" (beads_adagio-4ifr): the files, their temporary files and copies, and all in memory. A
+     * place read before, by a sync still running or the last one when playback stopped, is not taken afterwards
+     * (beads_adagio-wewf). Throws when a file is still there.
+     */
+    fun deleteAll() = synchronized(lock) {
+        deletedUpTo = reads.get()
+        pending = emptyList()
+        sent.clear()
+        inMeanwhile = null
+        unread.clear() // nothing left to read
+        // Not through [files]: that keeps a copy of a file it could not read.
+        val ours = listOf(file, meanwhile) + asideDir.listFiles().orEmpty().filter { it.name.startsWith(file.name) }
+        ours.forEach { it.delete() }
+        if (ours.any { it.exists() }) throw IOException("The audiobook places could not be deleted")
+    }
 
     private fun sentKey(update: AbsProgressUpdate) = Triple(update.owner?.accountId, update.libraryItemId, update.episodeId)
 
@@ -229,6 +258,7 @@ class ABSProgressSyncQueue(
     fun enqueue(update: AbsProgressUpdate, account: Account) {
         val own = update.copy(owner = owner(account, update.libraryItemId))
         synchronized(lock) {
+            if (own.fromBeforeDeletion) return
             read()
             sent[sentKey(own)]?.let { if (own < it) return }
             record(own, kept = true)
@@ -243,6 +273,7 @@ class ABSProgressSyncQueue(
     fun synced(update: AbsProgressUpdate, account: Account) {
         val own = update.copy(owner = owner(account, update.libraryItemId))
         synchronized(lock) {
+            if (own.fromBeforeDeletion) return
             read()
             noteSent(own)
             // Kept while there may be an older one in a file: after a restart that one would be sent.
@@ -297,7 +328,7 @@ class ABSProgressSyncQueue(
             val batch = done.groupBy { it.libraryItemId to it.episodeId }.map { (_, places) -> places.max() }
             api.batchUpdateProgress(batch)
             synchronized(lock) {
-                batch.forEach { noteSent(it.copy(owner = owner(account, it.libraryItemId))) }
+                batch.filterNot { it.fromBeforeDeletion }.forEach { noteSent(it.copy(owner = owner(account, it.libraryItemId))) }
                 pending = pending.filterNot { it in done }
                 persist()
             }

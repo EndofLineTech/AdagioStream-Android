@@ -18,6 +18,8 @@ import com.adagiostream.android.model.SortMode
 import com.adagiostream.android.model.ChannelGroupingMode
 import com.adagiostream.android.model.TextSizeMode
 import com.adagiostream.android.service.account.AccountManager
+import com.adagiostream.android.service.audiobookshelf.ABSProgressSyncQueue
+import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
 import com.adagiostream.android.service.audiobookshelf.PodcastEpisodeEndBehavior
 import com.adagiostream.android.service.audiobookshelf.PodcastEpisodeOrder
 import com.adagiostream.android.service.download.DownloadManager
@@ -56,6 +58,8 @@ class SettingsViewModel @Inject constructor(
     private val espnScoreService: ESPNScoreService,
     private val downloadManager: DownloadManager,
     private val musicLibraryRepository: MusicLibraryRepository,
+    private val progressQueue: ABSProgressSyncQueue,
+    private val books: AudiobookPlaybackCoordinator,
 ) : ViewModel() {
 
     private val _settings = MutableStateFlow(persistenceService.loadSettingsSync().let {
@@ -497,12 +501,16 @@ class SettingsViewModel @Inject constructor(
     fun deleteAllData() {
         viewModelScope.launch {
             _deleteError.value = null
+            // The book first: it reads its last place now, before the queue is deleted, which then refuses it.
+            // Left to the player's stop, that is read later on another thread (beads_adagio-wewf).
+            books.stop()
             vlcPlayerWrapper.stop()
             // E6: also clear the Navidrome cache DB + downloaded files (delete-all path).
             val steps = listOf<suspend () -> Unit>(
                 accountManager::deleteAllData,
                 downloadManager::deleteAll,
                 musicLibraryRepository::clearLibraryCache,
+                { progressQueue.deleteAll() },
             )
             // Each one, also when another fails.
             val failed = steps.count { step ->
