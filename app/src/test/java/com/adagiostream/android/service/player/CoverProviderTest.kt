@@ -2,13 +2,19 @@ package com.adagiostream.android.service.player
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET
 import android.net.Uri
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.annotation.DelicateCoilApi
 import coil3.disk.DiskCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import com.adagiostream.android.di.AppModule
+import com.adagiostream.android.di.PictureCacheStrategy
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.TrackMetadata
 import com.adagiostream.android.testutil.testHttpClient
@@ -36,7 +42,10 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowNetworkCapabilities
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
 import java.util.concurrent.ConcurrentHashMap
@@ -47,15 +56,17 @@ import java.util.concurrent.TimeUnit
 @OptIn(DelicateCoilApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE) // Real pictures: what is one, and what the screens show.
 class CoverProviderTest {
     private companion object {
         const val ROUNDS = 10
     }
 
     private val context = RuntimeEnvironment.getApplication()
-    private val picture = ByteArrayOutputStream().also {
-        Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it)
+    private fun png(size: Int) = ByteArrayOutputStream().also {
+        Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it)
     }.toByteArray()
+    private val picture = png(4)
 
     /** Answers a cover only with its login, like an older Audiobookshelf server. */
     private val server = MockWebServer().apply {
@@ -100,16 +111,52 @@ class CoverProviderTest {
 
     private fun open(uri: Uri) = context.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
 
+    private var started = false
+
     @Before
     fun setUp() {
         Robolectric.setupContentProvider(CoverProvider::class.java, CoverProvider.AUTHORITY)
-        SingletonImageLoader.setUnsafe(
-            ImageLoader.Builder(context)
-                .components { add(OkHttpNetworkFetcherFactory(callFactory = { testHttpClient() })) }
-                .diskCache { DiskCache.Builder().directory(context.cacheDir.resolve("covers").toOkioPath()).build() }
-                .build(),
-        )
+        restart()
     }
+
+    /** As after an app restart: a new loader on the same cache folder. The app's own loader unless said otherwise. */
+    private fun restart(loader: ImageLoader = AppModule.provideImageLoader(context, testHttpClient())) {
+        if (started) SingletonImageLoader.get(context).diskCache?.shutdown()
+        started = true
+        SingletonImageLoader.setUnsafe(loader)
+    }
+
+    /** The loader of older versions, which kept what Coil keeps by default. */
+    private fun oldLoader() = ImageLoader.Builder(context)
+        .components { add(OkHttpNetworkFetcherFactory(callFactory = { testHttpClient() })) }
+        .diskCache { DiskCache.Builder().directory(context.cacheDir.resolve("image_cache").toOkioPath()).build() }
+        .build()
+
+    /** What one of the app's screens does: true when it shows a picture. */
+    private fun shownOnScreen(url: String): Boolean = runBlocking {
+        val request = ImageRequest.Builder(context).data(url).memoryCachePolicy(CachePolicy.DISABLED).build()
+        SingletonImageLoader.get(context).execute(request) is SuccessResult
+    }
+
+    /** Answers with [answer], whatever is asked. */
+    private class OneAnswer(@Volatile var answer: MockResponse) : Dispatcher() {
+        override fun dispatch(request: RecordedRequest) = answer
+    }
+
+    private fun answer(body: ByteArray, code: Int = 200, type: String = "image/png") =
+        MockResponse.Builder().code(code).setHeader("Content-Type", type).body(Buffer().write(body)).build()
+
+    private val errorText = "<subsonic-response status=\"failed\"/>".toByteArray()
+    private val badAnswers = mapOf(
+        "404" to answer(errorText, code = 404, type = "text/html"),
+        "404 with a picture" to answer(picture, code = 404),
+        "301" to answer(errorText, code = 301, type = "text/html"),
+        "410" to answer(errorText, code = 410),
+        "501" to answer(errorText, code = 501),
+        "error text" to answer(errorText, type = "text/xml"),
+        "error text called a picture" to answer(errorText),
+        "nothing" to answer(ByteArray(0)),
+    )
 
     @After
     fun tearDown() {
@@ -117,6 +164,7 @@ class CoverProviderTest {
         server.close()
         slowServer.close()
         CoverProvider.loadLimitMs = 20_000
+        PictureCacheStrategy.now = System::currentTimeMillis
     }
 
     @Test
@@ -165,6 +213,182 @@ class CoverProviderTest {
             if (round % 2 == 0) runBlocking { screen.await() }
             while (slowServer.takeRequest(0, TimeUnit.MILLISECONDS) != null) Unit
         }
+    }
+
+    @Test
+    fun `a bad answer is not handed out and not kept`() {
+        for (restarts in listOf(false, true)) for ((name, bad) in badAnswers) {
+            val now = OneAnswer(bad)
+            server.dispatcher = now
+            val url = server.url("/$name/$restarts").toString()
+            assertNotEquals(name, "picture", outcome(uriFor(url)))
+            assertThrows(name, FileNotFoundException::class.java) { open(uriFor(url)) }
+            if (restarts) restart()
+            now.answer = answer(picture)
+            assertEquals("$name, restart $restarts", "picture", outcome(uriFor(url)))
+        }
+    }
+
+    @Test
+    fun `a bad answer is not kept for the app's screens`() {
+        for ((name, bad) in badAnswers) {
+            val now = OneAnswer(bad)
+            server.dispatcher = now
+            val url = server.url("/$name").toString()
+            assertFalse(name, shownOnScreen(url))
+            now.answer = answer(picture)
+            assertTrue(name, shownOnScreen(url))
+        }
+    }
+
+    @Test
+    fun `a bad answer that an older version kept is gone`() {
+        restart(oldLoader())
+        val now = OneAnswer(answer(picture))
+        server.dispatcher = now
+        for ((name, bad) in badAnswers - "nothing") {
+            now.answer = bad
+            shownOnScreen(server.url("/$name").toString())
+            now.answer = answer(picture)
+            assertFalse("$name: kept", shownOnScreen(server.url("/$name").toString()))
+        }
+        restart()
+        for (name in badAnswers.keys) {
+            val url = server.url("/$name").toString()
+            assertEquals(name, "picture", outcome(uriFor(url)))
+            assertTrue(name, shownOnScreen(url))
+        }
+        assertFalse(context.cacheDir.resolve("image_cache").exists())
+    }
+
+    @Test
+    fun `a cover replaced on the server is fetched again after a day`() {
+        val replaced = png(5)
+        val now = OneAnswer(answer(picture))
+        server.dispatcher = now
+        val uri = uriFor(server.url("/cover").toString())
+        assertArrayEquals(picture, open(uri))
+        now.answer = answer(replaced)
+        val start = System.currentTimeMillis()
+        PictureCacheStrategy.now = { start + TimeUnit.HOURS.toMillis(23) }
+        assertArrayEquals("not yet", picture, open(uri))
+        assertEquals(1, server.requestCount)
+        PictureCacheStrategy.now = { start + TimeUnit.HOURS.toMillis(25) }
+        assertArrayEquals(replaced, open(uri))
+        assertEquals(2, server.requestCount)
+        assertArrayEquals("and kept again", replaced, open(uri))
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `a cover older than a day is still shown without a network`() {
+        // Else Coil can't tell and takes the network to be there.
+        shadowOf(context).grantPermissions(android.Manifest.permission.ACCESS_NETWORK_STATE)
+        val network = context.getSystemService(ConnectivityManager::class.java)
+        val internet = ShadowNetworkCapabilities.newInstance().also { shadowOf(it).addCapability(NET_CAPABILITY_INTERNET) }
+        shadowOf(network).setNetworkCapabilities(network.activeNetwork, internet)
+        server.dispatcher = OneAnswer(answer(picture))
+        val url = server.url("/cover").toString()
+        assertArrayEquals(picture, open(uriFor(url)))
+        assertTrue(shownOnScreen(url))
+        val start = System.currentTimeMillis()
+        PictureCacheStrategy.now = { start + TimeUnit.DAYS.toMillis(30) }
+        shadowOf(network).setDefaultNetworkActive(false)
+        server.close()
+        assertArrayEquals(picture, open(uriFor(url)))
+        assertTrue(shownOnScreen(url))
+    }
+
+    @Test
+    fun `a kept cover is still shown when the server fails the check a day later`() {
+        val now = OneAnswer(answer(picture))
+        server.dispatcher = now
+        val url = server.url("/cover").toString()
+        assertArrayEquals(picture, open(uriFor(url)))
+        assertTrue(shownOnScreen(url))
+        val start = System.currentTimeMillis()
+        PictureCacheStrategy.now = { start + TimeUnit.HOURS.toMillis(25) }
+        for ((name, failed) in mapOf("404" to answer(errorText, code = 404), "500" to answer(errorText, code = 500))) {
+            now.answer = failed
+            val before = server.requestCount
+            assertArrayEquals(name, picture, open(uriFor(url)))
+            assertTrue(name, shownOnScreen(url))
+            assertTrue("$name: checked", server.requestCount > before)
+        }
+    }
+
+    @Test
+    fun `a cover saved with a time ahead of the clock is checked again`() {
+        val replaced = png(5)
+        val now = OneAnswer(answer(picture))
+        server.dispatcher = now
+        val uri = uriFor(server.url("/cover").toString())
+        assertArrayEquals(picture, open(uri))
+        now.answer = answer(replaced)
+        val start = System.currentTimeMillis()
+        PictureCacheStrategy.now = { start - TimeUnit.HOURS.toMillis(48) } // the clock was put back
+        assertArrayEquals(replaced, open(uri))
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `a picture bigger than what is looked at to check it loads whole`() {
+        val random = java.util.Random(1)
+        val big = Bitmap.createBitmap(800, 800, Bitmap.Config.ARGB_8888).apply {
+            setPixels(IntArray(800 * 800) { random.nextInt() or (0xFF shl 24) }, 0, 800, 0, 0, 800, 800)
+        }.let { bitmap -> ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray() }
+        assertTrue("${big.size} bytes", big.size > 2 * 1024 * 1024)
+        server.dispatcher = OneAnswer(answer(big))
+        val url = server.url("/big").toString()
+        assertArrayEquals(big, open(uriFor(url)))
+        assertTrue(shownOnScreen(url))
+    }
+
+    @Test
+    fun `two loads of the same new cover at once both get the picture`() {
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            repeat(ROUNDS) { round ->
+                // The first answer comes slowly, so the second arrives while the first is still kept. Anything
+                // asked after those two gets error text.
+                val asked = java.util.concurrent.atomic.AtomicInteger()
+                server.dispatcher = object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse = when (asked.incrementAndGet()) {
+                        1 -> MockResponse.Builder().body(Buffer().write(picture)).throttleBody(picture.size / 3L, 100, TimeUnit.MILLISECONDS).build()
+                        2 -> MockResponse.Builder().body(Buffer().write(picture)).headersDelay(50, TimeUnit.MILLISECONDS).build()
+                        else -> answer(errorText)
+                    }
+                }
+                val uri = uriFor(server.url("/two/$round").toString())
+                val results = List(2) { pool.submit<String> { outcome(uri) } }.map { it.get(30, TimeUnit.SECONDS) }
+                assertEquals("round $round", listOf("picture", "picture"), results)
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `a cover checked again while another reader holds it gets the checked picture`() {
+        val replaced = png(5)
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (asked.incrementAndGet()) {
+                1 -> answer(picture)
+                2 -> answer(replaced)
+                else -> answer(errorText) // Asked only when the checked answer was lost.
+            }
+        }
+        val url = server.url("/cover").toString()
+        val uri = uriFor(url)
+        assertArrayEquals(picture, open(uri))
+        val start = System.currentTimeMillis()
+        PictureCacheStrategy.now = { start + TimeUnit.HOURS.toMillis(25) }
+        // The kept entry is open elsewhere (the car reading it), so the new answer can't be kept right now.
+        SingletonImageLoader.get(context).diskCache!!.openSnapshot(url)!!.use {
+            assertArrayEquals(replaced, open(uri))
+        }
+        assertEquals(2, server.requestCount)
     }
 
     @Test
