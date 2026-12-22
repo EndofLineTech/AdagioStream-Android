@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,6 +37,10 @@ import com.adagiostream.android.model.CustomPlaylistGroup
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -46,9 +51,24 @@ fun AddToPlaylistSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selectedPlaylist by remember { mutableStateOf<CustomPlaylist?>(null) }
+    // By id, read from the stored list, so a group added here shows up.
+    var selectedId by remember { mutableStateOf<String?>(null) }
+    val selectedPlaylist = playlists.find { it.id == selectedId }
     var showCreatePlaylist by remember { mutableStateOf(false) }
     var showCreateGroup by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    // ponytail: as on the share-in screen, taps are blocked while a local save runs, with no spinner.
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    /** Goes on only once [save] is stored; else says so and stays open (deuc.2). */
+    fun whenSaved(save: Deferred<Boolean>, then: () -> Unit) {
+        busy = true
+        error = null
+        scope.launch {
+            if (save.await()) then() else error = CustomPlaylistManager.SAVE_ERROR
+            busy = false
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -63,6 +83,14 @@ fun AddToPlaylistSheet(
                 text = "Add \"${channel.name}\" to playlist",
                 style = MaterialTheme.typography.titleMedium,
             )
+            error?.let {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = it,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
             Spacer(modifier = Modifier.height(16.dp))
 
             val playlist = selectedPlaylist
@@ -75,7 +103,7 @@ fun AddToPlaylistSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { selectedPlaylist = p }
+                                .clickable(enabled = !busy) { selectedId = p.id }
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -88,7 +116,7 @@ fun AddToPlaylistSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { showCreatePlaylist = true }
+                                .clickable(enabled = !busy) { showCreatePlaylist = true }
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -102,7 +130,7 @@ fun AddToPlaylistSheet(
                 // Step 2: Pick a group
                 Text("Select group in \"${playlist.name}\":", style = MaterialTheme.typography.labelMedium)
                 Spacer(modifier = Modifier.height(8.dp))
-                TextButton(onClick = { selectedPlaylist = null }) {
+                TextButton(onClick = { selectedId = null }, enabled = !busy) {
                     Text("< Back to playlists", modifier = Modifier.semantics { contentDescription = "Back to playlists" })
                 }
                 LazyColumn {
@@ -110,9 +138,8 @@ fun AddToPlaylistSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    playlistManager.addChannel(channel, group.id, playlist.id)
-                                    onDismiss()
+                                .clickable(enabled = !busy) {
+                                    whenSaved(playlistManager.addChannel(channel, group.id, playlist.id), onDismiss)
                                 }
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -131,7 +158,7 @@ fun AddToPlaylistSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { showCreateGroup = true }
+                                .clickable(enabled = !busy) { showCreateGroup = true }
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -152,9 +179,9 @@ fun AddToPlaylistSheet(
             label = "Playlist name",
             confirmText = "Create",
             onConfirm = { name ->
-                val newPlaylist = playlistManager.createPlaylist(name)
-                selectedPlaylist = newPlaylist
                 showCreatePlaylist = false
+                val created = CustomPlaylist(name = name)
+                whenSaved(playlistManager.addPlaylist(created)) { selectedId = created.id }
             },
             onDismiss = { showCreatePlaylist = false },
         )
@@ -168,12 +195,11 @@ fun AddToPlaylistSheet(
                 label = "Group name",
                 confirmText = "Create",
                 onConfirm = { name ->
-                    val newGroup = playlistManager.addGroup(name, playlist.id)
-                    if (newGroup != null) {
-                        playlistManager.addChannel(channel, newGroup.id, playlist.id)
-                        onDismiss()
-                    }
                     showCreateGroup = false
+                    // Changes are stored in turn, and a channel for a group that was not stored fails too.
+                    playlistManager.addGroup(name, playlist.id)?.let { group ->
+                        whenSaved(playlistManager.addChannel(channel, group.id, playlist.id), onDismiss)
+                    }
                 },
                 onDismiss = { showCreateGroup = false },
             )

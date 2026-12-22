@@ -7,8 +7,10 @@ import com.adagiostream.android.model.CustomPlaylistGroup
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.util.DebugLogger
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -78,34 +80,33 @@ class CustomPlaylistManager @Inject constructor(
 
     /**
      * The only way to change the playlists: one change at a time, after the read at launch, on the list as it is
-     * by then, and in memory only once stored. A failure changes nothing; see [saveError].
+     * by then, and in memory only once stored. A failure changes nothing; see [saveError]. Answers whether it was
+     * stored, so a screen can close only then (b9s8, deuc.2).
      */
-    private fun mutate(block: MutableList<CustomPlaylist>.() -> Unit) {
-        scope.launch {
-            mutex.withLock {
-                try {
-                    if (unread) read()
-                    check(!unread)
-                    val updated = _playlists.value.toMutableList().apply(block)
-                    persistenceService.saveCustomPlaylists(updated)
-                    _playlists.value = updated
-                    _saveError.value = null
-                } catch (_: Exception) {
-                    // Without the cause, which can quote an address.
-                    DebugLogger.log("Could not save playlists", DebugLogger.Category.GENERAL)
-                    _saveError.value = "Could not save your playlists."
-                }
+    private fun mutate(block: MutableList<CustomPlaylist>.() -> Unit): Deferred<Boolean> = scope.async {
+        mutex.withLock {
+            try {
+                if (unread) read()
+                check(!unread)
+                val updated = _playlists.value.toMutableList().apply(block)
+                persistenceService.saveCustomPlaylists(updated)
+                _playlists.value = updated
+                _saveError.value = null
+                true
+            } catch (_: Exception) {
+                // Without the cause, which can quote an address.
+                DebugLogger.log("Could not save playlists", DebugLogger.Category.GENERAL)
+                _saveError.value = SAVE_ERROR
+                false
             }
         }
     }
 
     // Playlist operations
 
-    fun createPlaylist(name: String): CustomPlaylist {
-        val playlist = CustomPlaylist(name = name)
-        mutate { add(playlist) }
-        return playlist
-    }
+    fun createPlaylist(name: String): CustomPlaylist = CustomPlaylist(name = name).also { addPlaylist(it) }
+
+    fun addPlaylist(playlist: CustomPlaylist): Deferred<Boolean> = mutate { add(playlist) }
 
     fun renamePlaylist(playlistId: String, name: String) {
         mutate {
@@ -138,7 +139,7 @@ class CustomPlaylistManager @Inject constructor(
 
     fun addGroup(name: String, playlistId: String): CustomPlaylistGroup? {
         val group = CustomPlaylistGroup(name = name)
-        mutatePlaylist(playlistId) { it.copy(groups = it.groups + group) }
+        mutatePlaylist(playlistId, adds = true) { it.copy(groups = it.groups + group) }
         return group
     }
 
@@ -168,14 +169,13 @@ class CustomPlaylistManager @Inject constructor(
 
     // Entry operations
 
-    fun addEntry(entry: CustomPlaylistEntry, groupId: String, playlistId: String) {
-        mutatePlaylist(playlistId) { playlist ->
+    fun addEntry(entry: CustomPlaylistEntry, groupId: String, playlistId: String): Deferred<Boolean> =
+        mutatePlaylist(playlistId, adds = true) { playlist ->
             check(playlist.groups.any { it.id == groupId }) // not added, so not saved either: see [mutatePlaylist]
             playlist.copy(groups = playlist.groups.map { group ->
                 if (group.id == groupId) group.copy(entries = group.entries + entry) else group
             })
         }
-    }
 
     fun removeEntry(entryId: String, groupId: String, playlistId: String) {
         mutatePlaylist(playlistId) { playlist ->
@@ -201,9 +201,8 @@ class CustomPlaylistManager @Inject constructor(
 
     // Convenience
 
-    fun addChannel(channel: Channel, groupId: String, playlistId: String) {
+    fun addChannel(channel: Channel, groupId: String, playlistId: String): Deferred<Boolean> =
         addEntry(CustomPlaylistEntry(channel), groupId, playlistId)
-    }
 
     // M3U Export
 
@@ -229,14 +228,24 @@ class CustomPlaylistManager @Inject constructor(
     // Internal helper
 
     /**
-     * Fails, as a save does, when the playlist is not there, as after its creation could not be saved: saving
-     * nothing would clear [saveError], and what was to be added would be gone without a word.
+     * When the playlist is not there, a change that [adds] fails, as a save does (as after the playlist's creation
+     * could not be saved): saving nothing would clear [saveError], and what was to be added would be gone without a
+     * word. Any other change has nothing left to change, as on a screen left open after a delete (deuc.3).
      */
-    private fun mutatePlaylist(playlistId: String, transform: (CustomPlaylist) -> CustomPlaylist) {
-        mutate {
-            val i = indexOfFirst { it.id == playlistId }
-            check(i >= 0)
-            this[i] = transform(this[i]).copy(updatedAt = System.currentTimeMillis())
+    private fun mutatePlaylist(
+        playlistId: String,
+        adds: Boolean = false,
+        transform: (CustomPlaylist) -> CustomPlaylist,
+    ): Deferred<Boolean> = mutate {
+        val i = indexOfFirst { it.id == playlistId }
+        if (i < 0) {
+            check(!adds)
+            return@mutate
         }
+        this[i] = transform(this[i]).copy(updatedAt = System.currentTimeMillis())
+    }
+
+    companion object {
+        const val SAVE_ERROR = "Could not save your playlists."
     }
 }

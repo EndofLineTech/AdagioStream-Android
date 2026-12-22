@@ -174,6 +174,9 @@ dependencies {
     robolectricRuntime(libs.robolectric.android.all)
     testImplementation(libs.mockwebserver)
     testImplementation(libs.room.testing)
+    // Robolectric Compose tests of the share-in screen and the Add to Playlist sheet (b9s8).
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test.junit4)
     androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation(libs.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.test.ext.junit)

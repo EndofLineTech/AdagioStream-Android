@@ -1,0 +1,137 @@
+package com.adagiostream.android
+
+import android.content.Intent
+import android.text.SpannableString
+import android.text.style.StyleSpan
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
+import com.adagiostream.android.model.CustomPlaylist
+import com.adagiostream.android.model.CustomPlaylistGroup
+import com.adagiostream.android.service.persistence.PersistenceService
+import com.adagiostream.android.service.playlist.CustomPlaylistManager
+import io.mockk.coEvery
+import io.mockk.mockk
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import java.io.IOException
+
+/** beads_adagio-b9s8, beads_adagio-deuc.2: the share-in screen closes only once the stream is stored. */
+@RunWith(RobolectricTestRunner::class)
+class ShareReceiverScreenTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val url = "http://iptv.example.com:8080/live/alice/s3cret/12.ts"
+    private val playlist = CustomPlaylist(name = "Mine", groups = listOf(CustomPlaylistGroup(name = "Radio")))
+    private var onDisk = listOf(playlist)
+    private var full = false
+    private var closed = 0
+    private val manager = CustomPlaylistManager(
+        mockk<PersistenceService> {
+            coEvery { loadCustomPlaylistsResult() } answers { Result.success(onDisk) }
+            coEvery { saveCustomPlaylists(any()) } answers {
+                if (full) throw IOException("full")
+                onDisk = firstArg()
+            }
+        },
+    )
+
+    private fun show() = compose.setContent { ShareReceiverScreen(url, manager, onDone = { closed++ }) }
+
+    @Test
+    fun `the screen never shows the full address, and the saved entry keeps it (b9s8_1)`() {
+        show()
+        compose.onAllNodes(hasText("s3cret", substring = true)).assertCountEquals(0)
+        compose.onAllNodes(hasText("alice", substring = true)).assertCountEquals(0)
+        compose.onNodeWithText("Mine").performClick()
+        compose.onAllNodes(hasText("s3cret", substring = true)).assertCountEquals(0)
+        compose.onNodeWithText("Radio").performClick()
+        compose.waitForIdle()
+
+        assertEquals(url, onDisk.single().groups.single().entries.single().streamURL)
+        assertEquals(1, closed)
+    }
+
+    @Test
+    fun `a save that fails is shown and the screen stays open`() {
+        full = true
+        show()
+        compose.onNodeWithText("Mine").performClick()
+        compose.onNodeWithText("Radio").performClick()
+        compose.waitForIdle()
+
+        assertEquals(0, closed)
+        compose.onNodeWithText("Could not save your playlists.").assertExists()
+        compose.onNodeWithText("Radio").assertExists()
+    }
+
+    @Test
+    fun `a new playlist that is not saved does not go on to the group step`() {
+        full = true
+        show()
+        compose.onNodeWithText("New Playlist").performClick()
+        compose.onNodeWithText("Playlist name").performTextReplacement("Lost")
+        compose.onNodeWithText("Create").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Could not save your playlists.").assertExists()
+        compose.onAllNodesWithText("Select group in", substring = true).assertCountEquals(0)
+        compose.onNodeWithText("Select playlist:").assertExists()
+    }
+
+    @Test
+    fun `a new group whose save fails keeps the screen open`() {
+        full = true
+        show()
+        compose.onNodeWithText("Mine").performClick()
+        compose.onNodeWithText("New Group").performClick()
+        compose.onNodeWithText("Group name").performTextReplacement("Lost")
+        compose.onNodeWithText("Create").performClick()
+        compose.waitForIdle()
+
+        assertEquals(0, closed)
+        compose.onNodeWithText("Could not save your playlists.").assertExists()
+    }
+
+    @Test
+    fun `rotation keeps the name and the chosen playlist (b9s8_3)`() {
+        val restore = StateRestorationTester(compose)
+        restore.setContent { ShareReceiverScreen(url, manager, onDone = { closed++ }) }
+        compose.onNodeWithText("Stream name").performTextReplacement("Jazz")
+        compose.onNodeWithText("Mine").performClick()
+
+        restore.emulateSavedInstanceStateRestore()
+
+        compose.onNodeWithText("Jazz").assertExists()
+        compose.onNodeWithText("Select group in \"Mine\":").assertExists()
+    }
+
+    @Test
+    fun `rich text shares are read, and words around the one URL are dropped (b9s8_4_5)`() {
+        val rich = SpannableString("Listen: $url").apply { setSpan(StyleSpan(1), 0, 6, 0) }
+        assertEquals(url, sharedUrl(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, rich)))
+        assertEquals(url, sharedUrl(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "$url\n")))
+        assertNull(sharedUrl(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "$url http://other.example/x")))
+        assertNull(sharedUrl(Intent(Intent.ACTION_VIEW).putExtra(Intent.EXTRA_TEXT, url)))
+        assertNull(sharedUrl(null))
+    }
+
+    @Test
+    fun `a share with no single link says so, as on iOS (b9s8_4)`() {
+        compose.setContent { NothingToSaveDialog(onDismiss = { closed++ }) }
+        compose.onNodeWithText("Nothing to Save").assertExists()
+        compose.onNodeWithText("Couldn't find a link in what you shared.").assertExists()
+        compose.onNodeWithText("OK").performClick()
+        assertEquals(1, closed)
+    }
+}

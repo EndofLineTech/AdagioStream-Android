@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -31,6 +32,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,7 +41,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.model.CustomPlaylistEntry
-import com.adagiostream.android.model.CustomPlaylistGroup
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
 import com.adagiostream.android.ui.screens.m3us.TextInputDialog
 import com.adagiostream.android.ui.theme.AdagioStreamTheme
@@ -47,6 +49,10 @@ import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.launch
 
 @AndroidEntryPoint
 class ShareReceiverActivity : ComponentActivity() {
@@ -57,41 +63,69 @@ class ShareReceiverActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
-        val sharedUrl = extractUrl() ?: run {
-            finish()
-            return
-        }
-
+        val url = sharedUrl(intent)
         setContent {
             AdagioStreamTheme {
-                ShareReceiverScreen(
-                    url = sharedUrl,
-                    playlistManager = playlistManager,
-                    onDone = { finish() },
-                )
+                if (url == null) {
+                    NothingToSaveDialog(onDismiss = ::finish)
+                } else {
+                    ShareReceiverScreen(url = url, playlistManager = playlistManager, onDone = ::finish)
+                }
             }
         }
     }
+}
 
-    private fun extractUrl(): String? {
-        if (intent?.action != Intent.ACTION_SEND) return null
-        val url = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: return null
-        return if (UrlSanitizer.isSharedStreamUrlText(url)) url else null
-    }
+/**
+ * The one stream URL in a share, words around it and all (b9s8). Read as a CharSequence, as rich text (a Spanned)
+ * is null to getStringExtra.
+ */
+internal fun sharedUrl(intent: Intent?): String? {
+    if (intent?.action != Intent.ACTION_SEND) return null
+    return intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.let(UrlSanitizer::sharedStreamUrl)
+}
+
+/** iOS's share extension alert, word for word (uxb.6), for a share with no link in it, or more than one. */
+@Composable
+internal fun NothingToSaveDialog(onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Nothing to Save") },
+        text = { Text("Couldn't find a link in what you shared.") },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ShareReceiverScreen(
+internal fun ShareReceiverScreen(
     url: String,
     playlistManager: CustomPlaylistManager,
     onDone: () -> Unit,
 ) {
     val playlists by playlistManager.playlists.collectAsStateWithLifecycle()
-    var selectedPlaylist by remember { mutableStateOf<CustomPlaylist?>(null) }
-    var streamName by remember { mutableStateOf(defaultStreamName(url)) }
-    var showCreatePlaylist by remember { mutableStateOf(false) }
-    var showCreateGroup by remember { mutableStateOf(false) }
+    // Saveable, so a rotation keeps the screen as it was (b9s8). The playlist by id, read from the stored list.
+    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedPlaylist = playlists.find { it.id == selectedId }
+    var streamName by rememberSaveable { mutableStateOf(defaultStreamName(url)) }
+    var showCreatePlaylist by rememberSaveable { mutableStateOf(false) }
+    var showCreateGroup by rememberSaveable { mutableStateOf(false) }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    // ponytail: a local save takes milliseconds, so taps are only blocked, with no spinner; the answer is awaited in
+    // this screen's scope, so a rotation mid-save drops it and the screen stays open. Hoist it into a ViewModel if
+    // that is ever seen.
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    /** Goes on only once [save] is stored; else says so and stays (b9s8, deuc.2). */
+    fun whenSaved(save: Deferred<Boolean>, then: () -> Unit) {
+        busy = true
+        error = null
+        scope.launch {
+            if (save.await()) then() else error = CustomPlaylistManager.SAVE_ERROR
+            busy = false
+        }
+    }
+    fun entry() = CustomPlaylistEntry(name = streamName.trim().ifBlank { "Shared Stream" }, streamURL = url)
 
     Scaffold(
         topBar = {
@@ -126,6 +160,14 @@ private fun ShareReceiverScreen(
                     maxLines = 2,
                 )
             }
+            error?.let {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = it,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
             Spacer(modifier = Modifier.height(16.dp))
 
             val playlist = selectedPlaylist
@@ -136,7 +178,7 @@ private fun ShareReceiverScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { selectedPlaylist = p }
+                                .clickable(enabled = !busy) { selectedId = p.id }
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -149,7 +191,7 @@ private fun ShareReceiverScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { showCreatePlaylist = true }
+                                .clickable(enabled = !busy) { showCreatePlaylist = true }
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -161,7 +203,7 @@ private fun ShareReceiverScreen(
                 }
             } else {
                 Text("Select group in \"${playlist.name}\":", style = MaterialTheme.typography.labelMedium)
-                TextButton(onClick = { selectedPlaylist = null }) {
+                TextButton(onClick = { selectedId = null }, enabled = !busy) {
                     Text("< Back", modifier = Modifier.semantics { contentDescription = "Back to playlists" })
                 }
                 LazyColumn {
@@ -169,13 +211,8 @@ private fun ShareReceiverScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    val entry = CustomPlaylistEntry(
-                                        name = streamName.trim().ifBlank { "Shared Stream" },
-                                        streamURL = url,
-                                    )
-                                    playlistManager.addEntry(entry, group.id, playlist.id)
-                                    onDone()
+                                .clickable(enabled = !busy) {
+                                    whenSaved(playlistManager.addEntry(entry(), group.id, playlist.id), onDone)
                                 }
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -189,7 +226,7 @@ private fun ShareReceiverScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { showCreateGroup = true }
+                                .clickable(enabled = !busy) { showCreateGroup = true }
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -209,8 +246,9 @@ private fun ShareReceiverScreen(
             label = "Playlist name",
             confirmText = "Create",
             onConfirm = { name ->
-                selectedPlaylist = playlistManager.createPlaylist(name)
                 showCreatePlaylist = false
+                val created = CustomPlaylist(name = name)
+                whenSaved(playlistManager.addPlaylist(created)) { selectedId = created.id }
             },
             onDismiss = { showCreatePlaylist = false },
         )
@@ -224,16 +262,11 @@ private fun ShareReceiverScreen(
                 label = "Group name",
                 confirmText = "Create",
                 onConfirm = { name ->
-                    val group = playlistManager.addGroup(name, playlist.id)
-                    if (group != null) {
-                        val entry = CustomPlaylistEntry(
-                            name = streamName.trim().ifBlank { "Shared Stream" },
-                            streamURL = url,
-                        )
-                        playlistManager.addEntry(entry, group.id, playlist.id)
-                        onDone()
-                    }
                     showCreateGroup = false
+                    // Changes are stored in turn, and an entry for a group that was not stored fails too.
+                    playlistManager.addGroup(name, playlist.id)?.let { group ->
+                        whenSaved(playlistManager.addEntry(entry(), group.id, playlist.id), onDone)
+                    }
                 },
                 onDismiss = { showCreateGroup = false },
             )
