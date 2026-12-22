@@ -3,6 +3,7 @@ package com.adagiostream.android.service.audiobookshelf
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.PlaybackState
+import com.adagiostream.android.network.loadErrorMessage
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.player.AUTO_START_LIMIT_MS
 import com.adagiostream.android.service.player.AudiobookFilePlayer
@@ -15,9 +16,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -213,6 +218,8 @@ class AudiobookPlaybackCoordinator(
         /** See [resumeUnasked]. */
         val isUnasked: Boolean = false,
     ) {
+        /** Why it could not be opened, in iOS's words (beads_adagio-hd3). */
+        var failure: String? = null
         val heldUntil = clock() + AUTO_START_LIMIT_MS
         private val id = requests.incrementAndGet()
         private val choices = listenerChoices()
@@ -271,6 +278,11 @@ class AudiobookPlaybackCoordinator(
 
     /** The active book snapshot (null when no audiobook is playing) — for UI surfaces. */
     val nowPlaying: StateFlow<PlaybackSource.Audiobook?> = _nowPlaying.asStateFlow()
+
+    private val _openFailures = MutableSharedFlow<String>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** Why the listener's choice could not be opened, for the app to show wherever they are (beads_adagio-hd3). */
+    val openFailures: SharedFlow<String> = _openFailures.asSharedFlow()
 
     init {
         // Forced sync on pause + finalize on stop, regardless of which surface
@@ -395,6 +407,8 @@ class AudiobookPlaybackCoordinator(
                     } else if (ended) {
                         chosenNext = choice
                         openNext(choice.play)
+                    } else {
+                        request.failure?.let { _openFailures.tryEmit(it) }
                     }
                 }
             }
@@ -492,6 +506,7 @@ class AudiobookPlaybackCoordinator(
                 api.openPlaybackSession(libraryItemId, episodeId = episodeId, deviceId = deviceId())
             } catch (e: Exception) {
                 DebugLogger.log("ABS startPlayback: open session failed — ${e::class.simpleName}", DebugLogger.Category.PLAYER)
+                request.failure = loadErrorMessage(e)
                 null
             }
         }
@@ -503,6 +518,10 @@ class AudiobookPlaybackCoordinator(
             }
             if (offline == null || offline.timeline.files.isEmpty()) {
                 DebugLogger.log("ABS startPlayback: no session and no complete download", DebugLogger.Category.PLAYER)
+                when {
+                    offline != null -> request.failure = "This download is incomplete."
+                    offlineMode() -> request.failure = "This ${if (episodeId != null) "episode" else "audiobook"} isn't downloaded for offline listening."
+                }
                 return false
             }
             return withContext(mainDispatcher) {
@@ -519,6 +538,7 @@ class AudiobookPlaybackCoordinator(
         )
         if (timeline.files.isEmpty()) {
             DebugLogger.log("ABS startPlayback: session has no audio tracks", DebugLogger.Category.PLAYER)
+            request.failure = if (episodeId != null) "This episode has no playable audio." else "This audiobook has no playable files."
             return false
         }
         val started = withContext(mainDispatcher) {

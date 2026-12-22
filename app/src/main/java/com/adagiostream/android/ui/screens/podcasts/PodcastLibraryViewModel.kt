@@ -252,9 +252,7 @@ class PodcastLibraryViewModel @Inject constructor(
                 order = _episodeOrder.value,
             )
         }
-        viewModelScope.launch {
-            playbackLauncher.play(account, entry.showLibraryItemId, entry.episode.id, context)
-        }
+        playbackLauncher.play(account, entry.showLibraryItemId, entry.episode.id, context) // outlives this screen
     }
 
     /** Resets the show list to Idle and reloads (shelf included). */

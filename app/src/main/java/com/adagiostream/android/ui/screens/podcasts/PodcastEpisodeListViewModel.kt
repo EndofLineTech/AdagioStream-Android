@@ -162,9 +162,7 @@ class PodcastEpisodeListViewModel @Inject constructor(
             episodes = _episodes.value,
             order = loadedOrder,
         )
-        viewModelScope.launch {
-            playbackLauncher.play(account, itemId, episodeId, context)
-        }
+        playbackLauncher.play(account, itemId, episodeId, context) // outlives this screen
     }
 
     /**

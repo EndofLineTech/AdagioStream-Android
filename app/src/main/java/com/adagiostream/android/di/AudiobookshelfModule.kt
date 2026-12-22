@@ -20,6 +20,7 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
@@ -117,6 +118,10 @@ object AudiobookshelfModule {
      * Bridges the browsing UI's Resume/Play affordance (beads_adagio-59p.1.4)
      * to the playback engine (59p.1.5). Pure delegation — the coordinator
      * owns session open/close, resume position, and token rotation.
+     *
+     * The open runs in the coordinator's scope, not the caller's: leaving the
+     * screen must not cancel it (beads_adagio-5bmp). Undispatched, so the
+     * choice is registered before this returns and a later one still wins.
      */
     @Provides
     @Singleton
@@ -124,7 +129,9 @@ object AudiobookshelfModule {
         coordinator: AudiobookPlaybackCoordinator,
     ): AudiobookPlaybackLauncher =
         AudiobookPlaybackLauncher { account, libraryItemId, resumeOverride ->
-            coordinator.playAudiobook(account, libraryItemId, resumeOverride)
+            coordinator.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                coordinator.playAudiobook(account, libraryItemId, resumeOverride)
+            }
         }
 
     /**
@@ -137,6 +144,8 @@ object AudiobookshelfModule {
         coordinator: AudiobookPlaybackCoordinator,
     ): PodcastPlaybackLauncher =
         PodcastPlaybackLauncher { account, showLibraryItemId, episodeId, context ->
-            coordinator.playPodcastEpisode(account, showLibraryItemId, episodeId, context)
+            coordinator.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                coordinator.playPodcastEpisode(account, showLibraryItemId, episodeId, context)
+            }
         }
 }

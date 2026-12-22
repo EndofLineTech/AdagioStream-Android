@@ -9,7 +9,7 @@ import com.adagiostream.android.service.audiobookshelf.PodcastPlaybackContext
  * [AudiobookPlaybackLauncher]. Bound in
  * [com.adagiostream.android.di.AudiobookshelfModule] to a delegate of
  * AudiobookPlaybackCoordinator.playPodcastEpisode; the UI layer never touches
- * the coordinator directly.
+ * the coordinator directly. Returns at once, like [AudiobookPlaybackLauncher].
  *
  * @param account the Audiobookshelf account to play through.
  * @param showLibraryItemId the show's library item id.
@@ -19,7 +19,7 @@ import com.adagiostream.android.service.audiobookshelf.PodcastPlaybackContext
  *   the show detail itself.
  */
 fun interface PodcastPlaybackLauncher {
-    suspend fun play(
+    fun play(
         account: Account,
         showLibraryItemId: String,
         episodeId: String,

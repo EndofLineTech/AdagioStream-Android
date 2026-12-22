@@ -80,6 +80,7 @@ import com.adagiostream.android.ui.screens.setup.SetupScreen
 import com.adagiostream.android.ui.theme.AdagioStreamTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.merge
 
 private suspend fun Context.toastFor3s(text: String) {
     val toast = Toast.makeText(this, text, Toast.LENGTH_LONG)
@@ -114,9 +115,9 @@ fun MainScreen(
         if (settings.startupStreamID != null && channels.isNotEmpty()) settingsViewModel.playStartupStream()
     }
 
-    // Time-shift moments (beads_adagio-6ir) and the sleep timer's (beads_adagio-g9y), only while the app
-    // is on screen. A toast, as a snackbar would be hidden behind the Now Playing sheet; TalkBack reads
-    // toasts itself.
+    // Time-shift moments (beads_adagio-6ir), the sleep timer's (beads_adagio-g9y) and why a chosen book
+    // didn't open (beads_adagio-hd3), only while the app is on screen. A toast, as a snackbar would be
+    // hidden behind the Now Playing sheet; TalkBack reads toasts itself.
     val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(lifecycleOwner) {
@@ -134,7 +135,8 @@ fun MainScreen(
 
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            nowPlayingViewModel.sleepTimerEvents.collectLatest { view.context.toastFor3s(it) }
+            merge(nowPlayingViewModel.sleepTimerEvents, nowPlayingViewModel.audiobookOpenFailures)
+                .collectLatest { view.context.toastFor3s(it) }
         }
     }
 
