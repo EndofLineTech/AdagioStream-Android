@@ -45,6 +45,8 @@ class AudiobookDownloaderTest {
         ).allowMainThreadQueries().build()
         dao = db.audiobookDownloadDao()
         files = FakeFileStore()
+        // The manager's request makes the row; the downloader never does (beads_adagio-rsgs).
+        kotlinx.coroutines.runBlocking { seed("acct1", place = 0.0) }
     }
 
     @After
@@ -417,5 +419,102 @@ class AudiobookDownloaderTest {
         val row = dao.getById("book1")!!
         assertEquals("acct1", row.accountId)
         assertEquals(0.0, row.currentTime, 1e-9)
+    }
+
+    // ---- beads_adagio-rsgs ----
+
+    @Test
+    fun `rsgs - a row that is gone is not made again and nothing is fetched`() = runTest {
+        val outcome = downloader().download("gone", "acct1")
+        assertEquals(AudiobookDownloader.Outcome.OwnerChanged, outcome)
+        assertNull(dao.getById("gone"))
+        assertEquals(0, planFetches)
+        assertTrue(fetchedInos.isEmpty())
+    }
+
+    @Test
+    fun `rsgs - a takeover between files stops the old owner before its next fetch`() = runTest {
+        var takenOver = false
+        val takeoverAfterFirstFile = object : AudiobookDownloadDao by dao {
+            override suspend fun setFiles(id: String, accountId: String, filesJson: String, updatedAt: Long): Int =
+                dao.setFiles(id, accountId, filesJson, updatedAt).also {
+                    if (!takenOver) { takenOver = true; dao.requestDownload(id, "acct2", 2) }
+                }
+        }
+        val d = AudiobookDownloader(
+            dao = takeoverAfterFirstFile,
+            files = files,
+            fetchPlan = { plan },
+            fetchFile = { file, dest -> fetchedInos += file.ino; files.append(dest, ByteArray(64) { 1 }, 64) },
+            now = { clock },
+        )
+        assertEquals(AudiobookDownloader.Outcome.OwnerChanged, d.download("book1", "acct1"))
+        assertEquals(listOf("10"), fetchedInos) // acct1's connection never fetched file 11
+        assertEquals("acct2", dao.getById("book1")!!.accountId)
+        assertEquals(DownloadStatus.QUEUED, dao.getById("book1")!!.status)
+    }
+
+    @Test
+    fun `rsgs - a same-owner re-tap mid-download shows Downloading again at the next file`() = runTest {
+        val statusAtFile = mutableMapOf<String, String>()
+        val d = AudiobookDownloader(
+            dao = dao,
+            files = files,
+            fetchPlan = { plan },
+            fetchFile = { file, dest ->
+                statusAtFile[file.ino] = dao.getById("book1")!!.status
+                files.append(dest, ByteArray(64) { 1 }, 64)
+                if (file.ino == "10") manager().download(account("acct1"), "book1")
+            },
+            now = { clock },
+        )
+        assertEquals(AudiobookDownloader.Outcome.Complete, d.download("book1", "acct1"))
+        assertEquals(DownloadStatus.DOWNLOADING, statusAtFile["11"])
+        assertEquals(DownloadStatus.COMPLETED, dao.getById("book1")!!.status)
+    }
+
+    @Test
+    fun `rsgs - after a mid-download takeover the new owner's pass completes and re-fetches the unrecorded file`() = runTest {
+        val first = downloaderWhile { manager().download(account("acct2"), "book1") }.download("book1", "acct1")
+        assertEquals(AudiobookDownloader.Outcome.OwnerChanged, first)
+        // Precondition: file 10 is on disk but the row doesn't point at it.
+        assertTrue(dao.getById("book1")!!.manifestFiles().all { it.localPath == null })
+
+        fetchedInos.clear()
+        val result = AudiobookDownloadWorker.drainActive(
+            activeId = "acct2", api = io.mockk.mockk(), queue = AudiobookDownloadQueue(dao), dao = dao,
+            runAttemptCount = 0, notify = {},
+        ) { row, _, _ -> downloader().download(row.id, row.accountId) }
+        assertEquals(androidx.work.ListenableWorker.Result.success(), result)
+        assertEquals(listOf("10", "11"), fetchedInos)
+        assertEquals(1, planFetches) // acct1's manifest is reused
+        val row = dao.getById("book1")!!
+        assertEquals(DownloadStatus.COMPLETED, row.status)
+        assertEquals("acct2", row.accountId)
+        assertTrue(row.allFilesPresent(files))
+    }
+
+    @Test
+    fun `rsgs - a complete episode with a missing file is taken over and downloaded for the asking account`() = runTest {
+        dao.deleteById("book1") // only the episode in the queue
+        val id = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
+        dao.upsert(
+            AudiobookDownloadEntity(
+                id = id, accountId = "acct1", title = "E", status = DownloadStatus.COMPLETED,
+                filesJson = encodeManifestFiles(plan.files.take(1)), currentTime = 200.0, createdAt = 1, updatedAt = 1,
+            ),
+        )
+        manager().downloadEpisode(account("acct2"), "show1", "ep1")
+        val result = AudiobookDownloadWorker.drainActive(
+            activeId = "acct2", api = io.mockk.mockk(), queue = AudiobookDownloadQueue(dao), dao = dao,
+            runAttemptCount = 0, notify = {},
+        ) { row, _, _ -> downloader().download(row.id, row.accountId) }
+        assertEquals(androidx.work.ListenableWorker.Result.success(), result)
+        val row = dao.getById(id)!!
+        assertEquals(DownloadStatus.COMPLETED, row.status)
+        assertEquals("acct2", row.accountId)
+        assertEquals(0.0, row.currentTime, 1e-9)
+        assertTrue(row.allFilesPresent(files))
+        assertEquals(0, planFetches)
     }
 }

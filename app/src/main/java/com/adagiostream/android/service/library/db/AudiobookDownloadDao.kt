@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -55,6 +56,16 @@ interface AudiobookDownloadDao {
         WHERE id = :id""",
     )
     suspend fun requestDownload(id: String, accountId: String, updatedAt: Long)
+
+    /**
+     * A tap on Download (beads_adagio-rsgs): [stub] if there's no row yet, then [requestDownload] for its account.
+     * One transaction, so a delete in between can't leave the tap doing nothing.
+     */
+    @Transaction
+    suspend fun insertOrRequestDownload(stub: AudiobookDownloadEntity) {
+        insertIfAbsent(stub)
+        requestDownload(stub.id, stub.accountId, stub.updatedAt)
+    }
 
     // The downloader's writes (beads_adagio-cmk6): download fields only, never currentTime or accountId, and only
     // while [accountId] still owns the row. 0 rows changed = the owner changed (or the row is gone): stop.

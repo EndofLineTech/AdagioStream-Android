@@ -333,7 +333,7 @@ class AudiobookDownloadQueueTest {
             { row, _ ->
                 if (row.id == "orphan") {
                     orphanCalls++
-                    failAccountUnavailable(dao, row.id)
+                    failAccountUnavailable(dao, row)
                 } else {
                     completeRow(row.id)
                 }
@@ -451,5 +451,42 @@ class AudiobookDownloadQueueTest {
         assertEquals("book1" to null, AudiobookDownloadManager.parseRecordId("book1"))
         val ep = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
         assertEquals("show1" to "ep1", AudiobookDownloadManager.parseRecordId(ep))
+    }
+
+    // ---- beads_adagio-15nb / rsgs: failures are written only while the picked account owns the row ----
+
+    @Test
+    fun `15nb - another account asking after the pick is not marked account-unavailable`() = runTest {
+        seed("other", DownloadStatus.QUEUED, createdAt = 1) // accountId = "acc"
+        var getAlls = 0
+        // The request lands right after the drainer picked the row (its 2nd getAll).
+        val racing = object : AudiobookDownloadDao by dao {
+            override suspend fun getAll() = dao.getAll().also {
+                if (++getAlls == 2) dao.requestDownload("other", "acct2", 5)
+            }
+        }
+        AudiobookDownloadWorker.drainActive(
+            activeId = "someone-else", api = mockk(), queue = AudiobookDownloadQueue(racing), dao = racing,
+            runAttemptCount = 0, notify = {},
+        ) { _, _, _ -> AudiobookDownloader.Outcome.Complete }
+
+        val row = dao.getById("other")!!
+        assertEquals("acct2", row.accountId)
+        assertEquals(DownloadStatus.QUEUED, row.status)
+        assertNull(row.error)
+    }
+
+    @Test
+    fun `15nb - an unexpected exception after an owner change leaves the new owner's row QUEUED`() = runTest {
+        seed("a", DownloadStatus.QUEUED, createdAt = 1) // accountId = "acc"
+
+        queue.drain(notify = {}) { row, _ ->
+            dao.requestDownload(row.id, "acct2", 5)
+            throw IllegalArgumentException("boom")
+        }
+
+        val row = dao.getById("a")!!
+        assertEquals("acct2", row.accountId)
+        assertEquals(DownloadStatus.QUEUED, row.status)
     }
 }
