@@ -734,6 +734,18 @@ class UrlSanitizerTest {
         assertEquals("(hidden)", UrlSanitizer.hideOnFailure { throw RuntimeException("regex stack overflow") })
         assertEquals("(hidden)", UrlSanitizer.hideOnFailure { throw StackOverflowError() })
         assertEquals("ok", UrlSanitizer.hideOnFailure { "ok" })
+        assertEquals("(hidden)", UrlSanitizer.hideOnFailure { throw OutOfMemoryError() })
+        assertEquals("(hidden)", UrlSanitizer.hideOnFailure { throw Error("any other failure") })
+    }
+
+    @Test
+    fun `redact cuts very long text before any pattern runs, and hides what the cut may have split (w002)`() {
+        // Spaces break it into short runs, so only a length cap keeps ICU's backtrack stack from overflowing.
+        val long = "keep\n\npassword\":\"" + "a b ".repeat(100_000)
+        val result = UrlSanitizer.redact(long)
+        assertTrue(result.length.toString(), result.length <= 70_000)
+        assertTrue(result, result.startsWith("keep"))
+        assertTrue(result, result.endsWith("(hidden)"))
     }
 
     @Test
@@ -748,8 +760,6 @@ class UrlSanitizerTest {
         assertEquals("keep http://h/a.mp3\n\n(hidden)", UrlSanitizer.redact("keep http://h/a.mp3\n\nopen $x\nnext"))
         assertEquals("[1] ok\n(hidden)", UrlSanitizer.redact("[1] ok\n[2] open $x\n[3] next"))
         assertEquals("E: boom\n\tat a.B(C.kt:1)\n(hidden)", UrlSanitizer.redact("E: boom\n\tat a.B(C.kt:1)\n\tat $x\n\tat d.E"))
-        val log = "line http://h/a.mp3 ok\n".repeat(100_000)
-        assertEquals(log, UrlSanitizer.redact(log))
     }
 
     @Test
@@ -984,5 +994,43 @@ class UrlSanitizerTest {
     fun `host reads past an @ inside the login (q0vo)`() {
         assertEquals("host", UrlSanitizer.host("http://user@pass@host/x"))
         assertEquals("host", UrlSanitizer.host("http://alice:p%40ss@host"))
+    }
+
+    // --- cleaning by value: the saved accounts' secrets (w002.4, x2vo) ---
+
+    @org.junit.After
+    fun forgetSecrets() = UrlSanitizer.rememberSecrets(emptyList())
+
+    @Test
+    fun `a saved secret is hidden in any form, also where no pattern finds it (w002, x2vo)`() {
+        UrlSanitizer.rememberSecrets(listOf("al ice", "123/s3cret", "s3?cret", "pa\"ss#1"))
+        for (text in listOf(
+            "http://alice:123/s3cret@h",                // w002.5: nothing after the host
+            "http://h/al ice/s3?cret/123.ts",           // fy56: a space in a bare-path user name
+            "http://h/al ice/pass2/123/more",           // x2vo.1
+            "http://h/al%20ice/x.ts", "http://h/al+ice/x.ts",
+            "note: s3?cret and \"pa\\\"ss#1\"",
+            "u=al%2520ice",                               // encoded twice
+        )) {
+            val out = UrlSanitizer.redact(text)
+            for (secret in listOf("al ice", "al%20ice", "al+ice", "123/s3cret", "s3?cret", "pa\"ss#1", "al%2520ice")) {
+                assertFalse("'$secret' in $out", out.contains(secret))
+            }
+        }
+        assertEquals("http://h/****/x.ts", UrlSanitizer.redact("http://h/al%20ice/x.ts"))
+    }
+
+    @Test
+    fun `a saved secret is hidden only as a whole word, and short ones are left to the patterns (w002)`() {
+        UrlSanitizer.rememberSecrets(listOf("tune", "ab", ""))
+        assertEquals("tunes /****/ fortune ab", UrlSanitizer.redact("tunes /tune/ fortune ab"))
+    }
+
+    @Test
+    fun `a saved secret with regex characters is matched as it is written (PR 112)`() {
+        val secret = "a(b).*\$\\E[c]+?"
+        UrlSanitizer.rememberSecrets(listOf(secret))
+        assertEquals("pw ****", UrlSanitizer.redact("pw $secret"))
+        assertEquals("pw ab.*", UrlSanitizer.redact("pw ab.*"))
     }
 }

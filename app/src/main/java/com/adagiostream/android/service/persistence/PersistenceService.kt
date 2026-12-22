@@ -5,6 +5,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import com.adagiostream.android.util.DebugLogger
 import com.adagiostream.android.model.Account
+import com.adagiostream.android.model.AccountType
+import com.adagiostream.android.util.UrlSanitizer
 import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.model.LovedTrack
@@ -24,6 +26,7 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -201,6 +204,32 @@ class PersistenceService(
         }
     }
 
+    /**
+     * What the log cleaner hides by value. Not the music and audiobook user names: they aren't secret, and hiding
+     * every `admin` would garble the log; the patterns still hide them inside a login.
+     */
+    private fun loginSecrets(account: Account): List<String> = when (val type = account.type) {
+        is AccountType.M3U -> listOfNotNull(type.url, type.epgUrl).flatMap(::urlSecrets)
+        is AccountType.XtreamCodes -> urlSecrets(type.host) + type.username + type.password
+        is AccountType.Subsonic -> urlSecrets(type.host) + type.password
+        is AccountType.Audiobookshelf -> urlSecrets(type.host) + listOfNotNull(type.accessToken, type.refreshToken)
+    }
+
+    /** The login in an address: its user info and the values of its login parameters. */
+    private fun urlSecrets(url: String): List<String> {
+        val parsed = url.toHttpUrlOrNull() ?: return emptyList()
+        return listOf(parsed.username, parsed.password) +
+            parsed.queryParameterNames.filter(UrlSanitizer::isLoginParam).flatMap { parsed.queryParameterValues(it).filterNotNull() }
+    }
+
+    /** The accounts whose secrets the log cleaner hides: the last ones loaded or saved. Guarded by [mutex]. */
+    private var rememberedAccounts: List<Account> = emptyList()
+
+    /** Never in the way of loading or saving. */
+    private fun rememberSecrets(accounts: List<Account>) {
+        runCatching { UrlSanitizer.rememberSecrets(accounts.flatMap(::loginSecrets)) }
+    }
+
     /** Null for an account this version can't decode, such as a type added by a newer one. */
     private fun decodeAccount(stored: JsonElement): Account? = try {
         json.decodeFromJsonElement<Account>(stored)
@@ -242,6 +271,8 @@ class PersistenceService(
         if (accounts.isEmpty() && stored.isNotEmpty()) {
             throw AccountsUnreadableException(AccountsUnreadableException.NOT_UNDERSTOOD)
         }
+        rememberedAccounts = accounts
+        rememberSecrets(accounts)
         accounts
     }
 
@@ -257,6 +288,8 @@ class PersistenceService(
      * accounts that this version can't decode are kept, at the end of the list.
      */
     suspend fun saveAccounts(accounts: List<Account>): Unit = mutex.withLock {
+        // Old and new until written: a failed save may log the new ones, and the old ones stay in use.
+        rememberSecrets(rememberedAccounts + accounts)
         withContext(NonCancellable + ioDispatcher) {
             val undecodable = readStoredAccounts().filter { decodeAccount(it) == null }
             try {
@@ -268,6 +301,8 @@ class PersistenceService(
                 )
             }
         }
+        rememberedAccounts = accounts
+        rememberSecrets(accounts)
     }
 
     /**
