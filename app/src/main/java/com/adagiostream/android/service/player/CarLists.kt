@@ -70,3 +70,16 @@ internal fun carLists(
 /** The lists that differ between [old] and [new], with their new size: 0 for one that went away. */
 internal fun changedLists(old: Map<String, List<Any>>, new: Map<String, List<Any>>): Map<String, Int> =
     (old.keys + new.keys).filter { old[it] != new[it] }.associateWith { new[it]?.size ?: 0 }
+
+/**
+ * The channel a play request asks for (beads_adagio-mg1w). A request with an id gets that channel or none: ids
+ * carry their account ("<accountId>:<id>"), and a name would reach into another account's channel of the same
+ * name. A request with only a name gets the one channel of that name, or none when several share it.
+ * CarPlay is the same: it plays a channel by its id and provider, never by name.
+ */
+internal fun requestedChannel(mediaId: String, name: String?, channels: List<Channel>): Channel? =
+    if (mediaId.isNotEmpty()) {
+        channels.find { it.id == mediaId.removePrefix(FAVORITE_ITEM_PREFIX) }
+    } else {
+        channels.filter { it.name == name }.singleOrNull()
+    }
