@@ -139,6 +139,7 @@ class AccountManagerXtreamShortEpgTest {
             espnScoreService = espn,
             customPlaylistManager = custom,
             audiobookDownloads = mockk<AudiobookDownloadActions>(relaxed = true),
+            bookPlaces = { io.mockk.mockk(relaxed = true) },
         ).also {
             it.clock = ::now
             it.epgDispatcher = mainDispatcherRule.dispatcher // so advancing time also runs the rebuilds

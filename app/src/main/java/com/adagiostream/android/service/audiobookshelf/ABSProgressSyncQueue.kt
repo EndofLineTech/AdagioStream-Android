@@ -75,8 +75,8 @@ class ABSProgressSyncQueue(
     private val sent = mutableMapOf<Triple<String?, String, String?>, AbsProgressUpdate>()
 
     /**
-     * One flush at a time per user and server, see [flushKey]: two would send the same places, or an older one last
-     * (beads_adagio-e9h7).
+     * One flush at a time per user, see [flushKey]: two would send the same places, or an older one last
+     * (beads_adagio-e9h7), also one to an account's old address and one to its new one (beads_adagio-h0fp).
      */
     private val flushes = ConcurrentHashMap<String, Mutex>()
 
@@ -186,6 +186,17 @@ class ABSProgressSyncQueue(
 
     // ---- Whose place it is (beads_adagio-10ev) -----------------------------
 
+    /**
+     * The stored account with [account]'s ID while it is the same user, else [account]: playback that started before
+     * an edit of the address still has the account as it was then (beads_adagio-h0fp).
+     */
+    private fun current(account: Account): Account {
+        val was = account.type as? AccountType.Audiobookshelf ?: return account
+        val stored = accounts().find { it.id == account.id } ?: return account
+        val now = stored.type as? AccountType.Audiobookshelf ?: return account
+        return if (userOf(now) == userOf(was)) stored else account
+    }
+
     /** [account] as the owner of a place in [libraryItemId]. The item in the hash keeps it from being looked up in a list. */
     private fun owner(account: Account, libraryItemId: String) = PlaceOwner(
         accountId = account.id,
@@ -287,8 +298,9 @@ class ABSProgressSyncQueue(
      * (a stale update never replaces a newer queued one).
      */
     fun enqueue(update: AbsProgressUpdate, account: Account) {
-        val own = update.copy(owner = owner(account, update.libraryItemId))
         synchronized(lock) {
+            // In the lock: an edit moving the places meanwhile would miss it (beads_adagio-h0fp).
+            val own = update.copy(owner = owner(current(account), update.libraryItemId))
             if (own.fromBeforeDeletion) return
             read()
             sent[sentKey(own)]?.let { if (own < it) return }
@@ -302,8 +314,8 @@ class ABSProgressSyncQueue(
      * so sending it again would set back a newer one from another device (beads_adagio-h16b).
      */
     fun synced(update: AbsProgressUpdate, account: Account) {
-        val own = update.copy(owner = owner(account, update.libraryItemId))
         synchronized(lock) {
+            val own = update.copy(owner = owner(current(account), update.libraryItemId))
             if (own.fromBeforeDeletion) return
             read()
             noteSent(own)
@@ -317,8 +329,8 @@ class ABSProgressSyncQueue(
      * when nothing is queued for it — resume precedence level 2 (bead .1.5).
      */
     fun pendingPosition(account: Account, libraryItemId: String, episodeId: String? = null): Double? {
-        val who = owner(account, libraryItemId)
         return synchronized(lock) {
+            val who = owner(current(account), libraryItemId)
             read()
             pending.filter { it.libraryItemId == libraryItemId && it.episodeId == episodeId && it.isFor(who) }.maxOrNull()
         }?.takeUnless { it.onServer }?.currentTime
@@ -326,46 +338,52 @@ class ABSProgressSyncQueue(
 
     /**
      * [before] was edited to [after]: when only its address changed, its places go along with it, or they would wait
-     * for the old address forever (beads_adagio-ousq). Another user doesn't get them. An old place that the old
-     * server had a newer one for stays marked for the new one as well. Waits for a flush to the old address, which
-     * would else not know the places it sent once they are moved; what the server has moves along too.
+     * for the old address forever (beads_adagio-ousq). So do the same user's places from an account that is gone
+     * (beads_adagio-h0fp); another account still on the old address keeps its own. Another user doesn't get them. An
+     * old place that the old server had a newer one for stays marked for the new one as well. Call once [after] is
+     * stored. No wait for a flush to the old address: what it sent comes off however its owner changed, see [send].
      * ponytail: places in a file that can't be read at the moment stay with the old address.
      */
-    suspend fun accountEdited(before: Account, after: Account) {
+    fun accountEdited(before: Account, after: Account) {
         val was = before.type as? AccountType.Audiobookshelf ?: return
         val now = after.type as? AccountType.Audiobookshelf ?: return
-        if (before.server() == after.server() || userOf(was) != userOf(now)) return
-        flushes.computeIfAbsent(flushKey(before)) { Mutex() }.withLock {
-            synchronized(lock) {
-                fun move(place: AbsProgressUpdate): AbsProgressUpdate {
-                    val item = place.libraryItemId
-                    val marks = place.owner?.notFor.orEmpty()
-                    return when {
-                        place.owner?.accountId == null && before.serverMark(item) in marks ->
-                            place.copy(owner = place.owner?.copy(notFor = marks + after.serverMark(item)))
-                        place.owner?.accountId == after.id && place.owner.user != null && place.owner.user == owner(before, item).user ->
-                            place.copy(owner = owner(after, item))
-                        else -> place
-                    }
-                }
-                read()
-                // Copied, not moved: another account of the user may still be on the old address.
-                for (had in sent.values.toList()) {
-                    val moved = move(had.copy(owner = had.owner?.copy(accountId = after.id)))
-                    if (moved.owner?.user != had.owner?.user) noteSent(moved)
-                }
-                val moved = pending.map(::move)
-                if (moved != pending) {
-                    pending = moved
-                    persist()
-                }
+        // No user known: they are held for the account's ID, which stays.
+        if (before.server() == after.server() || userOf(was) == null || userOf(was) != userOf(now)) return
+        synchronized(lock) {
+            read()
+            // Copied, not moved: another account of the user may still be on the old address.
+            sent.values.filter { it.owner?.user == owner(before, it.libraryItemId).user }
+                .forEach { noteSent(it.copy(owner = owner(after, it.libraryItemId))) }
+            val moved = pending.map { it.movedTo(before, after).alsoMarkedFor(before, after) }
+            if (moved != pending) {
+                pending = moved
+                persist()
             }
         }
     }
 
-    /** The user on the server, else the account: whose flushes take turns. */
+    /** [after]'s, when it was [before]'s or that user's from an account that is gone. */
+    private fun AbsProgressUpdate.movedTo(before: Account, after: Account): AbsProgressUpdate {
+        val id = owner?.accountId ?: return this
+        val user = owner?.user ?: return this
+        if (user != owner(before, libraryItemId).user) return this
+        if (id != after.id && accounts().any { it.id == id }) return this
+        return copy(owner = owner(after, libraryItemId))
+    }
+
+    /** A place whose owner is not known, held from [before]'s server, is held from [after]'s as well. */
+    private fun AbsProgressUpdate.alsoMarkedFor(before: Account, after: Account): AbsProgressUpdate {
+        val marks = owner?.notFor.orEmpty()
+        if (owner?.accountId != null || before.serverMark(libraryItemId) !in marks) return this
+        return copy(owner = owner?.copy(notFor = marks + after.serverMark(libraryItemId)))
+    }
+
+    /**
+     * The user, else the account, whose ID an edit keeps: whose flushes take turns. Not by server: an edit changes that.
+     * ponytail: the same user on two unrelated servers take turns too, which only delays one.
+     */
     private fun flushKey(account: Account) =
-        (account.type as? AccountType.Audiobookshelf)?.let(::userOf)?.let { "${account.server()} $it" } ?: account.id
+        (account.type as? AccountType.Audiobookshelf)?.let(::userOf) ?: account.id
 
     /** Current queue contents (immutable snapshot). */
     fun snapshot(): List<AbsProgressUpdate> = synchronized(lock) { read(); pending }
@@ -410,8 +428,14 @@ class ABSProgressSyncQueue(
             val batch = done.groupBy { it.libraryItemId to it.episodeId }.map { (_, places) -> places.max() }
             api.batchUpdateProgress(batch)
             synchronized(lock) {
-                batch.filterNot { it.fromBeforeDeletion }.forEach { noteSent(it.copy(owner = owner(account, it.libraryItemId))) }
-                pending = pending.filterNot { it in done }
+                // Also under the account as stored by now: its address may have been edited meanwhile (beads_adagio-h0fp).
+                val now = current(account)
+                batch.filterNot { it.fromBeforeDeletion }.forEach { place ->
+                    listOf(account, now).forEach { noteSent(place.copy(owner = owner(it, place.libraryItemId))) }
+                }
+                // Whoever owns them by now, see [accountEdited].
+                val sentPlaces = done.map { it.copy(owner = null) }.toSet()
+                pending = pending.filterNot { it.copy(owner = null) in sentPlaces }
                 persist()
             }
             done.size == own.size

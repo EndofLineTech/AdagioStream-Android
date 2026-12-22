@@ -107,6 +107,7 @@ class AccountManagerEpgRefreshTest {
             espnScoreService = espn,
             customPlaylistManager = custom,
             audiobookDownloads = mockk<AudiobookDownloadActions>(relaxed = true),
+            bookPlaces = { io.mockk.mockk(relaxed = true) },
         )
     }
 

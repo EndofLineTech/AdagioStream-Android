@@ -114,6 +114,7 @@ class AccountManagerProviderInventoryTest {
             espnScoreService = espn,
             customPlaylistManager = custom,
             audiobookDownloads = audiobookDownloads,
+            bookPlaces = { io.mockk.mockk(relaxed = true) },
         )
     }
 

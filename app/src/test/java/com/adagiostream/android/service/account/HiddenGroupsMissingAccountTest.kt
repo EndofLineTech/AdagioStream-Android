@@ -86,7 +86,7 @@ class HiddenGroupsMissingAccountTest {
 
     private fun newManager(): AccountManager {
         val espn = mockk<ESPNScoreService>(relaxed = true) { every { gamesByChannel } returns MutableStateFlow(emptyMap()) }
-        return AccountManager(persistence, testHttpClient(), mockk(relaxed = true), espn, custom, mockk(relaxed = true))
+        return AccountManager(persistence, testHttpClient(), mockk(relaxed = true), espn, custom, mockk(relaxed = true), { mockk(relaxed = true) })
     }
 
     private fun AccountManager.shown() = groups.value.map { it.name }.sorted()

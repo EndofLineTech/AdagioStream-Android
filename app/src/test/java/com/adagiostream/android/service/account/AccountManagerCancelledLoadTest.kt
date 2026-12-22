@@ -90,7 +90,7 @@ class AccountManagerCancelledLoadTest {
 
     private suspend fun manager(): AccountManager {
         val espn = mockk<ESPNScoreService>(relaxed = true) { every { gamesByChannel } returns MutableStateFlow(emptyMap()) }
-        val manager = AccountManager(persistence, testHttpClient(), mockk(relaxed = true), espn, custom, mockk(relaxed = true))
+        val manager = AccountManager(persistence, testHttpClient(), mockk(relaxed = true), espn, custom, mockk(relaxed = true), { mockk(relaxed = true) })
         withTimeout(10_000) { manager.awaitInitialLoad() }
         assertEquals(listOf("a", "b"), manager.names())
         return manager

@@ -55,7 +55,7 @@ class CustomPlaylistSxmIntegrationTest {
         val espn = mockk<ESPNScoreService>(relaxed = true) {
             every { gamesByChannel } returns MutableStateFlow(emptyMap())
         }
-        val manager = AccountManager(persistence, okhttp3.OkHttpClient(), metadata, espn, customManager, io.mockk.mockk(relaxed = true))
+        val manager = AccountManager(persistence, okhttp3.OkHttpClient(), metadata, espn, customManager, io.mockk.mockk(relaxed = true), { io.mockk.mockk(relaxed = true) })
         manager.awaitInitialLoad()
         runCurrent()
 

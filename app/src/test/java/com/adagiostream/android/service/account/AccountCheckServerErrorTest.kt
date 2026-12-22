@@ -71,7 +71,7 @@ class AccountCheckServerErrorTest {
             every { isLoaded } returns MutableStateFlow(true)
             every { loadError } returns MutableStateFlow(null)
         }
-        return AccountManager(persistence, testHttpClient(), mockk(relaxed = true), espn, custom, mockk(relaxed = true))
+        return AccountManager(persistence, testHttpClient(), mockk(relaxed = true), espn, custom, mockk(relaxed = true), { mockk(relaxed = true) })
             .also { it.awaitInitialLoad() }
     }
 

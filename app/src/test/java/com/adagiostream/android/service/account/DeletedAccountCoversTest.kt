@@ -68,7 +68,7 @@ class DeletedAccountCoversTest {
             every { loadError } returns MutableStateFlow(null)
         }
         val espn = mockk<ESPNScoreService>(relaxed = true) { every { gamesByChannel } returns MutableStateFlow(emptyMap()) }
-        AccountManager(persistence, testHttpClient(), mockk(relaxed = true), espn, custom, mockk(relaxed = true))
+        AccountManager(persistence, testHttpClient(), mockk(relaxed = true), espn, custom, mockk(relaxed = true), { mockk(relaxed = true) })
     }
 
     private val covers = mapOf(
