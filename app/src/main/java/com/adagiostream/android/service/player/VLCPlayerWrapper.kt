@@ -171,7 +171,8 @@ class VLCPlayerWrapper(
     // [playerTimeMs]/[playerLengthMs], which skip the native read while stale.
     // Boundaries take the same Handler + Dispatchers.Main hops as events (attachEventListener).
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val playerThread = VlcPlayerThread { mainHandler.post { scope.launch { it() } } }
+    @VisibleForTesting // tests wait for it to run what is queued: [FakeVlcTest.settlePlayer]
+    internal val playerThread = VlcPlayerThread { mainHandler.post { scope.launch { it() } } }
     private val gens = playerThread.gens
 
     // Listening timer — tracks actual playback time (excludes pause/buffer/error). Monotonic
