@@ -774,4 +774,57 @@ class ABSProgressSyncQueueTest {
         assertEquals(emptyList<Any>(), batches)
         assertEquals(50.0, queue().snapshot().single().currentTime, 0.0)
     }
+
+    // ---- Delete All My Data (beads_adagio-4ifr, beads_adagio-wewf) -------------
+
+    @Test
+    fun `delete all removes the file, the meanwhile file and copies, and forgets the places`() {
+        val queue = queue()
+        queue.enqueue(update("book1", 10.0, 1_000, readOrder = queue.nextReadOrder()), ann)
+        val meanwhile = File(tmp.root, "abs_progress_queue.json.meanwhile").apply { writeText("[]") }
+        val copy = File(copies, "abs_progress_queue.json.123.unreadable").apply { writeText("x") }
+        val notOurs = File(copies, "settings.json.123.unreadable").apply { writeText("x") }
+        assertTrue(queueFile().exists())
+
+        queue.deleteAll()
+
+        assertFalse(queueFile().exists())
+        assertFalse(meanwhile.exists())
+        assertFalse(copy.exists())
+        assertTrue(notOurs.exists())
+        assertEquals(emptyList<Any>(), queue.snapshot())
+        assertNull(queue.pendingPosition(ann, "book1"))
+        assertEquals(emptyList<Any>(), queue().snapshot())
+    }
+
+    @Test
+    fun `a place read before delete all is not queued or written afterwards`() {
+        val queue = queue()
+        val beforeFinal = queue.nextReadOrder() // a final sync on stop
+        val beforeSync = queue.nextReadOrder() // a sync still running
+        queue.deleteAll()
+
+        queue.enqueue(update("book1", 10.0, 1_000, readOrder = beforeFinal), ann)
+        queue.synced(update("book2", 20.0, 1_000, readOrder = beforeSync), ann)
+
+        assertFalse(queueFile().exists())
+        assertFalse(File(tmp.root, "abs_progress_queue.json.meanwhile").exists())
+        assertEquals(emptyList<Any>(), queue.snapshot())
+
+        queue.enqueue(update("book1", 30.0, 1_000, readOrder = queue.nextReadOrder()), ann)
+        assertEquals(30.0, queue().pendingPosition(ann, "book1")!!, 0.0)
+    }
+
+    @Test
+    fun `a flush that was sending at delete all writes nothing back`() = runTest {
+        val queue = queue()
+        queue.enqueue(update("book1", 10.0, 1_000, readOrder = queue.nextReadOrder()), ann)
+        val api = server()
+        coEvery { api.batchUpdateProgress(any()) } answers { queue.deleteAll() }
+
+        queue.flush(api, ann)
+
+        assertFalse(queueFile().exists())
+        assertEquals(emptyList<Any>(), queue.snapshot())
+    }
 }

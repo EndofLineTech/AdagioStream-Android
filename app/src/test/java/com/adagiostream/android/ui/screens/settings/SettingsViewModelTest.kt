@@ -55,6 +55,10 @@ class SettingsViewModelTest {
     private val downloadManager = mockk<com.adagiostream.android.service.download.DownloadManager>(relaxed = true)
     private val musicLibraryRepository =
         mockk<com.adagiostream.android.service.library.MusicLibraryRepository>(relaxed = true)
+    private val progressQueue =
+        mockk<com.adagiostream.android.service.audiobookshelf.ABSProgressSyncQueue>(relaxed = true)
+    private val books =
+        mockk<com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator>(relaxed = true)
 
     private fun createViewModel(): SettingsViewModel {
         return SettingsViewModel(
@@ -64,6 +68,8 @@ class SettingsViewModelTest {
             espnScoreService,
             downloadManager,
             musicLibraryRepository,
+            progressQueue,
+            books,
         )
     }
 
@@ -523,6 +529,13 @@ class SettingsViewModelTest {
         advanceUntilIdle()
         coVerify(exactly = 1) { accountManager.deleteAllData() }
         coVerify(exactly = 0) { persistenceService.deleteAllData() }
+        // The book stops first, there and then: its last place is read before the queue is deleted, so the queue
+        // refuses it. Through the player only, it is read later on another thread (beads_adagio-wewf).
+        io.mockk.coVerifyOrder {
+            books.stop()
+            vlcPlayerWrapper.stop()
+            progressQueue.deleteAll()
+        }
         assertTrue(vm.dataDeleted.value)
     }
 
@@ -533,6 +546,7 @@ class SettingsViewModelTest {
             { accountManager.deleteAllData() },
             { downloadManager.deleteAll() },
             { musicLibraryRepository.clearLibraryCache() },
+            { progressQueue.deleteAll() },
         )
         for (failing in failures) {
             coEvery(failing) throws java.io.IOException("full")
@@ -542,8 +556,9 @@ class SettingsViewModelTest {
             assertEquals("Some of your data could not be deleted. Try again.", vm.deleteError.value)
             coEvery(failing) returns Unit
         }
-        coVerify(exactly = 3) { downloadManager.deleteAll() }
-        coVerify(exactly = 3) { musicLibraryRepository.clearLibraryCache() }
+        coVerify(exactly = 4) { downloadManager.deleteAll() }
+        coVerify(exactly = 4) { musicLibraryRepository.clearLibraryCache() }
+        coVerify(exactly = 4) { progressQueue.deleteAll() }
 
         vm.deleteAllData()
         advanceUntilIdle()
