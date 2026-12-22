@@ -101,8 +101,13 @@ object UrlSanitizer {
      * ponytail: what follows a login on the next line is hidden with it; accepted.
      */
     private val splitTextPattern = Regex(
-        """(?<!\S)\S++(?:[ \t]*+(?:\r\n|\r|\n)[ \t]*+(?!\[|at\s|Caused\s|[a-zA-Z][a-zA-Z0-9+.-]{0,20}://)\S++){1,7}""",
+        """(?<!\S)\S++(?:[ \t]*+(?:\r\n|\r|\n)[ \t]*+(?!$NEW_ENTRY)\S++){1,7}""",
     )
+
+    private const val NEW_ENTRY = """\[|at\s|Caused\s|[a-zA-Z][a-zA-Z0-9+.-]{0,20}://"""
+
+    /** A line that starts like this is never joined to the one above. */
+    private val newEntryPattern = Regex(NEW_ENTRY)
 
     private val sharableStreamSchemes = setOf("http", "https", "rtsp", "rtmp", "mms")
 
@@ -112,8 +117,9 @@ object UrlSanitizer {
      * Matching encoded variants would double every pattern and still miss mixed encodings. Tokens without
      * credentials keep their original encoding. Nested encodings are decoded up to [MAX_DECODE_DEPTH] deep.
      * JSON's escaped slashes and delimiters are always written plainly.
+     * [cutOff]: the text was cut short (a limited read), so its last line group is hidden like a long run's.
      */
-    fun redact(text: String): String = hideOnFailure { redact(hideLongRuns(text), 0) }
+    fun redact(text: String, cutOff: Boolean = false): String = hideOnFailure { redact(hideLongRuns(text, cutOff), 0) }
 
     /**
      * Android's regex engine (ICU) throws when its backtrack stack runs out: then nothing of the text is shown.
@@ -133,36 +139,37 @@ object UrlSanitizer {
     private const val MAX_RUN = 8_192
 
     /**
-     * A run without whitespace longer than [MAX_RUN] is hidden before cleaning, so no match can grow past it. So are
-     * the runs joined to it by line breaks: [hideSplitLogins] would have joined them, and one may hold half a login.
-     * ponytail: any line break joins here, also an empty line; hides a little more than the join would.
+     * A run without whitespace longer than [MAX_RUN] is hidden before cleaning, so no match can grow past it. With
+     * it goes the rest of the text from the start of its line group: a value after a hidden key can follow it on
+     * the same line (past a space) or on any later line (`"password"` `:` `"…"`, `Bearer` …), and each hidden line
+     * can hold half a login joined to the next one. A line group starts at a line [splitTextPattern] never joins to
+     * the line above: after a blank line, or one that starts a log entry, stack frame, cause or address. So the
+     * text before it cleans as it would whole. One pass, nothing kept but two indexes.
+     * Only ASCII space, tab, VT and FF end a run, so a run is never shorter than the regex engine's `\S+`.
      */
-    private fun hideLongRuns(text: String): String {
-        if (text.length <= MAX_RUN) return text
-        val runs = tokenPattern.findAll(text).map { it.range }.toList()
-        fun joined(i: Int) = (runs[i - 1].last + 1 until runs[i].first).any { text[it] == '\n' || text[it] == '\r' }
-        val hide = BooleanArray(runs.size)
-        for (i in runs.indices) {
-            if (hide[i] || runs[i].last - runs[i].first < MAX_RUN) continue
-            var a = i
-            while (a > 0 && joined(a)) a--
-            var b = i
-            while (b + 1 < runs.size && joined(b + 1)) b++
-            for (k in a..b) hide[k] = true
-        }
-        if (hide.none { it }) return text
-        val out = StringBuilder(text.length)
-        var copied = 0
+    private fun hideLongRuns(text: String, cutOff: Boolean): String {
+        if (text.length <= MAX_RUN && !cutOff) return text
+        var groupStart = 0
+        var run = 0
+        var blank = true
         var i = 0
-        while (i < runs.size) {
-            if (!hide[i]) { i++; continue }
-            var j = i
-            while (j + 1 < runs.size && hide[j + 1] && joined(j + 1)) j++
-            out.append(text, copied, runs[i].first).append(HIDDEN)
-            copied = runs[j].last + 1
-            i = j + 1
+        while (i < text.length) {
+            val c = text[i]
+            if (c == '\r' || c == '\n') {
+                i += if (c == '\r' && i + 1 < text.length && text[i + 1] == '\n') 2 else 1
+                var j = i
+                while (j < text.length && (text[j] == ' ' || text[j] == '\t')) j++
+                if (blank || newEntryPattern.matchesAt(text, j)) groupStart = i
+                run = 0
+                blank = true
+                continue
+            }
+            if (c == ' ' || c == '\t' || c == '\u000B' || c == '\u000C') run = 0
+            else if (++run > MAX_RUN) return text.substring(0, groupStart) + HIDDEN
+            if (c != ' ' && c != '\t') blank = false
+            i++
         }
-        return out.append(text, copied, text.length).toString()
+        return if (cutOff) text.substring(0, groupStart) + HIDDEN else text
     }
 
     private const val MAX_DECODE_DEPTH = 3

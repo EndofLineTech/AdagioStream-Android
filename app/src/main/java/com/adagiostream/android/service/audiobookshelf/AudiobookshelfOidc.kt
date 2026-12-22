@@ -107,14 +107,14 @@ class AudiobookshelfOidc @Inject constructor(client: OkHttpClient) {
                 }
                 // 3xx without Location — fall through to the body fallback.
             }
-            val body = resp.body.string()
             if (resp.code !in 200..399) {
                 throw AudiobookshelfApiException.OidcFailed(
                     step = "sign-in start",
                     statusCode = resp.code,
-                    detail = safeErrorDetail(body),
+                    detail = errorDetail(resp),
                 )
             }
+            val body = resp.body.string()
             val fromBody = authorizeUrlFromBody(body)
                 ?: throw AudiobookshelfApiException.OidcAuthUrlMissing
             Authorization(fromBody, cookieHeader)
@@ -203,14 +203,14 @@ class AudiobookshelfOidc @Inject constructor(client: OkHttpClient) {
         }
 
         perform(builder.build()).use { resp ->
-            val body = resp.body.string()
             if (resp.code !in 200..299) {
                 throw AudiobookshelfApiException.OidcFailed(
                     step = "token exchange",
                     statusCode = resp.code,
-                    detail = safeErrorDetail(body),
+                    detail = errorDetail(resp),
                 )
             }
+            val body = resp.body.string()
             // Same LoginResponse shape as POST /login: accessToken under
             // user.*, refreshToken top-level or under user.*.
             val payload = try {
@@ -261,11 +261,17 @@ class AudiobookshelfOidc @Inject constructor(client: OkHttpClient) {
      * single-lined, capped at 200 chars + "…". Never called on a success
      * body, so it can't leak a token payload.
      */
-    internal fun safeErrorDetail(body: String): String? {
-        // Cleaned whole, then cut: a cut first can leave half a login. The cleaner caps its own work.
-        val oneLine = UrlSanitizer.redact(body).trim().replace('\n', ' ').replace('\r', ' ')
+    internal fun safeErrorDetail(body: String, cutOff: Boolean = false): String? {
+        // Cleaned, then cut: a cut first can leave half a login. The cleaner hides the text at a read's cut itself.
+        val oneLine = UrlSanitizer.redact(body, cutOff).trim().replace('\n', ' ').replace('\r', ' ')
         if (oneLine.isEmpty()) return null
         return if (oneLine.length > 200) oneLine.take(200) + "…" else oneLine
+    }
+
+    /** At most [MAX_ERROR_BODY] bytes of an error body: a server can send any amount. */
+    private fun errorDetail(resp: Response): String? {
+        val bytes = resp.peekBody(MAX_ERROR_BODY).bytes()
+        return safeErrorDetail(String(bytes, Charsets.UTF_8), cutOff = bytes.size.toLong() == MAX_ERROR_BODY)
     }
 
     /** Executes on the no-redirect client, mapping transport errors to typed exceptions. */
@@ -278,6 +284,8 @@ class AudiobookshelfOidc @Inject constructor(client: OkHttpClient) {
     }
 
     companion object {
+        private const val MAX_ERROR_BODY = 64L * 1024
+
         /** Custom scheme the intent filter on MainActivity is registered for. */
         const val REDIRECT_URI = "adagiostream://oauth"
         const val CLIENT_ID = "AdagioStream"

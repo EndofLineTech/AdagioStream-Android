@@ -737,15 +737,47 @@ class UrlSanitizerTest {
     }
 
     @Test
-    fun `redact hides a run without spaces that is too long to clean, and keeps the rest (fy56)`() {
+    fun `redact hides a run without spaces that is too long to clean, and the rest of the text from its line group (fy56)`() {
         val long = "http://h/" + "a/".repeat(10_000) + "alice/s3cret/1.ts"
-        assertEquals("before (hidden) after", UrlSanitizer.redact("before $long after"))
+        assertEquals("(hidden)", UrlSanitizer.redact("before $long after"))
         // A login split over lines is hidden with the long run it is joined to (fy56 F1).
         val x = "x".repeat(9_000)
-        assertEquals("open (hidden) failed", UrlSanitizer.redact("open http://alice:s3cr\net@h/$x failed"))
-        assertEquals("open (hidden) failed", UrlSanitizer.redact("open http://alice:s3cr \n et@h/x\n$x failed"))
+        assertEquals("(hidden)", UrlSanitizer.redact("open http://alice:s3cr\net@h/$x failed"))
+        assertEquals("(hidden)", UrlSanitizer.redact("open http://alice:s3cr \n et@h/x\n$x failed"))
+        // Lines the cleaner never joins to the one above stay: after a blank line, a new log entry or a stack frame.
+        assertEquals("keep http://h/a.mp3\n\n(hidden)", UrlSanitizer.redact("keep http://h/a.mp3\n\nopen $x\nnext"))
+        assertEquals("[1] ok\n(hidden)", UrlSanitizer.redact("[1] ok\n[2] open $x\n[3] next"))
+        assertEquals("E: boom\n\tat a.B(C.kt:1)\n(hidden)", UrlSanitizer.redact("E: boom\n\tat a.B(C.kt:1)\n\tat $x\n\tat d.E"))
         val log = "line http://h/a.mp3 ok\n".repeat(100_000)
         assertEquals(log, UrlSanitizer.redact(log))
+    }
+
+    @Test
+    fun `redact shows nothing after a long run, also a value across a space (fy56 review 4)`() {
+        val pad = "{\"a\":\"" + "x".repeat(9_000) + "\","
+        for (text in listOf(
+            pad + "\"password\":\"correct horse battery staple\"}",
+            pad + "\"password\": \"correct horse battery staple\"}",
+            "http://h/" + "a/".repeat(5_000) + "live/alice/s3 cret/43.ts",
+            // Android's regex engine counts U+00A0 and U+2028 as spaces.
+            pad + "\u00A0\"password\":\"correct horse\"}",
+            pad + "\u2028\"password\":\"correct horse\"}",
+            // A key at the end of the long run, its value lines further on.
+            pad + "\"password\"\n\n:\n\n\"correct horse\"}",
+        )) {
+            val out = UrlSanitizer.redact(text)
+            assertEquals(text.take(40), "(hidden)", out)
+        }
+        // U+00A0 doesn't end a run: one run of 10,001 characters.
+        assertEquals("(hidden)", UrlSanitizer.redact("y".repeat(5_000) + "\u00A0" + "z".repeat(5_000)))
+    }
+
+    @Test
+    fun `redact counts a CRLF as one line break when hiding a long run (fy56 review 4)`() {
+        val x = "x".repeat(9_000)
+        // The login's halves are joined over the CRLF, so both go with the long run; the blank line before stays.
+        assertEquals("keep\r\n\r\n(hidden)", UrlSanitizer.redact("keep\r\n\r\nopen http://alice:s3cr\r\net@h/x $x"))
+        assertEquals("keep\r\n\r\n(hidden)", UrlSanitizer.redact("keep\r\n\r\nhttp://alice:s3cr\r\n$x"))
     }
 
     @Test
