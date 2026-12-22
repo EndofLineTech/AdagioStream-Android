@@ -126,9 +126,13 @@ class AudiobookDownloadQueue @Inject constructor(
                 currentCoroutineContext().ensureActive() // drainer itself cancelled → propagate
                 null // this record was cancelled via cancelAndRemove
             } catch (e: Exception) {
-                // Never strand the row in DOWNLOADING.
-                dao.updateStatus(row.id, DownloadStatus.FAILED, System.currentTimeMillis())
-                AudiobookDownloader.Outcome.Failed(e)
+                // Never strand the row in DOWNLOADING; only while the picked account owns it (beads_adagio-15nb).
+                val error = e.message ?: e::class.simpleName
+                if (dao.setDownloadStatus(row.id, row.accountId, DownloadStatus.FAILED, error, System.currentTimeMillis()) == 0) {
+                    AudiobookDownloader.Outcome.OwnerChanged
+                } else {
+                    AudiobookDownloader.Outcome.Failed(e)
+                }
             } finally {
                 job.complete()
                 // By identity (review L1): an overlapping drainer may have
@@ -168,10 +172,12 @@ fun AudiobookDownloadEntity.isPendingDownload(): Boolean =
     status == DownloadStatus.QUEUED || status == DownloadStatus.DOWNLOADING ||
         (status == DownloadStatus.FAILED && !isTerminallyFailed())
 
-/** Marks [recordId] terminally FAILED: its account isn't the active ABS account. */
-internal suspend fun failAccountUnavailable(dao: AudiobookDownloadDao, recordId: String): AudiobookDownloader.Outcome {
-    dao.getById(recordId)?.let {
-        dao.upsert(it.copy(status = DownloadStatus.FAILED, error = ACCOUNT_UNAVAILABLE_ERROR, updatedAt = System.currentTimeMillis()))
-    }
+/**
+ * Marks the picked [row] terminally FAILED: its account isn't the active ABS account. Only while that account still
+ * owns it (beads_adagio-15nb): another account's request since the pick stays QUEUED for that one.
+ */
+internal suspend fun failAccountUnavailable(dao: AudiobookDownloadDao, row: AudiobookDownloadEntity): AudiobookDownloader.Outcome {
+    val written = dao.setDownloadStatus(row.id, row.accountId, DownloadStatus.FAILED, ACCOUNT_UNAVAILABLE_ERROR, System.currentTimeMillis())
+    if (written == 0) return AudiobookDownloader.Outcome.OwnerChanged
     return AudiobookDownloader.Outcome.Failed(IllegalStateException(ACCOUNT_UNAVAILABLE_ERROR))
 }

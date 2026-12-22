@@ -94,7 +94,7 @@ class AudiobookDownloadWorker(
             if (activeId == null || api == null) return resultFor(anyFailed = true, runAttemptCount)
             val anyFailed = queue.drain(notify) { row, progress ->
                 if (row.accountId != activeId) {
-                    failAccountUnavailable(dao, row.id)
+                    failAccountUnavailable(dao, row)
                 } else {
                     download(row, api, progress)
                 }

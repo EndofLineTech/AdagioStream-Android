@@ -2,7 +2,6 @@ package com.adagiostream.android.service.download
 
 import com.adagiostream.android.service.audiobookshelf.AbsChapter
 import com.adagiostream.android.service.library.db.AudiobookDownloadDao
-import com.adagiostream.android.service.library.db.AudiobookDownloadEntity
 import com.adagiostream.android.service.library.db.DownloadStatus
 import kotlinx.coroutines.CancellationException
 
@@ -65,16 +64,7 @@ class AudiobookDownloader(
      * ([Outcome.OwnerChanged]) instead of fetching with this account's connection.
      */
     suspend fun download(libraryItemId: String, accountId: String): Outcome {
-        dao.insertIfAbsent(
-            AudiobookDownloadEntity(
-                id = libraryItemId,
-                accountId = accountId,
-                title = libraryItemId.ifBlank { UNKNOWN_TRACK_TITLE },
-                status = DownloadStatus.QUEUED,
-                createdAt = now(),
-                updatedAt = now(),
-            ),
-        )
+        // No row means it was deleted: never made again here (beads_adagio-rsgs); every write below then changes 0 rows.
         if (!DownloadPaths.isSafeRecordId(libraryItemId)) {
             return fail(libraryItemId, accountId, UnsafeDownloadPathException("invalid item id"))
         }
@@ -129,6 +119,11 @@ class AudiobookDownloader(
                     ?: throw UnsafeDownloadPathException("unresolvable file ${file.ino}")
             } catch (e: UnsafeDownloadPathException) {
                 return fail(libraryItemId, accountId, e)
+            }
+            // Still this account's before each fetch (beads_adagio-rsgs): a takeover stops it here, not a whole file
+            // later. Also shows Downloading again after a same-owner re-tap set it back to Queued.
+            if (dao.setDownloadStatus(libraryItemId, accountId, DownloadStatus.DOWNLOADING, null, now()) == 0) {
+                return Outcome.OwnerChanged
             }
             try {
                 files.delete(dest) // partial from a failed attempt — re-fetch whole

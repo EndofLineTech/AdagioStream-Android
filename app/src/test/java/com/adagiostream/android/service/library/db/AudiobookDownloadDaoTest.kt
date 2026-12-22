@@ -85,4 +85,18 @@ class AudiobookDownloadDaoTest {
         dao.deleteById("book1")
         assertNull(dao.getById("book1"))
     }
+
+    @Test
+    fun `insertOrRequestDownload makes a missing row and re-queues an existing one`() = runTest {
+        dao.insertOrRequestDownload(row().copy(status = DownloadStatus.QUEUED, currentTime = 0.0))
+        assertEquals(DownloadStatus.QUEUED, dao.getById("book1")!!.status)
+
+        dao.upsert(row().copy(status = DownloadStatus.FAILED, error = "HTTP 500"))
+        dao.insertOrRequestDownload(row().copy(title = "Stub", status = DownloadStatus.QUEUED, currentTime = 0.0, updatedAt = 2_000L))
+        val read = dao.getById("book1")!!
+        assertEquals(DownloadStatus.QUEUED, read.status)
+        assertNull(read.error)
+        assertEquals("My Book", read.title) // the existing manifest is kept
+        assertEquals(12.5, read.currentTime, 1e-9) // same account: its place is kept
+    }
 }

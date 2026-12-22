@@ -328,9 +328,17 @@ class DownloadPathSafetyTest {
         assertEquals(File(base, "t1.mp3").canonicalPath, dao.getById("t1")!!.localPath)
     }
 
+    /** The manager's request makes the row; the downloader never does (beads_adagio-rsgs). */
+    private suspend fun requested(id: String) = db.audiobookDownloadDao().insertOrRequestDownload(
+        com.adagiostream.android.service.library.db.AudiobookDownloadEntity(
+            id = id, accountId = "acct", title = "Book", status = DownloadStatus.QUEUED, createdAt = 1, updatedAt = 1,
+        ),
+    )
+
     @Test
     fun `audiobook download stores absolute file and cover paths`() = runTest {
         val dao = db.audiobookDownloadDao()
+        requested("li_1")
         val plan = AudiobookDownloader.Plan(
             title = "Book", author = null, duration = 10.0, chapters = emptyList(),
             files = listOf(AudiobookDownloadFile(index = 0, ino = "12", startOffset = 0.0, duration = 10.0, ext = "mp3")),
@@ -390,6 +398,7 @@ class DownloadPathSafetyTest {
     @Test
     fun `hostile audiobook ext falls back to audio and completes`() = runTest {
         val dao = db.audiobookDownloadDao()
+        requested("li_1")
         val plan = AudiobookDownloader.Plan(
             title = "Book", author = null, duration = 10.0, chapters = emptyList(),
             files = listOf(AudiobookDownloadFile(index = 0, ino = "12", startOffset = 0.0, duration = 10.0, ext = "a/b")),
@@ -403,23 +412,17 @@ class DownloadPathSafetyTest {
     }
 
     @Test
-    fun `hostile audiobook id fails before fetching the plan`() = runTest {
+    fun `hostile or empty audiobook id fails before fetching the plan`() = runTest {
         val dao = db.audiobookDownloadDao()
-        var fetches = 0
-        val outcome = AudiobookDownloader(
-            dao = dao, files = store, fetchPlan = { fetches++; error("must not fetch") }, fetchFile = { _, _ -> },
-        ).download("../li_1", "acct")
-        assertTrue(outcome is AudiobookDownloader.Outcome.Failed)
-        assertEquals(0, fetches)
-        assertEquals(DownloadStatus.FAILED, dao.getById("../li_1")!!.status)
-    }
-
-    @Test
-    fun `empty audiobook id fails with an Unknown Track title`() = runTest {
-        val dao = db.audiobookDownloadDao()
-        AudiobookDownloader(
-            dao = dao, files = store, fetchPlan = { error("no such item") }, fetchFile = { _, _ -> },
-        ).download("", "acct")
-        assertEquals("Unknown Track", dao.getById("")!!.title)
+        for (id in listOf("../li_1", "")) {
+            requested(id)
+            var fetches = 0
+            val outcome = AudiobookDownloader(
+                dao = dao, files = store, fetchPlan = { fetches++; error("must not fetch") }, fetchFile = { _, _ -> },
+            ).download(id, "acct")
+            assertTrue(outcome is AudiobookDownloader.Outcome.Failed)
+            assertEquals(0, fetches)
+            assertEquals(DownloadStatus.FAILED, dao.getById(id)!!.status)
+        }
     }
 }
