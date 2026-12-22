@@ -822,6 +822,7 @@ class AudioPlaybackService : MediaLibraryService() {
         DebugLogger.log("onDestroy() - releasing session and cancelling scope", AUTO)
         carConnection.detach()
         serviceScope.cancel()
+        sessionPlayer?.stopWatching()
         mediaLibrarySession?.run {
             player.release()
             release()
@@ -1026,109 +1027,24 @@ class AudioPlaybackService : MediaLibraryService() {
             DebugLogger.log("onAddMediaItems() - ${mediaItems.size} item(s) from ${controller.packageName}", AUTO)
             mediaItems.forEach { DebugLogger.log("  mediaId=${it.mediaId}, title=${it.mediaMetadata.title}, uri=${UrlSanitizer.address(it.localConfiguration?.uri?.toString())}", AUTO) }
 
-            // Music library track tap (baw.7.1) — always a single tapped item;
-            // routed separately from the IPTV channel-resolution path below since
-            // the queue comes from musicPlaybackCoordinator, not vlcPlayerWrapper directly.
-            val tappedItem = mediaItems.singleOrNull()
-
-            // Audiobook tap (beads_adagio-59p.1.7): resume via the shared
-            // AudiobookPlaybackLauncher path — same as the detail screen's
-            // Resume button (resumeOverride null so the server position wins).
-            // The launch is fire-and-forget: VLCSessionPlayer rebuilds the
-            // session state from PlaybackSource.Audiobook once the coordinator
-            // opens the session, so the returned item is only the tap echo.
-            if (tappedItem != null && tappedItem.mediaId.startsWith(AudiobookAutoMediaMapper.AUDIOBOOK_BOOK_PREFIX)) {
-                val bookId = AudiobookAutoMediaMapper.bookIdFrom(tappedItem.mediaId)
-                // The account the row was browsed from (beads_adagio-wrmk, CarPlay parity).
-                val account = AudiobookAutoMediaMapper.accountFor(AudiobookAutoMediaMapper.accountIdFrom(tappedItem.mediaId), accountManager.accounts.value)
-                if (account != null) {
-                    audiobookPlaybackLauncher.play(account, bookId, null) // the coordinator handles its errors
-                } else {
-                    DebugLogger.log("ABS Auto book tap: its Audiobookshelf account is gone or turned off", AUTO)
-                }
-                return Futures.immediateFuture(listOf(tappedItem))
-            }
-
-            // Podcast episode tap (beads_adagio-59p.2.4): play via the shared
-            // PodcastPlaybackLauncher, building the show's playback context from
-            // the episode list we already fetched to render this node — so the
-            // car gets the exact whole-show auto-play-next the phone gets. The
-            // media id carries BOTH show and episode id.
-            if (tappedItem != null && tappedItem.mediaId.startsWith(PodcastAutoMediaMapper.PODCAST_EPISODE_PREFIX)) {
-                val (showId, episodeId) = PodcastAutoMediaMapper.episodeIdsFrom(tappedItem.mediaId)
-                val account = AudiobookAutoMediaMapper.accountFor(PodcastAutoMediaMapper.accountIdFrom(tappedItem.mediaId), accountManager.accounts.value)
-                if (account != null) {
-                    serviceScope.launch {
-                        // Cached episodes were populated when the episode-list
-                        // node was browsed; a null context lets the coordinator
-                        // fetch the show itself (its own fetchPodcastContext) so
-                        // a cold tap still auto-plays-next.
-                        val context = cachedPodcastEpisodes[showId]?.let { episodes ->
-                            PodcastPlaybackContext(
-                                libraryItemId = showId,
-                                showTitle = cachedPodcastShows.values.flatten().firstOrNull { it.id == showId }?.title,
-                                episodes = episodes,
-                                order = persistenceService.loadSettings().podcastEpisodeSortOrder,
-                            )
-                        }
-                        podcastPlaybackLauncher.play(account, showId, episodeId, context) // the coordinator handles its errors
-                    }
-                } else {
-                    DebugLogger.log("ABS Auto episode tap: its Audiobookshelf account is gone or turned off", AUTO)
-                }
-                return Futures.immediateFuture(listOf(tappedItem))
-            }
-
-            if (tappedItem != null && tappedItem.mediaId.startsWith(MusicAutoMediaMapper.MUSIC_TRACK_PREFIX)) {
-                val future = SettableFuture.create<List<MediaItem>>()
-                serviceScope.launch {
-                    future.set(listOf(handleMusicTrackTap(tappedItem)))
-                }
-                return future
-            }
-
             val future = SettableFuture.create<List<MediaItem>>()
-            serviceScope.launch {
-                // Wait for channels to load before resolving media items
-                accountManager.awaitInitialLoad()
-                val allChannels = accountManager.channels.value
-                DebugLogger.log("  Channel pool: ${allChannels.size} channels loaded", AUTO)
-                val customChannels = customPlaylistManager.playlists.value
-                    .flatMap { playlist ->
-                        playlist.groups.flatMap { group -> group.entries.map { it.asChannel(group.name) } }
-                    }
-                val allSearchable = allChannels + customChannels
-                val resolved = mediaItems.map { item ->
-                    val channel = requestedChannel(item.mediaId, allSearchable)
-                    if (channel != null) {
-                        DebugLogger.log("  Resolved channel: ${channel.name} (group=${channel.group})", AUTO)
-                        val fromFavorites = item.mediaId.startsWith(FAVORITE_ITEM_PREFIX)
-                        vlcPlayerWrapper.setChannelList(channelListForContext(channel, fromFavorites))
-                        vlcPlayerWrapper.play(channel)
-                        val subtitle = channelSubtitle(channel)
-                        item.buildUpon()
-                            .setUri(channel.streamURL)
-                            .setMediaMetadata(
-                                MediaMetadata.Builder()
-                                    .setTitle(channel.name)
-                                    .setStation(channel.name)
-                                    .setArtist(subtitle)
-                                    .setSubtitle(subtitle)
-                                    .setMediaType(MediaMetadata.MEDIA_TYPE_RADIO_STATION)
-                                    .setIsPlayable(true)
-                                    .apply { channel.logoURL?.let { setArtworkUri(CoverProvider.uriFor(it)) } }
-                                    .build()
-                            )
-                            .build()
-                    } else {
-                        DebugLogger.log("  WARN: No channel found for mediaId=${item.mediaId}", AUTO)
-                        item
-                    }
+            var answer = mediaItems // until something is found
+            val job = serviceScope.launch {
+                try {
+                    answer = playTaps(mediaItems)
+                } catch (e: Exception) {
+                    DebugLogger.log("onAddMediaItems() - nothing played: ${e::class.simpleName}", AUTO)
                 }
-                // Media3 plays inside this call: a tap that found nothing (its own item back) must not resume what was paused.
-                sessionPlayer?.ignoresPlay = resolved.zip(mediaItems).all { (out, asked) -> out === asked }
-                future.set(resolved)
-                sessionPlayer?.ignoresPlay = false
+            }
+            // baw.14: answered however this ends. An item answered as asked started nothing here: nothing was found,
+            // or a launcher opens it. Media3 plays inside this call, and a play must not resume what was paused.
+            job.invokeOnCompletion {
+                sessionPlayer?.ignoresPlay = answer.zip(mediaItems).all { (out, asked) -> out === asked }
+                try {
+                    future.set(answer)
+                } finally {
+                    sessionPlayer?.ignoresPlay = false
+                }
             }
             return future
         }
@@ -1169,8 +1085,11 @@ class AudioPlaybackService : MediaLibraryService() {
             job.invokeOnCompletion {
                 playRequests -= job
                 sessionPlayer?.ignoresPlay = answer.mediaItems.isEmpty()
-                future.set(answer) // Media3 plays inside this call
-                sessionPlayer?.ignoresPlay = false
+                try {
+                    future.set(answer) // Media3 plays inside this call
+                } finally {
+                    sessionPlayer?.ignoresPlay = false
+                }
             }
             return future
         }
@@ -1509,6 +1428,104 @@ class AudioPlaybackService : MediaLibraryService() {
             }
 
             else -> emptyList()
+        }
+    }
+
+    /**
+     * Plays the tapped [mediaItems] and answers each with what it found, or itself when nothing was found.
+     * A book or episode is answered as asked too: its launcher opens it, not the play Media3 sends after.
+     */
+    private suspend fun playTaps(mediaItems: List<MediaItem>): List<MediaItem> {
+        // Music library track tap (baw.7.1) — always a single tapped item;
+        // routed separately from the IPTV channel-resolution path below since
+        // the queue comes from musicPlaybackCoordinator, not vlcPlayerWrapper directly.
+        val tappedItem = mediaItems.singleOrNull()
+
+        // Audiobook tap (beads_adagio-59p.1.7): resume via the shared
+        // AudiobookPlaybackLauncher path — same as the detail screen's
+        // Resume button (resumeOverride null so the server position wins).
+        // The launch is fire-and-forget: VLCSessionPlayer rebuilds the
+        // session state from PlaybackSource.Audiobook once the coordinator
+        // opens the session, so the returned item is only the tap echo.
+        if (tappedItem != null && tappedItem.mediaId.startsWith(AudiobookAutoMediaMapper.AUDIOBOOK_BOOK_PREFIX)) {
+            val bookId = AudiobookAutoMediaMapper.bookIdFrom(tappedItem.mediaId)
+            // The account the row was browsed from (beads_adagio-wrmk, CarPlay parity).
+            val account = AudiobookAutoMediaMapper.accountFor(AudiobookAutoMediaMapper.accountIdFrom(tappedItem.mediaId), accountManager.accounts.value)
+            if (account != null) {
+                audiobookPlaybackLauncher.play(account, bookId, null) // the coordinator handles its errors
+            } else {
+                DebugLogger.log("ABS Auto book tap: its Audiobookshelf account is gone or turned off", AUTO)
+            }
+            return mediaItems
+        }
+
+        // Podcast episode tap (beads_adagio-59p.2.4): play via the shared
+        // PodcastPlaybackLauncher, building the show's playback context from
+        // the episode list we already fetched to render this node — so the
+        // car gets the exact whole-show auto-play-next the phone gets. The
+        // media id carries BOTH show and episode id.
+        if (tappedItem != null && tappedItem.mediaId.startsWith(PodcastAutoMediaMapper.PODCAST_EPISODE_PREFIX)) {
+            val (showId, episodeId) = PodcastAutoMediaMapper.episodeIdsFrom(tappedItem.mediaId)
+            val account = AudiobookAutoMediaMapper.accountFor(PodcastAutoMediaMapper.accountIdFrom(tappedItem.mediaId), accountManager.accounts.value)
+            if (account != null) {
+                // Cached episodes were populated when the episode-list
+                // node was browsed; a null context lets the coordinator
+                // fetch the show itself (its own fetchPodcastContext) so
+                // a cold tap still auto-plays-next.
+                val context = cachedPodcastEpisodes[showId]?.let { episodes ->
+                    PodcastPlaybackContext(
+                        libraryItemId = showId,
+                        showTitle = cachedPodcastShows.values.flatten().firstOrNull { it.id == showId }?.title,
+                        episodes = episodes,
+                        order = persistenceService.loadSettings().podcastEpisodeSortOrder,
+                    )
+                }
+                podcastPlaybackLauncher.play(account, showId, episodeId, context) // the coordinator handles its errors
+            } else {
+                DebugLogger.log("ABS Auto episode tap: its Audiobookshelf account is gone or turned off", AUTO)
+            }
+            return mediaItems
+        }
+
+        if (tappedItem != null && tappedItem.mediaId.startsWith(MusicAutoMediaMapper.MUSIC_TRACK_PREFIX)) {
+            return listOf(handleMusicTrackTap(tappedItem))
+        }
+
+        // Wait for channels to load before resolving media items
+        accountManager.awaitInitialLoad()
+        val allChannels = accountManager.channels.value
+        DebugLogger.log("  Channel pool: ${allChannels.size} channels loaded", AUTO)
+        val customChannels = customPlaylistManager.playlists.value
+            .flatMap { playlist ->
+                playlist.groups.flatMap { group -> group.entries.map { it.asChannel(group.name) } }
+            }
+        val allSearchable = allChannels + customChannels
+        return mediaItems.map { item ->
+            val channel = requestedChannel(item.mediaId, allSearchable)
+            if (channel != null) {
+                DebugLogger.log("  Resolved channel: ${channel.name} (group=${channel.group})", AUTO)
+                val fromFavorites = item.mediaId.startsWith(FAVORITE_ITEM_PREFIX)
+                vlcPlayerWrapper.setChannelList(channelListForContext(channel, fromFavorites))
+                vlcPlayerWrapper.play(channel)
+                val subtitle = channelSubtitle(channel)
+                item.buildUpon()
+                    .setUri(channel.streamURL)
+                    .setMediaMetadata(
+                        MediaMetadata.Builder()
+                            .setTitle(channel.name)
+                            .setStation(channel.name)
+                            .setArtist(subtitle)
+                            .setSubtitle(subtitle)
+                            .setMediaType(MediaMetadata.MEDIA_TYPE_RADIO_STATION)
+                            .setIsPlayable(true)
+                            .apply { channel.logoURL?.let { setArtworkUri(CoverProvider.uriFor(it)) } }
+                            .build()
+                    )
+                    .build()
+            } else {
+                DebugLogger.log("  WARN: No channel found for mediaId=${item.mediaId}", AUTO)
+                item
+            }
         }
     }
 

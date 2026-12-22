@@ -4,7 +4,15 @@ import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.EPGEntry
+import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.service.navidrome.Track
+import com.adagiostream.android.service.player.PlaybackSource
+import com.adagiostream.android.service.player.TimeShiftStatus
+import com.adagiostream.android.service.player.VLCPlayerWrapper
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 object TestFixtures {
 
@@ -151,4 +159,24 @@ object TestFixtures {
         start = start,
         end = end,
     )
+
+    /**
+     * A relaxed wrapper with real flows for the five VLCSessionPlayer collects (beads_adagio-abrl). A relaxed
+     * mock's StateFlow throws when collected on Main, and coroutines-test reports it in a later test.
+     */
+    fun vlcWrapper(
+        playbackState: StateFlow<PlaybackState> = MutableStateFlow(PlaybackState.Idle),
+        currentChannel: StateFlow<Channel?> = MutableStateFlow(null),
+        channelList: StateFlow<List<Channel>> = MutableStateFlow(emptyList()),
+        playbackSource: StateFlow<PlaybackSource?> = MutableStateFlow(null),
+        timeShiftStatus: StateFlow<TimeShiftStatus?> = MutableStateFlow(null),
+        block: VLCPlayerWrapper.() -> Unit = {},
+    ): VLCPlayerWrapper = mockk(relaxed = true) {
+        every { this@mockk.playbackState } returns playbackState
+        every { this@mockk.currentChannel } returns currentChannel
+        every { this@mockk.channelList } returns channelList
+        every { this@mockk.playbackSource } returns playbackSource
+        every { this@mockk.timeShiftStatus } returns timeShiftStatus
+        block()
+    }
 }

@@ -38,13 +38,12 @@ class SessionCommandRoutingTest {
     }
 
     private fun player(source: PlaybackSource, channel: Channel? = null): Pair<VLCSessionPlayer, VLCPlayerWrapper> {
-        val wrapper = mockk<VLCPlayerWrapper>(relaxed = true) {
-            every { playbackSource } returns MutableStateFlow(source)
-            every { playbackState } returns MutableStateFlow<PlaybackState>(PlaybackState.Playing)
-            every { currentChannel } returns MutableStateFlow(channel)
-            every { timeShiftStatus } returns MutableStateFlow<TimeShiftStatus?>(null)
-            every { channelList } returns MutableStateFlow(listOf(radioA, radioB))
-        }
+        val wrapper = TestFixtures.vlcWrapper(
+            playbackSource = MutableStateFlow(source),
+            playbackState = MutableStateFlow<PlaybackState>(PlaybackState.Playing),
+            currentChannel = MutableStateFlow(channel),
+            channelList = MutableStateFlow(listOf(radioA, radioB)),
+        )
         val p = VLCSessionPlayer(wrapper, coordinator = music, audiobookCoordinator = books)
         shadowOf(Looper.getMainLooper()).idle()
         return p to wrapper

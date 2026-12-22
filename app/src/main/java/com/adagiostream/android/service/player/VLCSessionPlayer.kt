@@ -24,6 +24,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -61,6 +62,13 @@ class VLCSessionPlayer(
 
     /** Media3 plays after any answer to a play request: not after one that gave up (parity-t68.14). */
     var ignoresPlay = false
+
+    /**
+     * The items set last were an answer that gave up. A Media3 controller (AAOS, Wear) sends its play() after
+     * setting them, not inside the answer, so that play is ignored too (beads_adagio-51j8). The next play or
+     * pause ends it.
+     */
+    private var ignoresNextPlay = false
 
     private var builtChannels: List<Channel> = emptyList()
     private var builtItems: List<MediaItemData> = emptyList()
@@ -464,6 +472,7 @@ class VLCSessionPlayer(
         startPositionMs: Long,
     ): ListenableFuture<*> {
         // Playback is handled by VLCPlayerWrapper.play() via the service callback
+        ignoresNextPlay = ignoresPlay
         return Futures.immediateVoidFuture()
     }
 
@@ -474,10 +483,11 @@ class VLCSessionPlayer(
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
         DebugLogger.log("handleSetPlayWhenReady($playWhenReady), ignoresPlay=$ignoresPlay", AUTO)
         if (playWhenReady) {
-            if (!ignoresPlay) vlcWrapper.resume()
+            if (!ignoresPlay && !ignoresNextPlay) vlcWrapper.resume()
         } else {
             vlcWrapper.pause()
         }
+        ignoresNextPlay = false
         return Futures.immediateVoidFuture()
     }
 
@@ -571,6 +581,12 @@ class VLCSessionPlayer(
         invalidateState()
         return Futures.immediateVoidFuture()
     }
+
+    /**
+     * Stops following the wrapper, which outlives this player (beads_adagio-abrl). Not in [handleRelease]:
+     * without COMMAND_RELEASE, [release] never calls it.
+     */
+    fun stopWatching() = scope.cancel()
 
     override fun handleRelease(): ListenableFuture<*> {
         DebugLogger.log("handleRelease()", AUTO)

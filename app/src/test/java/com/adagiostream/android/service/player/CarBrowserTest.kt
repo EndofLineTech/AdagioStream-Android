@@ -12,7 +12,6 @@ import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.ChannelGroup
 import com.adagiostream.android.model.LovedTrack
-import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.model.TrackMetadata
 import com.adagiostream.android.service.audiobookshelf.AbsEpisode
 import com.adagiostream.android.service.audiobookshelf.AbsLibrary
@@ -59,12 +58,7 @@ class CarBrowserTest {
     private val music = mockk<MusicPlaybackCoordinator>(relaxed = true)
     private val playing = MutableStateFlow(emptyMap<String, TrackMetadata>())
     private val queues = mutableListOf<List<Channel>>()
-    private val wrapper = mockk<VLCPlayerWrapper>(relaxed = true) {
-        every { playbackSource } returns MutableStateFlow(null)
-        every { timeShiftStatus } returns MutableStateFlow<TimeShiftStatus?>(null)
-        every { playbackState } returns MutableStateFlow<PlaybackState>(PlaybackState.Idle)
-        every { currentChannel } returns MutableStateFlow<Channel?>(null)
-        every { channelList } returns MutableStateFlow(emptyList())
+    private val wrapper = TestFixtures.vlcWrapper {
         every { setChannelList(any()) } answers { queues += firstArg<List<Channel>>() }
     }
     private val service = Robolectric.buildService(AudioPlaybackService::class.java).get().apply {

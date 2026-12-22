@@ -33,15 +33,40 @@ import org.robolectric.Shadows.shadowOf
 @RunWith(RobolectricTestRunner::class)
 class VLCSessionPlayerTest {
 
+    /** beads_adagio-abrl: the wrapper outlives the player; its flows must not keep updating a dead one. */
+    @Test
+    fun `a player that stops watching lets go of the wrapper's flows`() {
+        val state = MutableStateFlow<PlaybackState>(PlaybackState.Playing)
+        val player = VLCSessionPlayer(TestFixtures.vlcWrapper(playbackState = state))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(1, state.subscriptionCount.value)
+
+        player.stopWatching()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(0, state.subscriptionCount.value)
+    }
+
+    /** beads_adagio-51j8: a Media3 controller's play comes after the items it set; a pause ends the wait for it. */
+    @Test
+    fun `only the play right after a set that found nothing is ignored`() {
+        val wrapper = TestFixtures.vlcWrapper(playbackState = MutableStateFlow(PlaybackState.Paused))
+        val player = VLCSessionPlayer(wrapper)
+        shadowOf(Looper.getMainLooper()).idle()
+        val gone = androidx.media3.common.MediaItem.Builder().setMediaId("gone").build()
+
+        player.ignoresPlay = true
+        player.setMediaItems(listOf(gone))
+        player.ignoresPlay = false
+        player.pause()
+        player.play()
+        io.mockk.verify(exactly = 1) { wrapper.resume() }
+    }
+
     @Test
     fun `playing state with no content reports IDLE instead of crashing`() {
-        val wrapper = mockk<VLCPlayerWrapper>(relaxed = true) {
-            every { playbackSource } returns MutableStateFlow(null)
-            every { timeShiftStatus } returns MutableStateFlow<TimeShiftStatus?>(null)
-            every { playbackState } returns MutableStateFlow<PlaybackState>(PlaybackState.Playing)
-            every { currentChannel } returns MutableStateFlow<Channel?>(null)
-            every { channelList } returns MutableStateFlow(emptyList())
-        }
+        val wrapper = TestFixtures.vlcWrapper(
+            playbackState = MutableStateFlow<PlaybackState>(PlaybackState.Playing),
+        )
 
         val player = VLCSessionPlayer(wrapper)
         // Run the Main-dispatcher collectors so currentPlaybackState becomes READY.
@@ -63,13 +88,11 @@ class VLCSessionPlayerTest {
     fun `duplicate channel ids build a valid playlist instead of crashing`() {
         val dupA = Channel(id = "sxm-1", name = "The Highway", streamURL = "http://a", group = "SXM")
         val dupB = Channel(id = "sxm-1", name = "The Highway", streamURL = "http://b", group = "SXM")
-        val wrapper = mockk<VLCPlayerWrapper>(relaxed = true) {
-            every { playbackSource } returns MutableStateFlow(null)
-            every { timeShiftStatus } returns MutableStateFlow<TimeShiftStatus?>(null)
-            every { playbackState } returns MutableStateFlow<PlaybackState>(PlaybackState.Playing)
-            every { currentChannel } returns MutableStateFlow<Channel?>(dupA)
-            every { channelList } returns MutableStateFlow(listOf(dupA, dupB))
-        }
+        val wrapper = TestFixtures.vlcWrapper(
+            playbackState = MutableStateFlow<PlaybackState>(PlaybackState.Playing),
+            currentChannel = MutableStateFlow<Channel?>(dupA),
+            channelList = MutableStateFlow(listOf(dupA, dupB)),
+        )
 
         val player = VLCSessionPlayer(wrapper)
         shadowOf(Looper.getMainLooper()).idle()
@@ -85,13 +108,11 @@ class VLCSessionPlayerTest {
         val stations = List(3) { Channel(id = "c$it", name = "C$it", streamURL = "http://$it", group = "G") }
         val current = MutableStateFlow<Channel?>(stations[0])
         val list = MutableStateFlow(stations)
-        val player = VLCSessionPlayer(mockk(relaxed = true) {
-            every { playbackSource } returns MutableStateFlow(null)
-            every { timeShiftStatus } returns MutableStateFlow<TimeShiftStatus?>(null)
-            every { playbackState } returns MutableStateFlow<PlaybackState>(PlaybackState.Playing)
-            every { currentChannel } returns current
-            every { channelList } returns list
-        })
+        val player = VLCSessionPlayer(TestFixtures.vlcWrapper(
+            playbackState = MutableStateFlow<PlaybackState>(PlaybackState.Playing),
+            currentChannel = current,
+            channelList = list,
+        ))
         shadowOf(Looper.getMainLooper()).idle()
         val before = player.getMediaItemAt(2)
 
@@ -109,13 +130,11 @@ class VLCSessionPlayerTest {
     @Test
     fun `a station that is no longer in the list shows itself, not the first one`() {
         val stations = List(3) { Channel(id = "c$it", name = "C$it", streamURL = "http://$it", group = "G") }
-        val player = VLCSessionPlayer(mockk(relaxed = true) {
-            every { playbackSource } returns MutableStateFlow(null)
-            every { timeShiftStatus } returns MutableStateFlow<TimeShiftStatus?>(null)
-            every { playbackState } returns MutableStateFlow<PlaybackState>(PlaybackState.Playing)
-            every { currentChannel } returns MutableStateFlow<Channel?>(stations[0])
-            every { channelList } returns MutableStateFlow(stations.drop(1))
-        })
+        val player = VLCSessionPlayer(TestFixtures.vlcWrapper(
+            playbackState = MutableStateFlow<PlaybackState>(PlaybackState.Playing),
+            currentChannel = MutableStateFlow<Channel?>(stations[0]),
+            channelList = MutableStateFlow(stations.drop(1)),
+        ))
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals("c0", player.currentMediaItem?.mediaId)
     }
@@ -131,13 +150,7 @@ class VLCSessionPlayerTest {
         val book = PlaybackSource.Audiobook("book-1", "Book", null, "Ch 1", 3600.0, null)
         val state = MutableStateFlow<PlaybackState>(PlaybackState.Buffering)
         val source = MutableStateFlow<PlaybackSource?>(book)
-        val wrapper = mockk<VLCPlayerWrapper>(relaxed = true) {
-            every { playbackSource } returns source
-            every { timeShiftStatus } returns MutableStateFlow<TimeShiftStatus?>(null)
-            every { playbackState } returns state
-            every { currentChannel } returns MutableStateFlow<Channel?>(null)
-            every { channelList } returns MutableStateFlow(emptyList())
-        }
+        val wrapper = TestFixtures.vlcWrapper(playbackSource = source, playbackState = state)
         val player = VLCSessionPlayer(wrapper)
         val errors = mutableListOf<PlaybackException?>()
         player.addListener(object : Player.Listener {
@@ -183,13 +196,13 @@ class VLCSessionPlayerTest {
         val channel = Channel(id = "a", name = "Jazz FM", streamURL = "http://a", group = "Jazz")
         val state = MutableStateFlow<PlaybackState>(PlaybackState.Playing)
         val shift = MutableStateFlow<TimeShiftStatus?>(null)
-        val wrapper = mockk<VLCPlayerWrapper>(relaxed = true) {
-            every { playbackSource } returns MutableStateFlow(PlaybackSource.Radio(channel))
-            every { playbackState } returns state
-            every { timeShiftStatus } returns shift
-            every { currentChannel } returns MutableStateFlow<Channel?>(channel)
-            every { channelList } returns MutableStateFlow(listOf(channel))
-        }
+        val wrapper = TestFixtures.vlcWrapper(
+            playbackSource = MutableStateFlow(PlaybackSource.Radio(channel)),
+            playbackState = state,
+            timeShiftStatus = shift,
+            currentChannel = MutableStateFlow<Channel?>(channel),
+            channelList = MutableStateFlow(listOf(channel)),
+        )
         val player = VLCSessionPlayer(wrapper)
         fun subtitle(): String {
             shadowOf(Looper.getMainLooper()).idle()
@@ -218,13 +231,12 @@ class VLCSessionPlayerTest {
             every { trackMetadata } returns MutableStateFlow(emptyMap())
             every { appSettings } returns MutableStateFlow(AppSettings())
         }
-        val wrapper = mockk<VLCPlayerWrapper>(relaxed = true) {
-            every { playbackSource } returns MutableStateFlow(PlaybackSource.Radio(channel))
-            every { playbackState } returns MutableStateFlow<PlaybackState>(PlaybackState.Playing)
-            every { timeShiftStatus } returns MutableStateFlow<TimeShiftStatus?>(null)
-            every { currentChannel } returns MutableStateFlow<Channel?>(channel)
-            every { channelList } returns MutableStateFlow(listOf(channel))
-        }
+        val wrapper = TestFixtures.vlcWrapper(
+            playbackSource = MutableStateFlow(PlaybackSource.Radio(channel)),
+            playbackState = MutableStateFlow<PlaybackState>(PlaybackState.Playing),
+            currentChannel = MutableStateFlow<Channel?>(channel),
+            channelList = MutableStateFlow(listOf(channel)),
+        )
         val player = VLCSessionPlayer(wrapper, accountManager = accounts)
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals("Late Night Jazz", player.mediaMetadata.title.toString())
@@ -247,13 +259,12 @@ class VLCSessionPlayerTest {
                 every { trackMetadata } returns MutableStateFlow(tracks)
                 every { appSettings } returns MutableStateFlow(AppSettings())
             }
-            val wrapper = mockk<VLCPlayerWrapper>(relaxed = true) {
-                every { playbackSource } returns MutableStateFlow(source)
-                every { playbackState } returns MutableStateFlow<PlaybackState>(PlaybackState.Playing)
-                every { timeShiftStatus } returns MutableStateFlow<TimeShiftStatus?>(null)
-                every { currentChannel } returns MutableStateFlow(channel)
-                every { channelList } returns MutableStateFlow(listOfNotNull(channel))
-            }
+            val wrapper = TestFixtures.vlcWrapper(
+                playbackSource = MutableStateFlow(source),
+                playbackState = MutableStateFlow<PlaybackState>(PlaybackState.Playing),
+                currentChannel = MutableStateFlow(channel),
+                channelList = MutableStateFlow(listOfNotNull(channel)),
+            )
             val player = VLCSessionPlayer(wrapper, music, accounts)
             shadowOf(Looper.getMainLooper()).idle()
             return player.mediaMetadata.artworkUri.toString()
