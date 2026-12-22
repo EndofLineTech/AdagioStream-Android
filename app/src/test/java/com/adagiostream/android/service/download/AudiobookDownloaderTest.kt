@@ -199,9 +199,9 @@ class AudiobookDownloaderTest {
         // In-memory Room doesn't hit a cancellation check here; on device the
         // upsert's dispatcher hop does — model that with a yield.
         val cancellableDao = object : AudiobookDownloadDao by dao {
-            override suspend fun upsert(record: com.adagiostream.android.service.library.db.AudiobookDownloadEntity) {
+            override suspend fun setFiles(id: String, accountId: String, filesJson: String, updatedAt: Long): Int {
                 kotlinx.coroutines.yield()
-                dao.upsert(record)
+                return dao.setFiles(id, accountId, filesJson, updatedAt)
             }
         }
         val d = AudiobookDownloader(
@@ -273,20 +273,6 @@ class AudiobookDownloaderTest {
         assertFalse(files.exists("book/0.m4b"))
     }
 
-    // beads_adagio-odkb: a row whose manifest is rebuilt for a new owner does not keep the old owner's place.
-    @Test
-    fun `odkb - a fresh manifest for another account does not inherit the old place`() = runTest {
-        dao.upsert(
-            AudiobookDownloadEntity(
-                id = "book1", accountId = "acct1", title = "B", status = DownloadStatus.QUEUED,
-                currentTime = 300.0, createdAt = 1, updatedAt = 1,
-            ),
-        )
-        downloader().download("book1", "acct2")
-        val row = dao.getById("book1")!!
-        assertEquals("acct2", row.accountId)
-        assertEquals(0.0, row.currentTime, 1e-9)
-    }
 
     @Test
     fun `odkb - a fresh manifest for the same account keeps its place`() = runTest {
@@ -298,5 +284,132 @@ class AudiobookDownloaderTest {
         )
         downloader().download("book1", "acct1")
         assertEquals(300.0, dao.getById("book1")!!.currentTime, 1e-9)
+    }
+
+    // ---- beads_adagio-cmk6: the downloader writes only the download fields ----
+
+    private suspend fun seed(
+        owner: String,
+        place: Double,
+        status: String = DownloadStatus.QUEUED,
+        withManifest: Boolean = false,
+    ) = dao.upsert(
+        AudiobookDownloadEntity(
+            id = "book1", accountId = owner, title = "B", status = status,
+            filesJson = if (withManifest) encodeManifestFiles(plan.files) else "[]",
+            currentTime = place, createdAt = 1, updatedAt = 1,
+        ),
+    )
+
+    private fun manager() = AudiobookDownloadManager(io.mockk.mockk(), dao, files, AudiobookDownloadQueue(dao)).also { it.kick = {} }
+
+    private fun account(id: String) = com.adagiostream.android.model.Account(
+        id, id, com.adagiostream.android.model.AccountType.Audiobookshelf(host = "https://abs.example.test", username = "user-$id"),
+    )
+
+    /** A downloader whose first file lands [meanwhile] — something another part of the app does mid-download. */
+    private fun downloaderWhile(meanwhile: suspend () -> Unit) = AudiobookDownloader(
+        dao = dao,
+        files = files,
+        fetchPlan = { planFetches++; plan },
+        fetchFile = { file, dest ->
+            fetchedInos += file.ino
+            files.append(dest, ByteArray(64) { 1 }, 64)
+            if (file.ino == "10") meanwhile()
+        },
+        now = { clock },
+    )
+
+    @Test
+    fun `cmk6 - a place saved while the book downloads is kept`() = runTest {
+        seed("acct1", place = 10.0)
+        val outcome = downloaderWhile { dao.updateCurrentTime("book1", "acct1", 120.0, 2) }.download("book1", "acct1")
+        assertTrue(outcome is AudiobookDownloader.Outcome.Complete)
+        assertEquals(120.0, dao.getById("book1")!!.currentTime, 1e-9)
+    }
+
+    @Test
+    fun `cmk6 - the resume path (manifest present) keeps a place saved meanwhile`() = runTest {
+        seed("acct1", place = 10.0, withManifest = true)
+        downloaderWhile { dao.updateCurrentTime("book1", "acct1", 120.0, 2) }.download("book1", "acct1")
+        val row = dao.getById("book1")!!
+        assertEquals(0, planFetches)
+        assertEquals(DownloadStatus.COMPLETED, row.status)
+        assertEquals(120.0, row.currentTime, 1e-9)
+    }
+
+    @Test
+    fun `cmk6 - another account asking mid-download is not undone, and the old owner stops fetching`() = runTest {
+        seed("acct1", place = 10.0)
+        val outcome = downloaderWhile { manager().download(account("acct2"), "book1") }.download("book1", "acct1")
+        assertFalse(outcome is AudiobookDownloader.Outcome.Complete)
+        val row = dao.getById("book1")!!
+        assertEquals("acct2", row.accountId)
+        assertEquals(DownloadStatus.QUEUED, row.status) // left for acct2's own pass
+        assertEquals(0.0, row.currentTime, 1e-9)
+        assertEquals(listOf("10"), fetchedInos) // acct1's connection fetched nothing more
+    }
+
+    @Test
+    fun `cmk6 - a row whose owner changed since the pick is left to its new owner`() = runTest {
+        for (withManifest in listOf(false, true)) {
+            seed("acct2", place = 40.0, withManifest = withManifest)
+            planFetches = 0; fetchedInos.clear()
+            val outcome = downloader().download("book1", "acct1") // the worker picked it as acct1's
+            assertFalse(outcome is AudiobookDownloader.Outcome.Complete)
+            val row = dao.getById("book1")!!
+            assertEquals("acct2", row.accountId)
+            assertEquals(40.0, row.currentTime, 1e-9)
+            assertEquals(DownloadStatus.QUEUED, row.status)
+            assertEquals(0, planFetches)
+            assertTrue(fetchedInos.isEmpty())
+        }
+    }
+
+    @Test
+    fun `cmk6 - a request racing a place save keeps the newer place`() = runTest {
+        for (episode in listOf(false, true)) {
+            val id = if (episode) AudiobookDownloadManager.episodeRecordId("book1", "ep1") else "book1"
+            dao.upsert(AudiobookDownloadEntity(id = id, accountId = "acct1", title = "B", status = DownloadStatus.FAILED, currentTime = 10.0, createdAt = 1, updatedAt = 1))
+            // The save lands between the manager's read and its write.
+            val racing = object : AudiobookDownloadDao by dao {
+                override suspend fun getById(id: String) = dao.getById(id).also { dao.updateCurrentTime(id, "acct1", 99.0, 2) }
+            }
+            val m = AudiobookDownloadManager(io.mockk.mockk(), racing, files, AudiobookDownloadQueue(racing)).also { it.kick = {} }
+            if (episode) m.downloadEpisode(account("acct1"), "book1", "ep1") else m.download(account("acct1"), "book1")
+            val row = dao.getById(id)!!
+            assertEquals(DownloadStatus.QUEUED, row.status)
+            assertEquals(99.0, row.currentTime, 1e-9)
+        }
+    }
+
+    @Test
+    fun `cmk6 - a complete download with a missing file is re-downloaded for its owner, not taken over`() = runTest {
+        seed("acct1", place = 200.0, status = DownloadStatus.COMPLETED, withManifest = true) // no files on disk
+        manager().download(account("acct2"), "book1")
+        val row = dao.getById("book1")!!
+        assertEquals("acct1", row.accountId)
+        assertEquals(200.0, row.currentTime, 1e-9)
+        assertEquals(DownloadStatus.QUEUED, row.status)
+    }
+
+    @Test
+    fun `cmk6 - a complete download stays as it is when another account asks`() = runTest {
+        downloader().download("book1", "acct1")
+        dao.updateCurrentTime("book1", "acct1", 200.0, 2)
+        val before = dao.getById("book1")!!
+        manager().download(account("acct2"), "book1")
+        assertEquals(before, dao.getById("book1"))
+    }
+
+    @Test
+    fun `cmk6 - A then B then A never hands B's place to A`() = runTest {
+        seed("acct1", place = 50.0)
+        manager().download(account("acct2"), "book1")
+        dao.updateCurrentTime("book1", "acct2", 30.0, 2)
+        manager().download(account("acct1"), "book1")
+        val row = dao.getById("book1")!!
+        assertEquals("acct1", row.accountId)
+        assertEquals(0.0, row.currentTime, 1e-9)
     }
 }

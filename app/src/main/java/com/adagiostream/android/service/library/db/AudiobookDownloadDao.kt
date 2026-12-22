@@ -38,6 +38,45 @@ interface AudiobookDownloadDao {
     @Query("UPDATE audiobook_downloads SET status = :status, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateStatus(id: String, status: String, updatedAt: Long)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIfAbsent(record: AudiobookDownloadEntity)
+
+    /**
+     * A download request (beads_adagio-cmk6), one statement so a place saved meanwhile is never rolled back.
+     * Another account takes over an unfinished download and starts from 0 (beads_adagio-odkb); a COMPLETED one
+     * stays its owner's, with its place, and is only queued again (a file went missing).
+     */
+    @Query(
+        """UPDATE audiobook_downloads SET
+            currentTime = CASE WHEN accountId = :accountId OR status = '${DownloadStatus.COMPLETED}' THEN currentTime ELSE 0 END,
+            accountId = CASE WHEN status = '${DownloadStatus.COMPLETED}' THEN accountId ELSE :accountId END,
+            status = '${DownloadStatus.QUEUED}', error = NULL, updatedAt = :updatedAt
+        WHERE id = :id""",
+    )
+    suspend fun requestDownload(id: String, accountId: String, updatedAt: Long)
+
+    // The downloader's writes (beads_adagio-cmk6): download fields only, never currentTime or accountId, and only
+    // while [accountId] still owns the row. 0 rows changed = the owner changed (or the row is gone): stop.
+
+    @Query("UPDATE audiobook_downloads SET status = :status, error = :error, updatedAt = :updatedAt WHERE id = :id AND accountId = :accountId")
+    suspend fun setDownloadStatus(id: String, accountId: String, status: String, error: String?, updatedAt: Long): Int
+
+    @Query(
+        """UPDATE audiobook_downloads SET title = :title, author = :author, duration = :duration,
+            filesJson = :filesJson, chaptersJson = :chaptersJson, updatedAt = :updatedAt
+        WHERE id = :id AND accountId = :accountId""",
+    )
+    suspend fun setManifest(
+        id: String, accountId: String, title: String, author: String?, duration: Double?,
+        filesJson: String, chaptersJson: String, updatedAt: Long,
+    ): Int
+
+    @Query("UPDATE audiobook_downloads SET filesJson = :filesJson, updatedAt = :updatedAt WHERE id = :id AND accountId = :accountId")
+    suspend fun setFiles(id: String, accountId: String, filesJson: String, updatedAt: Long): Int
+
+    @Query("UPDATE audiobook_downloads SET coverPath = :coverPath, updatedAt = :updatedAt WHERE id = :id AND accountId = :accountId")
+    suspend fun setCoverPath(id: String, accountId: String, coverPath: String, updatedAt: Long): Int
+
     @Query("DELETE FROM audiobook_downloads WHERE id = :id")
     suspend fun deleteById(id: String)
 }

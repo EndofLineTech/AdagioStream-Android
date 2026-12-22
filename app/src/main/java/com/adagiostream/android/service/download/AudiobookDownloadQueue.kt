@@ -143,6 +143,8 @@ class AudiobookDownloadQueue @Inject constructor(
                 }
                 null -> DebugLogger.log("ABS download cancelled: ${row.id}", DebugLogger.Category.DOWNLOAD)
                 AudiobookDownloader.Outcome.Complete -> Unit
+                // beads_adagio-cmk6: another account took it over; its request kicked the pass that downloads it.
+                AudiobookDownloader.Outcome.OwnerChanged -> DebugLogger.log("ABS download left to its new owner: ${row.id}", DebugLogger.Category.DOWNLOAD)
             }
         }
         DebugLogger.log("ABS drainer done: attempted=${attempted.size} anyFailed=$anyFailed", DebugLogger.Category.DOWNLOAD)
