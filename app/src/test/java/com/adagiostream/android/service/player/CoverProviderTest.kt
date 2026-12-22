@@ -217,9 +217,26 @@ class CoverProviderTest {
     @Test
     fun `a picture on the phone keeps its address`() {
         val cover = java.io.File(context.filesDir, "audiobooks/a b/cover.jpg").toURI().toString()
-        for (url in listOf(cover, "file:///sdcard/logo.png", "content://media/external/images/1")) {
+        val music = context.getExternalFilesDir(android.os.Environment.DIRECTORY_MUSIC)
+        val downloaded = java.io.File(music, com.adagiostream.android.service.download.DownloadPaths.audiobookCoverFileName("li_1"))
+        for (url in listOf(
+            cover, downloaded.toURI().toString(), "file:///sdcard/logo.png", "file:///storage/emulated/0/Pictures/2024/01/15.png",
+            "content://media/external/images/1", "content://com.android.providers.media.documents/document/image%3A15",
+        )) {
             assertEquals(Uri.parse(url), CoverProvider.uriFor(url))
         }
+    }
+
+    @Test
+    fun `a picture on the phone with a login, query or fragment gets no address`() {
+        val typed = listOf(
+            "file://me@/sdcard/a.png", "file://me:secret@localhost/sdcard/a.png", "file://localhost/sdcard/a.png",
+            "file:///sdcard/a.png?token=secret", "file:///sdcard/a.png#secret", "file:/sdcard/a.png?x",
+            "content://me:secret@media/external/images/1", "content://me@media/external/images/1",
+            "content://media/external/images/1?token=secret", "content://media/external/images/1#secret",
+            "content:media?token=secret", "file:sdcard/a.png",
+        )
+        typed.forEach { assertNull(it, CoverProvider.uriFor(it)) }
     }
 
     @Test

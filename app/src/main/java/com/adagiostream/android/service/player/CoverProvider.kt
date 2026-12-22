@@ -47,15 +47,22 @@ class CoverProvider : ContentProvider() {
 
         /** The address to hand out for the cover at [url], or null for one that can't be shown. */
         fun uriFor(url: String): Uri? {
-            if (!UrlSanitizer.isHttpUrl(url)) return Uri.parse(url).takeIf { isOnPhone(it) && UrlSanitizer.redact(url) == url }
+            if (!UrlSanitizer.isHttpUrl(url)) return Uri.parse(url).takeIf(::isOnPhone)
             val id = UUID.nameUUIDFromBytes("$salt ${stableKey(url)}".toByteArray()).toString()
             urls[id] = url
             return Uri.Builder().scheme("content").authority(AUTHORITY).appendPath(id).build()
         }
 
-        /** A typed logo address can be anything, and what is handed out is logged (beads_adagio-nimz). */
-        private fun isOnPhone(uri: Uri) = uri.scheme == "content" ||
-            uri.scheme == "file" && uri.authority.isNullOrEmpty() && uri.path?.startsWith("/") == true
+        /**
+         * A typed logo address can be anything, and what is handed out is logged (beads_adagio-nimz): only a file
+         * without a host, or a content address, and neither with a login, query or fragment. Not the log's cleaner:
+         * it also changes harmless paths.
+         */
+        private fun isOnPhone(uri: Uri): Boolean {
+            if (uri.isOpaque || uri.encodedUserInfo != null || uri.encodedQuery != null || uri.encodedFragment != null) return false
+            return uri.scheme == "content" ||
+                uri.scheme == "file" && uri.encodedAuthority.isNullOrEmpty() && uri.encodedPath?.startsWith("/") == true
+        }
 
         /** [url] without the login parts that change while the picture stays the same, so it keeps its address. */
         private fun stableKey(url: String): String {
