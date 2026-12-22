@@ -39,6 +39,10 @@ class SafeFiles(private val asideDir: () -> File) {
         }
     }
 
+    /** Puts [from] in the place of [to] in one step, or throws and leaves both as they were. */
+    fun move(from: File, to: File) =
+        keepingCopy(to) { Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE) }
+
     /** Throws when [file] is still there. */
     fun delete(file: File) = keepingCopy(file) { Files.deleteIfExists(file.toPath()) }
 

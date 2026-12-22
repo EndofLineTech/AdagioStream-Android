@@ -32,7 +32,7 @@ import java.util.UUID
  *    position reached offline.
  *
  * Persistence is a plain JSON array in [file] (app files dir), read at the first use and
- * deleted when the queue drains; see [read] for a file that can't be read.
+ * deleted when the queue drains; see [read] and [persist] for a file that can't be read.
  */
 class ABSProgressSyncQueue(
     private val file: File,
@@ -46,11 +46,14 @@ class ABSProgressSyncQueue(
     private val lock = Any()
     private val files = SafeFiles { asideDir }
 
-    /** Takes the places while [file] can't be read. */
+    /** Takes the places while [file] can't be read, until [file] takes them all ([persist]). */
     private val meanwhile = File(file.parentFile, "${file.name}.meanwhile")
 
     /** Those of the two that were not read yet. They are not written. */
     private val unread = mutableSetOf(file, meanwhile)
+
+    /** Both are read and [file] holds all: only then are places sent, or dropped because the server has newer ones. */
+    private val settled get() = unread.isEmpty() && !meanwhile.exists()
     private var pending = emptyList<AbsProgressUpdate>()
 
     /** The newest place each account's server has, by account, item and episode. */
@@ -67,6 +70,8 @@ class ABSProgressSyncQueue(
      * of it is kept when it is replaced.
      */
     private fun read() {
+        if (unread.isEmpty()) return
+        var merged = false
         for (source in unread.toList()) {
             val stored = load(source) ?: continue
             unread -= source
@@ -76,12 +81,14 @@ class ABSProgressSyncQueue(
                 pending = stored // nothing to merge: no write
                 continue
             }
-            // What is in [meanwhile] or was read since the start is newer than what is in [file], whatever the clock says.
+            // What is in [meanwhile] or was read since the start is newer than what is in [file], whatever the clock
+            // says: [persist] never writes [file] while [meanwhile] is there.
             val (older, newer) = if (source == file) stored to before else before to stored
             pending = emptyList()
             (older.map { if (it.readOrder == 0L) it.copy(readOrder = -1) else it } + newer).forEach(::add)
-            persist()
+            merged = true
         }
+        if (merged || unread.isEmpty() && meanwhile.exists()) persist()
     }
 
     /** Null when [source] can't be read for the moment. */
@@ -104,12 +111,22 @@ class ABSProgressSyncQueue(
         }
     }
 
-    /** Best-effort: a failed write must never break playback. It leaves the file as it was; the next one brings all. */
+    /**
+     * Best-effort: a failed write must never break playback. It leaves the file as it was; the next one brings all.
+     * Until [settled], all goes to [meanwhile], and once both are read [file] takes it in one step. So [meanwhile] is
+     * never older than [file], whatever is killed or fails when. Nothing is written while [meanwhile] is not read.
+     */
     private fun persist() {
-        val target = listOf(file, meanwhile).firstOrNull { it !in unread } ?: return
+        if (meanwhile in unread) return
         try {
-            if (pending.isEmpty()) files.delete(target) else files.write(target, json.encodeToString(pending).toByteArray())
-            if (target == file && meanwhile !in unread) files.delete(meanwhile) // its places are in file now
+            if (file in unread || meanwhile.exists()) {
+                files.write(meanwhile, json.encodeToString(pending).toByteArray())
+                if (file !in unread) files.move(meanwhile, file)
+            } else if (pending.isEmpty()) {
+                files.delete(file)
+            } else {
+                files.write(file, json.encodeToString(pending).toByteArray())
+            }
         } catch (e: Exception) {
             DebugLogger.log("Saving the audiobook places failed: ${e::class.simpleName}", DebugLogger.Category.PLAYER)
         }
@@ -184,8 +201,8 @@ class ABSProgressSyncQueue(
         synchronized(lock) {
             read()
             noteSent(own)
-            // Kept while there may be an older one in the file: after a restart that one would be sent.
-            record(own, kept = file in unread)
+            // Kept while there may be an older one in a file: after a restart that one would be sent.
+            record(own, kept = !settled)
         }
     }
 
@@ -216,8 +233,8 @@ class ABSProgressSyncQueue(
     suspend fun flush(api: AudiobookshelfApi, account: Account): Boolean {
         val own = synchronized(lock) {
             read()
-            // Sent and cleared now, a newer place would be forgotten when the older one in the file can be read.
-            if (file in unread) return false
+            // Sent and cleared now, a newer place would be forgotten when an older one in a file can be read.
+            if (!settled) return false
             pending.filter { it.isFor(owner(account, it.libraryItemId)) }
         }
         if (own.isEmpty()) return true

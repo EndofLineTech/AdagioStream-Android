@@ -38,6 +38,7 @@ class ABSProgressSyncQueueTest {
     private val other = account("o", "https://two.example", "ann")
     private var accounts = listOf(ann, bob, other)
     private var sent = emptyList<AbsProgressUpdate>()
+    private val batches = mutableListOf<List<AbsProgressUpdate>>()
 
     private fun queue() = ABSProgressSyncQueue(queueFile(), copies) { accounts }
     private val copies by lazy { tmp.newFolder("copies") }
@@ -48,7 +49,10 @@ class ABSProgressSyncQueueTest {
             if (firstArg<String>() !in items) throw AudiobookshelfApiException.ServerError(404)
             AbsLibraryItem(id = firstArg())
         }
-        coEvery { batchUpdateProgress(any()) } answers { sent = firstArg() }
+        coEvery { batchUpdateProgress(any()) } answers {
+            sent = firstArg()
+            batches += sent
+        }
     }
 
     /** What versions before beads_adagio-10ev wrote. */
@@ -431,5 +435,94 @@ class ABSProgressSyncQueueTest {
         assertTrue(block.deleteRecursively())
         queue.enqueue(update("pod1", 30.0, 1_000), ann)
         assertEquals(3, queue().snapshot().size)
+    }
+    // ---- the two files, in any order of reads, failures and kills (beads_adagio-2y9) ----
+
+    private val meanwhileFile get() = File(tmp.root, "abs_progress_queue.json.meanwhile")
+    private val meanwhileAside get() = File(tmp.root, "aside.meanwhile")
+    private fun makeMeanwhileUnreadable() = assertTrue(meanwhileFile.renameTo(meanwhileAside) && meanwhileFile.mkdir())
+    private fun makeMeanwhileReadable() = assertTrue(meanwhileFile.delete() && meanwhileAside.renameTo(meanwhileFile))
+
+    /** What the server got for [item], in order: it must never go back. */
+    private fun assertNeverSentBack(item: String = "book1") {
+        val times = batches.flatten().filter { it.libraryItemId == item }.map { it.currentTime }
+        assertEquals("sent: $times", times.sorted(), times)
+    }
+
+    /** The file holds 50; a place read while it could not be read, 60, waits in the other one. The clock goes back each time. */
+    private fun fileAndMeanwhile() {
+        queue().enqueue(update("book1", 50.0, 1_000), ann)
+        makeUnreadable()
+        queue().enqueue(update("book1", 60.0, 500, readOrder = 1), ann)
+        makeReadable()
+        assertTrue(meanwhileFile.isFile)
+    }
+
+    @Test
+    fun `while the other file can't be read, the file is not written and nothing is sent`() = runTest {
+        fileAndMeanwhile()
+        makeMeanwhileUnreadable()
+        val stored = queueFile().readText()
+        val queue = queue()
+        queue.enqueue(update("book1", 70.0, 100, readOrder = 1), ann)
+        assertFalse(queue.flush(server(), ann))
+        assertEquals(emptyList<Any>(), batches)
+        assertEquals(stored, queueFile().readText())
+
+        makeMeanwhileReadable() // it goes on: the newest place wins
+        assertEquals(70.0, queue.pendingPosition(ann, "book1")!!, 0.0)
+        assertTrue(queue.flush(server(), ann))
+        assertEquals(listOf(70.0), batches.flatten().map { it.currentTime })
+        assertTrue(queue().isEmpty)
+        assertFalse(meanwhileFile.exists())
+    }
+
+    @Test
+    fun `killed while the other file can't be read, an older place is never sent after a newer one`() = runTest {
+        fileAndMeanwhile()
+        makeMeanwhileUnreadable()
+        queue().apply {
+            enqueue(update("book1", 70.0, 100, readOrder = 1), ann)
+            flush(server(), ann)
+        } // killed
+        makeMeanwhileReadable()
+        val queue = queue()
+        assertTrue(queue.flush(server(), ann))
+        assertNeverSentBack()
+        assertTrue(queue().isEmpty)
+    }
+
+    @Test
+    fun `killed after the newest places are written but before the file takes them, they still win`() = runTest {
+        fileAndMeanwhile()
+        makeMeanwhileUnreadable()
+        val queue = queue()
+        queue.enqueue(update("book1", 70.0, 100, readOrder = 1), ann)
+        // The file was read. Taking the other one's places fails, as if killed before the file takes them.
+        assertTrue(queueFile().renameTo(aside) && File(queueFile(), "x").mkdirs())
+        makeMeanwhileReadable()
+        assertEquals(70.0, queue.pendingPosition(ann, "book1")!!, 0.0)
+        assertFalse("not before the file has them", queue.flush(server(), ann))
+        assertTrue(queueFile().deleteRecursively() && aside.renameTo(queueFile()))
+
+        val restarted = queue()
+        assertEquals(70.0, restarted.pendingPosition(ann, "book1")!!, 0.0)
+        assertTrue(restarted.flush(server(), ann))
+        assertEquals(listOf(70.0), batches.flatten().map { it.currentTime })
+        assertTrue(queue().isEmpty)
+        assertFalse(meanwhileFile.exists())
+    }
+
+    @Test
+    fun `killed at each step of taking the other file's places, the newest one wins`() = runTest {
+        fileAndMeanwhile() // killed before the two are read together
+        assertEquals(60.0, queue().pendingPosition(ann, "book1")!!, 0.0)
+        // The file takes them; killed before it is written: nothing changed. After: one file, with the newest place.
+        val queue = queue()
+        assertEquals(60.0, queue.pendingPosition(ann, "book1")!!, 0.0)
+        assertFalse(meanwhileFile.exists())
+        assertEquals(60.0, queue().pendingPosition(ann, "book1")!!, 0.0)
+        assertTrue(queue().flush(server(), ann))
+        assertEquals(listOf(60.0), batches.flatten().map { it.currentTime })
     }
 }
