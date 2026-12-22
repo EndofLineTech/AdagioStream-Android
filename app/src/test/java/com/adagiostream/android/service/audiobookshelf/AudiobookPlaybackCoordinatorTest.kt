@@ -674,6 +674,161 @@ class AudiobookPlaybackCoordinatorTest {
         assertNull(c.nowPlaying.value)
     }
 
+    // ---- place order (beads_adagio-utgc) -----------------------------------
+
+    /** Places the server was sent, in the order the sends ended; the one sent at [slow] waits for [gate]. */
+    private fun slowSyncAt(slow: Double, gate: CompletableDeferred<Unit>): Pair<List<Double>, List<Double>> {
+        val started = mutableListOf<Double>()
+        val ended = mutableListOf<Double>()
+        coEvery { api.syncSession(any(), any(), any(), any()) } coAnswers {
+            val place = arg<Double>(1)
+            started += place
+            if (place == slow) gate.await()
+            ended += place
+        }
+        return started to ended
+    }
+
+    @Test
+    fun `a seek sync waits for the pause sync still on its way, so the server ends at the new place`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val (started, ended) = slowSyncAt(10.0, gate)
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        nowMs = 10_000; player.positionMs = 10_000
+        playerState.value = PlaybackState.Paused // sends 10, slowly
+        c.seekTo(50.0)
+        assertEquals("one at a time", listOf(10.0), started)
+        gate.complete(Unit)
+        assertEquals(listOf(10.0, 50.0), ended)
+    }
+
+    @Test
+    fun `a newer place replaces an older one still waiting to be sent`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val (_, ended) = slowSyncAt(10.0, gate)
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        nowMs = 10_000; player.positionMs = 10_000
+        playerState.value = PlaybackState.Paused
+        c.seekTo(50.0)
+        c.seekTo(300.0) // another file
+        gate.complete(Unit)
+        assertEquals(listOf(10.0, 300.0), ended)
+    }
+
+    @Test
+    fun `the final sync on stop goes out after a sync still on its way`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val (_, ended) = slowSyncAt(10.0, gate)
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        nowMs = 10_000; player.positionMs = 10_000
+        playerState.value = PlaybackState.Paused
+        c.seekTo(300.0)
+        c.stop()
+        gate.complete(Unit)
+        assertEquals(300.0, ended.last(), 0.0)
+        coVerify(exactly = 1) { api.closeSession("sess1") }
+    }
+
+    @Test
+    fun `the downloaded copy ends at the newest place even when an older write is slow`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val saved = mutableListOf<Double>()
+        val offline = object : OfflineAudiobookSource {
+            override suspend fun completeBook(libraryItemId: String): OfflineAudiobook? = offlineBook()
+            override suspend fun completeEpisode(showLibraryItemId: String, episodeId: String): OfflineAudiobook? = null
+            override suspend fun savePosition(libraryItemId: String, episodeId: String?, seconds: Double) {
+                if (seconds == 10.0) gate.await()
+                saved += seconds
+            }
+            override suspend fun deleteEpisode(showLibraryItemId: String, episodeId: String) = Unit
+        }
+        val c = coordinator(offline)
+        c.playAudiobook(account, "book1")
+        nowMs = 10_000; player.positionMs = 10_000
+        playerState.value = PlaybackState.Paused
+        c.seekTo(50.0)
+        gate.complete(Unit)
+        assertEquals(50.0, saved.last(), 0.0)
+    }
+
+    @Test
+    fun `a slow older sync never leaves its place on the server after switching to another book`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val server = mutableListOf<Double>() // book1's places, as the server takes them
+        coEvery { api.syncSession("sess1", any(), any(), any()) } coAnswers {
+            val place = arg<Double>(1)
+            if (place == 20.0) gate.await()
+            server += place
+        }
+        coEvery { api.batchUpdateProgress(any()) } coAnswers {
+            firstArg<List<AbsProgressUpdate>>().filter { it.libraryItemId == "book1" }.forEach { server += it.currentTime }
+        }
+        coEvery { api.openPlaybackSession("book2", any(), any(), any()) } returns session("sess2")
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        nowMs = 20_000; player.positionMs = 20_000
+        c.onTick() // sends 20, slowly
+        nowMs = 21_000; player.positionMs = 50_000
+        c.onTick() // no sync yet, but 50 is where book1 is left
+        c.playAudiobook(account, "book2") // sends 50 at once
+        gate.complete(Unit)
+        assertEquals(50.0, server.last(), 0.0)
+    }
+
+    @Test
+    fun `a place waiting behind a stuck send is in the queue file before its turn, and sent once`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        slowSyncAt(10.0, gate)
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        nowMs = 10_000; player.positionMs = 10_000
+        playerState.value = PlaybackState.Paused // 10, stuck
+        c.seekTo(50.0) // waits its turn
+        val afterRestart = ABSProgressSyncQueue(File(tmp.root, "queue.json"))
+        assertEquals(50.0, afterRestart.pendingPosition(account, "book1")!!, 0.0)
+        gate.complete(Unit)
+        assertTrue(queue.isEmpty)
+        coVerify(exactly = 1) { api.syncSession("sess1", currentTime = 50.0, timeListened = any(), duration = any()) }
+        coVerify(exactly = 0) { api.batchUpdateProgress(any()) }
+    }
+
+    @Test
+    fun `a slow sync for one episode neither holds up nor drops the next episode's`() = runTest {
+        stubEpisodeSessions()
+        val gate = CompletableDeferred<Unit>()
+        var ep1Syncs = 0
+        coEvery { api.syncSession("esess1", any(), any(), any()) } coAnswers { if (ep1Syncs++ == 0) gate.await() }
+        val c = coordinator()
+        c.playPodcastEpisode(account, "show1", "ep1", podcastContext())
+        nowMs = 20_000; player.positionMs = 20_000
+        c.onTick() // ep1's, stuck
+        c.playPodcastEpisode(account, "show1", "ep2", podcastContext())
+        nowMs = 40_000; player.positionMs = 30_000
+        c.onTick()
+        coVerify(exactly = 1) { api.syncSession("esess2", currentTime = 30.0, timeListened = any(), duration = 1800.0) }
+        gate.complete(Unit)
+        coVerify(atLeast = 1) { api.syncSession("esess1", currentTime = 20.0, timeListened = any(), duration = 1800.0) }
+    }
+
+    @Test
+    fun `a failed send still queues its place when a newer one waits behind it`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.syncSession(any(), any(), any(), any()) } coAnswers {
+            if (arg<Double>(1) == 10.0) { gate.await(); throw IOException("offline") }
+        }
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        nowMs = 10_000; player.positionMs = 10_000
+        playerState.value = PlaybackState.Paused
+        c.seekTo(50.0)
+        gate.complete(Unit)
+        coVerify(exactly = 1) { api.syncSession("sess1", currentTime = 50.0, timeListened = any(), duration = 400.0) }
+        assertNull("the newer place is on the server", queue.pendingPosition(account, "book1"))
+    }
+
     @Test
     fun `a book that is stopped just before it opens stays stopped`() = runTest {
         val c = coordinator()
@@ -1801,7 +1956,7 @@ class AudiobookPlaybackCoordinatorTest {
         launch(UnconfinedTestDispatcher(testScheduler)) { c.syncNow() } // hangs
         offline = false
         listenTo(50)
-        assertTrue("older than what the server has", queue.isEmpty)
+        coVerify(exactly = 0) { api.syncSession("sess1", currentTime = 50.0, timeListened = any(), duration = any()) } // its turn comes after 30
         nowMs = 60_000
         parked.complete(Unit)
         assertTrue("failed late: ${queue.snapshot()}", queue.isEmpty)
