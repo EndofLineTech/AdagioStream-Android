@@ -1030,13 +1030,13 @@ class AudiobookPlaybackCoordinator(
         val location = tl.locate(globalSeconds) ?: return
         // Offline manifests carry ready-to-play file:// URIs; server sessions
         // carry server-relative paths that need host + token resolution.
-        val url = if (location.file.contentUrl.startsWith("file:")) {
-            location.file.contentUrl
-        } else {
-            api?.resolveContentUrl(location.file.contentUrl)?.toString()
-        }
+        val path = location.file.contentUrl
+        val signed = if (path.startsWith("file:")) path else api?.resolveContentUrl(path)?.toString()
+        // No token after a refused refresh (beads_adagio-6qeb): the player asks freshFileUrl, which takes a newer
+        // stored sign-in or says the session expired, and the book waits at its place.
+        val url = signed ?: api?.let { AudiobookshelfUrl.resolve(it.hostBase, path)?.toString() }
         if (url == null) {
-            DebugLogger.log("ABS loadFileAt: unresolvable content URL (no token?)", DebugLogger.Category.PLAYER)
+            DebugLogger.log("ABS loadFileAt: unresolvable content URL", DebugLogger.Category.PLAYER)
             stop()
             return
         }
@@ -1045,7 +1045,7 @@ class AudiobookPlaybackCoordinator(
         val source = buildSource(lastObservedGlobal)
         _nowPlaying.value = source
         // Rate is passed per load — libVLC resets it on every media change.
-        player.playAudiobookFile(url, source, (location.fileOffset * 1000).toLong(), speed, renewUrl, paused)
+        player.playAudiobookFile(url, source, (location.fileOffset * 1000).toLong(), speed, renewUrl || signed == null, paused)
     }
 
     private fun buildSource(globalSeconds: Double): PlaybackSource.Audiobook =
