@@ -2426,6 +2426,24 @@ class AudiobookPlaybackCoordinatorTest {
         assertEquals(50_000L, player.lastPlay!!.startPositionMs)
     }
 
+    // beads_adagio-cmk6 note 2: another account playing the owner's complete download keeps its own place.
+    @Test
+    fun `a second account playing another account's download sends its place to its own queue`() = runTest {
+        coEvery { api.openPlaybackSession(any(), any(), any(), any()) } throws
+            AudiobookshelfApiException.Unreachable(IOException("no route"))
+        val other = account.copy(
+            id = "acct2",
+            type = AccountType.Audiobookshelf(host = "https://abs.example", username = "u2", accessToken = "at2", refreshToken = "rt2"),
+        )
+        val c = coordinator(FakeOfflineSource(offlineBook(currentTime = 50.0))) // account's download
+        c.playAudiobook(other, "book1")
+        player.positionMs = 30_000
+        c.seekTo(30.0)
+        c.stop()
+        assertEquals(30.0, queue.pendingPosition(other, "book1")!!, 1e-9)
+        assertNull(queue.pendingPosition(account, "book1"))
+    }
+
     // ---- beads_adagio-7xku -------------------------------------------------
 
     @Test

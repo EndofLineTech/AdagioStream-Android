@@ -148,8 +148,8 @@ class AudiobookDownloadManager @Inject constructor(
         // Stub row for immediate UI feedback; the worker fills/overwrites the
         // manifest from the playback session. Preserves an existing manifest so
         // re-enqueue resumes at file granularity.
-        dao.upsert(
-            (existing ?: AudiobookDownloadEntity(
+        dao.insertIfAbsent(
+            AudiobookDownloadEntity(
                 id = libraryItemId,
                 accountId = account.id,
                 title = title ?: "Audiobook",
@@ -157,15 +157,9 @@ class AudiobookDownloadManager @Inject constructor(
                 status = DownloadStatus.QUEUED,
                 createdAt = now(),
                 updatedAt = now(),
-            )).copy(
-                accountId = account.id,
-                // beads_adagio-odkb: a new owner never inherits the old owner's place.
-                currentTime = existing?.takeIf { it.accountId == account.id }?.currentTime ?: 0.0,
-                status = DownloadStatus.QUEUED,
-                error = null,
-                updatedAt = now(),
             ),
         )
+        dao.requestDownload(libraryItemId, account.id, now()) // beads_adagio-cmk6: never writes back a place it read
         kick()
     }
 
@@ -200,8 +194,8 @@ class AudiobookDownloadManager @Inject constructor(
         val existing = dao.getById(recordId)
         if (existing?.status == DownloadStatus.COMPLETED && existing.allFilesPresent(fileStore)) return
 
-        dao.upsert(
-            (existing ?: AudiobookDownloadEntity(
+        dao.insertIfAbsent(
+            AudiobookDownloadEntity(
                 id = recordId,
                 accountId = account.id,
                 title = title ?: "Episode",
@@ -209,15 +203,9 @@ class AudiobookDownloadManager @Inject constructor(
                 status = DownloadStatus.QUEUED,
                 createdAt = now(),
                 updatedAt = now(),
-            )).copy(
-                accountId = account.id,
-                // beads_adagio-odkb: a new owner never inherits the old owner's place.
-                currentTime = existing?.takeIf { it.accountId == account.id }?.currentTime ?: 0.0,
-                status = DownloadStatus.QUEUED,
-                error = null,
-                updatedAt = now(),
             ),
         )
+        dao.requestDownload(recordId, account.id, now()) // beads_adagio-cmk6
         kick()
     }
 

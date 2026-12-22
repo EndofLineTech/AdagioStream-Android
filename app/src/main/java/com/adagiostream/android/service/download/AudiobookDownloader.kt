@@ -48,60 +48,70 @@ class AudiobookDownloader(
     sealed interface Outcome {
         data object Complete : Outcome
         data class Failed(val cause: Throwable) : Outcome
+
+        /**
+         * The row is no longer [download]'s account's (or it is gone): nothing more was written or fetched
+         * (beads_adagio-cmk6). It stays QUEUED for its new owner, whose request kicked a pass of its own.
+         */
+        data object OwnerChanged : Outcome
     }
 
     /**
-     * Downloads (or resumes) the book [libraryItemId]. Idempotent: a complete
-     * book with all files on disk returns [Outcome.Complete] without touching
-     * the network; an existing manifest is reused so a re-enqueue never
-     * re-fetches the plan or files already present.
+     * Downloads (or resumes) the book [libraryItemId] for [accountId], the owner the worker picked it for.
+     * Idempotent: an existing manifest is reused so a re-enqueue never re-fetches the plan or files already present.
+     *
+     * beads_adagio-cmk6: writes only the download fields (status, manifest, files, cover), never the place or the
+     * owner, and each write only while [accountId] still owns the row; if another account took it over, it stops
+     * ([Outcome.OwnerChanged]) instead of fetching with this account's connection.
      */
     suspend fun download(libraryItemId: String, accountId: String): Outcome {
-        val existing = dao.getById(libraryItemId)
+        dao.insertIfAbsent(
+            AudiobookDownloadEntity(
+                id = libraryItemId,
+                accountId = accountId,
+                title = libraryItemId.ifBlank { UNKNOWN_TRACK_TITLE },
+                status = DownloadStatus.QUEUED,
+                createdAt = now(),
+                updatedAt = now(),
+            ),
+        )
         if (!DownloadPaths.isSafeRecordId(libraryItemId)) {
-            return fail(existing, libraryItemId, accountId, UnsafeDownloadPathException("invalid item id"))
+            return fail(libraryItemId, accountId, UnsafeDownloadPathException("invalid item id"))
+        }
+        val existing = dao.getById(libraryItemId) ?: return Outcome.OwnerChanged
+        if (dao.setDownloadStatus(libraryItemId, accountId, DownloadStatus.DOWNLOADING, null, now()) == 0) {
+            return Outcome.OwnerChanged
         }
 
         // Reuse the persisted manifest (resume); fetch the plan only once.
-        var record = if (existing != null && existing.manifestFiles().isNotEmpty()) {
-            existing.copy(status = DownloadStatus.DOWNLOADING, error = null, updatedAt = now())
-        } else {
+        var manifest = existing.manifestFiles()
+        if (manifest.isEmpty()) {
             val plan = try {
                 fetchPlan(libraryItemId)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                return fail(existing, libraryItemId, accountId, e)
+                return fail(libraryItemId, accountId, e)
             }
             if (plan.files.isEmpty()) {
-                return fail(existing, libraryItemId, accountId, IllegalStateException("book has no audio files"))
+                return fail(libraryItemId, accountId, IllegalStateException("book has no audio files"))
             }
-            AudiobookDownloadEntity(
-                id = libraryItemId,
-                accountId = accountId,
-                title = plan.title,
-                author = plan.author,
-                coverPath = existing?.coverPath,
-                duration = plan.duration,
-                status = DownloadStatus.DOWNLOADING,
-                filesJson = encodeManifestFiles(plan.files),
-                chaptersJson = encodeManifestChapters(plan.chapters),
-                currentTime = existing?.takeIf { it.accountId == accountId }?.currentTime ?: 0.0, // beads_adagio-odkb
-                createdAt = existing?.createdAt ?: now(),
-                updatedAt = now(),
+            manifest = plan.files
+            val written = dao.setManifest(
+                libraryItemId, accountId, plan.title, plan.author, plan.duration,
+                encodeManifestFiles(plan.files), encodeManifestChapters(plan.chapters), now(),
             )
+            if (written == 0) return Outcome.OwnerChanged
         }
-        dao.upsert(record)
 
         // Cover — best-effort, never fails the book.
-        val coverPath = record.coverPath
+        val coverPath = existing.coverPath
         if (fetchCover != null && (coverPath == null || !files.exists(coverPath))) {
             try {
                 // Absolute, like every new row (see DownloadFileStore.resolve).
                 val coverDest = files.resolve(DownloadPaths.audiobookCoverFileName(libraryItemId)) ?: error("unresolvable cover")
                 fetchCover.invoke(coverDest)
-                record = record.copy(coverPath = coverDest, updatedAt = now())
-                dao.upsert(record)
+                dao.setCoverPath(libraryItemId, accountId, coverDest, now())
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -110,7 +120,6 @@ class AudiobookDownloader(
         }
 
         // Per-file download, skipping files already present (file-granular resume).
-        var manifest = record.manifestFiles()
         for ((i, file) in manifest.withIndex()) {
             val presentPath = file.localPath
             if (presentPath != null && files.exists(presentPath) && files.sizeOf(presentPath) > 0) continue
@@ -119,7 +128,7 @@ class AudiobookDownloader(
                 files.resolve(DownloadPaths.audiobookFileName(libraryItemId, file.ino, file.ext))
                     ?: throw UnsafeDownloadPathException("unresolvable file ${file.ino}")
             } catch (e: UnsafeDownloadPathException) {
-                return fail(record, libraryItemId, accountId, e)
+                return fail(libraryItemId, accountId, e)
             }
             try {
                 files.delete(dest) // partial from a failed attempt — re-fetch whole
@@ -129,37 +138,23 @@ class AudiobookDownloader(
                 throw e
             } catch (e: Exception) {
                 files.delete(dest)
-                return fail(record, libraryItemId, accountId, e)
+                return fail(libraryItemId, accountId, e)
             }
             manifest = manifest.toMutableList().also { it[i] = file.copy(localPath = dest) }
-            record = record.copy(filesJson = encodeManifestFiles(manifest), updatedAt = now())
-            dao.upsert(record) // per-file persist → process death resumes here
+            // Per-file persist → process death resumes here. The file stays on disk if the owner changed: the new
+            // owner's pass fetches it again whole, and deleting the download removes it by its name.
+            if (dao.setFiles(libraryItemId, accountId, encodeManifestFiles(manifest), now()) == 0) return Outcome.OwnerChanged
         }
 
-        dao.upsert(record.copy(status = DownloadStatus.COMPLETED, error = null, updatedAt = now()))
+        if (dao.setDownloadStatus(libraryItemId, accountId, DownloadStatus.COMPLETED, null, now()) == 0) {
+            return Outcome.OwnerChanged
+        }
         return Outcome.Complete
     }
 
-    private suspend fun fail(
-        existing: AudiobookDownloadEntity?,
-        libraryItemId: String,
-        accountId: String,
-        cause: Throwable,
-    ): Outcome.Failed {
-        dao.upsert(
-            (existing ?: AudiobookDownloadEntity(
-                id = libraryItemId,
-                accountId = accountId,
-                title = libraryItemId.ifBlank { UNKNOWN_TRACK_TITLE },
-                status = DownloadStatus.FAILED,
-                createdAt = now(),
-                updatedAt = now(),
-            )).copy(
-                status = DownloadStatus.FAILED,
-                error = cause.message ?: cause::class.simpleName,
-                updatedAt = now(),
-            ),
-        )
+    private suspend fun fail(libraryItemId: String, accountId: String, cause: Throwable): Outcome {
+        val error = cause.message ?: cause::class.simpleName
+        if (dao.setDownloadStatus(libraryItemId, accountId, DownloadStatus.FAILED, error, now()) == 0) return Outcome.OwnerChanged
         return Outcome.Failed(cause)
     }
 }
