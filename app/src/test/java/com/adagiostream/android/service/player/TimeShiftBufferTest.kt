@@ -379,6 +379,43 @@ class TimeShiftBufferTest {
     }
 
     @Test
+    fun `audio after the app was frozen during a pause isn't kept - what was saved plays, then live (E9, parity-t68_53)`() {
+        val live = live()
+        val buf = buffer(live.url).apply { start() }
+        live.connected()
+        live.stream(buf, 2)
+        val pausedAt = now.get()
+        buf.pause()
+        live.stream(buf, 5)
+        val edge = now.get() - 1_000
+        now.addAndGet(60_000) // the system froze the app for a minute
+        assertEquals("the edge is the last byte, not now", edge, buf.snapshot().edgeMs)
+        live.send(mp3Frames(10)) // the connection wakes up with audio from after the gap
+        eventually("over") { buf.snapshot().ended }
+        assertEquals(edge, buf.snapshot().edgeMs)
+        assertArrayEquals("what was saved, nothing from after the gap", mp3Frames(70), drain(buf))
+        Thread.sleep(100)
+        assertEquals("no retry", 1, live.sockets.size)
+        assertEquals(
+            TimeShiftPolicy.HoldAction.Show(TimeShiftStatus(TimeShiftStatus.Mode.Paused, edge - pausedAt)),
+            TimeShiftPolicy.holdAction(now.get() - pausedAt, pausedAt, false, buf.snapshot()),
+        )
+        assertEquals(TimeShiftPolicy.ResumePlan.Reopen(pausedAt), TimeShiftPolicy.resumePlan(false, now.get() - pausedAt, pausedAt, buf.snapshot()))
+    }
+
+    @Test
+    fun `live, a short silence keeps the edge at now`() {
+        val live = live()
+        val buf = buffer(live.url).apply { start() }
+        live.connected()
+        live.stream(buf, 2)
+        now.addAndGet(9_000)
+        assertEquals(now.get(), buf.snapshot().edgeMs)
+        live.stream(buf, 1)
+        assertFalse(buf.snapshot().ended)
+    }
+
+    @Test
     fun `a reconnected transport stream ends the pipe at the break, and the next one starts there`() {
         for (readerWaits in listOf(true, false)) {
             val live = live()

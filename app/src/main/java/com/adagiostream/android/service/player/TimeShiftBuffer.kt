@@ -93,6 +93,8 @@ class TimeShiftBuffer(
     @Volatile internal var end = 0L
         private set
     @Volatile private var lastByteMs = clock()
+    /** Silence from the server longer than this counts as a drop. */
+    @Volatile private var stallMs = STALL_S * 1000
     @Volatile private var receiving = false
     @Volatile private var kept = false
     @Volatile private var storageFull = false
@@ -133,7 +135,10 @@ class TimeShiftBuffer(
     private var starvedAt = -1L // reader thread only, as is the next one
     private var starvations = 0
 
-    fun snapshot() = Snapshot(ended, if (storageFull) 0 else if (receiving) clock() else lastByteMs, windowMs)
+    fun snapshot(): Snapshot {
+        val now = clock()
+        return Snapshot(ended, if (storageFull) 0 else if (receiving && now - lastByteMs <= stallMs) now else lastByteMs, windowMs)
+    }
 
     fun start() {
         if (closed) disconnected.countDown() else thread(name = "timeshift-capture") { run() }
@@ -328,6 +333,8 @@ class TimeShiftBuffer(
         synchronized(lock) {
             if (closed) return
             val now = clock()
+            // The app was frozen: what it missed can't be represented, so what was saved plays and then live rejoins (E9).
+            if (kept && now - lastByteMs > stallMs + REJOIN_ALLOWANCE_MS) throw GiveUp("nothing ran for ${(now - lastByteMs) / 1000} s, keeping what was captured")
             if (breakNext && !isFirst) breaks += end
             breakNext = false
             val unread = end + bytes.size - readTo
@@ -420,7 +427,8 @@ class TimeShiftBuffer(
         while (!closed) {
             val media = playlist as? HlsPlaylist.Media ?: throw NotBufferable("this kind of HLS can't be buffered")
             if (hlsNext < 0 && media.ended) throw NotBufferable("a finished playlist, not a live stream")
-            fun stalled() = clock() - lastByteMs > 3 * media.targetMs
+            stallMs = 3 * media.targetMs
+            fun stalled() = clock() - lastByteMs > stallMs
             val next = hlsNextSequence(media, hlsNext, stalled())
             val fresh = media.segments.drop((next - media.firstSequence).toInt().coerceAtLeast(0))
             if (media.segments.isNotEmpty() && media.firstSequence + media.segments.size < hlsNext) wentBack = true
@@ -574,6 +582,8 @@ class TimeShiftBuffer(
         const val PROBE_NS = 5_000_000_000L
         const val FIRST_ANSWER_S = 60L
         const val STALL_S = 10L
+        /** Longer than a drop, a retry and its answer take: a gap past the stall and this is a frozen app. As iOS. */
+        const val REJOIN_ALLOWANCE_MS = 35_000L
         const val SEGMENT_MS = 10_000L
         const val MARK_MS = 100L
         /** Kept past the window and cushion so a reader exactly 120 s back is never cut off. */
