@@ -131,7 +131,12 @@ class CustomPlaylistManagerSaveTest {
 
         manager.createPlaylist("Refused")
         assertEquals(listOf(old), onDisk)
-        assertEquals("Could not save your playlists.", manager.saveError.value)
+        // beads_adagio-lqf4: says why, and the way out (iOS: StoredDataProblem.locked's message for "playlists").
+        assertEquals(
+            "Your playlists can't be read right now. Try again later. " +
+                "If this keeps happening, start over with Settings → Advanced → Delete All My Data.",
+            manager.saveError.value,
+        )
 
         readable = true
         manager.createPlaylist("New")

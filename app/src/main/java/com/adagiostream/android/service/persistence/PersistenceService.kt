@@ -77,6 +77,14 @@ data class StoredForExport(
     val lovedTracks: List<LovedTrack>,
     val playlists: List<CustomPlaylist>,
     val settings: AppSettings,
+    /** As stored: `name|stream address` (AccountManager.favoriteKey), also those of accounts that are off. */
+    val favorites: List<String> = emptyList(),
+)
+
+/** iOS's DataExportService message: an export without the accounts this version can't read would look complete. */
+class UnknownAccountsException : AccountStorageException(
+    "Some of your saved accounts can't be read by this version of the app, so nothing was exported. " +
+        "Update the app and try again.",
 )
 
 /** Accounts are stored but can't be read, so they must not be saved over. */
@@ -336,15 +344,16 @@ class PersistenceService(
 
     /**
      * Everything stored that Export My Data takes from here, or [StoredDataUnreadableException] naming what can't be
-     * read: an export without it would look complete (as on iOS). The favourites are only checked: the export lists
-     * those in memory, as channel ids, because the stored ones hold stream addresses.
+     * read: an export without it would look complete (as on iOS). [UnknownAccountsException] while an account is
+     * stored that this version can't decode; [AccountsUnreadableException] when the accounts can't be read.
      */
     suspend fun loadForExport(): StoredForExport = mutex.withLock {
-        readForExport<List<String>>(favoritesFile, "favorites")
+        if (readStoredAccounts().any { decodeAccount(it) == null }) throw UnknownAccountsException()
+        val favorites = readForExport<List<String>>(favoritesFile, "favorites").orEmpty()
         val lovedTracks = readForExport<List<LovedTrack>>(lovedTracksFile, "loved songs").orEmpty()
         val playlists = readForExport<List<CustomPlaylist>>(customPlaylistsFile, "playlists").orEmpty()
         readForExport<AppSettings>(settingsFile, "settings")
-        StoredForExport(lovedTracks, playlists, loadSettingsSync())
+        StoredForExport(lovedTracks, playlists, loadSettingsSync(), favorites)
     }
 
     /** Throws when the stored ones can't be read for the moment; see [readList]. */
