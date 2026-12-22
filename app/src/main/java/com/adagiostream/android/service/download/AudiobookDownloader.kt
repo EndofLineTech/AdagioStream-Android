@@ -86,7 +86,7 @@ class AudiobookDownloader(
                 status = DownloadStatus.DOWNLOADING,
                 filesJson = encodeManifestFiles(plan.files),
                 chaptersJson = encodeManifestChapters(plan.chapters),
-                currentTime = existing?.currentTime ?: 0.0,
+                currentTime = existing?.takeIf { it.accountId == accountId }?.currentTime ?: 0.0, // beads_adagio-odkb
                 createdAt = existing?.createdAt ?: now(),
                 updatedAt = now(),
             )

@@ -159,6 +159,8 @@ class AudiobookDownloadManager @Inject constructor(
                 updatedAt = now(),
             )).copy(
                 accountId = account.id,
+                // beads_adagio-odkb: a new owner never inherits the old owner's place.
+                currentTime = existing?.takeIf { it.accountId == account.id }?.currentTime ?: 0.0,
                 status = DownloadStatus.QUEUED,
                 error = null,
                 updatedAt = now(),
@@ -209,6 +211,8 @@ class AudiobookDownloadManager @Inject constructor(
                 updatedAt = now(),
             )).copy(
                 accountId = account.id,
+                // beads_adagio-odkb: a new owner never inherits the old owner's place.
+                currentTime = existing?.takeIf { it.accountId == account.id }?.currentTime ?: 0.0,
                 status = DownloadStatus.QUEUED,
                 error = null,
                 updatedAt = now(),

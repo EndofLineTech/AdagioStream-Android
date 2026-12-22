@@ -3,6 +3,7 @@ package com.adagiostream.android.service.download
 import androidx.room.Room
 import com.adagiostream.android.service.audiobookshelf.AbsChapter
 import com.adagiostream.android.service.library.db.AudiobookDownloadDao
+import com.adagiostream.android.service.library.db.AudiobookDownloadEntity
 import com.adagiostream.android.service.library.db.NavidromeCacheDatabase
 import com.adagiostream.android.service.library.db.DownloadStatus
 import java.io.IOException
@@ -270,5 +271,32 @@ class AudiobookDownloaderTest {
 
         assertTrue(job.isCancelled)
         assertFalse(files.exists("book/0.m4b"))
+    }
+
+    // beads_adagio-odkb: a row whose manifest is rebuilt for a new owner does not keep the old owner's place.
+    @Test
+    fun `odkb - a fresh manifest for another account does not inherit the old place`() = runTest {
+        dao.upsert(
+            AudiobookDownloadEntity(
+                id = "book1", accountId = "acct1", title = "B", status = DownloadStatus.QUEUED,
+                currentTime = 300.0, createdAt = 1, updatedAt = 1,
+            ),
+        )
+        downloader().download("book1", "acct2")
+        val row = dao.getById("book1")!!
+        assertEquals("acct2", row.accountId)
+        assertEquals(0.0, row.currentTime, 1e-9)
+    }
+
+    @Test
+    fun `odkb - a fresh manifest for the same account keeps its place`() = runTest {
+        dao.upsert(
+            AudiobookDownloadEntity(
+                id = "book1", accountId = "acct1", title = "B", status = DownloadStatus.QUEUED,
+                currentTime = 300.0, createdAt = 1, updatedAt = 1,
+            ),
+        )
+        downloader().download("book1", "acct1")
+        assertEquals(300.0, dao.getById("book1")!!.currentTime, 1e-9)
     }
 }
