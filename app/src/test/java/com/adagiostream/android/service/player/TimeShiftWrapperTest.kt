@@ -9,6 +9,7 @@ import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.service.player.TimeShiftStatus.Mode
 import com.adagiostream.android.testutil.TestFixtures
+import com.adagiostream.android.util.DebugLogger
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkConstructor
@@ -25,6 +26,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 import org.robolectric.shadows.ShadowNetwork
 import org.videolan.libvlc.MediaPlayer
 import java.util.concurrent.CountDownLatch
@@ -41,6 +43,31 @@ class TimeShiftWrapperTest : FakeVlcTest() {
     }
 
     override fun createWrapper() = VLCPlayerWrapper(context, 1, cast)
+
+    // ---- the log -------------------------------------------------------------
+
+    /** Everything logged while [action] runs. */
+    private fun logged(action: () -> Unit): String {
+        ShadowLog.clear()
+        DebugLogger.isEnabled = true
+        try { action() } finally { DebugLogger.isEnabled = false }
+        return ShadowLog.getLogs().filter { it.tag.startsWith("Adagio/") }.joinToString("\n") { it.msg }
+    }
+
+    @Test
+    fun `the log names a station's server, never the rest of its address (hgd)`() {
+        val server = live.url.removeSuffix("/live")
+        val log = logged { playLive(channel("a", "$server/live/../alice/s3cret/radio.ts")) }
+        assertTrue(log, log.contains("url=$server (ts)"))
+        assertFalse(log, log.contains("alice") || log.contains("s3cret"))
+    }
+
+    @Test
+    fun `the log holds no part of an address that can't be parsed (hgd)`() {
+        val log = logged { opens { wrapper.play(channel("a", "http://alice:s3cret/x")) } }
+        assertTrue(log, log.contains("giving up: IllegalArgumentException"))
+        assertFalse(log, log.contains("alice") || log.contains("s3cret"))
+    }
 
     // ---- cleanup (E3, E7, E8) ----------------------------------------------
 

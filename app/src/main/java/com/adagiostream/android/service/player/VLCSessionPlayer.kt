@@ -17,6 +17,7 @@ import com.adagiostream.android.service.account.AccountManager
 import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
 import com.adagiostream.android.service.metadata.ESPNScoreService
 import com.adagiostream.android.util.DebugLogger
+import com.adagiostream.android.util.UrlSanitizer
 import com.adagiostream.android.util.DebugLogger.Category.AUTO
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -430,7 +431,7 @@ class VLCSessionPlayer(
                     .build()
             }
             val meta = activeItem.mediaMetadata
-            DebugLogger.log("getState() - mediaId=${activeItem.mediaId}, title=${meta.title}, artist=${meta.artist}, station=${meta.station}, artworkUri=${meta.artworkUri}", AUTO)
+            DebugLogger.log("getState() - mediaId=${activeItem.mediaId}, title=${meta.title}, artist=${meta.artist}, station=${meta.station}, artwork=${UrlSanitizer.address(meta.artworkUri?.toString())}", AUTO)
 
             // Build playlist from channel list so Media3 exposes skip next/previous actions
             val channels = vlcWrapper.channelList.value

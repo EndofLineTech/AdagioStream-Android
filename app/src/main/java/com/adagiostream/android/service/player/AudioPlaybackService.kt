@@ -60,6 +60,7 @@ import com.adagiostream.android.service.audiobookshelf.PodcastShow
 import com.adagiostream.android.service.audiobookshelf.sortedEpisodes
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
 import com.adagiostream.android.util.DebugLogger
+import com.adagiostream.android.util.UrlSanitizer
 import com.adagiostream.android.util.DebugLogger.Category.AUTO
 import com.adagiostream.android.widget.widgetTitle
 import com.google.common.collect.ImmutableList
@@ -804,7 +805,7 @@ class AudioPlaybackService : MediaLibraryService() {
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
-        DebugLogger.log("onGetSession() - controller: pkg=${controllerInfo.packageName}, uid=${controllerInfo.uid}, session=${mediaLibrarySession != null}", AUTO)
+        DebugLogger.log("onGetSession() - controller: pkg=${controllerInfo.packageName}, uid=${controllerInfo.uid}, hasSession=${mediaLibrarySession != null}", AUTO)
         return mediaLibrarySession
     }
 
@@ -1015,7 +1016,7 @@ class AudioPlaybackService : MediaLibraryService() {
             mediaItems: List<MediaItem>,
         ): ListenableFuture<List<MediaItem>> {
             DebugLogger.log("onAddMediaItems() - ${mediaItems.size} item(s) from ${controller.packageName}", AUTO)
-            mediaItems.forEach { DebugLogger.log("  mediaId=${it.mediaId}, title=${it.mediaMetadata.title}, uri=${it.localConfiguration?.uri}", AUTO) }
+            mediaItems.forEach { DebugLogger.log("  mediaId=${it.mediaId}, title=${it.mediaMetadata.title}, uri=${UrlSanitizer.address(it.localConfiguration?.uri?.toString())}", AUTO) }
 
             // Music library track tap (baw.7.1) — always a single tapped item;
             // routed separately from the IPTV channel-resolution path below since

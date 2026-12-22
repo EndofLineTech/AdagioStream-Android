@@ -440,12 +440,16 @@ class SettingsViewModel @Inject constructor(
                         favorites.forEach { add(JsonPrimitive(it)) }
                     })
 
-                    put("lovedTracks", prettyJson.encodeToJsonElement(lovedTracks))
+                    put("lovedTracks", prettyJson.encodeToJsonElement(
+                        lovedTracks.map { it.copy(albumArtURL = it.albumArtURL?.let(UrlSanitizer::redact)) },
+                    ))
                     // Same reason as the M3U url: no importer, so redact. CustomPlaylistManager.exportAsM3U
                     // stays raw on purpose: it is a working playlist the user chooses to share.
                     val redactedPlaylists = playlists.map { p ->
                         p.copy(groups = p.groups.map { g ->
-                            g.copy(entries = g.entries.map { it.copy(streamURL = UrlSanitizer.redact(it.streamURL)) })
+                            g.copy(entries = g.entries.map {
+                                it.copy(streamURL = UrlSanitizer.redact(it.streamURL), logoURL = it.logoURL?.let(UrlSanitizer::redact))
+                            })
                         })
                     }
                     put("customPlaylists", prettyJson.encodeToJsonElement(redactedPlaylists))

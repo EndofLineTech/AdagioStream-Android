@@ -681,6 +681,87 @@ class UrlSanitizerTest {
         }
     }
 
+    @Test
+    fun `redact strips a bare path with a hash in the login (hgd)`() {
+        assertEquals("http://h:8080/****/****/123.ts", UrlSanitizer.redact("http://h:8080/alice/s3#cret/123.ts"))
+        assertEquals("http://h:8080/****/****/123.ts", UrlSanitizer.redact("http://h:8080/al#ice/s3cret/123.ts"))
+        assertEquals("http://h:8080/****/****/123.ts#t=1", UrlSanitizer.redact("http://h:8080/alice/s3cret/123.ts#t=1"))
+        assertEquals("http://h/a/radio.mp3#x", UrlSanitizer.redact("http://h/a/radio.mp3#x"))
+    }
+
+    @Test
+    fun `redact strips all of a live, movie or series password with a special character (hgd)`() {
+        for (kind in listOf("live", "movie", "series")) {
+            for (password in listOf("s3?cret", "s3#cret", "s3 cret", "s3 c?r#et s3cret")) {
+                assertEquals("open http://h:8080/$kind/****/****/12.ts failed", UrlSanitizer.redact("open http://h:8080/$kind/alice/$password/12.ts failed"))
+            }
+        }
+        assertEquals("/live/****/****/12", UrlSanitizer.redact("/live/al ice/s3cret/12"))
+        assertEquals("http://h/live/****/****", UrlSanitizer.redact("http://h/live/alice/s3#cret"))
+        assertEquals("http://h/live/****/****/12.ts", UrlSanitizer.redact("http%3A%2F%2Fh%2Flive%2Falice%2Fs3%20cret%2F12.ts"))
+        // Two addresses on a line: neither login shields the other.
+        assertEquals(
+            "http://h/live/****/**** http://h/live/****/****/1.ts",
+            UrlSanitizer.redact("http://h/live/alice/s3cret http://h/live/bob/s3cret/1.ts"),
+        )
+    }
+
+    @Test
+    fun `redact strips more login params (hgd)`() {
+        for (name in listOf("mac", "pw", "login", "usr", "user_name", "sid", "session", "hash", "st", "jwt", "JWT")) {
+            assertEquals("http://h/x?a=1&$name=****&b=2", UrlSanitizer.redact("http://h/x?a=1&$name=00:1A:79:s3cret&b=2"))
+            assertEquals("http://h/x?$name=****", UrlSanitizer.redact("http://h/x?$name=s3cret"))
+        }
+        // Only as whole names.
+        val harmless = "http://h/x?host=a&list=b&latest=c&request=d&inside=e"
+        assertEquals(harmless, UrlSanitizer.redact(harmless))
+    }
+
+    // --- address() tests: what of an address may be logged ---
+
+    @Test
+    fun `address gives scheme, host, port and a known extension (hgd)`() {
+        for ((url, expected) in mapOf(
+            "http://h.example:8080/live/alice/s3cret/12.ts" to "http://h.example:8080 (ts)",
+            "https://h.example/alice/s3cret/index.M3U8?token=s3cret" to "https://h.example (m3u8)",
+            "HTTP://h/alice/radio.mp3#s3cret" to "http://h (mp3)",
+            "https://h/s3cret.aac" to "https://h (aac)",
+            "rtsp://alice:s3cret@cam.example:554/s3cret" to "rtsp://cam.example:554",
+            "http://alice@corp.example:s3@cret@h:80/x" to "http://h:80",
+            "http://[2001:db8::1]:8080/alice/12.ts" to "http://[2001:db8::1]:8080 (ts)",
+            "http://h" to "http://h",
+            "http://h:8080?u=alice" to "http://h:8080",
+            "http://h/alice/12.s3cret" to "http://h",
+            "file:///sdcard/alice/a.mp3" to "file:// (mp3)",
+        )) assertEquals(url, expected, UrlSanitizer.address(url))
+    }
+
+    @Test
+    fun `address gives no host when part of a login could be taken for it (hgd)`() {
+        for (url in listOf(
+            "http://alice:s3cret/x", "http://alice:12/s3cret@h/x", "http://alice:s3/cret@h/x", "http://alice:s3?cret@h/x",
+            "http://alice:s3#cret@h/x", "http://alice:12#s3cret@h", "http://alice%3As3cret%40h/x", "http://alice s3cret/x",
+        )) assertEquals(url, "http://(hidden)", UrlSanitizer.address(url))
+        for (text in listOf("alice:s3cret@h/x", "h:8080/alice/s3cret/12", "/live/alice/s3cret/12.ts", "", " ")) {
+            assertEquals(text, "(hidden)", UrlSanitizer.address(text))
+        }
+        assertEquals("none", UrlSanitizer.address(null))
+    }
+
+    /** ponytail: looks at names only, one line at a time. An address under another name slips through. */
+    @Test
+    fun `no log call writes an address as it is (hgd)`() {
+        val address = Regex("""(?i)\$\{?[\w.?!()]*(ur[il]|address|location)\b""")
+        val safe = Regex("""\$\{UrlSanitizer\.address\(.*?\)\}""")
+        val files = java.io.File("src/main").walkTopDown().filter { it.extension == "kt" }.toList()
+        assertTrue("found ${files.size} files", files.size > 50)
+        val hits = files.flatMap { f ->
+            f.readLines().filter { Regex("""\b(log|Log\.\w)\(""").containsMatchIn(it) && address.containsMatchIn(safe.replace(it, "")) }
+                .map { "${f.name}: ${it.trim()}" }
+        }
+        assertEquals(hits.joinToString("\n"), 0, hits.size)
+    }
+
     // --- isSharableStreamUrl() tests ---
 
     @Test

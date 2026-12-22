@@ -50,6 +50,7 @@ object DebugLogger {
 
         // Also emit to logcat for real-time viewing
         Log.d("Adagio/${category.label}", redacted)
+        if (executor.isShutdown) return // after logCrash; execute would throw into the caller
 
         executor.execute {
             try {

@@ -435,7 +435,7 @@ class VLCPlayerWrapper(
                     castManager.loadMedia(channel, liveStreamUrl(channel))
                 }
             } catch (e: Exception) {
-                DebugLogger.log("Cast session transfer error — ${e.message}", DebugLogger.Category.PLAYER)
+                DebugLogger.log("Cast session transfer error — ${e::class.simpleName}", DebugLogger.Category.PLAYER)
             }
         }
         castManager.onCastSessionEnded = {
@@ -449,7 +449,7 @@ class VLCPlayerWrapper(
                     doPlay(channel)
                 }
             } catch (e: Exception) {
-                DebugLogger.log("Cast session resume error — ${e.message}", DebugLogger.Category.PLAYER)
+                DebugLogger.log("Cast session resume error — ${e::class.simpleName}", DebugLogger.Category.PLAYER)
             }
         }
 
@@ -674,12 +674,12 @@ class VLCPlayerWrapper(
             parent.release()
         }?.toString() ?: return fail(NEVER_PLAYED_MESSAGE)
         if (!PlaybackContract.isPlayableSubItemUri(uri)) {
-            DebugLogger.log("Playlist entry rejected (not a stream scheme): ${UrlSanitizer.redact(uri)}", DebugLogger.Category.VLC)
+            DebugLogger.log("Playlist entry rejected (not a stream scheme): ${UrlSanitizer.address(uri)}", DebugLogger.Category.VLC)
             return fail(NEVER_PLAYED_MESSAGE)
         }
         playlistExpansions++
         resolvedStreamUrl = (_playbackSource.value as? PlaybackSource.Radio)?.let { it.channel.streamURL to uri }
-        DebugLogger.log("Playlist expanded — playing its first entry ${UrlSanitizer.redact(uri)}", DebugLogger.Category.VLC)
+        DebugLogger.log("Playlist expanded — playing its first entry ${UrlSanitizer.address(uri)}", DebugLogger.Category.VLC)
         isSwitchingChannels = true // the ended parent's stop is ours, not a failure
         if (_playbackSource.value is PlaybackSource.Radio) return openLive(stopPlayer(), uri)
         val sub = Media(libVLC, Uri.parse(uri))
@@ -1390,7 +1390,7 @@ class VLCPlayerWrapper(
 
     /** Starts [channel] live, even if it is already on. */
     fun playFromLive(channel: Channel) {
-        DebugLogger.log("playFromLive(): channel=${channel.name}, buffer=${bufferDurationSeconds}s, url=${UrlSanitizer.redact(channel.streamURL)}", DebugLogger.Category.PLAYER)
+        DebugLogger.log("playFromLive(): channel=${channel.name}, buffer=${bufferDurationSeconds}s, url=${UrlSanitizer.address(channel.streamURL)}", DebugLogger.Category.PLAYER)
 
         lastChannel = channel
         listenerPause = 0

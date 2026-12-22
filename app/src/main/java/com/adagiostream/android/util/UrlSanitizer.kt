@@ -4,8 +4,10 @@ import java.io.ByteArrayOutputStream
 
 object UrlSanitizer {
 
+    /** The second group is too short or common to look for inside longer names (`host=`, `latest=`). */
     private val queryParamPattern = Regex(
-        """((?:username|password|passwd|pass|pwd|user|token|key|auth|api_key|sig|signature|jsessionid)=)[^&\s]+""",
+        """((?:username|password|passwd|pass|pwd|user|token|key|auth|api_key|sig|signature|jsessionid|""" +
+            """(?<![A-Za-z0-9])(?:mac|pw|login|usr|user_name|sid|session|hash|st|jwt))=)[^&\s]+""",
         RegexOption.IGNORE_CASE,
     )
     /**
@@ -13,12 +15,18 @@ object UrlSanitizer {
      * ponytail: any /live/a/b is blanked, so a CDN path like /live/jazz/x.mp3 loses its two segments; accepted.
      */
     private val pathCredentialPattern = Regex(
-        """/(live|movie|series|timeshift)/+[^/\s]+/+[^/\s?#]+""",
+        """/(live|movie|series|timeshift)/+[^/\s]+/+[^/\s?]+""",
         RegexOption.IGNORE_CASE,
     )
 
-    /** From a `/` to the end of the path: [hideBarePath] looks for `<user>/<pass>/<id>` in it. */
-    private val pathPattern = Regex("""/[^\s?#]*""")
+    /** The same with a `?` or a space in the login: only a stream id after it shows where it ends. */
+    private val pathCredentialWithIdPattern = Regex(
+        """/(live|movie|series|timeshift)/++[^/\r\n]++/++[^/\r\n]++(?=/++\d++(?![A-Za-z0-9]))""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** From a `/` to the query, as a `#` can be part of a password: [hideBarePath] looks for `<user>/<pass>/<id>` in it. */
+    private val pathPattern = Regex("""/[^\s?]*""")
 
     /** A stream id: a number, with anything but a letter or digit after it (`123.ts.m3u8`, `123-hd`; not `100x100bb.jpg`). */
     private val streamIdPattern = Regex("""^\d++(?![A-Za-z0-9])""")
@@ -226,6 +234,7 @@ object UrlSanitizer {
         result = bareUserInfoPattern.replace(result, "****@")
         result = jsonFieldPattern.replace(result) { "${it.groupValues[1]}${it.groupValues[2]}****" }
         result = queryParamPattern.replace(result) { "${it.groupValues[1]}****" }
+        result = pathCredentialWithIdPattern.replace(result) { "/${it.groupValues[1]}/****/****" }
         result = pathCredentialPattern.replace(result) { "/${it.groupValues[1]}/****/****" }
         val beforePaths = result
         result = pathPattern.replace(result) {
@@ -238,6 +247,31 @@ object UrlSanitizer {
             "${it.groupValues[1]}${it.groupValues[2]}=****"
         }
         return result
+    }
+
+    /** Scheme, an optional login and a host with an optional port, which must end there. */
+    private val addressPattern = Regex(
+        """^([a-z][a-z0-9+.-]*)://(?:[^/?#\\]*@)?((?:[a-z0-9._-]+|\[[0-9a-f:.]+])(?::\d{1,5})?)?(?=[/?#\\]|$)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val loggedExtensions =
+        setOf("ts", "m3u8", "m3u", "pls", "mp3", "aac", "m4a", "ogg", "opus", "flac", "mp4", "mkv", "png", "jpg", "jpeg", "webp")
+
+    /**
+     * What the log may say of an address: `http://host:8080 (ts)`. Never its user name, path, query or fragment, as
+     * a login can be in any of them. No host either if an `@` follows it: it may be the user name, with a `/`, `?`
+     * or `#` in the password.
+     */
+    fun address(url: String?): String {
+        if (url == null) return "none"
+        val scheme = url.substringBefore("://", "").lowercase()
+        val match = addressPattern.find(url)
+        if (match == null || '@' in url.substring(match.range.last + 1)) {
+            return if (scheme in sharableStreamSchemes) "$scheme://(hidden)" else "(hidden)"
+        }
+        val extension = url.substringBefore('?').substringBefore('#').substringAfterLast('/').substringAfterLast('.', "").lowercase()
+        return "$scheme://${match.groupValues[2]}" + if (extension in loggedExtensions) " ($extension)" else ""
     }
 
     fun requireHttpUrl(url: String) {
