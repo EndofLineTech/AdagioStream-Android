@@ -15,9 +15,11 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -2062,5 +2064,18 @@ class AudiobookPlaybackCoordinatorTest {
         }
         assertEquals(emptyList<String>(), shown)
         assertEquals("book2", player.lastPlay?.source?.libraryItemId)
+    }
+
+    @Test
+    fun `a chosen book whose open path throws neither crashes the app nor stays silent`() = runTest {
+        val crashes = mutableListOf<Throwable>()
+        val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler) + CoroutineExceptionHandler { _, e -> crashes += e })
+        every { api.auth } throws IllegalStateException("broken") // anything on the open path, e.g. a database error
+        val c = coordinator(scope = scope)
+        val launcher = AudiobookshelfModule.provideAudiobookPlaybackLauncher(c)
+        assertEquals(listOf("Unexpected error (IllegalStateException)"), shownWhile(c) { launcher.play(account, "book1", null) })
+        assertEquals(emptyList<Throwable>(), crashes)
+        assertFalse(c.isOpening)
+        scope.cancel()
     }
 }

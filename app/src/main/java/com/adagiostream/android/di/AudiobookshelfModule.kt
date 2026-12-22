@@ -120,8 +120,10 @@ object AudiobookshelfModule {
      * owns session open/close, resume position, and token rotation.
      *
      * The open runs in the coordinator's scope, not the caller's: leaving the
-     * screen must not cancel it (beads_adagio-5bmp). Undispatched, so the
-     * choice is registered before this returns and a later one still wins.
+     * screen must not cancel it (beads_adagio-5bmp). Undispatched: called on
+     * the main thread, the coordinator (Main.immediate) registers the choice
+     * before this returns, so a later one still wins. From another thread
+     * that order is not kept.
      */
     @Provides
     @Singleton

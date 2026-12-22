@@ -392,11 +392,11 @@ class AudiobookPlaybackCoordinator(
         val request = withContext(mainDispatcher) {
             chosenNext = null
             if (choice.isActiveItem()) player.allowReopen() else player.cancelReopen()
-            Request(choice = choice)
+            Request(choice = choice).also { opening = it } // on Main, where the player asks isChoiceOpening
         }
         var started = false
         try {
-            started = choice.play(request)
+            started = tryOpen(choice.play, request)
         } finally {
             // Not in the caller's scope: the screen it was chosen on may be gone.
             if (!started) scope.launch {
@@ -415,13 +415,27 @@ class AudiobookPlaybackCoordinator(
         }
     }
 
+    /**
+     * [open], where an error becomes [Request.failure] to show, never a crash: this runs in [scope], which has
+     * no handler and no caller to tell. The first reason found is kept.
+     */
+    private suspend fun tryOpen(open: suspend (Request) -> Boolean, request: Request): Boolean = try {
+        open(request)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        DebugLogger.log("ABS open failed — ${e::class.simpleName}", DebugLogger.Category.PLAYER)
+        request.failure = request.failure ?: loadErrorMessage(e)
+        false
+    }
+
     /** Tries to [open] what comes next until it starts or the listener chooses otherwise, but not for long: see [AUTO_START_LIMIT_MS]. */
     private fun openNext(open: suspend (Request) -> Boolean) {
         val request = Request(clock() + AUTO_START_LIMIT_MS)
         scope.launch {
             var tries = 0
             while (withContext(mainDispatcher) { request.isWanted() }) {
-                if (open(request)) return@launch
+                if (tryOpen(open, request)) return@launch
                 delay(NEXT_RETRY_MS[tries++.coerceAtMost(NEXT_RETRY_MS.lastIndex)])
             }
             withContext(mainDispatcher) { if (request.isLast() && !request.isHeld()) player.giveUpNext("Couldn't open the next item") }
@@ -441,9 +455,9 @@ class AudiobookPlaybackCoordinator(
         resumeOverride: Double?,
         request: Request,
     ): Boolean {
-        val abs = account.type as? AccountType.Audiobookshelf ?: return false
         opening = request
         try {
+            val abs = account.type as? AccountType.Audiobookshelf ?: return false
             return open(abs, account, libraryItemId, episodeId, context, resumeOverride, request)
         } finally {
             if (opening === request) opening = null

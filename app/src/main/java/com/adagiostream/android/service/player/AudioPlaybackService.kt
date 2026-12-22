@@ -1034,13 +1034,7 @@ class AudioPlaybackService : MediaLibraryService() {
                 val account = accountManager.accounts.value
                     .firstOrNull { it.isEnabled && it.type is AccountType.Audiobookshelf }
                 if (account != null) {
-                    serviceScope.launch {
-                        try {
-                            audiobookPlaybackLauncher.play(account, bookId, null)
-                        } catch (e: Exception) {
-                            DebugLogger.log("ABS Auto book tap failed: ${e::class.simpleName}", AUTO)
-                        }
-                    }
+                    audiobookPlaybackLauncher.play(account, bookId, null) // the coordinator handles its errors
                 } else {
                     DebugLogger.log("ABS Auto book tap: no enabled Audiobookshelf account", AUTO)
                 }
@@ -1058,23 +1052,19 @@ class AudioPlaybackService : MediaLibraryService() {
                     .firstOrNull { it.isEnabled && it.type is AccountType.Audiobookshelf }
                 if (account != null) {
                     serviceScope.launch {
-                        try {
-                            // Cached episodes were populated when the episode-list
-                            // node was browsed; a null context lets the coordinator
-                            // fetch the show itself (its own fetchPodcastContext) so
-                            // a cold tap still auto-plays-next.
-                            val context = cachedPodcastEpisodes[showId]?.let { episodes ->
-                                PodcastPlaybackContext(
-                                    libraryItemId = showId,
-                                    showTitle = cachedPodcastShows.values.flatten().firstOrNull { it.id == showId }?.title,
-                                    episodes = episodes,
-                                    order = persistenceService.loadSettings().podcastEpisodeSortOrder,
-                                )
-                            }
-                            podcastPlaybackLauncher.play(account, showId, episodeId, context)
-                        } catch (e: Exception) {
-                            DebugLogger.log("ABS Auto episode tap failed: ${e::class.simpleName}", AUTO)
+                        // Cached episodes were populated when the episode-list
+                        // node was browsed; a null context lets the coordinator
+                        // fetch the show itself (its own fetchPodcastContext) so
+                        // a cold tap still auto-plays-next.
+                        val context = cachedPodcastEpisodes[showId]?.let { episodes ->
+                            PodcastPlaybackContext(
+                                libraryItemId = showId,
+                                showTitle = cachedPodcastShows.values.flatten().firstOrNull { it.id == showId }?.title,
+                                episodes = episodes,
+                                order = persistenceService.loadSettings().podcastEpisodeSortOrder,
+                            )
                         }
+                        podcastPlaybackLauncher.play(account, showId, episodeId, context) // the coordinator handles its errors
                     }
                 } else {
                     DebugLogger.log("ABS Auto episode tap: no enabled Audiobookshelf account", AUTO)
