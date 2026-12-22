@@ -17,6 +17,7 @@ import com.adagiostream.android.di.AppModule
 import com.adagiostream.android.di.PictureCacheStrategy
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.TrackMetadata
+import com.adagiostream.android.service.download.DownloadPaths
 import com.adagiostream.android.testutil.testHttpClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -423,8 +424,8 @@ class CoverProviderTest {
         val typed = listOf(
             " http://$login", "\nhttps://$login", "http:\t//$login", "http:/$login", "http:$login", "http:///$login",
             "ftp://$login", "RTSP://$login", "//$login", login, "javascript:$login", "", " ",
-            " content://$login", "content://$login", "file://$login", "FILE://$login", "file:http://$login",
-            "file:///sdcard/a.png?token=secret", "file:%68ttp://$login",
+            " content://$login", "content:media", "content:///x", "file://$login", "FILE://$login", "file:http://$login",
+            "file:%68ttp://$login", "file://localhost/sdcard/a.png", "file:sdcard/a.png", "file:",
         )
         typed.forEachIndexed { i, url -> assertNull("number $i", CoverProvider.uriFor(url)) }
     }
@@ -438,29 +439,91 @@ class CoverProviderTest {
         }
     }
 
+    /** beads_adagio-hnkk: the session, the car and dumpsys see an address of the app's own, never the path. */
     @Test
-    fun `a picture on the phone keeps its address`() {
-        val cover = java.io.File(context.filesDir, "audiobooks/a b/cover.jpg").toURI().toString()
+    fun `a picture on the phone gets an address of the app's own`() {
         val music = context.getExternalFilesDir(android.os.Environment.DIRECTORY_MUSIC)
-        val downloaded = java.io.File(music, com.adagiostream.android.service.download.DownloadPaths.audiobookCoverFileName("li_1"))
-        for (url in listOf(
-            cover, downloaded.toURI().toString(), "file:///sdcard/logo.png", "file:///storage/emulated/0/Pictures/2024/01/15.png",
+        val downloaded = java.io.File(music, "downloads/" + DownloadPaths.audiobookCoverFileName("li_1"))
+        val typed = listOf(
+            downloaded.toURI().toString(), "file:///sdcard/logo.png", "file:///storage/emulated/0/Pictures/2024/01/15.png",
             "content://media/external/images/1", "content://com.android.providers.media.documents/document/image%3A15",
+            "file:///sdcard/live/user/secret/1.png", "file:///sdcard/a.png?token=secret", "file:///sdcard/a.png#secret",
+            "content://me:secret@media/external/images/1", "content://media/x/me:secret@y", "content://media\\me:secret@evil/x",
+            "content://media/external/images/1?token=secret", "content://10@media/external/images/1",
+            "CONTENT://media/external/images/1", "File:///sdcard/secret.png", "content://media/ünïcode/secret.png",
+        )
+        for (url in typed) {
+            val uri = CoverProvider.uriFor(url)
+            assertEquals(url, CoverProvider.AUTHORITY, uri?.authority)
+            for (part in listOf("secret", "sdcard", "media", "li_1", "evil")) assertFalse("$url: $uri", part in uri.toString())
+        }
+    }
+
+    /** beads_adagio-hnkk: the car can't read the app's files, so a downloaded book's cover comes through here. */
+    @Test
+    fun `a downloaded book's cover loads offline`() {
+        val music = context.getExternalFilesDir(android.os.Environment.DIRECTORY_MUSIC)
+        for (root in listOf(java.io.File(music, "downloads"), java.io.File(context.filesDir, "downloads"))) {
+            val cover = java.io.File(root.apply { mkdirs() }, DownloadPaths.audiobookCoverFileName("li_1")).apply { writeBytes(picture) }
+            val uri = uriFor(cover.toURI().toString())
+            assertEquals(CoverProvider.AUTHORITY, uri.authority)
+            assertArrayEquals(root.path, picture, open(uri))
+            cover.delete()
+        }
+        server.close()
+    }
+
+    /** The reader gets the picture with the app's rights: only the downloads, never the app's other files. */
+    @Test
+    fun `the app's own files outside the downloads are not handed out`() {
+        val downloads = java.io.File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_MUSIC), "downloads").apply { mkdirs() }
+        val secret = java.io.File(context.filesDir, "secret.xml").apply { writeText("password=secret") }
+        val link = java.io.File(downloads, "link.webp").also {
+            java.nio.file.Files.createSymbolicLink(it.toPath(), secret.toPath())
+        }
+        val traversal = "file://${downloads.path}/../../../../${context.filesDir.name}/secret.xml"
+        for (url in listOf(
+            secret.toURI().toString(), "file://${secret.path}", traversal, traversal.replace("..", "%2e%2e"),
+            link.toURI().toString(), "file:///proc/self/environ",
         )) {
-            assertEquals(Uri.parse(url), CoverProvider.uriFor(url))
+            assertThrows(url, FileNotFoundException::class.java) { open(uriFor(url)) }
         }
     }
 
     @Test
-    fun `a picture on the phone with a login, query or fragment gets no address`() {
-        val typed = listOf(
-            "file://me@/sdcard/a.png", "file://me:secret@localhost/sdcard/a.png", "file://localhost/sdcard/a.png",
-            "file:///sdcard/a.png?token=secret", "file:///sdcard/a.png#secret", "file:/sdcard/a.png?x",
-            "content://me:secret@media/external/images/1", "content://me@media/external/images/1",
-            "content://media/external/images/1?token=secret", "content://media/external/images/1#secret",
-            "content:media?token=secret", "file:sdcard/a.png",
-        )
-        typed.forEach { assertNull(it, CoverProvider.uriFor(it)) }
+    fun `another app's picture loads, the app's own providers do not`() {
+        Robolectric.setupContentProvider(Pictures::class.java, "com.example.pictures")
+        Pictures.picture = picture
+        for (url in listOf("content://com.example.pictures/a.png", "CONTENT://com.example.pictures/a.png")) {
+            assertArrayEquals(url, picture, open(uriFor(url)))
+        }
+        // The log file FileProvider shares only when the user sends it; the reader would get it with the app's rights.
+        java.io.File(context.filesDir, "app.log").writeText("secret")
+        val logs = "content://${com.adagiostream.android.BuildConfig.APPLICATION_ID}.fileprovider/logs/app.log"
+        val info = context.packageManager.resolveContentProvider(Uri.parse(logs).authority!!, android.content.pm.PackageManager.GET_META_DATA)
+        Robolectric.buildContentProvider(androidx.core.content.FileProvider::class.java).create(info)
+        assertEquals("secret", context.contentResolver.openInputStream(Uri.parse(logs))!!.use { String(it.readBytes()) })
+        val own = uriFor("http://h/a.png").toString()
+        for (url in listOf(logs, own, logs.replace("://", "://0@"), logs.replace("://", "://x\\y@"))) {
+            assertThrows(url, FileNotFoundException::class.java) { open(uriFor(url)) }
+        }
+    }
+
+    /** Another app's pictures, as a picture provider would serve them. */
+    class Pictures : android.content.ContentProvider() {
+        companion object {
+            var picture = ByteArray(0)
+        }
+        override fun openFile(uri: Uri, mode: String): android.os.ParcelFileDescriptor {
+            val file = java.io.File.createTempFile("picture", ".png").apply { writeBytes(picture); deleteOnExit() }
+            return android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+        }
+        override fun onCreate() = true
+        override fun getType(uri: Uri) = "image/png"
+        override fun query(uri: Uri, p: Array<String>?, s: String?, a: Array<String>?, o: String?) = null
+        override fun insert(uri: Uri, values: android.content.ContentValues?) = null
+        override fun update(uri: Uri, v: android.content.ContentValues?, s: String?, a: Array<String>?) = 0
+        override fun delete(uri: Uri, s: String?, a: Array<String>?) = 0
     }
 
     @Test

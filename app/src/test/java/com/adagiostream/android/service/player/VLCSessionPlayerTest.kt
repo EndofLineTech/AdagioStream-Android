@@ -267,7 +267,11 @@ class VLCSessionPlayerTest {
         )
         covers.forEach { assertTrue(it, it.startsWith("content://")) }
         assertEquals(4, covers.toSet().size)
-        // A downloaded book's cover is a file of the app.
-        assertEquals("file:/data/c.jpg", cover(book.copy(coverUrl = "file:/data/c.jpg"), null))
+        // beads_adagio-hnkk: a downloaded book's cover, a file of the app, too; the car can't read the file.
+        val downloaded = cover(book.copy(coverUrl = "file:/data/me/secret/c.jpg"), null)
+        assertTrue(downloaded, downloaded.startsWith("content://${CoverProvider.AUTHORITY}/"))
+        // beads_adagio-pk4n B8: album art that gets no address gives the channel's logo, not no cover.
+        val noArt = mapOf(channel.name to TrackMetadata(title = "T", artist = "A", albumArtURL = "ftp://h/art.png"))
+        assertEquals(cover(PlaybackSource.Radio(channel), channel), cover(PlaybackSource.Radio(channel), channel, noArt))
     }
 }

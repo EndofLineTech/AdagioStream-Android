@@ -2,6 +2,7 @@ package com.adagiostream.android.service.player
 
 import android.content.ContentProvider
 import android.content.ContentValues
+import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import coil3.SingletonImageLoader
@@ -11,6 +12,7 @@ import coil3.decode.Decoder
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import com.adagiostream.android.BuildConfig
+import com.adagiostream.android.service.download.AppFileDownloadStore
 import com.adagiostream.android.util.UrlSanitizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,13 +20,15 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.File
 import java.io.FileNotFoundException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Loads covers for everything outside the app: the media session (which the system logs), its notification and
- * the car. Those get [uriFor]'s address, never the server's, which can hold a login (beads_adagio-b1va).
+ * the car. Those get [uriFor]'s address, never the server's, which can hold a login (beads_adagio-b1va), nor a
+ * path on the phone.
  * Exported because the car and the system load from it; an address can't be guessed.
  */
 class CoverProvider : ContentProvider() {
@@ -45,23 +49,37 @@ class CoverProvider : ContentProvider() {
             urls.values.removeAll(isGone)
         }
 
-        /** The address to hand out for the cover at [url], or null for one that can't be shown. */
+        /**
+         * The address to hand out for the cover at [url], on a server or on the phone, or null for one that can't be
+         * shown. Never [url] itself: it is logged, and the car can't read the app's files (beads_adagio-hnkk).
+         */
         fun uriFor(url: String): Uri? {
-            if (!UrlSanitizer.isHttpUrl(url)) return Uri.parse(url).takeIf(::isOnPhone)
+            if (!UrlSanitizer.isHttpUrl(url) && onPhone(url) == null) return null
             val id = UUID.nameUUIDFromBytes("$salt ${stableKey(url)}".toByteArray()).toString()
             urls[id] = url
             return Uri.Builder().scheme("content").authority(AUTHORITY).appendPath(id).build()
         }
 
+        /** A content address, or a file path without a host. What may be loaded is checked then: [loadable]. */
+        private fun onPhone(url: String): Uri? = Uri.parse(url).normalizeScheme().takeIf {
+            !it.isOpaque && when (it.scheme) {
+                "content" -> !it.authority.isNullOrEmpty()
+                "file" -> it.encodedAuthority.isNullOrEmpty() && it.path?.startsWith("/") == true
+                else -> false
+            }
+        }
+
         /**
-         * A typed logo address can be anything, and what is handed out is logged (beads_adagio-nimz): only a file
-         * without a host, or a content address, and neither with a login, query or fragment. Not the log's cleaner:
-         * it also changes harmless paths.
+         * What Coil loads for a cover on the phone, or null. The reader gets it with the app's rights, so only a
+         * download's file (a book's cover), or another app's picture: never the app's other files or its own
+         * providers. The provider is the name after the last `@`, as the content resolver reads it.
          */
-        private fun isOnPhone(uri: Uri): Boolean {
-            if (uri.isOpaque || uri.encodedUserInfo != null || uri.encodedQuery != null || uri.encodedFragment != null) return false
-            return uri.scheme == "content" ||
-                uri.scheme == "file" && uri.encodedAuthority.isNullOrEmpty() && uri.encodedPath?.startsWith("/") == true
+        private fun loadable(context: Context, uri: Uri): Any? = when (uri.scheme) {
+            "file" -> AppFileDownloadStore(context).resolve(uri.path!!)?.let(::File)
+            else -> uri.toString().takeIf {
+                val name = uri.authority!!.substringAfterLast('@')
+                context.packageManager.resolveContentProvider(name, 0)?.packageName != context.packageName
+            }
         }
 
         /** [url] without the login parts that change while the picture stays the same, so it keeps its address. */
@@ -84,11 +102,13 @@ class CoverProvider : ContentProvider() {
         // No address in the messages: the caller may log them.
         val url = uri.lastPathSegment?.let { urls[it] } ?: throw FileNotFoundException("Unknown cover")
         val context = requireNotNull(context)
+        val data = if (UrlSanitizer.isHttpUrl(url)) url else onPhone(url)?.let { loadable(context, it) }
+            ?: throw FileNotFoundException("Not a cover")
         val loader = SingletonImageLoader.get(context)
         var cover: ParcelFileDescriptor? = null
         // The picture is opened while Coil holds it, not looked up in the disk cache afterwards: it isn't there
         // when another request was still writing it. Nothing is decoded: the caller does that.
-        val request = ImageRequest.Builder(context).data(url)
+        val request = ImageRequest.Builder(context).data(data)
             .decoderFactory { result, _, _ ->
                 Decoder {
                     cover = ParcelFileDescriptor.open(result.source.file().toFile(), ParcelFileDescriptor.MODE_READ_ONLY)
