@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -689,7 +691,8 @@ class AudiobookPlaybackCoordinator(
         } else {
             loadFileAt(target, paused = playerState?.value is PlaybackState.Paused) // beads_adagio-zd9v
         }
-        scope.launch { syncAt(target, tl, listened) }
+        val order = queue.nextReadOrder()
+        scope.launch { syncAt(target, tl, order, listened) }
     }
 
     /** Skips to the next chapter start; no-op in/past the last chapter. */
@@ -746,7 +749,8 @@ class AudiobookPlaybackCoordinator(
         // book/episode) is an intentional, harmless double: syncAt is
         // idempotent on position (last-write-wins) and the second carries
         // zero additional timeListened.
-        scope.launch { syncAt(endGlobal, tl) }
+        val order = queue.nextReadOrder()
+        scope.launch { syncAt(endGlobal, tl, order) }
         if (tl.fileAfter(file) == null) {
             ended = true
             takeHeld()?.let { chosenNext = it }
@@ -845,14 +849,15 @@ class AudiobookPlaybackCoordinator(
         val playing = playerState?.value is PlaybackState.Playing || playerState == null
         if (playing && clock() - lastSyncAtMs !in 0 until SYNC_INTERVAL_MS) { // negative: the clock was set back
             val playing = timeline
-            scope.launch { syncAt(global, playing) }
+            val order = queue.nextReadOrder()
+            scope.launch { syncAt(global, playing, order) }
         }
     }
 
     /** Syncs the current position, see [syncAt]. */
     internal suspend fun syncNow() {
-        val (global, playing) = withContext(mainDispatcher) { globalPositionSeconds() to timeline }
-        syncAt(global, playing)
+        val (global, playing, order) = withContext(mainDispatcher) { Triple(globalPositionSeconds(), timeline, queue.nextReadOrder()) }
+        syncAt(global, playing, order)
     }
 
     /**
@@ -868,15 +873,14 @@ class AudiobookPlaybackCoordinator(
      * to the offline queue instead of being dropped. Always resets the
      * throttle timer, so a forced sync (pause/seek/boundary) delays the next
      * periodic one.
+     *
+     * [readOrder]: when [global] was read. Places go out one at a time, the newest of each item only ([sends]).
      */
-    // ponytail: no lock — a tick sync racing a forced sync can interleave
-    // lastSyncedGlobal and double-count/drop a few seconds of timeListened;
-    // position is last-write and self-corrects on the next sync. Add a Mutex
-    // only if server-side listening stats start mattering.
-    private suspend fun syncAt(global: Double, playing: AudiobookTimeline?, timeListened: Double? = null) {
+    private suspend fun syncAt(global: Double, playing: AudiobookTimeline?, readOrder: Long, timeListened: Double? = null) {
         val now = withContext(mainDispatcher) {
             if (timeline !== playing) return@withContext null
-            finalState()?.copy(global = global, timeListened = timeListened ?: (global - lastSyncedGlobal).coerceAtLeast(0.0))?.also {
+            finalState()?.copy(global = global, timeListened = timeListened ?: (global - lastSyncedGlobal).coerceAtLeast(0.0), readOrder = readOrder)
+                ?.takeIf { sends.take(it.placeKey, readOrder) }?.also {
                 lastSyncedGlobal = global
                 lastSyncAtMs = clock()
                 lastKnownPositions[progressKey(it.libraryItemId, it.episodeId)] = global
@@ -886,16 +890,47 @@ class AudiobookPlaybackCoordinator(
         // download manifest's resume position fresh, or reboot + airplane mode
         // resumes at the stale download-time position. A WHERE-id no-op for
         // books that aren't downloaded (and for episodes not downloaded).
-        cachePositionToManifest(now.libraryItemId, now.episodeId, global)
-        if (now.sessionId == null) return enqueueFinal(now)
-        try {
-            now.sync(now.sessionId)
-        } catch (e: AudiobookshelfApiException.SessionNotFound) {
-            reopenSession(now, playing)
-        } catch (e: Exception) {
-            enqueueIfCurrent(now, playing)
+        cachePositionToManifest(now)
+        sends.run(now.placeKey, readOrder) {
+            if (now.sessionId == null) return@run enqueueFinal(now)
+            try {
+                now.sync(now.sessionId)
+            } catch (e: AudiobookshelfApiException.SessionNotFound) {
+                reopenSession(now, playing)
+            } catch (e: Exception) {
+                enqueueIfCurrent(now, playing)
+            }
         }
     }
+
+    /**
+     * One place of an item at a time, and only the newest read (beads_adagio-utgc): the server and the downloaded
+     * copy take whatever place comes last, so an older one still on its way must not land after a newer one. A newer
+     * place takes the turn of an older one still waiting. Nobody waits for this but the sends themselves.
+     * A place passed over takes its timeListened with it: the newer one counts from where that one was read.
+     */
+    private class InOrder {
+        private val newest = ConcurrentHashMap<String, Long>()
+        private val turns = ConcurrentHashMap<String, Mutex>()
+
+        /** Whether [order] is the newest place read for [key] so far. */
+        fun take(key: String, order: Long): Boolean = newest.merge(key, order) { a, b -> maxOf(a, b) } == order
+
+        /** [wait] false: at once, for a send the listener waits for; it still keeps every older one from going after it. */
+        suspend fun run(key: String, order: Long, wait: Boolean = true, send: suspend () -> Unit) {
+            if (!take(key, order)) return
+            if (!wait) return send()
+            turns.computeIfAbsent(key) { Mutex() }.withLock { if (newest[key] == order) send() }
+        }
+    }
+
+    /** To the server, or the offline queue when it can't be reached. */
+    private val sends = InOrder()
+
+    /** To the download's manifest. */
+    private val cachedPlaces = InOrder()
+
+    private val FinalState.placeKey get() = "${account.id}/${progressKey(libraryItemId, episodeId)}"
 
     private suspend fun reopenSession(now: FinalState, playing: AudiobookTimeline?) {
         try {
@@ -924,9 +959,9 @@ class AudiobookPlaybackCoordinator(
      * Mirrors the synced position into the download manifest so offline resume
      * survives process death after the queue drains (bead .1.6, review B1).
      */
-    private fun cachePositionToManifest(itemId: String, epId: String?, global: Double) {
+    private fun cachePositionToManifest(f: FinalState) {
         val offline = offlineBooks ?: return
-        scope.launch { runCatching { offline.savePosition(itemId, epId, global) } }
+        scope.launch { cachedPlaces.run(f.placeKey, f.readOrder) { runCatching { offline.savePosition(f.libraryItemId, f.episodeId, f.global) } } }
     }
 
     // ---- Internals -----------------------------------------------------------
@@ -1100,18 +1135,21 @@ class AudiobookPlaybackCoordinator(
         return final
     }
 
-    private suspend fun runFinalSync(f: FinalState) {
+    /** [wait] false: see [InOrder.run]. */
+    private suspend fun runFinalSync(f: FinalState, wait: Boolean = true) {
         lastKnownPositions[progressKey(f.libraryItemId, f.episodeId)] = f.global
-        cachePositionToManifest(f.libraryItemId, f.episodeId, f.global) // B1: also on clean finalize
-        try {
-            val sid = f.sessionId
-            if (sid != null) {
-                f.sync(sid)
-            } else {
-                enqueueFinal(f)
+        cachePositionToManifest(f) // B1: also on clean finalize
+        sends.run(f.placeKey, f.readOrder, wait) {
+            try {
+                val sid = f.sessionId
+                if (sid != null) {
+                    f.sync(sid)
+                } else {
+                    enqueueFinal(f)
+                }
+            } catch (_: Exception) {
+                enqueueFinal(f) // incl. SessionNotFound — no point reopening a session we're closing
             }
-        } catch (_: Exception) {
-            enqueueFinal(f) // incl. SessionNotFound — no point reopening a session we're closing
         }
         f.sessionId?.let { f.api.closeSession(it) } // best-effort by contract
     }
@@ -1147,7 +1185,9 @@ class AudiobookPlaybackCoordinator(
                 closedSessionId = it.sessionId
             }
         }
-        final?.let { runFinalSync(it) }
+        // ponytail: the next item doesn't wait for a send still on its way (up to OkHttp's timeouts): that one, already
+        // on the wire, can still land after this. Waiting a moment for it would close that gap if it shows up.
+        final?.let { runFinalSync(it, wait = false) }
     }
 
     /** The next item is about to start: sends what was heard of the previous one since [syncPrevious]. */

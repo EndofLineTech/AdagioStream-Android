@@ -750,7 +750,8 @@ class ReopenTokenTest : FakeVlcTest() {
             val targets = listOf(450.0, 100.0).take(count / 2)
             opens {
                 targets.forEach(coordinator::seekTo)
-                await("all asked") { server.arrived.size == count }
+                // A seek's sync waits for the one before it (beads_adagio-utgc): one held sync, every address.
+                await("all asked") { server.arrived.size == 1 + targets.size }
                 server.gate.countDown()
             }
             assertOpened("player, $count", if (count == 2) "/b/f1" else "/b/f0", if (count == 2) 50_000 else 100_000)
