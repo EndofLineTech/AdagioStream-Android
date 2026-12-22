@@ -300,6 +300,98 @@ class CoverProviderTest {
     }
 
     @Test
+    fun `a kept cover is still shown when the server fails the check a day later`() {
+        val now = OneAnswer(answer(picture))
+        server.dispatcher = now
+        val url = server.url("/cover").toString()
+        assertArrayEquals(picture, open(uriFor(url)))
+        assertTrue(shownOnScreen(url))
+        val start = System.currentTimeMillis()
+        PictureCacheStrategy.now = { start + TimeUnit.HOURS.toMillis(25) }
+        for ((name, failed) in mapOf("404" to answer(errorText, code = 404), "500" to answer(errorText, code = 500))) {
+            now.answer = failed
+            val before = server.requestCount
+            assertArrayEquals(name, picture, open(uriFor(url)))
+            assertTrue(name, shownOnScreen(url))
+            assertTrue("$name: checked", server.requestCount > before)
+        }
+    }
+
+    @Test
+    fun `a cover saved with a time ahead of the clock is checked again`() {
+        val replaced = png(5)
+        val now = OneAnswer(answer(picture))
+        server.dispatcher = now
+        val uri = uriFor(server.url("/cover").toString())
+        assertArrayEquals(picture, open(uri))
+        now.answer = answer(replaced)
+        val start = System.currentTimeMillis()
+        PictureCacheStrategy.now = { start - TimeUnit.HOURS.toMillis(48) } // the clock was put back
+        assertArrayEquals(replaced, open(uri))
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `a picture bigger than what is looked at to check it loads whole`() {
+        val random = java.util.Random(1)
+        val big = Bitmap.createBitmap(800, 800, Bitmap.Config.ARGB_8888).apply {
+            setPixels(IntArray(800 * 800) { random.nextInt() or (0xFF shl 24) }, 0, 800, 0, 0, 800, 800)
+        }.let { bitmap -> ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray() }
+        assertTrue("${big.size} bytes", big.size > 2 * 1024 * 1024)
+        server.dispatcher = OneAnswer(answer(big))
+        val url = server.url("/big").toString()
+        assertArrayEquals(big, open(uriFor(url)))
+        assertTrue(shownOnScreen(url))
+    }
+
+    @Test
+    fun `two loads of the same new cover at once both get the picture`() {
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            repeat(ROUNDS) { round ->
+                // The first answer comes slowly, so the second arrives while the first is still kept. Anything
+                // asked after those two gets error text.
+                val asked = java.util.concurrent.atomic.AtomicInteger()
+                server.dispatcher = object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse = when (asked.incrementAndGet()) {
+                        1 -> MockResponse.Builder().body(Buffer().write(picture)).throttleBody(picture.size / 3L, 100, TimeUnit.MILLISECONDS).build()
+                        2 -> MockResponse.Builder().body(Buffer().write(picture)).headersDelay(50, TimeUnit.MILLISECONDS).build()
+                        else -> answer(errorText)
+                    }
+                }
+                val uri = uriFor(server.url("/two/$round").toString())
+                val results = List(2) { pool.submit<String> { outcome(uri) } }.map { it.get(30, TimeUnit.SECONDS) }
+                assertEquals("round $round", listOf("picture", "picture"), results)
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `a cover checked again while another reader holds it gets the checked picture`() {
+        val replaced = png(5)
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (asked.incrementAndGet()) {
+                1 -> answer(picture)
+                2 -> answer(replaced)
+                else -> answer(errorText) // Asked only when the checked answer was lost.
+            }
+        }
+        val url = server.url("/cover").toString()
+        val uri = uriFor(url)
+        assertArrayEquals(picture, open(uri))
+        val start = System.currentTimeMillis()
+        PictureCacheStrategy.now = { start + TimeUnit.HOURS.toMillis(25) }
+        // The kept entry is open elsewhere (the car reading it), so the new answer can't be kept right now.
+        SingletonImageLoader.get(context).diskCache!!.openSnapshot(url)!!.use {
+            assertArrayEquals(replaced, open(uri))
+        }
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
     fun `a server that never finishes is given up on`() {
         val stalled = MockWebServer()
         stalled.dispatcher = object : Dispatcher() {

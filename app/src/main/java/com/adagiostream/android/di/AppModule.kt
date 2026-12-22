@@ -18,7 +18,9 @@ import coil3.network.CacheStrategy
 import coil3.network.HttpException
 import coil3.network.NetworkRequest
 import coil3.network.NetworkResponse
-import coil3.network.NetworkResponseBody
+import coil3.intercept.Interceptor
+import coil3.request.ErrorResult
+import coil3.request.SuccessResult
 import coil3.request.Options
 import coil3.disk.DiskCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
@@ -30,16 +32,15 @@ import com.adagiostream.android.service.navidrome.NavidromeCoverArtKeyer
 import com.adagiostream.android.service.navidrome.NavidromeCoverArtRequest
 import dagger.Module
 import okio.Buffer
-import okio.ForwardingSink
 import okio.IOException
 import okio.Path.Companion.toOkioPath
-import okio.buffer
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
+import okhttp3.Response
 import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
 
@@ -132,6 +133,7 @@ object AppModule {
             .components {
                 // Standard OkHttp fetcher for regular https:// URLs.
                 add(OkHttpNetworkFetcherFactory(callFactory = { client }, cacheStrategy = { PictureCacheStrategy }))
+                add(KeptPictureOnFailure)
                 // Navidrome cover art: stable cache key + authenticated URL fetch.
                 // The keyer MUST be registered before the fetcher factory so Coil
                 // uses it during cache-key resolution for NavidromeCoverArtRequest.
@@ -157,6 +159,21 @@ object AppModule {
 }
 
 /**
+ * When a picture at a server address fails to load (the server is down, answers an error or not a picture), shows the
+ * one kept from before, if any (beads_adagio-jely). Covers from the libraries' own fetchers aren't asked twice.
+ */
+object KeptPictureOnFailure : Interceptor {
+    override suspend fun intercept(chain: Interceptor.Chain): coil3.request.ImageResult {
+        val result = chain.proceed()
+        val failed = result as? ErrorResult ?: return result
+        if (failed.throwable !is IOException && failed.throwable !is HttpException) return result
+        if (!chain.request.networkCachePolicy.readEnabled || !chain.request.data.toString().startsWith("http")) return result
+        val kept = chain.withRequest(chain.request.newBuilder().networkCachePolicy(CachePolicy.DISABLED).build()).proceed()
+        return if (kept is SuccessResult) kept else result
+    }
+}
+
+/**
  * What the image loader keeps (beads_adagio-jely). Coil keeps some failed answers (404, 410, ...) and anything sent
  * with status 200 for good, under an address that never changes. This keeps only pictures, and asks again after a day
  * so a cover replaced on the server shows, but not without a network.
@@ -165,8 +182,8 @@ object AppModule {
 object PictureCacheStrategy : CacheStrategy {
     private val dayMs = TimeUnit.DAYS.toMillis(1)
 
-    /** ponytail: a cover is held whole in memory to check it; one bigger isn't kept or shown. Stream to a file if that bites. */
-    private const val MAX_BYTES = 20L * 1024 * 1024
+    /** The most of an answer looked at to tell a picture: its size is near the start. */
+    private const val CHECKED_BYTES = 1024L * 1024
 
     /** Only tests change it. */
     internal var now: () -> Long = System::currentTimeMillis
@@ -174,7 +191,8 @@ object PictureCacheStrategy : CacheStrategy {
     override suspend fun read(cacheResponse: NetworkResponse, networkRequest: NetworkRequest, options: Options): CacheStrategy.ReadResult {
         // Coil asks only what is kept when it finds no network.
         val offline = networkRequest.headers["Cache-Control"]?.contains("only-if-cached") == true
-        return if (offline || now() - cacheResponse.responseMillis < dayMs) {
+        // A time ahead of the clock (the clock was put back) counts as old.
+        return if (offline || now() - cacheResponse.responseMillis in 0 until dayMs) {
             CacheStrategy.ReadResult(cacheResponse)
         } else {
             CacheStrategy.ReadResult(networkRequest)
@@ -189,19 +207,14 @@ object PictureCacheStrategy : CacheStrategy {
         options: Options,
     ): CacheStrategy.WriteResult {
         if (networkResponse.code !in 200 until 300) throw HttpException(networkResponse)
-        val body = Buffer()
-        val sink = object : ForwardingSink(body) {
-            override fun write(source: Buffer, byteCount: Long) {
-                if (body.size + byteCount > MAX_BYTES) throw IOException("Picture too big")
-                super.write(source, byteCount)
-            }
-        }.buffer()
-        networkResponse.body?.writeTo(sink)
-        sink.emit()
+        // Looked at, not taken: Coil still streams the whole answer to disk, or reads it itself when it can't keep it.
+        val peek = (networkResponse.delegate as? Response)?.body?.source()?.peek() ?: throw IOException("Not a picture")
+        val start = Buffer()
+        while (start.size < CHECKED_BYTES && peek.read(start, CHECKED_BYTES - start.size) != -1L) Unit
         // Only the size is read: the phone's own judgement of what is a picture.
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeStream(body.peek().inputStream(), null, bounds)
+        BitmapFactory.decodeStream(start.inputStream(), null, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IOException("Not a picture")
-        return CacheStrategy.WriteResult(networkResponse.copy(responseMillis = now(), body = NetworkResponseBody(body)))
+        return CacheStrategy.WriteResult(networkResponse.copy(responseMillis = now()))
     }
 }
