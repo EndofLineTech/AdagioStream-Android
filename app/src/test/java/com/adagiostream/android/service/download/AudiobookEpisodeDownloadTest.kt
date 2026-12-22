@@ -83,7 +83,13 @@ class AudiobookEpisodeDownloadTest {
     }
 
     /** Inserts a COMPLETE single-file episode manifest with its file on disk. */
-    private suspend fun seedEpisode(showId: String, episodeId: String, currentTime: Double = 0.0, owner: String = "acct") {
+    private suspend fun seedEpisode(
+        showId: String,
+        episodeId: String,
+        currentTime: Double = 0.0,
+        owner: String = "acct",
+        status: String = DownloadStatus.COMPLETED,
+    ) {
         val recordId = AudiobookDownloadManager.episodeRecordId(showId, episodeId)
         val path = "/dl/${recordId}.m4b"
         files.append(path, byteArrayOf(1, 2, 3), 3)
@@ -95,7 +101,7 @@ class AudiobookEpisodeDownloadTest {
                 author = "The Show",
                 coverPath = null,
                 duration = 1800.0,
-                status = DownloadStatus.COMPLETED,
+                status = status,
                 filesJson = encodeManifestFiles(
                     listOf(AudiobookDownloadFile(0, "77", 0.0, 1800.0, "m4b", path)),
                 ),
@@ -124,7 +130,7 @@ class AudiobookEpisodeDownloadTest {
     fun `completeEpisode reconstructs the offline timeline under the show id`() = runTest {
         seedEpisode("show1", "ep1", currentTime = 300.0)
 
-        val offline = manager.completeEpisode("show1", "ep1")!!
+        val offline = manager.completeEpisode("acct", "show1", "ep1")!!
         // Plays under the SHOW library-item id, NOT the composite record id.
         assertEquals("show1", offline.libraryItemId)
         assertEquals(300.0, offline.currentTime, 1e-9)
@@ -138,11 +144,11 @@ class AudiobookEpisodeDownloadTest {
         seedEpisode("show1", "ep1")
 
         // The show id as a BOOK has no row → book lookup misses the episode row.
-        assertNull(manager.completeBook("show1"))
+        assertNull(manager.completeBook("acct", "show1"))
         // A sibling episode of the same show has no row.
-        assertNull(manager.completeEpisode("show1", "ep2"))
+        assertNull(manager.completeEpisode("acct", "show1", "ep2"))
         // The episode itself resolves.
-        assertEquals("show1", manager.completeEpisode("show1", "ep1")!!.libraryItemId)
+        assertEquals("show1", manager.completeEpisode("acct", "show1", "ep1")!!.libraryItemId)
     }
 
     @Test
@@ -158,20 +164,46 @@ class AudiobookEpisodeDownloadTest {
         manager.savePosition("acct", "show1", "ep1", 450.0)
         manager.savePosition("acct", "book1", null, 90.0)
 
-        val epRow = dao.getById(AudiobookDownloadManager.episodeRecordId("show1", "ep1"))!!
+        val epRow = dao.getById(AudiobookDownloadManager.episodeRecordId("show1", "ep1"), "acct")!!
         assertEquals(450.0, epRow.currentTime, 1e-9)
-        assertEquals(90.0, dao.getById("book1")!!.currentTime, 1e-9)
+        assertEquals(90.0, dao.getById("book1", "acct")!!.currentTime, 1e-9)
     }
 
     @Test
     fun `a download's place is saved for, and read as, the account it belongs to only`() = runTest {
         seedEpisode("show1", "ep1", currentTime = 120.0)
         manager.savePosition("other", "show1", "ep1", 450.0)
-        val episode = manager.completeEpisode("show1", "ep1")!!
+        val episode = manager.completeEpisode("acct", "show1", "ep1")!!
         assertEquals(120.0, episode.currentTime, 1e-9)
         assertEquals("acct", episode.accountId)
+        assertNull("another account has no copy to play", manager.completeEpisode("other", "show1", "ep1"))
         manager.savePosition("acct", "show1", "ep1", 450.0)
-        assertEquals(450.0, manager.completeEpisode("show1", "ep1")!!.currentTime, 1e-9)
+        assertEquals(450.0, manager.completeEpisode("acct", "show1", "ep1")!!.currentTime, 1e-9)
+    }
+
+    // beads_adagio-aqd3: offline playback for each account uses its own copy.
+    @Test
+    fun `aqd3 - offline playback for each account uses its own copy`() = runTest {
+        seedEpisode("show1", "ep1", currentTime = 120.0, owner = "acct-a")
+        val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
+        files.append("/dl/b.m4b", byteArrayOf(1), 1)
+        dao.upsert(
+            AudiobookDownloadEntity(
+                id = recordId, accountId = "acct-b", title = "Episode ep1", status = DownloadStatus.COMPLETED,
+                filesJson = encodeManifestFiles(listOf(AudiobookDownloadFile(0, "77", 0.0, 1800.0, "m4b", "/dl/b.m4b"))),
+                currentTime = 30.0, createdAt = 2, updatedAt = 2,
+            ),
+        )
+
+        val a = manager.completeEpisode("acct-a", "show1", "ep1")!!
+        val b = manager.completeEpisode("acct-b", "show1", "ep1")!!
+
+        assertEquals("acct-a", a.accountId)
+        assertTrue(a.timeline.files.single().contentUrl.endsWith("/dl/$recordId.m4b"))
+        assertEquals(120.0, a.currentTime, 1e-9)
+        assertEquals("acct-b", b.accountId)
+        assertTrue(b.timeline.files.single().contentUrl.endsWith("/dl/b.m4b"))
+        assertEquals(30.0, b.currentTime, 1e-9)
     }
 
     @Test
@@ -188,12 +220,12 @@ class AudiobookEpisodeDownloadTest {
 
         // The removal logic behind AudiobookDownloadManager.deleteEpisode (the
         // WorkManager cancel is device-only, like the book delete path).
-        removeAudiobookDownload(recordId, dao, files)
+        removeAudiobookDownload(recordId, "acct", dao, files)
 
-        assertNull(dao.getById(recordId))
+        assertNull(dao.getById(recordId, "acct"))
         assertTrue(!files.exists(epPath))
         // The same-show book row is untouched.
-        assertEquals("A Book", dao.getById("show1")!!.title)
+        assertEquals("A Book", dao.getById("show1", "acct")!!.title)
     }
 
     @Test
@@ -225,9 +257,10 @@ class AudiobookEpisodeDownloadTest {
     private fun account(id: String) =
         Account(id, id, AccountType.Audiobookshelf(host = "https://abs.example.test", username = "user-$id"))
 
-    // beads_adagio-odkb: an unfinished download changing owner must not hand over the old owner's place.
+    // beads_adagio-odkb / aqd3: another account asking for an unfinished download gets its own row from 0; the first
+    // account's row keeps its place.
     @Test
-    fun `odkb - another account re-requesting an unfinished book starts at zero`() = runTest {
+    fun `odkb - another account re-requesting an unfinished book gets its own copy from zero`() = runTest {
         dao.upsert(
             AudiobookDownloadEntity(
                 id = "book1", accountId = "acct", title = "B", status = DownloadStatus.FAILED,
@@ -235,24 +268,9 @@ class AudiobookEpisodeDownloadTest {
             ),
         )
         manager.download(account("other"), "book1")
-        val row = dao.getById("book1")!!
-        assertEquals("other", row.accountId)
-        assertEquals(0.0, row.currentTime, 1e-9)
-    }
-
-    @Test
-    fun `odkb - another account re-requesting an unfinished episode starts at zero`() = runTest {
-        val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
-        dao.upsert(
-            AudiobookDownloadEntity(
-                id = recordId, accountId = "acct", title = "E", status = DownloadStatus.QUEUED,
-                currentTime = 300.0, createdAt = 1, updatedAt = 1,
-            ),
-        )
-        manager.downloadEpisode(account("other"), "show1", "ep1")
-        val row = dao.getById(recordId)!!
-        assertEquals("other", row.accountId)
-        assertEquals(0.0, row.currentTime, 1e-9)
+        assertEquals(0.0, dao.getById("book1", "other")!!.currentTime, 1e-9)
+        assertEquals(300.0, dao.getById("book1", "acct")!!.currentTime, 1e-9)
+        assertEquals(DownloadStatus.FAILED, dao.getById("book1", "acct")!!.status)
     }
 
     @Test
@@ -264,16 +282,17 @@ class AudiobookEpisodeDownloadTest {
             ),
         )
         manager.download(account("acct"), "book1")
-        assertEquals(300.0, dao.getById("book1")!!.currentTime, 1e-9)
+        assertEquals(300.0, dao.getById("book1", "acct")!!.currentTime, 1e-9)
+        assertEquals(DownloadStatus.QUEUED, dao.getById("book1", "acct")!!.status)
     }
 
     @Test
     fun `odkb - a complete download stays its owner's, files and place untouched`() = runTest {
         seedEpisode("show1", "ep1", currentTime = 120.0) // accountId = "acct", COMPLETE
         val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
-        val before = dao.getById(recordId)!!
+        val before = dao.getById(recordId, "acct")!!
         manager.downloadEpisode(account("other"), "show1", "ep1")
-        assertEquals(before, dao.getById(recordId))
+        assertEquals(before, dao.getById(recordId, "acct"))
         assertTrue(files.exists("/dl/$recordId.m4b"))
     }
 
@@ -286,7 +305,7 @@ class AudiobookEpisodeDownloadTest {
 
         manager.deleteEpisodeOwnedBy("acct-a", "show1", "ep1")
 
-        assertEquals("acct-b", dao.getById(recordId)?.accountId)
+        assertEquals("acct-b", dao.getById(recordId, "acct-b")?.accountId)
         assertTrue(files.exists("/dl/$recordId.m4b"))
     }
 
@@ -297,7 +316,7 @@ class AudiobookEpisodeDownloadTest {
 
         manager.deleteEpisodeOwnedBy("acct-a", "show1", "ep1")
 
-        assertNull(dao.getById(recordId))
+        assertNull(dao.getById(recordId, "acct-a"))
         assertTrue(!files.exists("/dl/$recordId.m4b"))
     }
 
@@ -309,7 +328,29 @@ class AudiobookEpisodeDownloadTest {
 
         manager.deleteEpisodeOwnedBy("acct-a", "show1", "ep1")
 
-        assertEquals("", dao.getById(recordId)?.accountId)
+        assertEquals("", dao.getById(recordId, "")?.accountId)
+        assertTrue(files.exists("/dl/$recordId.m4b"))
+    }
+
+    // beads_adagio-aqd3: A deleting (a tap in the list) removes only A's copy; B's copy and file stay.
+    @Test
+    fun `aqd3 - A deleting an episode leaves B's copy`() = runTest {
+        seedEpisode("show1", "ep1", owner = "acct-b")
+        val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
+        files.append("/dl/a.m4b", byteArrayOf(1), 1)
+        dao.upsert(
+            AudiobookDownloadEntity(
+                id = recordId, accountId = "acct-a", title = "E", status = DownloadStatus.COMPLETED,
+                filesJson = encodeManifestFiles(listOf(AudiobookDownloadFile(0, "77", 0.0, 1800.0, "m4b", "/dl/a.m4b"))),
+                createdAt = 2, updatedAt = 2,
+            ),
+        )
+
+        manager.deleteEpisode("acct-a", "show1", "ep1")
+
+        assertNull(dao.getById(recordId, "acct-a"))
+        assertTrue(!files.exists("/dl/a.m4b"))
+        assertEquals(DownloadStatus.COMPLETED, dao.getById(recordId, "acct-b")?.status)
         assertTrue(files.exists("/dl/$recordId.m4b"))
     }
 
@@ -342,43 +383,15 @@ class AudiobookEpisodeDownloadTest {
     @Test
     fun `j7t6 - another account's delete does not cancel an in-flight download`() = runTest {
         useInPlaceQueries()
-        seedEpisode("show1", "ep1", owner = "acct-b")
+        seedEpisode("show1", "ep1", owner = "acct-b", status = DownloadStatus.QUEUED)
         val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
-        dao.updateStatus(recordId, DownloadStatus.QUEUED, 2)
         val (t, drain) = startTransfer()
         t.started.await()
 
         manager.deleteEpisodeOwnedBy("acct-a", "show1", "ep1")
 
         assertTrue("B's transfer kept going", !t.cancelled)
-        assertEquals("acct-b", dao.getById(recordId)?.accountId)
-        t.release.complete(Unit)
-        drain.join()
-    }
-
-    // The owner changes after the delete is asked for and before it gets the queue lock: B took the download over.
-    @Test
-    fun `j7t6 - an owner change while the delete waits for the lock keeps the new owner's download`() = runTest {
-        useInPlaceQueries()
-        seedEpisode("show1", "ep1", owner = "acct-a")
-        val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
-        dao.updateStatus(recordId, DownloadStatus.QUEUED, 2)
-        val (t, drain) = startTransfer()
-        t.started.await()
-        val hold = CompletableDeferred<Unit>()
-        val holder = launch { queue.cancelAndRemove("something-else") { hold.await() } } // holds the lock
-        runCurrent()
-
-        val delete = launch { manager.deleteEpisodeOwnedBy("acct-a", "show1", "ep1") }
-        runCurrent() // asked for, waiting for the lock
-        dao.requestDownload(recordId, "acct-b", 3) // B takes it over
-        hold.complete(Unit)
-        delete.join()
-        holder.join()
-
-        assertTrue("the delete stood down once B owned the row: nothing was cancelled", !t.cancelled)
-        assertEquals("acct-b", dao.getById(recordId)?.accountId)
-        assertTrue(files.exists("/dl/$recordId.m4b"))
+        assertEquals("acct-b", dao.getById(recordId, "acct-b")?.accountId)
         t.release.complete(Unit)
         drain.join()
     }
@@ -388,23 +401,61 @@ class AudiobookEpisodeDownloadTest {
     @Test
     fun `j7t6 - a request by another account while the cancel unwinds stays queued and is drained`() = runTest {
         useInPlaceQueries()
-        seedEpisode("show1", "ep1", owner = "acct-a")
+        seedEpisode("show1", "ep1", owner = "acct-a", status = DownloadStatus.QUEUED)
         val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
-        dao.updateStatus(recordId, DownloadStatus.QUEUED, 2)
         val (t, drain) = startTransfer()
-        t.onCancel = { dao.requestDownload(recordId, "acct-b", 3) }
+        t.onCancel = { manager.downloadEpisode(account("acct-b"), "show1", "ep1") }
         t.started.await()
 
         manager.deleteEpisodeOwnedBy("acct-a", "show1", "ep1")
+        t.release.complete(Unit)
         drain.join()
 
         assertTrue(t.cancelled)
-        val row = dao.getById(recordId)
-        assertEquals("acct-b", row?.accountId)
+        assertNull(dao.getById(recordId, "acct-a"))
+        assertTrue("A's file went with A's copy", !files.exists("/dl/$recordId.m4b"))
+        val row = dao.getById(recordId, "acct-b")
         assertEquals(DownloadStatus.QUEUED, row?.status)
-        assertTrue("kept for B's download to resume from", files.exists("/dl/$recordId.m4b"))
         val drained = mutableListOf<String>()
         queue.drain(notify = {}) { r, _ -> drained += r.accountId; AudiobookDownloader.Outcome.Complete }
         assertEquals(listOf("acct-b"), drained)
+    }
+
+    // beads_adagio-aqd3: each account has its own copy. Another account asking for the same episode gets its own row
+    // (and its own files); the first account's copy, files and place are untouched.
+    @Test
+    fun `aqd3 - another account asking for an unfinished episode keeps the first account's copy and gets its own`() = runTest {
+        seedEpisode("show1", "ep1", currentTime = 120.0, owner = "acct-a", status = DownloadStatus.QUEUED)
+        val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
+
+        manager.downloadEpisode(account("acct-b"), "show1", "ep1")
+
+        val rows = dao.getAll().filter { it.id == recordId }.associateBy { it.accountId }
+        assertEquals(setOf("acct-a", "acct-b"), rows.keys)
+        assertEquals(120.0, rows.getValue("acct-a").currentTime, 1e-9)
+        assertEquals("/dl/$recordId.m4b", rows.getValue("acct-a").manifestFiles().single().localPath)
+        assertTrue(files.exists("/dl/$recordId.m4b"))
+        assertEquals(DownloadStatus.QUEUED, rows.getValue("acct-b").status)
+        assertEquals(0.0, rows.getValue("acct-b").currentTime, 1e-9)
+    }
+
+    // The account is being removed while another account asks for the same episode: that account's request stays.
+    @Test
+    fun `aqd3 - deleteAllForAccount keeps another account's request made while the cancel unwinds`() = runTest {
+        useInPlaceQueries()
+        seedEpisode("show1", "ep1", owner = "acct-a", status = DownloadStatus.QUEUED)
+        val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
+        val (t, drain) = startTransfer()
+        t.onCancel = { manager.downloadEpisode(account("acct-b"), "show1", "ep1") }
+        t.started.await()
+
+        manager.deleteAllForAccount("acct-a")
+        t.release.complete(Unit) // B's row is its own: this pass picks it up too
+        drain.join()
+
+        assertTrue(t.cancelled)
+        val rows = dao.getAll().filter { it.id == recordId }
+        assertEquals(listOf("acct-b"), rows.map { it.accountId })
+        assertEquals(DownloadStatus.QUEUED, rows.single().status)
     }
 }

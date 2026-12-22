@@ -29,7 +29,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -61,14 +61,16 @@ class PodcastEpisodeListViewModel @Inject constructor(
      * episodeId → download button state (bead .2.3), kept live from the shared
      * audiobook_downloads table. Filters the table to THIS show's episode
      * records by the composite id prefix, then strips it back to episodeId.
+     * Only the ABS account's own rows (beads_adagio-aqd3): another account's copy
+     * is not this one's to play or delete.
      */
     val downloadStates: StateFlow<Map<String, DownloadUiState>> =
-        downloadActions.observeAll()
-            .map { rows ->
-                val prefix = AudiobookDownloadManager.episodeRecordId(itemId, "")
-                rows.filter { it.id.startsWith(prefix) }
-                    .associate { it.id.removePrefix(prefix) to it.status.toUiState() }
-            }
+        combine(accountRepository.accounts, downloadActions.observeAll()) { accounts, rows ->
+            val accountId = accounts.firstOrNull { it.isEnabled && it.type is AccountType.Audiobookshelf }?.id
+            val prefix = AudiobookDownloadManager.episodeRecordId(itemId, "")
+            rows.filter { it.accountId == accountId && it.id.startsWith(prefix) }
+                .associate { it.id.removePrefix(prefix) to it.status.toUiState() }
+        }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     private val _api = MutableStateFlow<AudiobookshelfApi?>(null)
@@ -182,7 +184,7 @@ class PodcastEpisodeListViewModel @Inject constructor(
                         author = _showTitle.value,
                     )
                 DownloadUiState.QUEUED, DownloadUiState.DOWNLOADING, DownloadUiState.COMPLETED ->
-                    downloadActions.deleteEpisode(itemId, episodeId)
+                    downloadActions.deleteEpisode(account.id, itemId, episodeId)
             }
         }
     }

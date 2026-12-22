@@ -76,11 +76,16 @@ object DownloadPaths {
     /**
      * [recordId] is a book id or `episode:<show>:<episode>` — each `:` part is checked.
      * An unsafe/missing [ext] (`mp3?a`, `%33`…) falls back to `audio` rather than failing the book.
+     *
+     * [accountId] is in the name (beads_adagio-aqd3): each account has its own copy, so two accounts' downloads of
+     * one item never share a file. Downloads from before it keep their old names, which their rows record.
+     * ponytail: `abs_<account>_<record>_…` is unambiguous for UUID account ids (no `_`); add a separator if ids change.
      */
-    fun audiobookFileName(recordId: String, ino: String, ext: String?): String =
-        name("abs_${safeRecordId(recordId)}_${safe(ino, "inode")}", ext?.takeIf(::isSafeComponent) ?: "audio")
+    fun audiobookFileName(accountId: String, recordId: String, ino: String, ext: String?): String =
+        name("abs_${safe(accountId, "account id")}_${safeRecordId(recordId)}_${safe(ino, "inode")}", ext?.takeIf(::isSafeComponent) ?: "audio")
 
-    fun audiobookCoverFileName(recordId: String): String = name("abs_${safeRecordId(recordId)}_cover", "webp")
+    fun audiobookCoverFileName(accountId: String, recordId: String): String =
+        name("abs_${safe(accountId, "account id")}_${safeRecordId(recordId)}_cover", "webp")
 
     /** True for a name [audiobookCoverFileName] gives. */
     fun isAudiobookCoverFileName(name: String?): Boolean = name != null && AUDIOBOOK_COVER.matches(name)

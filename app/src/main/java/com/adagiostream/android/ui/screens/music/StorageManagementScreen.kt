@@ -122,12 +122,12 @@ fun StorageManagementScreen(
                                 .semantics { heading() },
                         )
                     }
-                    items(audiobooks, key = { "abs:${it.libraryItemId}" }) { book ->
+                    items(audiobooks, key = { "abs:${it.accountId}:${it.libraryItemId}" }) { book ->
                         DownloadedRow(
                             title = book.title,
                             subtitle = book.author,
                             sizeText = viewModel.formatSize(book.sizeBytes),
-                            onDelete = { viewModel.deleteAudiobook(book.libraryItemId) },
+                            onDelete = { viewModel.deleteAudiobook(book.accountId, book.libraryItemId) },
                         )
                     }
                 }

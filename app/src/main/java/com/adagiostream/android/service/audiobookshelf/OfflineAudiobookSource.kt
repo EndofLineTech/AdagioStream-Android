@@ -27,15 +27,15 @@ data class OfflineAudiobook(
  */
 interface OfflineAudiobookSource {
 
-    /** The book, if a COMPLETE local copy exists (all files on disk); else null. */
-    suspend fun completeBook(libraryItemId: String): OfflineAudiobook?
+    /** [accountId]'s copy of the book, if COMPLETE (all files on disk); else null. Never another account's (beads_adagio-aqd3). */
+    suspend fun completeBook(accountId: String, libraryItemId: String): OfflineAudiobook?
 
     /**
-     * The episode, if a COMPLETE local copy exists — keyed by the composite
+     * [accountId]'s copy of the episode, if COMPLETE — keyed by the composite
      * (show, episode) download id so it never collides with the show's book id
      * or sibling episodes (bead .2.3).
      */
-    suspend fun completeEpisode(showLibraryItemId: String, episodeId: String): OfflineAudiobook?
+    suspend fun completeEpisode(accountId: String, showLibraryItemId: String, episodeId: String): OfflineAudiobook?
 
     /**
      * Persists the last playback position into the manifest for offline resume.
@@ -47,8 +47,8 @@ interface OfflineAudiobookSource {
 
     /**
      * Deletes an episode's downloaded copy (files + manifest row). Backs the
-     * auto-delete-after-played path (bead .2.3); no-op when nothing is stored,
-     * or when the download is not [accountId]'s (beads_adagio-j7t6).
+     * auto-delete-after-played path (bead .2.3): [accountId]'s copy only, no-op
+     * when it has none (beads_adagio-j7t6, aqd3).
      */
     suspend fun deleteEpisodeOwnedBy(accountId: String, showLibraryItemId: String, episodeId: String)
 

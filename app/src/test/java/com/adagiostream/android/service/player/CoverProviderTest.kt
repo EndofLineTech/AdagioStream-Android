@@ -448,7 +448,7 @@ class CoverProviderTest {
     @Test
     fun `a picture on the phone gets an address of the app's own`() {
         val music = context.getExternalFilesDir(android.os.Environment.DIRECTORY_MUSIC)
-        val downloaded = java.io.File(music, "downloads/" + DownloadPaths.audiobookCoverFileName("li_1"))
+        val downloaded = java.io.File(music, "downloads/" + DownloadPaths.audiobookCoverFileName("acct", "li_1"))
         val typed = listOf(
             downloaded.toURI().toString(), "file:///storage/emulated/0/Pictures/2024/01/abs_15_cover.webp",
             "content://media/external/images/1", "content://com.android.providers.media.documents/document/image%3A15",
@@ -470,7 +470,7 @@ class CoverProviderTest {
     fun `a downloaded book's cover loads offline`() {
         val music = context.getExternalFilesDir(android.os.Environment.DIRECTORY_MUSIC)
         for (root in listOf(java.io.File(music, "downloads"), java.io.File(context.filesDir, "downloads"))) {
-            val cover = java.io.File(root.apply { mkdirs() }, DownloadPaths.audiobookCoverFileName("li_1")).apply { writeBytes(picture) }
+            val cover = java.io.File(root.apply { mkdirs() }, DownloadPaths.audiobookCoverFileName("acct", "li_1")).apply { writeBytes(picture) }
             val uri = uriFor(cover.toURI().toString())
             assertEquals(CoverProvider.AUTHORITY, uri.authority)
             assertArrayEquals(root.path, picture, open(uri))
@@ -490,10 +490,10 @@ class CoverProviderTest {
         }
         val traversal = "file://${downloads.path}/../../../../${context.filesDir.name}/${secret.name}"
         // A real cover, asked for by its name in some other folder called downloads.
-        java.io.File(downloads, DownloadPaths.audiobookCoverFileName("li_1")).writeBytes(picture)
+        java.io.File(downloads, DownloadPaths.audiobookCoverFileName("acct", "li_1")).writeBytes(picture)
         for (url in listOf(
             secret.toURI().toString(), "file://${secret.path}", traversal, traversal.replace("..", "%2e%2e"),
-            link.toURI().toString(), "file:///sdcard/downloads/" + DownloadPaths.audiobookCoverFileName("li_1"),
+            link.toURI().toString(), "file:///sdcard/downloads/" + DownloadPaths.audiobookCoverFileName("acct", "li_1"),
         )) {
             assertThrows(url, FileNotFoundException::class.java) { open(uriFor(url)) }
         }

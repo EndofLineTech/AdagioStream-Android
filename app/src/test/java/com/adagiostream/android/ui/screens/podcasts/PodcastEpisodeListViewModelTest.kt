@@ -1,5 +1,11 @@
 package com.adagiostream.android.ui.screens.podcasts
 
+import com.adagiostream.android.service.download.AudiobookDownloadActions
+import com.adagiostream.android.service.download.AudiobookDownloadManager
+import com.adagiostream.android.service.library.db.AudiobookDownloadEntity
+import com.adagiostream.android.service.library.db.DownloadStatus
+import com.adagiostream.android.ui.screens.music.DownloadUiState
+import kotlinx.coroutines.flow.first
 import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
 import kotlin.time.Duration.Companion.seconds
@@ -20,6 +26,7 @@ import com.adagiostream.android.testutil.awaitSettled
 import com.adagiostream.android.testutil.testHttpClient
 import com.adagiostream.android.ui.screens.audiobooks.AbsLoadState
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -68,6 +75,17 @@ class PodcastEpisodeListViewModelTest {
         val context: PodcastPlaybackContext?,
     )
     private val launchedPlays = mutableListOf<LaunchedPlay>()
+
+    /** Every account's download rows, as the shared table holds them (beads_adagio-aqd3). */
+    private val downloadRows = MutableStateFlow<List<AudiobookDownloadEntity>>(emptyList())
+    private val downloadActions = mockk<AudiobookDownloadActions>(relaxed = true) {
+        every { observeAll() } returns downloadRows
+    }
+
+    private fun episodeRow(episodeId: String, accountId: String, status: String) = AudiobookDownloadEntity(
+        id = AudiobookDownloadManager.episodeRecordId("show1", episodeId), accountId = accountId, title = episodeId,
+        status = status, createdAt = 1, updatedAt = 1,
+    )
 
     // show1's episodes arrive in scrambled wire order; ep-mid is undated.
     private val itemBody = """{"id":"show1","media":{"metadata":{"title":"The Show"},"episodes":[
@@ -142,9 +160,7 @@ class PodcastEpisodeListViewModelTest {
             playbackLauncher = { account, showId, episodeId, context ->
                 launchedPlays += LaunchedPlay(account.id, showId, episodeId, context)
             },
-            downloadActions = mockk(relaxed = true) {
-                every { observeAll() } returns kotlinx.coroutines.flow.flowOf(emptyList())
-            },
+            downloadActions = downloadActions,
             savedStateHandle = SavedStateHandle(mapOf("itemId" to "show1")),
         ).also { mainDispatcherRule.track(it) }
     }
@@ -271,5 +287,25 @@ class PodcastEpisodeListViewModelTest {
             cancelAndIgnoreRemainingEvents()
         }
         assertEquals(1, progressHits["ep-old"]?.get())
+    }
+
+    // beads_adagio-aqd3: another account's download of the same episode is not this account's: not shown as
+    // downloaded, so a tap downloads this account's own copy instead of deleting the other one.
+    @Test
+    fun `aqd3 - the list shows only the current account's downloads`() = runTest {
+        val viewModel = buildViewModel()
+        setAbsAccount() // "test-abs"
+        downloadRows.value = listOf(
+            episodeRow("ep-new", "someone-else", DownloadStatus.COMPLETED),
+            episodeRow("ep-old", "test-abs", DownloadStatus.QUEUED),
+        )
+
+        val states = viewModel.downloadStates.first { it.isNotEmpty() }
+
+        assertEquals(mapOf("ep-old" to DownloadUiState.QUEUED), states)
+
+        // A tap on its own copy deletes this account's copy only.
+        viewModel.onDownloadTap("ep-old", DownloadUiState.COMPLETED)
+        coVerify(exactly = 1) { downloadActions.deleteEpisode("test-abs", "show1", "ep-old") }
     }
 }

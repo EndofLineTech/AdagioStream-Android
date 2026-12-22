@@ -14,7 +14,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
  * SEPARATE from the JSON [com.adagiostream.android.service.persistence.PersistenceService]
  * (accounts/settings/IPTV), per the ratified baw.1.1 decision.
  *
- * Version 2 adds `audiobook_downloads`. `exportSchema = true` writes the schema
+ * Version 2 adds `audiobook_downloads`; version 3 keys it per account (beads_adagio-aqd3). `exportSchema = true` writes the schema
  * JSON under `app/schemas/` so each change ships with a diffable migration.
  * Foreign keys are enabled via the open callback so CASCADE deletes actually
  * fire on SQLite.
@@ -27,7 +27,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DownloadEntity::class,
         AudiobookDownloadEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class NavidromeCacheDatabase : RoomDatabase() {
@@ -70,12 +70,52 @@ abstract class NavidromeCacheDatabase : RoomDatabase() {
         }
 
         /**
+         * v2 → v3 (beads_adagio-aqd3): `audiobook_downloads` keyed by (id, accountId), so each account has its own copy
+         * of a book or episode. SQLite can't change a primary key in place: copy every row as it is into a new table,
+         * then swap. Every row keeps its owner, place and file paths; no file is touched. The old key was `id` alone,
+         * so no two rows can collide on the new one. Room runs it in one transaction: a failure leaves v2 as it was.
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val columns = "`id`, `accountId`, `title`, `author`, `coverPath`, `duration`, `status`, `filesJson`, " +
+                    "`chaptersJson`, `currentTime`, `error`, `createdAt`, `updatedAt`"
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `audiobook_downloads_new` (
+                        `id` TEXT NOT NULL,
+                        `accountId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `author` TEXT,
+                        `coverPath` TEXT,
+                        `duration` REAL,
+                        `status` TEXT NOT NULL,
+                        `filesJson` TEXT NOT NULL,
+                        `chaptersJson` TEXT NOT NULL,
+                        `currentTime` REAL NOT NULL,
+                        `error` TEXT,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`, `accountId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("INSERT INTO `audiobook_downloads_new` ($columns) SELECT $columns FROM `audiobook_downloads`")
+                db.execSQL("DROP TABLE `audiobook_downloads`")
+                db.execSQL("ALTER TABLE `audiobook_downloads_new` RENAME TO `audiobook_downloads`")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_audiobook_downloads_status` " +
+                        "ON `audiobook_downloads` (`status`)",
+                )
+            }
+        }
+
+        /**
          * Builds the production database. SQLite disables foreign-key enforcement
          * by default per-connection, so the callback turns it on for CASCADE.
          */
         fun build(context: Context): NavidromeCacheDatabase =
             Room.databaseBuilder(context, NavidromeCacheDatabase::class.java, DB_NAME)
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .addCallback(object : RoomDatabase.Callback() {
                     override fun onOpen(db: SupportSQLiteDatabase) {
                         super.onOpen(db)

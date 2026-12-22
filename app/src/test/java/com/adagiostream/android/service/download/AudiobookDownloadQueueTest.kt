@@ -67,7 +67,7 @@ class AudiobookDownloadQueueTest {
     )
 
     private suspend fun completeRow(id: String): AudiobookDownloader.Outcome {
-        dao.updateStatus(id, DownloadStatus.COMPLETED, 0)
+        dao.updateStatus(id, "acc", DownloadStatus.COMPLETED, 0)
         return AudiobookDownloader.Outcome.Complete
     }
 
@@ -105,7 +105,7 @@ class AudiobookDownloadQueueTest {
 
         assertFalse(anyFailed)
         assertEquals(listOf("a", "b"), order)
-        assertEquals(DownloadStatus.COMPLETED, dao.getById("b")!!.status)
+        assertEquals(DownloadStatus.COMPLETED, dao.getById("b", "acc")!!.status)
     }
 
     @Test
@@ -119,7 +119,7 @@ class AudiobookDownloadQueueTest {
         queue.drain(notify = {}) { row, _ -> order += row.id; completeRow(row.id) }
 
         assertEquals(listOf("stale", "failed"), order)
-        assertEquals(DownloadStatus.FAILED, dao.getById("../evil")!!.status)
+        assertEquals(DownloadStatus.FAILED, dao.getById("../evil", "acc")!!.status)
     }
 
     @Test
@@ -131,7 +131,7 @@ class AudiobookDownloadQueueTest {
         val anyFailed = queue.drain(notify = {}) { row, _ ->
             order += row.id
             if (row.id == "a") {
-                dao.updateStatus(row.id, DownloadStatus.FAILED, 0)
+                dao.updateStatus(row.id, row.accountId, DownloadStatus.FAILED, 0)
                 AudiobookDownloader.Outcome.Failed(IOException("HTTP 500"))
             } else {
                 completeRow(row.id)
@@ -153,8 +153,8 @@ class AudiobookDownloadQueueTest {
         }
 
         assertTrue(anyFailed)
-        assertEquals(DownloadStatus.FAILED, dao.getById("a")!!.status)
-        assertEquals(DownloadStatus.COMPLETED, dao.getById("b")!!.status)
+        assertEquals(DownloadStatus.FAILED, dao.getById("a", "acc")!!.status)
+        assertEquals(DownloadStatus.COMPLETED, dao.getById("b", "acc")!!.status)
     }
 
     @Test
@@ -180,16 +180,16 @@ class AudiobookDownloadQueueTest {
             }
         }
         aStarted.await()
-        queue.cancelAndRemove("a") {
+        queue.cancelAndRemove("a", "acc") {
             // Joined: the in-flight transfer has fully unwound before removal.
             assertTrue(aCleanedUp)
-            dao.deleteById("a")
+            dao.deleteById("a", "acc")
         }
 
         assertFalse(drain.await())
         assertEquals(listOf("a", "b"), order)
-        assertNull(dao.getById("a"))
-        assertEquals(DownloadStatus.COMPLETED, dao.getById("b")!!.status)
+        assertNull(dao.getById("a", "acc"))
+        assertEquals(DownloadStatus.COMPLETED, dao.getById("b", "acc")!!.status)
     }
 
     @Test
@@ -225,7 +225,7 @@ class AudiobookDownloadQueueTest {
         val unwound = CompletableDeferred<Unit>()
         val drain = async {
             queue.drain(notify = {}) { row, _ ->
-                dao.updateStatus(row.id, DownloadStatus.DOWNLOADING, 0)
+                dao.updateStatus(row.id, row.accountId, DownloadStatus.DOWNLOADING, 0)
                 aStarted.complete(Unit)
                 try {
                     awaitCancellation()
@@ -236,14 +236,14 @@ class AudiobookDownloadQueueTest {
         }
         aStarted.await()
         // Delete tapped from viewModelScope...
-        val caller = launch { queue.cancelAndRemove("a") { dao.deleteById("a") } }
+        val caller = launch { queue.cancelAndRemove("a", "acc") { dao.deleteById("a", "acc") } }
         runCurrent() // caller is now suspended in cancelAndJoin()
         caller.cancel() // ...then Back: ViewModel cleared mid-join
         unwound.complete(Unit)
         drain.await()
         caller.join()
 
-        assertNull(dao.getById("a"))
+        assertNull(dao.getById("a", "acc"))
     }
 
     @Test
@@ -262,10 +262,10 @@ class AudiobookDownloadQueueTest {
             }
         }
         aStarted.await()
-        queue.cancelAndRemove("a") { dao.deleteById("a") }
+        queue.cancelAndRemove("a", "acc") { dao.deleteById("a", "acc") }
 
         assertFalse(drain.await())
-        assertNull(dao.getById("a"))
+        assertNull(dao.getById("a", "acc"))
     }
 
     @Test
@@ -276,12 +276,12 @@ class AudiobookDownloadQueueTest {
 
         queue.drain(notify = {}) { row, _ ->
             order += row.id
-            if (row.id == "a") queue.cancelAndRemove("b") { dao.deleteById("b") }
+            if (row.id == "a") queue.cancelAndRemove("b", "acc") { dao.deleteById("b", "acc") }
             completeRow(row.id)
         }
 
         assertEquals(listOf("a"), order)
-        assertNull(dao.getById("b"))
+        assertNull(dao.getById("b", "acc"))
     }
 
     @Test
@@ -295,7 +295,7 @@ class AudiobookDownloadQueueTest {
         val download: suspend (AudiobookDownloadEntity, suspend (String) -> Unit) -> AudiobookDownloader.Outcome =
             { row, _ ->
                 if (++calls == 1) {
-                    dao.updateStatus(row.id, DownloadStatus.DOWNLOADING, 0)
+                    dao.updateStatus(row.id, row.accountId, DownloadStatus.DOWNLOADING, 0)
                     firstStarted.complete(Unit)
                     releaseFirst.await()
                     AudiobookDownloader.Outcome.Complete
@@ -316,12 +316,12 @@ class AudiobookDownloadQueueTest {
         releaseFirst.complete(Unit)
         first.await() // its finally must not remove the second drainer's handle
 
-        queue.cancelAndRemove("a") {
+        queue.cancelAndRemove("a", "acc") {
             assertTrue("second drainer's transfer was cancelled and joined", secondCancelled)
-            dao.deleteById("a")
+            dao.deleteById("a", "acc")
         }
         second.cancel() // never hang the test on the mutant
-        assertNull(dao.getById("a"))
+        assertNull(dao.getById("a", "acc"))
     }
 
     @Test
@@ -343,7 +343,7 @@ class AudiobookDownloadQueueTest {
         assertFalse(queue.drain(notify = {}, downloadOne = download))
 
         assertEquals(1, orphanCalls)
-        val orphan = dao.getById("orphan")!!
+        val orphan = dao.getById("orphan", "acc")!!
         assertEquals(DownloadStatus.FAILED, orphan.status)
         assertTrue(orphan.isTerminallyFailed())
     }
@@ -411,7 +411,7 @@ class AudiobookDownloadQueueTest {
 
         assertEquals(Result.success(), result)
         assertEquals(0, calls)
-        val row = dao.getById("other")!!
+        val row = dao.getById("other", "acc")!!
         assertEquals(DownloadStatus.FAILED, row.status)
         assertTrue(row.isTerminallyFailed())
     }
@@ -425,7 +425,7 @@ class AudiobookDownloadQueueTest {
         ) { row, _, _ -> completeRow(row.id) }
 
         assertEquals(Result.success(), result)
-        assertEquals(DownloadStatus.COMPLETED, dao.getById("mine")!!.status)
+        assertEquals(DownloadStatus.COMPLETED, dao.getById("mine", "acc")!!.status)
     }
 
     @Test
@@ -453,40 +453,41 @@ class AudiobookDownloadQueueTest {
         assertEquals("show1" to "ep1", AudiobookDownloadManager.parseRecordId(ep))
     }
 
-    // ---- beads_adagio-15nb / rsgs: failures are written only while the picked account owns the row ----
+    // ---- beads_adagio-15nb / rsgs: a failure never makes a deleted row again ----
 
     @Test
-    fun `15nb - another account asking after the pick is not marked account-unavailable`() = runTest {
-        seed("other", DownloadStatus.QUEUED, createdAt = 1) // accountId = "acc"
-        var getAlls = 0
-        // The request lands right after the drainer picked the row (its 2nd getAll).
-        val racing = object : AudiobookDownloadDao by dao {
-            override suspend fun getAll() = dao.getAll().also {
-                if (++getAlls == 2) dao.requestDownload("other", "acct2", 5)
-            }
-        }
-        AudiobookDownloadWorker.drainActive(
-            activeId = "someone-else", api = mockk(), queue = AudiobookDownloadQueue(racing), dao = racing,
-            runAttemptCount = 0, notify = {},
-        ) { _, _, _ -> AudiobookDownloader.Outcome.Complete }
-
-        val row = dao.getById("other")!!
-        assertEquals("acct2", row.accountId)
-        assertEquals(DownloadStatus.QUEUED, row.status)
-        assertNull(row.error)
-    }
-
-    @Test
-    fun `15nb - an unexpected exception after an owner change leaves the new owner's row QUEUED`() = runTest {
+    fun `15nb - an unexpected exception after the row was deleted does not make it again`() = runTest {
         seed("a", DownloadStatus.QUEUED, createdAt = 1) // accountId = "acc"
 
         queue.drain(notify = {}) { row, _ ->
-            dao.requestDownload(row.id, "acct2", 5)
+            dao.deleteById(row.id, row.accountId)
             throw IllegalArgumentException("boom")
         }
 
-        val row = dao.getById("a")!!
-        assertEquals("acct2", row.accountId)
-        assertEquals(DownloadStatus.QUEUED, row.status)
+        assertNull(dao.getById("a", "acc"))
+    }
+
+    // beads_adagio-aqd3: two accounts' rows of one item are two downloads: both drain, and a cancel stops only one.
+    @Test
+    fun `aqd3 - two accounts' rows of one item both drain, and cancelling one leaves the other`() = runTest {
+        seed("a", DownloadStatus.QUEUED, createdAt = 1)
+        dao.upsert(AudiobookDownloadEntity(id = "a", accountId = "acc2", title = "a", status = DownloadStatus.QUEUED, createdAt = 2, updatedAt = 2))
+        val drained = mutableListOf<String>()
+        val first = CompletableDeferred<Unit>()
+        val job = launch {
+            queue.drain(notify = {}) { row, _ ->
+                drained += row.accountId
+                if (row.accountId == "acc") { first.complete(Unit); awaitCancellation() }
+                dao.setDownloadStatus(row.id, row.accountId, DownloadStatus.COMPLETED, null, 3)
+                AudiobookDownloader.Outcome.Complete
+            }
+        }
+        first.await()
+        queue.cancelAndRemove("a", "acc") { dao.deleteById("a", "acc") }
+        job.join()
+
+        assertEquals(listOf("acc", "acc2"), drained)
+        assertNull(dao.getById("a", "acc"))
+        assertEquals(DownloadStatus.COMPLETED, dao.getById("a", "acc2")!!.status)
     }
 }

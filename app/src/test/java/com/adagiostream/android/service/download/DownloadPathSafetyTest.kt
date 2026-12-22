@@ -79,19 +79,23 @@ class DownloadPathSafetyTest {
     @Test
     fun `unsafe audiobook exts fall back to audio instead of failing`() {
         listOf("/../../x", "a/b", "..", ".", "mp3/", "ü", "mp3?a", "mp%33", "").forEach { s ->
-            assertEquals("abs_li_1_12.audio", DownloadPaths.audiobookFileName("li_1", "12", s))
+            assertEquals("abs_acct_li_1_12.audio", DownloadPaths.audiobookFileName("acct", "li_1", "12", s))
         }
     }
 
     @Test
     fun `hostile audiobook ids and inodes are rejected`() {
-        rejects { DownloadPaths.audiobookFileName("li_1", "../12", "mp3") }
-        rejects { DownloadPaths.audiobookFileName("li_1", "", "mp3") }
-        rejects { DownloadPaths.audiobookFileName("../li_1", "12", "mp3") }
-        rejects { DownloadPaths.audiobookFileName("", "12", "mp3") }
-        rejects { DownloadPaths.audiobookFileName("episode:li_show:", "12", "mp3") }
-        rejects { DownloadPaths.audiobookFileName("episode:..:ep1", "12", "mp3") }
-        rejects { DownloadPaths.audiobookCoverFileName("a/b") }
+        rejects { DownloadPaths.audiobookFileName("acct", "li_1", "../12", "mp3") }
+        rejects { DownloadPaths.audiobookFileName("acct", "li_1", "", "mp3") }
+        rejects { DownloadPaths.audiobookFileName("acct", "../li_1", "12", "mp3") }
+        rejects { DownloadPaths.audiobookFileName("acct", "", "12", "mp3") }
+        rejects { DownloadPaths.audiobookFileName("acct", "episode:li_show:", "12", "mp3") }
+        rejects { DownloadPaths.audiobookFileName("acct", "episode:..:ep1", "12", "mp3") }
+        rejects { DownloadPaths.audiobookCoverFileName("acct", "a/b") }
+        // The account is part of the name too (beads_adagio-aqd3).
+        rejects { DownloadPaths.audiobookFileName("../acct", "li_1", "12", "mp3") }
+        rejects { DownloadPaths.audiobookFileName("", "li_1", "12", "mp3") }
+        rejects { DownloadPaths.audiobookCoverFileName("a/b", "li_1") }
     }
 
     // ---- same filenames as before ir7.9 ---------------------------------
@@ -118,26 +122,30 @@ class DownloadPathSafetyTest {
         }
     }
 
+    // beads_adagio-aqd3: the account goes in front, the rest keeps the legacy mapping. Older downloads keep the old
+    // names, which their rows record.
     @Test
-    fun `valid audiobook ids keep their legacy filenames`() {
+    fun `audiobook filenames are the legacy mapping with the account in front`() {
+        val acct = "0d9e8f7a-1b2c-4d3e-8f4a-5b6c7d8e9f0a"
         val book = "li_8x2kd9f0abc"
         val uuid = "b3c1a1e2-5d4f-4c6a-9e2b-1f0a2b3c4d5e"
         val episode = AudiobookDownloadManager.episodeRecordId("li_show1", "ep_abc123")
         val hashEpisode = AudiobookDownloadManager.episodeRecordId("li_show1", "ep#li_show1#3")
         val cases = listOf(
-            Triple(book, "1234567", "m4b") to "abs_li_8x2kd9f0abc_1234567.m4b",
-            Triple(uuid, "649644248522215260", "mp3") to "abs_b3c1a1e2-5d4f-4c6a-9e2b-1f0a2b3c4d5e_649644248522215260.mp3",
-            Triple(episode, "88", "mp3") to "abs_episode_li_show1_ep_abc123_88.mp3",
-            Triple(hashEpisode, "88", "mp3") to "abs_episode_li_show1_ep_li_show1_3_88.mp3",
-            Triple(book, "1234567", null) to "abs_li_8x2kd9f0abc_1234567.audio",
+            Triple(book, "1234567", "m4b") to "abs_${acct}_li_8x2kd9f0abc_1234567.m4b",
+            Triple(uuid, "649644248522215260", "mp3") to "abs_${acct}_b3c1a1e2-5d4f-4c6a-9e2b-1f0a2b3c4d5e_649644248522215260.mp3",
+            Triple(episode, "88", "mp3") to "abs_${acct}_episode_li_show1_ep_abc123_88.mp3",
+            Triple(hashEpisode, "88", "mp3") to "abs_${acct}_episode_li_show1_ep_li_show1_3_88.mp3",
+            Triple(book, "1234567", null) to "abs_${acct}_li_8x2kd9f0abc_1234567.audio",
         )
         cases.forEach { (input, expected) ->
             val (id, ino, ext) = input
-            assertEquals(expected, DownloadPaths.audiobookFileName(id, ino, ext))
-            assertEquals(legacy("abs_${id}_$ino", ext ?: "audio"), DownloadPaths.audiobookFileName(id, ino, ext))
+            assertEquals(expected, DownloadPaths.audiobookFileName(acct, id, ino, ext))
+            assertEquals(legacy("abs_${acct}_${id}_$ino", ext ?: "audio"), DownloadPaths.audiobookFileName(acct, id, ino, ext))
         }
-        assertEquals("abs_li_8x2kd9f0abc_cover.webp", DownloadPaths.audiobookCoverFileName(book))
-        assertEquals(legacy("abs_${episode}_cover", "webp"), DownloadPaths.audiobookCoverFileName(episode))
+        assertEquals("abs_${acct}_li_8x2kd9f0abc_cover.webp", DownloadPaths.audiobookCoverFileName(acct, book))
+        assertEquals(legacy("abs_${acct}_${episode}_cover", "webp"), DownloadPaths.audiobookCoverFileName(acct, episode))
+        assertTrue(DownloadPaths.isAudiobookCoverFileName(DownloadPaths.audiobookCoverFileName(acct, episode)))
     }
 
     // ---- containment on every store op ----------------------------------
@@ -348,9 +356,9 @@ class DownloadPathSafetyTest {
             fetchFile = { _, dest -> store.append(dest, byteArrayOf(1), 1) },
             fetchCover = { dest -> store.append(dest, byteArrayOf(2), 1) },
         ).download("li_1", "acct")
-        val row = dao.getById("li_1")!!
-        assertEquals(File(base, "abs_li_1_12.mp3").canonicalPath, row.manifestFiles()[0].localPath)
-        assertEquals(File(base, "abs_li_1_cover.webp").canonicalPath, row.coverPath)
+        val row = dao.getById("li_1", "acct")!!
+        assertEquals(File(base, "abs_acct_li_1_12.mp3").canonicalPath, row.manifestFiles()[0].localPath)
+        assertEquals(File(base, "abs_acct_li_1_cover.webp").canonicalPath, row.coverPath)
     }
 
     // ---- two storage roots (external + internal fallback) ---------------
@@ -408,7 +416,7 @@ class DownloadPathSafetyTest {
             fetchFile = { _, dest -> store.append(dest, byteArrayOf(1), 1) },
         ).download("li_1", "acct")
         assertTrue(outcome is AudiobookDownloader.Outcome.Complete)
-        assertTrue(File(base, "abs_li_1_12.audio").exists())
+        assertTrue(File(base, "abs_acct_li_1_12.audio").exists())
     }
 
     @Test
@@ -422,7 +430,7 @@ class DownloadPathSafetyTest {
             ).download(id, "acct")
             assertTrue(outcome is AudiobookDownloader.Outcome.Failed)
             assertEquals(0, fetches)
-            assertEquals(DownloadStatus.FAILED, dao.getById(id)!!.status)
+            assertEquals(DownloadStatus.FAILED, dao.getById(id, "acct")!!.status)
         }
     }
 }

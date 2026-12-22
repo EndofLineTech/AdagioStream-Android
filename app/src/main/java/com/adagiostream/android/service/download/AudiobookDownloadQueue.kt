@@ -45,32 +45,29 @@ import kotlinx.coroutines.withContext
 class AudiobookDownloadQueue @Inject constructor(
     private val dao: AudiobookDownloadDao,
 ) {
-    private val inFlight = ConcurrentHashMap<String, Job>()
+    /** Keyed by (record id, account): each account has its own row (beads_adagio-aqd3). */
+    private val inFlight = ConcurrentHashMap<Pair<String, String>, Job>()
 
     /** Serializes "pick next row + register its job" against [cancelAndRemove]. */
     private val lock = Mutex()
 
     /**
-     * Cancels [recordId]'s transfer if it's in flight, waits for it to unwind,
+     * Cancels [accountId]'s transfer of [recordId] if it's in flight, waits for it to unwind,
      * then runs [remove] (files THEN row). Under the pick lock, so the drainer
-     * can't pick the row between the cancel and the removal.
+     * can't pick the row between the cancel and the removal. Another account's
+     * transfer of the same item keeps going (beads_adagio-aqd3).
      *
      * NonCancellable (review M1): callers run in viewModelScope — a screen
      * closed mid-join must not skip [remove], or the row stays DOWNLOADING with
      * its files and the next pass re-downloads the deleted book.
-     *
-     * [onlyIf] false: nothing is cancelled or removed (beads_adagio-j7t6). Checked under the lock, before the cancel,
-     * which orders it against the drainer's picks only: download requests don't take the lock, so the row can change
-     * hands during the cancel and [remove] must check again.
      */
     suspend fun cancelAndRemove(
         recordId: String,
-        onlyIf: suspend () -> Boolean = { true },
+        accountId: String,
         remove: suspend () -> Unit,
     ) = withContext(NonCancellable) {
         lock.withLock {
-            if (!onlyIf()) return@withLock
-            inFlight[recordId]?.cancelAndJoin()
+            inFlight[recordId to accountId]?.cancelAndJoin()
             remove()
         }
     }
@@ -111,21 +108,21 @@ class AudiobookDownloadQueue @Inject constructor(
         dao.getAll().forEach { row ->
             val requeue = row.status == DownloadStatus.DOWNLOADING ||
                 (row.status == DownloadStatus.FAILED && !row.isTerminallyFailed())
-            if (requeue) dao.updateStatus(row.id, DownloadStatus.QUEUED, System.currentTimeMillis())
+            if (requeue) dao.updateStatus(row.id, row.accountId, DownloadStatus.QUEUED, System.currentTimeMillis())
         }
 
         val parent = currentCoroutineContext().job
-        val attempted = mutableSetOf<String>()
+        val attempted = mutableSetOf<Pair<String, String>>()
         var anyFailed = false
         while (true) {
             val (row, label, job) = lock.withLock {
                 val queued = dao.getAll()
-                    .filter { it.status == DownloadStatus.QUEUED && it.id !in attempted }
+                    .filter { it.status == DownloadStatus.QUEUED && it.key !in attempted }
                     .sortedBy { it.createdAt }
                 val next = queued.firstOrNull() ?: return@withLock null
-                attempted += next.id
+                attempted += next.key
                 val label = "${next.title} (${attempted.size} of ${attempted.size - 1 + queued.size})"
-                Triple(next, label, Job(parent).also { inFlight[next.id] = it })
+                Triple(next, label, Job(parent).also { inFlight[next.key] = it })
             } ?: break
 
             safeNotify(label)
@@ -135,7 +132,7 @@ class AudiobookDownloadQueue @Inject constructor(
                 currentCoroutineContext().ensureActive() // drainer itself cancelled → propagate
                 null // this record was cancelled via cancelAndRemove
             } catch (e: Exception) {
-                // Never strand the row in DOWNLOADING; only while the picked account owns it (beads_adagio-15nb).
+                // Never strand the row in DOWNLOADING; unless it was deleted meanwhile (beads_adagio-15nb).
                 val error = e.message ?: e::class.simpleName
                 if (dao.setDownloadStatus(row.id, row.accountId, DownloadStatus.FAILED, error, System.currentTimeMillis()) == 0) {
                     AudiobookDownloader.Outcome.OwnerChanged
@@ -146,24 +143,27 @@ class AudiobookDownloadQueue @Inject constructor(
                 job.complete()
                 // By identity (review L1): an overlapping drainer may have
                 // registered its own job for this row — don't drop its handle.
-                inFlight.remove(row.id, job)
+                inFlight.remove(row.key, job)
             }
             when (outcome) {
                 is AudiobookDownloader.Outcome.Failed -> {
                     // A terminal failure (review L2) would only burn retries.
-                    if (dao.getById(row.id)?.isTerminallyFailed() != true) anyFailed = true
+                    if (dao.getById(row.id, row.accountId)?.isTerminallyFailed() != true) anyFailed = true
                     DebugLogger.log("ABS download failed: ${row.id} — ${outcome.cause.message}", DebugLogger.Category.DOWNLOAD)
                 }
                 null -> DebugLogger.log("ABS download cancelled: ${row.id}", DebugLogger.Category.DOWNLOAD)
                 AudiobookDownloader.Outcome.Complete -> Unit
-                // beads_adagio-cmk6: another account took it over; its request kicked the pass that downloads it.
-                AudiobookDownloader.Outcome.OwnerChanged -> DebugLogger.log("ABS download left to its new owner: ${row.id}", DebugLogger.Category.DOWNLOAD)
+                // beads_adagio-cmk6: its row was deleted meanwhile.
+                AudiobookDownloader.Outcome.OwnerChanged -> DebugLogger.log("ABS download gone: ${row.id}", DebugLogger.Category.DOWNLOAD)
             }
         }
         DebugLogger.log("ABS drainer done: attempted=${attempted.size} anyFailed=$anyFailed", DebugLogger.Category.DOWNLOAD)
         return anyFailed
     }
 }
+
+/** A row's identity: (record id, account) — beads_adagio-aqd3. */
+private val AudiobookDownloadEntity.key: Pair<String, String> get() = id to accountId
 
 /** [AudiobookDownloadEntity.error] when the row's account isn't the active ABS account — never retried automatically. */
 const val ACCOUNT_UNAVAILABLE_ERROR = "Audiobookshelf account not available"
@@ -181,10 +181,7 @@ fun AudiobookDownloadEntity.isPendingDownload(): Boolean =
     status == DownloadStatus.QUEUED || status == DownloadStatus.DOWNLOADING ||
         (status == DownloadStatus.FAILED && !isTerminallyFailed())
 
-/**
- * Marks the picked [row] terminally FAILED: its account isn't the active ABS account. Only while that account still
- * owns it (beads_adagio-15nb): another account's request since the pick stays QUEUED for that one.
- */
+/** Marks the picked [row] terminally FAILED: its account isn't the active ABS account. Not if it was deleted since. */
 internal suspend fun failAccountUnavailable(dao: AudiobookDownloadDao, row: AudiobookDownloadEntity): AudiobookDownloader.Outcome {
     val written = dao.setDownloadStatus(row.id, row.accountId, DownloadStatus.FAILED, ACCOUNT_UNAVAILABLE_ERROR, System.currentTimeMillis())
     if (written == 0) return AudiobookDownloader.Outcome.OwnerChanged

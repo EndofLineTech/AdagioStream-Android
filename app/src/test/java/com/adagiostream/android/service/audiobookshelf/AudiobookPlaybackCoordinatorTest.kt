@@ -548,8 +548,11 @@ class AudiobookPlaybackCoordinatorTest {
         val deletedEpisodes = mutableListOf<Pair<String, String>>()
         /** The account of each saved place. */
         val savers = mutableListOf<String>()
-        override suspend fun completeBook(libraryItemId: String): OfflineAudiobook? = book
-        override suspend fun completeEpisode(showLibraryItemId: String, episodeId: String): OfflineAudiobook? = episode
+        /** The account of each offline lookup: each account plays its own copy (beads_adagio-aqd3). */
+        val lookups = mutableListOf<String>()
+        override suspend fun completeBook(accountId: String, libraryItemId: String): OfflineAudiobook? = book.also { lookups += accountId }
+        override suspend fun completeEpisode(accountId: String, showLibraryItemId: String, episodeId: String): OfflineAudiobook? =
+            episode.also { lookups += accountId }
         override suspend fun savePosition(accountId: String, libraryItemId: String, episodeId: String?, seconds: Double) {
             savers += accountId
             if (episodeId == null) savedPositions += libraryItemId to seconds
@@ -751,8 +754,8 @@ class AudiobookPlaybackCoordinatorTest {
         val gate = CompletableDeferred<Unit>()
         val saved = mutableListOf<Double>()
         val offline = object : OfflineAudiobookSource {
-            override suspend fun completeBook(libraryItemId: String): OfflineAudiobook? = offlineBook()
-            override suspend fun completeEpisode(showLibraryItemId: String, episodeId: String): OfflineAudiobook? = null
+            override suspend fun completeBook(accountId: String, libraryItemId: String): OfflineAudiobook? = offlineBook()
+            override suspend fun completeEpisode(accountId: String, showLibraryItemId: String, episodeId: String): OfflineAudiobook? = null
             override suspend fun savePosition(accountId: String, libraryItemId: String, episodeId: String?, seconds: Double) {
                 if (seconds == 10.0) gate.await()
                 saved += seconds
@@ -1347,6 +1350,30 @@ class AudiobookPlaybackCoordinatorTest {
 
         c.playPodcastEpisode(other, "show1", "ep2", podcastContext())
         settingsRead.complete(Unit)
+
+        assertEquals(listOf("show1" to "ep1"), offline.deletedEpisodes)
+        assertEquals(listOf(account.id), offline.deleters)
+    }
+
+    // beads_adagio-aqd3: the same episode next, on another account, is another download: the played one still goes.
+    @Test
+    fun `a finished episode is deleted when the same episode starts next on another account`() = runTest {
+        stubEpisodeSessions()
+        val other = account.copy(
+            id = "acct2",
+            type = AccountType.Audiobookshelf(host = "https://abs.example", username = "u2", accessToken = "at2", refreshToken = "rt2"),
+        )
+        coEvery { api.openPlaybackSession("show1", "ep2", any(), any()) } throws IOException("offline")
+        val offline = FakeOfflineSource()
+        val c = coordinator(offline, fakePersistence(AppSettings(autoDeleteEpisodeAfterPlayed = true)))
+        c.playPodcastEpisode(account, "show1", "ep1", podcastContext())
+        player.positionMs = 1_800_000
+        playerState.value = PlaybackState.Buffering
+        c.onFileEnded()
+        pass(10_000)
+        assertEquals(emptyList<Any>(), offline.deletedEpisodes)
+
+        c.playPodcastEpisode(other, "show1", "ep1", podcastContext())
 
         assertEquals(listOf("show1" to "ep1"), offline.deletedEpisodes)
         assertEquals(listOf(account.id), offline.deleters)
@@ -2503,6 +2530,23 @@ class AudiobookPlaybackCoordinatorTest {
         assertEquals("acct2", offline.savers.last()) // the download keeps it only when it is acct2's
         c.playAudiobook(account, "book1")
         assertEquals(50_000L, player.lastPlay!!.startPositionMs)
+    }
+
+    // beads_adagio-aqd3: offline, each account looks up its own copy, of a book or an episode.
+    @Test
+    fun `offline playback looks up the playing account's own copy`() = runTest {
+        coEvery { api.openPlaybackSession(any(), any(), any(), any()) } throws
+            AudiobookshelfApiException.Unreachable(IOException("no route"))
+        val other = account.copy(
+            id = "acct2",
+            type = AccountType.Audiobookshelf(host = "https://abs.example", username = "u2", accessToken = "at2", refreshToken = "rt2"),
+        )
+        val offline = FakeOfflineSource(offlineBook(), offlineEpisode())
+        val c = coordinator(offline)
+        c.playAudiobook(other, "book1")
+        c.playPodcastEpisode(account, "show1", "ep1", podcastContext())
+        c.playPodcastEpisode(other, "show1", "ep1", podcastContext())
+        assertEquals(listOf("acct2", account.id, "acct2"), offline.lookups)
     }
 
     // beads_adagio-cmk6 note 2: another account playing the owner's complete download keeps its own place.
