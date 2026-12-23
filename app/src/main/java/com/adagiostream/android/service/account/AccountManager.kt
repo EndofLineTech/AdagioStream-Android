@@ -465,6 +465,14 @@ class AccountManager @Inject constructor(
         _lovedTracks.value = emptyList()
         _trackMetadata.value = emptyMap()
         _feedMetadata.value = emptyMap()
+        epgByAccount.clear()
+        fullEpg = emptyMap()
+        sharedEpgOwner = emptyMap()
+        shortEpg.clear()
+        shortEpgExpiry?.cancel()
+        _epgEntries.value = emptyMap()
+        // Not awaited (see above). Queued behind a rebuild already running, which would put the old guide back.
+        scope.launch { publishEpg() }
         favoriteIds = mutableListOf()
         _favoriteKeys.value = emptySet()
         favoritesUnread = false
@@ -1303,7 +1311,8 @@ class AccountManager @Inject constructor(
         val config = account.type as? AccountType.XtreamCodes ?: return
 
         try {
-            val entries = xtreamApi.getShortEPG(streamId, config, clock()).filter { it.end > maxOf(clock(), it.start) }
+            // The parser drops ended programmes; publishEpg drops any that end while the request runs.
+            val entries = xtreamApi.getShortEPG(streamId, config, clock())
             // A late reply must not bring back listings of an account removed, disabled or edited meanwhile.
             val current = _accounts.value.find { it.id == account.id }
             if (entries.isNotEmpty() && current?.isEnabled == true && current.type == account.type) {

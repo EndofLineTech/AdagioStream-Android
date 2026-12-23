@@ -3,14 +3,27 @@ package com.adagiostream.android.ui.screens.guide
 import com.adagiostream.android.testutil.TestFixtures
 import com.adagiostream.android.service.account.AccountManager
 import com.adagiostream.android.service.player.VLCPlayerWrapper
+import androidx.lifecycle.viewModelScope
+import com.adagiostream.android.model.ChannelGroup
+import com.adagiostream.android.model.EPGEntry
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class GuideViewModelTest {
 
     private val now = 1_000_000L
@@ -127,5 +140,37 @@ class GuideViewModelTest {
 
         verify { player.setChannelList(tapped) }
         verify { player.play(b) }
+    }
+
+    // beads_adagio-b4ud: the whole-guide rebuild runs off the main thread and gives the same rows.
+    @Test
+    fun `groups are built off the main thread with the same rows`() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        try {
+            val channel = TestFixtures.makeChannel(id = "a", group = "News", epgChannelID = "epg1")
+            val airing = TestFixtures.makeEPGEntry(channelID = "epg1", title = "Now", start = 0, end = Long.MAX_VALUE)
+            val readOn = java.util.concurrent.ConcurrentHashMap.newKeySet<Thread>()
+            val epg = object : AbstractMap<String, List<EPGEntry>>() {
+                override val entries get() = mapOf("epg1" to listOf(airing)).entries.also {
+                    readOn += Thread.currentThread()
+                }
+            }
+            val accountManager = mockk<AccountManager> {
+                every { isLoading } returns MutableStateFlow(false)
+                every { groupsWithCustom } returns MutableStateFlow(listOf(ChannelGroup("News", listOf(channel))))
+                every { epgEntries } returns MutableStateFlow(epg)
+                every { loadError } returns MutableStateFlow(null)
+                every { groupChannelCounts } returns MutableStateFlow(emptyMap())
+            }
+            val viewModel = GuideViewModel(accountManager, mockk(relaxed = true))
+
+            val groups = runBlocking { withTimeout(10_000) { viewModel.groups.first { it.isNotEmpty() } } }
+
+            assertEquals(listOf(GuideGroup("News", listOf(GuideChannelInfo(channel, airing, emptyList())))), groups)
+            assertTrue("read on the test thread", readOn.isNotEmpty() && Thread.currentThread() !in readOn)
+            viewModel.viewModelScope.cancel()
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 }

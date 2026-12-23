@@ -8,12 +8,14 @@ import com.adagiostream.android.model.epgFor
 import com.adagiostream.android.service.account.AccountManager
 import com.adagiostream.android.service.player.VLCPlayerWrapper
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -56,6 +58,7 @@ class GuideViewModel @Inject constructor(
         }
     }
 
+    // Built on Default: every guide change and clock tick walks every channel (beads_adagio-b4ud).
     val groups: StateFlow<List<GuideGroup>> = combine(
         accountManager.groupsWithCustom,
         accountManager.epgEntries,
@@ -69,7 +72,7 @@ class GuideViewModel @Inject constructor(
                 },
             )
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     fun refresh() {
         viewModelScope.launch {
