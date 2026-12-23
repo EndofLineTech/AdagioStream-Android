@@ -17,6 +17,7 @@ import com.adagiostream.android.service.audiobookshelf.AbsAudioTrack
 import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
 import com.adagiostream.android.service.audiobookshelf.AudiobookTimeline
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApi
+import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiException
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiProvider
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfAuth
 import com.adagiostream.android.service.audiobookshelf.OfflineAudiobook
@@ -393,6 +394,29 @@ class ReopenTokenTest : FakeVlcTest() {
             opens { wrapper.togglePlayPause() }
             assertOpened(what, "/b/f1", move.second)
         }
+    }
+
+    /** beads_adagio-9m6w, iOS openingFailed: loaded with no address at all, the book waits; each play asks again. */
+    @Test
+    fun `a file whose address can't be built waits paused at its place, says so on play, and play tries again`() {
+        start()
+        val source = wrapper.playbackSource.value as PlaybackSource.Audiobook
+        var built: String? = null
+        wrapper.freshAudiobookUrl = { built ?: throw AudiobookshelfApiException.NoStreamUrl }
+        wrapper.playAudiobookFile("", source, 200_000, 1f, renewUrl = true, paused = true)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals(200_000, wrapper.currentPositionMs())
+        for (attempt in 1..2) {
+            wrapper.togglePlayPause()
+            await("error $attempt") { state is PlaybackState.Error }
+            assertEquals("Could not build audiobook stream URL.", (state as PlaybackState.Error).message)
+            assertTrue("still loaded", wrapper.playbackSource.value is PlaybackSource.Audiobook)
+            assertNothingOpens("no address")
+            assertEquals("at its place", 200_000, wrapper.currentPositionMs())
+        }
+        built = "http://abs.test/b/f0?token=${signIn.accessToken}"
+        opens { wrapper.togglePlayPause() }
+        assertOpened("play", "/b/f0", 200_000)
     }
 
     @Test

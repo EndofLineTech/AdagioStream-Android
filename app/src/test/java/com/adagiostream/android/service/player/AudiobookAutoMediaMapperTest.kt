@@ -312,6 +312,8 @@ class AudiobookAutoMediaMapperTest {
         assertEquals("acct-b", AudiobookAutoMediaMapper.accountFor("acct-b", accounts)?.id)
         assertEquals("a row without one: the first, as before", "acct-a", AudiobookAutoMediaMapper.accountFor(null, accounts)?.id)
         assertNull("gone", AudiobookAutoMediaMapper.accountFor("acct-c", accounts))
-        assertNull("turned off", AudiobookAutoMediaMapper.accountFor("acct-b", listOf(abs("acct-a"), abs("acct-b", enabled = false))))
+        // beads_adagio-9m6w: CarPlay still plays through the account it listed the book under.
+        assertEquals("turned off", "acct-b", AudiobookAutoMediaMapper.accountFor("acct-b", listOf(abs("acct-a"), abs("acct-b", enabled = false)))?.id)
+        assertEquals("a row without one: never a turned off one", "acct-b", AudiobookAutoMediaMapper.accountFor(null, listOf(abs("acct-a", enabled = false), abs("acct-b")))?.id)
     }
 }

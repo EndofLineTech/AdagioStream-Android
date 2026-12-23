@@ -11,6 +11,12 @@ import com.adagiostream.android.testutil.TestFixtures
 import com.adagiostream.android.testutil.TestFixtures.makeChannel
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
+import com.adagiostream.android.model.AppSettings
+import com.adagiostream.android.service.audiobookshelf.AbsEpisode
+import com.adagiostream.android.service.audiobookshelf.AbsLibrary
+import com.adagiostream.android.service.audiobookshelf.AbsLibraryItem
+import com.adagiostream.android.service.audiobookshelf.AbsMedia
+import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApi
 import android.os.Looper
 import io.mockk.coEvery
 import io.mockk.every
@@ -219,6 +225,78 @@ class CarBrowseCallbackTest {
         verify(exactly = 1) { books.play(shelf, "b1", null) }
         verify(exactly = 1) { episodes.play(shelf, "show", "ep", any()) }
         verify(exactly = 0) { wrapper.resume() }
+    }
+
+    private val first = TestFixtures.makeAccount(id = "first", type = AccountType.Audiobookshelf(host = "http://other", username = "testuser"))
+
+    /** beads_adagio-9m6w: onAddMediaItems goes through accountFor with the row's account, as CarPlay keeps the list's. */
+    @Test
+    fun `a book or episode tap plays through the account its row was listed under, not the first one`() {
+        tap("audiobooks_book_b1|shelf", accounts = listOf(first, shelf))
+        tap(PodcastAutoMediaMapper.episodeMediaId("show", "ep", "shelf"), accounts = listOf(first, shelf))
+        verify(exactly = 1) { books.play(shelf, "b1", null) }
+        verify(exactly = 1) { episodes.play(shelf, "show", "ep", any()) }
+        verify(exactly = 0) { books.play(first, any(), any()) }
+        verify(exactly = 0) { episodes.play(first, any(), any(), any()) }
+    }
+
+    /** beads_adagio-9m6w, parity-u6x: CarPlay still plays through the account it listed the book under. */
+    @Test
+    fun `a book or episode tap plays through its account after that was turned off`() {
+        val off = shelf.copy(isEnabled = false)
+        tap("audiobooks_book_b1|shelf", accounts = listOf(first, off))
+        tap(PodcastAutoMediaMapper.episodeMediaId("show", "ep", "shelf"), accounts = listOf(first, off))
+        verify(exactly = 1) { books.play(off, "b1", null) }
+        verify(exactly = 1) { episodes.play(off, "show", "ep", any()) }
+    }
+
+    /** beads_adagio-9m6w: as CarPlay, whose deleted account has no sign-in left. Never the address or login. */
+    @Test
+    fun `a book or episode tap whose account is gone tells the car why`() {
+        val session = mockk<MediaLibraryService.MediaLibrarySession>(relaxed = true)
+        service.mediaLibrarySession = session
+        tap("audiobooks_book_b1|gone", accounts = listOf(first))
+        tap(PodcastAutoMediaMapper.episodeMediaId("show", "ep", "gone"), accounts = listOf(first))
+        verify(exactly = 2) { session.sendError(match { it.message == "Your session expired. Please sign in again." }) }
+        verify(exactly = 0) { books.play(any(), any(), any()) }
+        verify(exactly = 0) { episodes.play(any(), any(), any(), any()) }
+    }
+
+    /** Browses [parentId] twice: the first asks the server, the second shows what it sent. */
+    private fun browse(parentId: String): List<String> {
+        repeat(2) { callback.onGetChildren(mockk(), mockk(relaxed = true), parentId, 0, 100, null); shadowOf(Looper.getMainLooper()).idle() }
+        val result = callback.onGetChildren(mockk(), mockk(relaxed = true), parentId, 0, 100, null)
+        shadowOf(Looper.getMainLooper()).idle()
+        return result.get().value!!.map { it.mediaId }
+    }
+
+    /**
+     * beads_adagio-9m6w items 3 and 4: rows carry the account whose server listed them, also while the accounts have
+     * changed and the browse caches have not been dropped yet.
+     */
+    @Test
+    fun `book and episode rows carry the account they were listed from`() {
+        val accounts = MutableStateFlow(listOf(shelf))
+        service.accountManager = mockk(relaxed = true) {
+            every { groups } returns MutableStateFlow(emptyList())
+            every { channels } returns MutableStateFlow(emptyList())
+            every { lovedTracks } returns MutableStateFlow(emptyList())
+            every { this@mockk.accounts } returns accounts
+        }
+        service.persistenceService = mockk(relaxed = true) { coEvery { loadSettings() } returns AppSettings() }
+        val shelfApi = mockk<AudiobookshelfApi>(relaxed = true) {
+            coEvery { getLibraries() } returns listOf(AbsLibrary("lib", "Books", "book"))
+            coEvery { getLibraryItems("lib") } returns listOf(AbsLibraryItem("b1"))
+            coEvery { getItem("show") } returns AbsLibraryItem("show", media = AbsMedia(episodes = listOf(AbsEpisode("ep"))))
+        }
+        service.audiobookshelfApiProvider = mockk { every { apiFrom(any()) } returns shelfApi }
+
+        assertEquals(listOf("audiobooks_book_b1|shelf"), browse("audiobooks"))
+        assertEquals(listOf(PodcastAutoMediaMapper.episodeMediaId("show", "ep", "shelf")), browse("podcasts_show_show"))
+
+        accounts.value = listOf(first, shelf) // before the service hears of it
+        assertEquals(listOf("audiobooks_book_b1|shelf"), browse("audiobooks"))
+        assertEquals(listOf(PodcastAutoMediaMapper.episodeMediaId("show", "ep", "shelf")), browse("podcasts_show_show"))
     }
 
     /** beads_adagio-51j8 */

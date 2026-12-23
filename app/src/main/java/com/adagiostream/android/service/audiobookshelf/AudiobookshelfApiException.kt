@@ -16,6 +16,10 @@ sealed class AudiobookshelfApiException(message: String, cause: Throwable? = nul
     class InvalidUrl(val url: String) :
         AudiobookshelfApiException("Invalid server URL")
 
+    /** No address for the book's file could be built, in iOS's words (beads_adagio-9m6w). */
+    object NoStreamUrl :
+        AudiobookshelfApiException("Could not build audiobook stream URL.")
+
     /** Cannot reach the server (DNS failure / connection refused / no network). */
     class Unreachable(cause: Throwable) :
         AudiobookshelfApiException(channelLoadErrorMessage(cause), cause)

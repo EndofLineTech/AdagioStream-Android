@@ -1642,7 +1642,8 @@ class VLCPlayerWrapper(
             return
         }
 
-        if (renewUrl && isStreamed()) openWithFreshUrl(gen) else openAudiobookMedia(gen)
+        // No address yet (beads_adagio-9m6w): only a new one can open it.
+        if (renewUrl && (isStreamed() || streamUrl.isEmpty())) openWithFreshUrl(gen) else openAudiobookMedia(gen)
     }
 
     /**

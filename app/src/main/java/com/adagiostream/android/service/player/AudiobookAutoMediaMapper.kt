@@ -54,11 +54,12 @@ object AudiobookAutoMediaMapper {
 
     /**
      * The account a tap plays through: the one the row was browsed from, as CarPlay keeps the list's account
-     * (beads_adagio-wrmk). Null when it is gone or turned off. A row without one: the first, as the browse uses.
+     * (beads_adagio-wrmk), also after it was turned off (beads_adagio-9m6w). Null when it is gone. A row without
+     * one: the first enabled, as the browse uses.
      */
     fun accountFor(accountId: String?, accounts: List<Account>): Account? =
-        accounts.filter { it.isEnabled && it.type is AccountType.Audiobookshelf }
-            .firstOrNull { accountId == null || it.id == accountId }
+        accounts.filter { it.type is AccountType.Audiobookshelf }
+            .firstOrNull { if (accountId == null) it.isEnabled else it.id == accountId }
 
     /** Never in an ABS id (nanoid `A-Za-z0-9_-`) or an account id (UUID). */
     internal const val ACCOUNT_SEPARATOR = '|'
