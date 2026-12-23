@@ -3,6 +3,9 @@ package com.adagiostream.android.ui.screens.m3us
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -117,5 +120,50 @@ class AddToPlaylistSheetTest {
 
         compose.onNodeWithText("Your playlists can't be read right now. Unlock the device and try again.").assertExists()
         assertEquals(0, closed)
+    }
+
+    /** z1na: the typed name stays in the dialog with the reason, shown once, until a retry stores it. */
+    private fun keptInDialog(typed: String) {
+        compose.onNode(hasText(typed) and hasAnyAncestor(isDialog())).assertExists()
+        compose.onNode(hasText(CustomPlaylistManager.SAVE_ERROR) and hasAnyAncestor(isDialog())).assertExists()
+        compose.onAllNodesWithText(CustomPlaylistManager.SAVE_ERROR).assertCountEquals(1)
+    }
+
+    @Test
+    fun `a new playlist whose save fails keeps the typed name in its dialog, and a retry stores it`() {
+        full = true
+        show()
+        compose.onNodeWithText("New Playlist").performClick()
+        compose.onNodeWithText("Playlist name").performTextReplacement("Road Trip")
+        compose.onNodeWithText("Create").performClick()
+        compose.waitForIdle()
+        keptInDialog("Road Trip")
+
+        full = false
+        compose.onNodeWithText("Create").performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Playlist name").assertCountEquals(0)
+        compose.onNodeWithText("Select group in \"Road Trip\":").assertExists()
+        assertEquals(listOf("Mine", "Road Trip"), onDisk.map { it.name })
+    }
+
+    @Test
+    fun `a new group whose save fails keeps the typed name in its dialog, and a retry stores it once`() {
+        show()
+        compose.onNodeWithText("Mine").performClick()
+        compose.onNodeWithText("New Group").performClick()
+        compose.onNodeWithText("Group name").performTextReplacement("Talk")
+        full = true
+        compose.onNodeWithText("Create").performClick()
+        compose.waitForIdle()
+        keptInDialog("Talk")
+        assertEquals(0, closed)
+
+        full = false
+        compose.onNodeWithText("Create").performClick()
+        compose.waitForIdle()
+        assertEquals(1, closed)
+        assertEquals(listOf("Radio Group", "Talk"), onDisk.single().groups.map { it.name })
+        assertEquals(1, onDisk.single().groups[1].entries.size)
     }
 }

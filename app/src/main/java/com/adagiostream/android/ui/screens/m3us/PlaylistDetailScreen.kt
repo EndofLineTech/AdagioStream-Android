@@ -39,7 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,7 +59,6 @@ import com.adagiostream.android.util.UrlSanitizer
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -70,15 +69,20 @@ fun PlaylistDetailScreen(
     val playlist by viewModel.playlist.collectAsStateWithLifecycle()
     val saveError by viewModel.saveError.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var showAddGroupDialog by remember { mutableStateOf(false) }
-    var addEntryToGroup by remember { mutableStateOf<CustomPlaylistGroup?>(null) }
-    var renameGroupTarget by remember { mutableStateOf<CustomPlaylistGroup?>(null) }
+    // Saveable, so a rotation keeps an open dialog (z1na); groups by id, read from the stored playlist.
+    var showAddGroupDialog by rememberSaveable { mutableStateOf(false) }
+    var addEntryToGroupId by rememberSaveable { mutableStateOf<String?>(null) }
+    var renameGroupTargetId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val currentPlaylist = playlist
     if (currentPlaylist == null) {
         onBack()
         return
     }
+    val addEntryToGroup = currentPlaylist.groups.find { it.id == addEntryToGroupId }
+    val renameGroupTarget = currentPlaylist.groups.find { it.id == renameGroupTargetId }
+    // While a dialog that saves is open, its failure shows in it alone (z1na).
+    val shownError = saveError.takeIf { !showAddGroupDialog && addEntryToGroup == null && renameGroupTarget == null }
 
     Scaffold(
         topBar = {
@@ -116,7 +120,7 @@ fun PlaylistDetailScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    saveError?.let { AccountsErrorText(it, Modifier.padding(16.dp)) }
+                    shownError?.let { AccountsErrorText(it, Modifier.padding(16.dp)) }
                     Text("No groups yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(modifier = Modifier.height(4.dp))
                     TextButton(onClick = { showAddGroupDialog = true }) {
@@ -132,7 +136,7 @@ fun PlaylistDetailScreen(
                     .fillMaxSize()
                     .padding(padding),
             ) {
-                saveError?.let {
+                shownError?.let {
                     item(key = "save_error") {
                         AccountsErrorText(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                     }
@@ -141,8 +145,8 @@ fun PlaylistDetailScreen(
                     item(key = "header_${group.id}") {
                         GroupHeader(
                             group = group,
-                            onAddEntry = { addEntryToGroup = group },
-                            onRename = { renameGroupTarget = group },
+                            onAddEntry = { addEntryToGroupId = group.id },
+                            onRename = { renameGroupTargetId = group.id },
                             onDelete = { viewModel.deleteGroup(group.id) },
                         )
                     }
@@ -175,7 +179,7 @@ fun PlaylistDetailScreen(
             initialValue = group.name,
             confirmText = "Rename",
             onConfirm = { name -> viewModel.renameGroup(group.id, name) },
-            onDismiss = { renameGroupTarget = null },
+            onDismiss = { renameGroupTargetId = null },
         )
     }
 
@@ -183,7 +187,7 @@ fun PlaylistDetailScreen(
         AddManualEntryDialog(
             groupName = group.name,
             onConfirm = { name, url, logoUrl -> viewModel.addManualEntry(name, url, logoUrl, group.id) },
-            onDismiss = { addEntryToGroup = null },
+            onDismiss = { addEntryToGroupId = null },
         )
     }
 }
@@ -301,30 +305,31 @@ private fun EntryRow(
     }
 }
 
-/** As [TextInputDialog]: closes once saved, else keeps every field and says why (p624). */
+/** As [TextInputDialog]: closes once saved, else keeps every field and says why (p624, z1na). */
 @Composable
 private fun AddManualEntryDialog(
     groupName: String,
     onConfirm: suspend (name: String, url: String, logoUrl: String?) -> String?,
     onDismiss: () -> Unit,
 ) {
-    var name by remember { mutableStateOf("") }
-    var url by remember { mutableStateOf("") }
-    var logoUrl by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    var name by rememberSaveable { mutableStateOf("") }
+    var url by rememberSaveable { mutableStateOf("") }
+    var logoUrl by rememberSaveable { mutableStateOf("") }
+    val save = rememberSave(onDismiss)
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = save.dismiss,
         title = { Text("Add Stream to $groupName") },
         text = {
             Column {
+                // ponytail: the reason goes under the first field alone, so it is shown and spoken once.
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("Stream name") },
                     singleLine = true,
+                    isError = save.error != null,
+                    supportingText = save.error?.let { { SaveErrorText(it) } },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(modifier = Modifier.height(8.dp))
@@ -343,26 +348,18 @@ private fun AddManualEntryDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                error?.let { SaveErrorText(it) }
             }
         },
         confirmButton = {
             TextButton(
-                onClick = {
-                    busy = true
-                    scope.launch {
-                        error = onConfirm(name.trim(), url.trim(), logoUrl.trim().ifBlank { null })
-                        busy = false
-                        if (error == null) onDismiss()
-                    }
-                },
-                enabled = name.isNotBlank() && url.isNotBlank() && !busy,
+                onClick = { save.run { onConfirm(name.trim(), url.trim(), logoUrl.trim().ifBlank { null }) } },
+                enabled = name.isNotBlank() && url.isNotBlank() && !save.busy,
             ) {
                 Text("Add")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = save.dismiss, enabled = !save.busy) { Text("Cancel") }
         },
     )
 }

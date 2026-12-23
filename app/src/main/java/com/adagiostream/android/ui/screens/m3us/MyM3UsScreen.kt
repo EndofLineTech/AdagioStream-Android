@@ -34,10 +34,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,6 +56,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -66,8 +70,12 @@ fun MyM3UsScreen(
     val m3uAccounts by viewModel.m3uAccounts.collectAsStateWithLifecycle()
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
     val isEmpty by viewModel.isEmpty.collectAsStateWithLifecycle()
-    var showCreateDialog by remember { mutableStateOf(false) }
-    var renameTarget by remember { mutableStateOf<CustomPlaylist?>(null) }
+    // Saveable, so a rotation keeps an open dialog (z1na); the playlist by id, read from the stored list.
+    var showCreateDialog by rememberSaveable { mutableStateOf(false) }
+    var renameTargetId by rememberSaveable { mutableStateOf<String?>(null) }
+    val renameTarget = playlists.find { it.id == renameTargetId }
+    // While a dialog that saves is open, its failure shows in it alone (z1na).
+    val shownError = errorMessage.takeIf { !showCreateDialog && renameTarget == null }
     var deleteAccountTarget by remember { mutableStateOf<Account?>(null) }
 
     Scaffold(
@@ -101,7 +109,7 @@ fun MyM3UsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    errorMessage?.let { AccountsErrorText(it, Modifier.padding(16.dp)) }
+                    shownError?.let { AccountsErrorText(it, Modifier.padding(16.dp)) }
                 }
             }
         } else {
@@ -110,7 +118,7 @@ fun MyM3UsScreen(
                     .fillMaxSize()
                     .padding(padding),
             ) {
-                errorMessage?.let {
+                shownError?.let {
                     item(key = "error_message") {
                         AccountsErrorText(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                     }
@@ -131,7 +139,7 @@ fun MyM3UsScreen(
                         PlaylistRow(
                             playlist = playlist,
                             onClick = { onPlaylistClick(playlist.id) },
-                            onRename = { renameTarget = playlist },
+                            onRename = { renameTargetId = playlist.id },
                             onDelete = { viewModel.deletePlaylist(playlist.id) },
                             onMoveUp = if (index > 0) {
                                 { viewModel.movePlaylists(index, index - 1) }
@@ -163,7 +171,7 @@ fun MyM3UsScreen(
             initialValue = playlist.name,
             confirmText = "Rename",
             onConfirm = { name -> viewModel.renamePlaylist(playlist.id, name) },
-            onDismiss = { renameTarget = null },
+            onDismiss = { renameTargetId = null },
         )
     }
 
@@ -333,7 +341,8 @@ private fun PlaylistRow(
 
 /**
  * [onConfirm] answers null once saved, and the dialog closes through [onDismiss]; else why not, and it stays open
- * with what was typed and says so (p624). It can't be confirmed again while that runs.
+ * with what was typed and says so (p624). While that runs it can't be confirmed again, nor closed, so a failure is
+ * always shown here, the only place it shows while the dialog is open (z1na).
  */
 @Composable
 internal fun TextInputDialog(
@@ -344,54 +353,78 @@ internal fun TextInputDialog(
     onConfirm: suspend (String) -> String?,
     onDismiss: () -> Unit,
 ) {
-    var text by remember { mutableStateOf(initialValue) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    var text by rememberSaveable { mutableStateOf(initialValue) }
+    val save = rememberSave(onDismiss)
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = save.dismiss,
         title = { Text(title) },
         text = {
-            Column {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    label = { Text(label) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                error?.let { SaveErrorText(it) }
-            }
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                label = { Text(label) },
+                singleLine = true,
+                isError = save.error != null,
+                supportingText = save.error?.let { { SaveErrorText(it) } },
+                modifier = Modifier.fillMaxWidth(),
+            )
         },
         confirmButton = {
-            TextButton(
-                onClick = {
-                    busy = true
-                    scope.launch {
-                        error = onConfirm(text.trim())
-                        busy = false
-                        if (error == null) onDismiss()
-                    }
-                },
-                enabled = text.isNotBlank() && !busy,
-            ) {
+            TextButton(onClick = { save.run { onConfirm(text.trim()) } }, enabled = text.isNotBlank() && !save.busy) {
                 Text(confirmText)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = save.dismiss, enabled = !save.busy) { Text("Cancel") }
         },
     )
 }
 
-/** Why a dialog's save failed, inside the dialog, so what was typed is still there to try again (p624). */
+/** A dialog's save: [run] it, and it closes through onDismiss once stored, else shows [error] (p624, z1na). */
+internal class DialogSave(
+    private val scope: CoroutineScope,
+    errorState: MutableState<String?>,
+    private val onDismiss: () -> Unit,
+) {
+    /** Not saveable: a save cut off by a rotation must not leave the dialog stuck. */
+    var busy by mutableStateOf(false)
+        private set
+    var error by errorState
+        private set
+
+    /** Ignored while a save runs, so its failure is still shown in the dialog. */
+    val dismiss = { if (!busy) onDismiss() }
+
+    fun run(save: suspend () -> String?) {
+        // Two taps in one frame, before the button is redrawn as disabled.
+        if (busy) return
+        busy = true
+        // Cleared, so the same reason is announced again.
+        error = null
+        scope.launch {
+            error = save()
+            busy = false
+            if (error == null) onDismiss()
+        }
+    }
+}
+
+@Composable
+internal fun rememberSave(onDismiss: () -> Unit): DialogSave {
+    val scope = rememberCoroutineScope()
+    val current by rememberUpdatedState(onDismiss)
+    // The reason survives a rotation, as what was typed does.
+    val error = rememberSaveable { mutableStateOf<String?>(null) }
+    return remember { DialogSave(scope, error) { current() } }
+}
+
+/** Why a dialog's save failed, under its field, so what was typed is still there to try again (p624). */
 @Composable
 internal fun SaveErrorText(message: String) {
     Text(
         text = message,
         color = MaterialTheme.colorScheme.error,
-        style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier.padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
     )
 }

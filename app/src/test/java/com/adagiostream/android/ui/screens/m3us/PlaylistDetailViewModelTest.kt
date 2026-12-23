@@ -29,7 +29,7 @@ class PlaylistDetailViewModelTest {
         val added = mutableListOf<CustomPlaylistEntry>()
         val manager = mockk<CustomPlaylistManager>(relaxed = true) {
             every { playlists } returns MutableStateFlow(emptyList())
-            every { addEntry(capture(added), any(), any()) } returns kotlinx.coroutines.CompletableDeferred(true)
+            every { addEntry(capture(added), any(), any()) } returns kotlinx.coroutines.CompletableDeferred<String?>().apply { complete(null) }
         }
         val viewModel = PlaylistDetailViewModel(SavedStateHandle(mapOf("playlistId" to "p")), manager, mockk(relaxed = true))
         viewModel.addManualEntry("N", " http://h/a ", " http://h/logo.png\n", "g")

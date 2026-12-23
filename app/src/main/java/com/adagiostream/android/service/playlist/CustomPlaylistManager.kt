@@ -113,10 +113,10 @@ class CustomPlaylistManager @Inject constructor(
 
     /**
      * The only way to change the playlists: one change at a time, after the read at launch, on the list as it is
-     * by then, and in memory only once stored. A failure changes nothing; see [saveError]. Answers whether it was
-     * stored, so a screen can close only then (b9s8, deuc.2).
+     * by then, and in memory only once stored. A failure changes nothing; see [saveError]. Answers null once stored,
+     * else why not: this change's reason, which [saveError] may no longer hold by then (b9s8, deuc.2, z1na).
      */
-    private fun mutate(block: MutableList<CustomPlaylist>.() -> Unit): Deferred<Boolean> = scope.async {
+    private fun mutate(block: MutableList<CustomPlaylist>.() -> Unit): Deferred<String?> = scope.async {
         mutex.withLock {
             try {
                 if (unread) read()
@@ -125,29 +125,26 @@ class CustomPlaylistManager @Inject constructor(
                 val updated = current.toMutableList().apply(block)
                 // Nothing changed (a stale screen's change): nothing to store, and an earlier error stays.
                 if (updated.size == current.size && updated.indices.all { updated[it] === current[it] }) {
-                    return@withLock true
+                    return@withLock null
                 }
                 persistenceService.saveCustomPlaylists(updated)
                 _playlists.value = updated
                 _saveError.value = null
-                true
+                null
             } catch (_: Exception) {
                 // Without the cause, which can quote an address.
                 DebugLogger.log("Could not save playlists", DebugLogger.Category.GENERAL)
                 // Still unread: say why, and the way out (iOS: refusedMessage).
-                _saveError.value = if (unread) unreadableMessage("playlists", forGood = false) else SAVE_ERROR
-                false
+                (if (unread) unreadableMessage("playlists", forGood = false) else SAVE_ERROR).also { _saveError.value = it }
             }
         }
     }
 
     // Playlist operations
 
-    fun createPlaylist(name: String): CustomPlaylist = CustomPlaylist(name = name).also { addPlaylist(it) }
+    fun addPlaylist(playlist: CustomPlaylist): Deferred<String?> = mutate { add(playlist) }
 
-    fun addPlaylist(playlist: CustomPlaylist): Deferred<Boolean> = mutate { add(playlist) }
-
-    fun renamePlaylist(playlistId: String, name: String): Deferred<Boolean> = mutate {
+    fun renamePlaylist(playlistId: String, name: String): Deferred<String?> = mutate {
         val i = indexOfFirst { it.id == playlistId }
         if (i >= 0) this[i] = this[i].copy(name = name, updatedAt = System.currentTimeMillis())
     }
@@ -174,22 +171,15 @@ class CustomPlaylistManager @Inject constructor(
 
     // Group operations
 
-    fun addGroup(name: String, playlistId: String): CustomPlaylistGroup? =
-        CustomPlaylistGroup(name = name).also { addGroup(it, playlistId) }
-
-    fun addGroup(group: CustomPlaylistGroup, playlistId: String): Deferred<Boolean> =
+    fun addGroup(group: CustomPlaylistGroup, playlistId: String): Deferred<String?> =
         mutatePlaylist(playlistId, adds = true) { it.copy(groups = it.groups + group) }
 
-    fun renameGroup(groupId: String, name: String, playlistId: String): Deferred<Boolean> =
+    fun renameGroup(groupId: String, name: String, playlistId: String): Deferred<String?> =
         mutatePlaylist(playlistId) { playlist ->
             playlist.copy(groups = playlist.groups.map {
                 if (it.id == groupId) it.copy(name = name) else it
             })
         }
-
-    /** Null once [save] is stored, else why not, for the dialog that made it to show (p624). */
-    suspend fun failureOf(save: Deferred<Boolean>): String? =
-        if (save.await()) null else saveError.value ?: SAVE_ERROR
 
     fun deleteGroup(groupId: String, playlistId: String) {
         mutatePlaylist(playlistId) { playlist ->
@@ -209,7 +199,7 @@ class CustomPlaylistManager @Inject constructor(
 
     // Entry operations
 
-    fun addEntry(entry: CustomPlaylistEntry, groupId: String, playlistId: String): Deferred<Boolean> =
+    fun addEntry(entry: CustomPlaylistEntry, groupId: String, playlistId: String): Deferred<String?> =
         mutatePlaylist(playlistId, adds = true) { playlist ->
             check(playlist.groups.any { it.id == groupId }) // not added, so not saved either: see [mutatePlaylist]
             playlist.copy(groups = playlist.groups.map { group ->
@@ -241,7 +231,7 @@ class CustomPlaylistManager @Inject constructor(
 
     // Convenience
 
-    fun addChannel(channel: Channel, groupId: String, playlistId: String): Deferred<Boolean> =
+    fun addChannel(channel: Channel, groupId: String, playlistId: String): Deferred<String?> =
         addEntry(CustomPlaylistEntry(channel), groupId, playlistId)
 
     // M3U Export
@@ -277,7 +267,7 @@ class CustomPlaylistManager @Inject constructor(
         playlistId: String,
         adds: Boolean = false,
         transform: (CustomPlaylist) -> CustomPlaylist,
-    ): Deferred<Boolean> = mutate {
+    ): Deferred<String?> = mutate {
         val i = indexOfFirst { it.id == playlistId }
         if (i < 0) {
             check(!adds)
