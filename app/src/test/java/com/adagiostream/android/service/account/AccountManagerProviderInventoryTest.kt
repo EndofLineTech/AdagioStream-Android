@@ -58,7 +58,6 @@ class AccountManagerProviderInventoryTest {
         coEvery { resetAll() } returns Unit
     }
     private val audiobookDownloads = mockk<AudiobookDownloadActions>(relaxed = true)
-    private val bookPlaces = mockk<com.adagiostream.android.service.audiobookshelf.ABSProgressSyncQueue>(relaxed = true)
     private var storedSettings = AppSettings(sxmChannelGroups = null)
 
     @Before
@@ -115,7 +114,7 @@ class AccountManagerProviderInventoryTest {
             espnScoreService = espn,
             customPlaylistManager = custom,
             audiobookDownloads = audiobookDownloads,
-            bookPlaces = { bookPlaces },
+            bookPlaces = { io.mockk.mockk(relaxed = true) },
         )
     }
 
@@ -275,7 +274,6 @@ class AccountManagerProviderInventoryTest {
         assertEquals(listOf<String?>("abs"), gone)
 
         io.mockk.coVerify(exactly = 1) { audiobookDownloads.deleteAllForAccount("abs") }
-        io.mockk.verify(exactly = 1) { bookPlaces.accountDeleted("abs") } // its book places too (beads_adagio-nvm4)
         assertEquals(listOf("keep"), manager.accounts.value.map { it.id })
         manager.deleteAllData()
         assertEquals("a reset is all of them", listOf("abs", null), gone)

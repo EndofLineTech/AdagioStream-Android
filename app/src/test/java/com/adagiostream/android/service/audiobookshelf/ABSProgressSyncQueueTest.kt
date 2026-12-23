@@ -1247,21 +1247,25 @@ class ABSProgressSyncQueueTest {
     }
 
     @Test
-    fun `a deleted account's places go, unless the same user's other account here can send them`() = runTest {
-        val twin = account("t", "https://one.example", "ann")
-        accounts = listOf(ann, bob, twin)
+    fun `a deleted account's places stay until the same user is back, and expire if no one comes`() = runTest {
         val queue = queue()
         queue.enqueue(update("book1", 10.0, 1_000), ann)
-        queue.enqueue(update("book2", 20.0, 1_000), bob)
+        queue.enqueue(update("book2", 20.0, 1_000), ann)
+        accounts = listOf(bob) // ann's account deleted
+        assertTrue(queue().flush(server(), bob))
+        assertEquals(emptyList<Any>(), sent)
+        assertEquals("kept, also after a restart", 2, queue().snapshot().size)
 
-        accounts = listOf(ann, twin)
-        queue.accountDeleted("b")
-        assertEquals(listOf("book1"), queue().snapshot().map { it.libraryItemId })
+        val again = account("new", "https://one.example", "Ann")
+        accounts = listOf(bob, again)
+        clock = 1_000 + ABSProgressSyncQueue.EXPIRES_AFTER // not expired yet
+        assertFalse(queue().flush(server("book1"), again))
+        assertEquals(listOf("book1"), sent.map { it.libraryItemId })
 
-        accounts = listOf(twin)
-        queue.accountDeleted("a")
-        assertTrue(queue.flush(server(), twin))
-        assertEquals(10.0, sent.single().currentTime, 0.0)
+        accounts = listOf(bob) // deleted again; book2 is past the bound and no one here can take it
+        clock += 1
+        assertTrue(queue().flush(server(), bob))
+        assertEquals(emptyList<Any>(), queue().snapshot())
         assertFalse(queueFile().exists())
     }
 

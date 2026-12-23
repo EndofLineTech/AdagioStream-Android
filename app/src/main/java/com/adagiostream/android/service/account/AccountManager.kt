@@ -846,8 +846,6 @@ class AccountManager @Inject constructor(
         onChannelsGone(accountId)
         try {
             audiobookDownloads.deleteAllForAccount(accountId) // beads_adagio-295
-            // Its queued book places too, unless the same user's other account here may send them (beads_adagio-nvm4).
-            withContext(Dispatchers.IO) { runCatching { bookPlaces.get().accountDeleted(accountId) } }
             loadAllChannels()
         } finally {
             // Last: until the reload the car can still list the old channels, which gives their logos an address.

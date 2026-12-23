@@ -48,8 +48,9 @@ import javax.crypto.spec.SecretKeySpec
  * Persistence is a plain JSON array in [file] (app files dir), read at the first use and
  * deleted when the queue drains; see [read] and [persist] for a file that can't be read.
  *
- * A place goes when its server takes it, when its account is deleted ([accountDeleted]), or when it is older than
- * [EXPIRES_AFTER] and can't be sent: no account here may take it, or its server no longer has the item ([send]).
+ * A place goes when its server takes it, or when it is older than [EXPIRES_AFTER] and can't be sent: no account here
+ * may take it, or its server no longer has the item ([send]). A deleted account's places stay, as on iOS: the same
+ * user's account added again takes them (beads_adagio-e9h7).
  */
 class ABSProgressSyncQueue(
     private val file: File,
@@ -495,23 +496,6 @@ class ABSProgressSyncQueue(
      */
     private fun flushKey(account: Account) =
         (account.type as? AccountType.Audiobookshelf)?.let(::userOf) ?: account.id
-
-    /**
-     * [accountId] was deleted: its places go, unless another account here of the same user on that server may send
-     * them (beads_adagio-nvm4). Call once it is no longer stored.
-     * ponytail: places in a file that can't be read at the moment stay, and expire.
-     */
-    fun accountDeleted(accountId: String) = synchronized(lock) {
-        read()
-        val stored = accounts()
-        val kept = pending.filter { place ->
-            place.owner?.accountId != accountId || stored.any { place.isFor(owner(it, place.libraryItemId)) }
-        }
-        if (kept != pending) {
-            pending = kept
-            persist()
-        }
-    }
 
     /** Older than [EXPIRES_AFTER]. */
     private fun AbsProgressUpdate.expired() = lastUpdate < now() - EXPIRES_AFTER
