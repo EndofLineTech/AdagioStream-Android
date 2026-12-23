@@ -45,6 +45,17 @@ class NowPlayingWidgetProvider : AppWidgetProvider() {
             }
         }
 
+        /**
+         * The stored channel name, when [renamed] (old name to new) renames it, gets its new name, on screen too: an
+         * entry name that held its login (beads_adagio-uhoy). Stored at once, as the caller then forgets the old names.
+         */
+        fun renameChannel(context: Context, renamed: Map<String, String>) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val name = renamed[prefs.getString(KEY_CHANNEL, null) ?: return] ?: return
+            prefs.edit().putString(KEY_CHANNEL, name).commit()
+            updateWidget(context, name, prefs.getString(KEY_STATUS, null), prefs.getBoolean(KEY_IS_PLAYING, false))
+        }
+
         private fun buildRemoteViews(
             context: Context,
             channelName: String?,

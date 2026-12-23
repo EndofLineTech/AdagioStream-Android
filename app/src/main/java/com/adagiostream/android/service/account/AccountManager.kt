@@ -8,6 +8,7 @@ import com.adagiostream.android.model.epgFor
 import com.adagiostream.android.model.epgKey
 import com.adagiostream.android.model.sharedGuideId
 import com.adagiostream.android.model.ChannelGroup
+import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.model.EPGEntry
 import com.adagiostream.android.model.LovedTrack
 import com.adagiostream.android.model.ChannelGroupingMode
@@ -639,6 +640,10 @@ class AccountManager @Inject constructor(
                 rebuildGroups()
                 refreshRawInventoryAndSxm()
             }
+        }
+        scope.launch {
+            storedStateRead.await()
+            customPlaylistManager.playlists.collect(::renameLovedLoginNames)
         }
     }
 
@@ -1405,6 +1410,20 @@ class AccountManager @Inject constructor(
             persistenceService.saveLovedTracks(updated)
             _lovedTracks.value = updated
         }
+
+    /**
+     * A saved song's channel name that holds a playlist entry's login (saved before tkxx, when a shared stream could
+     * be named `user:pass@host`) gets that entry's name, as the entry got (beads_adagio-uhoy). Checked whenever the
+     * playlists change, so a crash or a failed save is put right at the next launch.
+     * ponytail: any entry's login, so an account channel whose name holds one is renamed too.
+     */
+    private suspend fun renameLovedLoginNames(playlists: List<CustomPlaylist>) {
+        val entries = playlists.flatMap { it.groups }.flatMap { it.entries }
+        fun newName(name: String) =
+            entries.firstOrNull { it.name != name && CustomPlaylistManager.holdsLogin(name, it.streamURL) }?.name
+        if (_lovedTracks.value.none { newName(it.channelName) != null }) return
+        changeLovedTracks { tracks -> tracks.map { t -> newName(t.channelName)?.let { t.copy(channelName = it) } ?: t } }
+    }
 
     suspend fun toggleLovedTrack(track: TrackMetadata, channelName: String) = changeLovedTracks { tracks ->
         val existing = tracks.find { it.artist == track.artist && it.title == track.title }

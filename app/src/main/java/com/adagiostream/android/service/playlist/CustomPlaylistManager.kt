@@ -1,5 +1,6 @@
 package com.adagiostream.android.service.playlist
 
+import android.content.Context
 import com.adagiostream.android.defaultStreamName
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.CustomPlaylist
@@ -9,6 +10,8 @@ import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.unreadableMessage
 import com.adagiostream.android.util.DebugLogger
 import com.adagiostream.android.util.UrlSanitizer
+import com.adagiostream.android.widget.NowPlayingWidgetProvider
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -28,6 +31,8 @@ import javax.inject.Singleton
 @Singleton
 class CustomPlaylistManager @Inject constructor(
     private val persistenceService: PersistenceService,
+    /** For the widget's copy of an entry name (uhoy). ponytail: null only in tests that don't look at the widget. */
+    @ApplicationContext private val context: Context? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -72,6 +77,8 @@ class CustomPlaylistManager @Inject constructor(
                 unread = false
                 _loadError.value = null
                 if (renamed == stored) return@onSuccess
+                // Before the store forgets the old names: a failed save renames again at the next read (uhoy).
+                context?.let { NowPlayingWidgetProvider.renameChannel(it, renamedNames(stored, renamed)) }
                 // Stored in one step or not at all: on a failure the file stays as it was, and the next read renames again.
                 try {
                     persistenceService.saveCustomPlaylists(renamed)
@@ -291,6 +298,12 @@ class CustomPlaylistManager @Inject constructor(
          * path or query don't count. As iOS ShareURLValidation.nameHoldsLogin.
          * ponytail: the login ends at the first `/ ? #`, so a password with an unencoded `/` is matched only whole.
          */
+        /** Old name to new name of each entry [withoutLoginNames] renamed, from [before] and its result [after]. */
+        private fun renamedNames(before: List<CustomPlaylist>, after: List<CustomPlaylist>): Map<String, String> {
+            fun names(p: List<CustomPlaylist>) = p.flatMap { it.groups }.flatMap { it.entries }.map { it.name }
+            return names(before).zip(names(after)).filter { (old, new) -> old != new }.toMap()
+        }
+
         internal fun holdsLogin(name: String, url: String): Boolean {
             val authority = url.substringAfter("://", "").substringBefore('/').substringBefore('?').substringBefore('#')
             val login = authority.substringBeforeLast('@', "")
