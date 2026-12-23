@@ -87,7 +87,26 @@ interface AudiobookDownloadDao {
     @Query("UPDATE audiobook_downloads SET coverPath = :coverPath, updatedAt = :updatedAt WHERE id = :id AND accountId = :accountId")
     suspend fun setCoverPath(id: String, accountId: String, coverPath: String, updatedAt: Long): Int
 
+    /**
+     * beads_adagio-m4no: rows from before aqd3 have no owner, so no account sees them. Gives each to [accountId] as
+     * it is (files, cover and place stay; paths are recorded, not derived from the owner). OR IGNORE: one whose item
+     * [accountId] already has its own row of is skipped, so that row is never overwritten and the ownerless one stays.
+     * One transaction: a failure changes nothing, and a second run gives nothing more.
+     */
+    @Transaction
+    suspend fun giveOwnerlessTo(accountId: String): OwnerlessResult =
+        OwnerlessResult(given = giveOwnerlessRows(accountId), kept = countOwnerless())
+
+    @Query("UPDATE OR IGNORE audiobook_downloads SET accountId = :accountId WHERE TRIM(accountId) = ''")
+    suspend fun giveOwnerlessRows(accountId: String): Int
+
+    @Query("SELECT COUNT(*) FROM audiobook_downloads WHERE TRIM(accountId) = ''")
+    suspend fun countOwnerless(): Int
+
     /** [accountId]'s copy only; another account's copy of [id] stays (beads_adagio-aqd3). */
     @Query("DELETE FROM audiobook_downloads WHERE id = :id AND accountId = :accountId")
     suspend fun deleteById(id: String, accountId: String)
 }
+
+/** What [AudiobookDownloadDao.giveOwnerlessTo] did: rows given, and ownerless rows kept because the account had its own. */
+data class OwnerlessResult(val given: Int, val kept: Int)

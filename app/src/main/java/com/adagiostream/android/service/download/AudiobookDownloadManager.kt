@@ -65,6 +65,9 @@ interface AudiobookDownloadActions {
 
     /** Cancels and removes every book/episode download of [accountId] — the account is being deleted. */
     suspend fun deleteAllForAccount(accountId: String)
+
+    /** Gives the downloads from before per-account rows to [accountId], the only ABS account (beads_adagio-m4no). */
+    suspend fun giveOwnerlessTo(accountId: String)
 }
 
 /**
@@ -216,6 +219,17 @@ class AudiobookDownloadManager @Inject constructor(
         dao.getAll().filter { it.accountId == accountId }.forEach { row ->
             queue.cancelAndRemove(row.id, accountId) { removeAudiobookDownload(row.id, accountId, dao, fileStore) }
         }
+    }
+
+    override suspend fun giveOwnerlessTo(accountId: String) {
+        val result = dao.giveOwnerlessTo(accountId)
+        if (result.given == 0 && result.kept == 0) return
+        // Counts only: no account, login or address.
+        DebugLogger.log(
+            "Gave ${result.given} earlier ABS downloads to the only ABS account; ${result.kept} kept apart (it has its own copy)",
+            DebugLogger.Category.DOWNLOAD,
+        )
+        if (result.given > 0 && dao.getAll().any { it.isPendingDownload() }) kick()
     }
 
     // ---- OfflineAudiobookSource -------------------------------------------
