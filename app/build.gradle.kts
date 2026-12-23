@@ -101,6 +101,10 @@ tasks.withType<Test>().configureEach {
     inputs.files(syncRobolectricJars).withPropertyName("robolectricJars").withNormalizer(ClasspathNormalizer::class.java)
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.dependency.dir", robolectricJarDir.path)
+    // beads_adagio-nii8: every test class runs in one forked JVM, whose heap defaults to 512m (org.gradle.jvmargs
+    // sizes the daemon, not this JVM). With the Robolectric classes it keeps ~360m live after a full GC, so the
+    // suite ran at the edge and hit OutOfMemoryError on CI.
+    maxHeapSize = "2g"
 }
 
 dependencies {
