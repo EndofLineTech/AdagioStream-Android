@@ -304,44 +304,71 @@ class CustomPlaylistManager @Inject constructor(
             })
         }
 
-        /**
-         * Whether [name] holds, ignoring case, [url] whole, or, raw or percent-decoded, its `user:password` (both
-         * non-empty), its `user@host`, or its password of at least [MIN_PASSWORD] characters. A user name alone, `@`,
-         * path or query don't count. As iOS ShareURLValidation.nameHoldsLogin.
-         * ponytail: the login ends at the first `/ ? #`, so a password with an unencoded `/` is matched only whole.
-         */
         /** Old name to new name of each entry [withoutLoginNames] renamed, from [before] and its result [after]. */
         private fun renamedNames(before: List<CustomPlaylist>, after: List<CustomPlaylist>): Map<String, String> {
             fun names(p: List<CustomPlaylist>) = p.flatMap { it.groups }.flatMap { it.entries }.map { it.name }
             return names(before).zip(names(after)).filter { (old, new) -> old != new }.toMap()
         }
 
+        /**
+         * Whether [name] holds, ignoring case, [url] whole, or, raw or percent-decoded, a `user:password` of it (both
+         * non-empty), its `user@host`, or its password of at least [MIN_PASSWORD] characters. A user name alone, `@`,
+         * path or query don't count. As iOS ShareURLValidation.nameHoldsLogin.
+         */
         internal fun holdsLogin(name: String, url: String): Boolean =
             loginPieces(url, withPassword = true).any { name.contains(it, ignoreCase = true) }
 
         /**
-         * What of [url] counts as its login in a name, for [holdsLogin]: [url] whole, `user:password`, `user@host`,
-         * and only [withPassword], the password alone. Without it for names of other things (saved songs, uhoy), which
-         * a short word as a password ("radio") would rename.
+         * What of [url] counts as its login in a name, for [holdsLogin]: [url] whole, and for each of [logins]
+         * `user:password`, `user@host`, and only [withPassword], the password alone. Without it for names of other
+         * things (saved songs, uhoy), which a short word as a password ("radio") would rename.
          */
         internal fun loginPieces(url: String, withPassword: Boolean): List<String> {
-            val authority = url.substringAfter("://", "").substringBefore('/').substringBefore('?').substringBefore('#')
-            val login = authority.substringBeforeLast('@', "")
-            val user = login.substringBefore(':')
-            val password = login.substringAfter(':', "")
-            val host = UrlSanitizer.host(url) ?: authority.substringAfterLast('@')
+            val rest = url.substringAfter("://", "")
             val pieces = mutableListOf(url)
-            for ((u, p) in listOf(user to password, decoded(user) to decoded(password))) {
-                if (withPassword && p.length >= MIN_PASSWORD) pieces += p
-                if (u.isNotEmpty() && p.isNotEmpty()) pieces += "$u:$p"
-                if (u.isNotEmpty()) pieces += "$u@$host"
+            for (login in logins(url)) {
+                val user = login.substringBefore(':')
+                val password = login.substringAfter(':', "")
+                val host = UrlSanitizer.host(url) ?: rest.removePrefix("$login@").substringBefore('/').substringBefore('?').substringBefore('#')
+                for ((u, p) in listOf(user to password, decoded(user) to decoded(password))) {
+                    if (withPassword && p.length >= MIN_PASSWORD) pieces += p
+                    if (u.isNotEmpty() && p.isNotEmpty()) pieces += "$u:$p"
+                    if (u.isNotEmpty()) pieces += "$u@$host"
+                }
             }
             return pieces.filter { it.isNotEmpty() }
         }
 
-        /** `+` stays a `+`: these are addresses, not form bodies. A bad escape leaves [text] as it is. */
-        internal fun decoded(text: String): String =
-            runCatching { URLDecoder.decode(text.replace("+", "%2B"), "UTF-8") }.getOrDefault(text)
+        /**
+         * Each `user:password` (or `user`) [url] may start with, "" for none. As a URL parser reads it: up to the last
+         * `@` before the first `/ ? #`. And, for a raw `/ ? # @` in the password (4ug1): a user name without
+         * `/ ? # @ [`, then up to each later `@`. Not where the password is a port and path (`h:8080/x?m=a@b.c`),
+         * unless a host and `/ ? # :` follow the `@`, as UrlSanitizer's loose login reads it.
+         * ponytail: `bob:12?ss@h.example` with nothing after the host reads as a port, so its login is missed; as in logs.
+         */
+        internal fun logins(url: String): List<String> {
+            val rest = url.substringAfter("://", "")
+            val strict = rest.substringBefore('/').substringBefore('?').substringBefore('#').substringBeforeLast('@', "")
+            val colon = rest.indexOf(':')
+            if (colon <= 0 || rest.substring(0, colon).any { it in "/?#@[" }) return listOf(strict)
+            val loose = rest.indices.filter { it > colon && rest[it] == '@' }.map { rest.substring(0, it) }.filter { login ->
+                !portAndPath.matches(login.substring(colon + 1)) || hostAndDelimiter.containsMatchIn(rest.substring(login.length + 1))
+            }
+            return (listOf(strict) + loose).distinct()
+        }
+
+        private val portAndPath = Regex("""\d{1,5}[/?].*""", RegexOption.DOT_MATCHES_ALL)
+        private val hostAndDelimiter = Regex("""^[\w.-]+[/?#:]""")
+
+        /**
+         * `+` stays a `+`: these are addresses, not form bodies. Each run of `%XX` escapes is decoded on its own, so a
+         * bad escape (`%zz`, a stray `%`) stays as it is and leaves the rest decoded (4ug1).
+         */
+        internal fun decoded(text: String): String = escapeRun.replace(text) { m ->
+            runCatching { URLDecoder.decode(m.value, "UTF-8") }.getOrDefault(m.value)
+        }
+
+        private val escapeRun = Regex("""(?:%[0-9A-Fa-f]{2})+""")
 
         /** Shorter passwords (`1`) are too likely in a name the user chose (`BBC 1`). */
         private const val MIN_PASSWORD = 4

@@ -288,7 +288,8 @@ internal fun sharedEntryName(typed: String?, url: String): String = usableName(t
 
 /**
  * [text] trimmed, or null when empty or when it could hold a login, ignoring case: `://`, `@`, [url] whole, or, raw
- * or decoded, its user name, password, query or path (other than `/`). As iOS ShareURLValidation.usableName.
+ * or decoded, its user name, password (of any of [CustomPlaylistManager.logins]), query or path (other than `/`). As
+ * iOS ShareURLValidation.usableName.
  * ponytail: a very short user name or path (`a`) sends most typed names to the host; safe side of the trade.
  */
 internal fun usableName(text: String?, url: String): String? {
@@ -296,10 +297,10 @@ internal fun usableName(text: String?, url: String): String? {
     if (name.isEmpty()) return null
     val rest = url.substringAfter("://", "")
     val authority = rest.substringBefore('/').substringBefore('?').substringBefore('#')
-    val login = authority.substringBeforeLast('@', "")
     val path = rest.removePrefix(authority).substringBefore('?').substringBefore('#').takeIf { it != "/" }.orEmpty()
     val query = rest.substringAfter('?', "").substringBefore('#')
-    val parts = listOf(login.substringBefore(':'), login.substringAfter(':', ""), query, path)
+    val logins = CustomPlaylistManager.logins(url).flatMap { listOf(it.substringBefore(':'), it.substringAfter(':', "")) }
+    val parts = logins + listOf(query, path)
     val pieces = listOf("://", "@", url) + parts + parts.map { CustomPlaylistManager.decoded(it) }
     return name.takeUnless { pieces.any { it.isNotEmpty() && name.contains(it, ignoreCase = true) } }
 }

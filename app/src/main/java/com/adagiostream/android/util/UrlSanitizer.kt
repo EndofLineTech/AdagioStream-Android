@@ -413,7 +413,18 @@ object UrlSanitizer {
 
     fun sharedStreamUrl(text: String): String? =
         text.split(Regex("(?U)\\s+")).filter { it.length <= MAX_SHARED_URL_LENGTH && isSharableStreamUrl(it) }
-            .distinct().singleOrNull()
+            .distinct().singleOrNull()?.takeIf(::hasDigitPort)
+
+    /**
+     * Whether [url]'s port, if any, is digits, as a URL parser reads it: the authority ends at the first `/ ? #` and
+     * the host starts after its last `@`. So a raw `/ ? #` in a password (`bob:pa/ss@h`) makes no address, and iOS,
+     * whose URL won't parse it, refuses the share (4ug1).
+     */
+    private fun hasDigitPort(url: String): Boolean {
+        val host = url.substringAfter("://").substringBefore('/').substringBefore('?').substringBefore('#').substringAfterLast('@')
+        val port = if (host.startsWith('[')) host.substringAfter(']', "?").removePrefix(":") else host.substringAfter(':', "")
+        return port.all { it in '0'..'9' }
+    }
 
     /**
      * `scheme://` at the very start plus a non-empty authority, no control characters anywhere. Not

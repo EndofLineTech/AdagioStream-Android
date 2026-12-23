@@ -943,6 +943,20 @@ class UrlSanitizerTest {
     }
 
     @Test
+    fun `sharedStreamUrl refuses an address a URL parser can't read, as iOS does (4ug1)`() {
+        // A raw / ? # in the password ends the host at the user name, and the password's start is no port.
+        for (t in listOf(
+            "http://bob:pa/ss@h.example/x", "http://bob:pa?ss@h.example/x", "http://bob:pa#ss@h.example/x",
+            "Jazz http://bob:pa/ss@h.example/x", "http://h.example:abc/x", "http://[2001:db8::1]x/y",
+        )) assertNull(t, UrlSanitizer.sharedStreamUrl(t))
+        for (t in listOf(
+            "http://h.example/x", "http://bob:s3cret@h.example:8080/x", "http://h.example/x?mail=a@b.c",
+            "http://h.example:8080/p?mail=a@b.c", "http://[2001:db8::1]:8000/x", "http://[::1]/x", "http://h.example:/x",
+            "http://me@x.com:abc@h.example/x", "http://bob:12/ss@h.example/x",
+        )) assertEquals(t, t, UrlSanitizer.sharedStreamUrl(t))
+    }
+
+    @Test
     fun `sharedStreamUrl finds nothing in text with no URL or more than one (b9s8)`() {
         for (t in listOf(
             "", "My Station", "ftp://h/x", "see ftp://h/x", "http://h/a http://h/b", "One http://h/a\nTwo https://h/b",

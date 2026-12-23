@@ -51,6 +51,13 @@ class CustomPlaylistLoginNameTest {
         // A password under 4 characters still counts in the full address, user:password and user@host.
         entry("u:1@example.com", "http://u:1@example.com/1.ts") to "example.com",
         entry("u@example.com", "http://u:1@example.com/1.ts") to "example.com",
+        // A raw / ? # in the password (4ug1): the login runs to a later @. No clear host, so the plain name.
+        entry("pa/ss radio", "http://bob:pa/ss@h.example/x") to "Shared Stream",
+        entry("bob:pa?ss", "http://bob:pa?ss@h.example/x") to "Shared Stream",
+        entry("bob@h.example", "http://bob:pa#ss@h.example/x") to "Shared Stream",
+        entry("12/ss FM", "http://bob:12/ss@h.example/x") to "Shared Stream",
+        // A bad escape elsewhere still lets the rest decode (4ug1).
+        entry("s3cret%zz/x", "http://alice:s3cret%zz%2Fx@h.example/1.ts") to "h.example",
     )
 
     /** Names the user chose, or that hold no more than a user name, `@`, path or query: never touched. */
@@ -70,6 +77,10 @@ class CustomPlaylistLoginNameTest {
         entry("BBC One", "http://example.com/live/user/pass/4.ts", channel = "c4"),
         entry("", "http://user:pass@example.com/6.ts"),
         entry("Some Radio", ""),
+        // An @ in the query, a port, IPv6: as before (4ug1).
+        entry("Mail a@b.c", "http://h.example/x?mail=a@b.c"),
+        entry("h.example:8080", "http://h.example:8080/p?mail=a@b.c"),
+        entry("Jazz [2001:db8::1]", "http://[2001:db8::1]:8000/x?m=a@b.c"),
     )
 
     private fun stored() = listOf(
@@ -104,7 +115,7 @@ class CustomPlaylistLoginNameTest {
     @Test
     fun `no renamed name holds its login`() {
         for (e in CustomPlaylistManager.withoutLoginNames(stored())[0].groups[0].entries) {
-            for (piece in listOf("user:", "pass", "p@ss", "user@", "admin", "u:1", "u@", "me@x", "me%40x")) {
+            for (piece in listOf("user:", "pass", "p@ss", "user@", "admin", "u:1", "u@", "me@x", "me%40x", "pa/ss", "pa?ss", "bob", "12/ss", "s3cret")) {
                 assertFalse(e.name.contains(piece, ignoreCase = true))
             }
         }
