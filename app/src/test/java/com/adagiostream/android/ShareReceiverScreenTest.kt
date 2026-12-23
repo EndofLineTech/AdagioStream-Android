@@ -20,6 +20,10 @@ import com.adagiostream.android.service.playlist.CustomPlaylistManager
 import io.mockk.coEvery
 import io.mockk.mockk
 import org.junit.Assert.assertEquals
+import kotlinx.coroutines.CompletableDeferred
+import com.adagiostream.android.ui.screens.m3us.SAVE_TIMEOUT_MS
+import androidx.compose.ui.test.onNodeWithContentDescription
+import org.robolectric.shadows.ShadowDialog
 import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
@@ -40,13 +44,18 @@ class ShareReceiverScreenTest {
     private var full = false
     private var readable = true
     private var closed = 0
+    private var saves = 0
+    /** While set, a save waits for it. */
+    private var gate: CompletableDeferred<Unit>? = null
     private val manager = CustomPlaylistManager(
         mockk<PersistenceService> {
             coEvery { loadCustomPlaylistsResult() } answers {
                 if (readable) Result.success(onDisk) else Result.failure(IOException("busy"))
             }
             coEvery { pendingOldFavorites() } returns emptyList()
-            coEvery { saveCustomPlaylists(any()) } answers {
+            coEvery { saveCustomPlaylists(any()) } coAnswers {
+                saves++
+                gate?.await()
                 if (full) throw IOException("full")
                 onDisk = firstArg()
             }
@@ -250,5 +259,72 @@ class ShareReceiverScreenTest {
         restore.emulateSavedInstanceStateRestore()
 
         compose.onNode(hasText("Talk") and hasAnyAncestor(isDialog())).assertExists()
+    }
+
+    /** 70sd: a New Playlist that is stored clears the failure shown before it. */
+    @Test
+    fun `a new playlist that is stored clears an earlier failure`() {
+        full = true
+        show()
+        compose.onNodeWithText("Mine").performClick()
+        compose.onNodeWithText("Radio").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(CustomPlaylistManager.SAVE_ERROR).assertExists()
+
+        full = false
+        compose.onNodeWithContentDescription("Back to playlists").performClick()
+        compose.onNodeWithText("New Playlist").performClick()
+        compose.onNodeWithText("Playlist name").performTextReplacement("Road Trip")
+        compose.onNodeWithText("Create").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Select group in \"Road Trip\":").assertExists()
+        compose.onAllNodesWithText(CustomPlaylistManager.SAVE_ERROR).assertCountEquals(0)
+    }
+
+    /** 70sd: Back closes a dialog whose save hangs, after a while; its late failure then shows on the screen. */
+    @Test
+    fun `a hung new playlist can be closed after a while, and its late failure shows on the screen`() {
+        show()
+        compose.onNodeWithText("New Playlist").performClick()
+        compose.onNodeWithText("Playlist name").performTextReplacement("Road Trip")
+        full = true
+        gate = CompletableDeferred()
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithText("Create").performClick()
+        compose.mainClock.advanceTimeBy(SAVE_TIMEOUT_MS + 500)
+        @Suppress("DEPRECATION") compose.runOnUiThread { ShadowDialog.getLatestDialog().onBackPressed() }
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        compose.onNode(isDialog()).assertDoesNotExist()
+
+        gate!!.complete(Unit)
+        compose.waitForIdle()
+        compose.onAllNodesWithText(CustomPlaylistManager.SAVE_ERROR).assertCountEquals(1)
+        compose.onNodeWithText("Select playlist:").assertExists()
+        assertEquals(1, saves)
+        assertEquals(0, closed)
+    }
+
+    /** 70sd: a New Group closed while it hung and then stored adds nothing more, and the screen stays. */
+    @Test
+    fun `a hung new group closed after a while saves nothing more once it is stored`() {
+        show()
+        compose.onNodeWithText("Mine").performClick()
+        compose.onNodeWithText("New Group").performClick()
+        compose.onNodeWithText("Group name").performTextReplacement("Talk")
+        gate = CompletableDeferred()
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithText("Create").performClick()
+        compose.mainClock.advanceTimeBy(SAVE_TIMEOUT_MS + 500)
+        compose.onNode(hasText("Cancel") and hasAnyAncestor(isDialog())).performClick()
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+
+        gate!!.complete(Unit)
+        compose.waitForIdle()
+        assertEquals(1, saves)
+        assertEquals(0, closed)
+        assertEquals(0, onDisk.single().groups[1].entries.size)
+        compose.onAllNodesWithText(CustomPlaylistManager.SAVE_ERROR).assertCountEquals(0)
     }
 }

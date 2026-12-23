@@ -180,14 +180,14 @@ class CustomPlaylistManagerSaveTest {
         full = false
         val group = CustomPlaylistGroup(name = "Group").also { manager.addGroup(it, playlist.id) }
         manager.addEntry(entry, group.id, playlist.id)
-        assertEquals("Could not save your playlists.", manager.saveError.value)
+        assertEquals(CustomPlaylistManager.GONE_ERROR, manager.saveError.value)
         assertEquals(listOf(old), onDisk)
 
         // In a playlist that is there, a group that is not.
         manager.renamePlaylist(old.id, "Old")
         assertNull(manager.saveError.value)
         manager.addEntry(entry, "missing", old.id)
-        assertEquals("Could not save your playlists.", manager.saveError.value)
+        assertEquals(CustomPlaylistManager.GONE_ERROR, manager.saveError.value)
         assertEquals(listOf("Old"), onDisk.map { it.name })
     }
 
@@ -208,7 +208,7 @@ class CustomPlaylistManagerSaveTest {
         val entry = CustomPlaylistEntry(name = "Shared", streamURL = "https://a.example/1")
 
         assertEquals("Could not save your playlists.", manager.addPlaylist(playlist).await())
-        assertEquals("Could not save your playlists.", manager.addEntry(entry, playlist.groups[0].id, playlist.id).await())
+        assertEquals(CustomPlaylistManager.GONE_ERROR, manager.addEntry(entry, playlist.groups[0].id, playlist.id).await())
         full = false
         assertNull(manager.addPlaylist(playlist).await())
         assertNull(manager.addEntry(entry, playlist.groups[0].id, playlist.id).await())
@@ -249,7 +249,7 @@ class CustomPlaylistManagerSaveTest {
         assertEquals(listOf(old), onDisk)
 
         manager.addGroup(CustomPlaylistGroup(name = "Group"), "gone")
-        assertEquals("Could not save your playlists.", manager.saveError.value)
+        assertEquals(CustomPlaylistManager.GONE_ERROR, manager.saveError.value)
         assertEquals(listOf(old), onDisk)
     }
 
@@ -280,7 +280,7 @@ class CustomPlaylistManagerSaveTest {
         assertEquals("Could not save your playlists.", manager.saveError.value)
     }
 
-    /** deuc.6: a group for a playlist whose creation was not saved fails too, so the error stays. */
+    /** deuc.6: a group for a playlist whose creation was not saved fails too, so there is still an error (now that it is gone: 70sd). */
     @Test
     fun `a group added alone to a playlist that was not saved keeps the error`() = runTest {
         var full = true
@@ -297,7 +297,7 @@ class CustomPlaylistManagerSaveTest {
         full = false
 
         manager.addGroup(CustomPlaylistGroup(name = "Group"), playlist.id)
-        assertEquals("Could not save your playlists.", manager.saveError.value)
+        assertEquals(CustomPlaylistManager.GONE_ERROR, manager.saveError.value)
         assertEquals(listOf(old), onDisk)
     }
 }

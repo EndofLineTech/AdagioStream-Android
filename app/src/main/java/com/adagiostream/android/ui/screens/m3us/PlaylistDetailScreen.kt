@@ -305,7 +305,7 @@ private fun EntryRow(
     }
 }
 
-/** As [TextInputDialog]: closes once saved, else keeps every field and says why (p624, z1na). */
+/** As [TextInputDialog]: closes once saved, else keeps every field and says why (p624, z1na, 70sd). */
 @Composable
 private fun AddManualEntryDialog(
     groupName: String,
@@ -329,8 +329,8 @@ private fun AddManualEntryDialog(
                     label = { Text("Stream name") },
                     singleLine = true,
                     isError = save.error != null,
-                    supportingText = save.error?.let { { SaveErrorText(it) } },
-                    modifier = Modifier.fillMaxWidth(),
+                    supportingText = save.supportingText(),
+                    modifier = Modifier.fillMaxWidth().then(save.errorSemantics()),
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(
@@ -359,7 +359,7 @@ private fun AddManualEntryDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = save.dismiss, enabled = !save.busy) { Text("Cancel") }
+            TextButton(onClick = save.dismiss, enabled = save.canClose) { Text("Cancel") }
         },
     )
 }

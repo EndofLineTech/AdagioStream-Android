@@ -7,6 +7,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -102,7 +103,12 @@ class PlaylistDialogsTest {
         // Read with the field, so a screen reader on it hears why.
         compose.onNode(hasSetTextAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.Error))
             .assert(hasText(CustomPlaylistManager.SAVE_ERROR))
+            // The reason itself, not M3's "Invalid input" as well (70sd).
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Error, CustomPlaylistManager.SAVE_ERROR))
     }
+
+    private fun errorNodeId() =
+        compose.onNodeWithText(CustomPlaylistManager.SAVE_ERROR, useUnmergedTree = true).fetchSemanticsNode().id
 
     /**
      * Fails twice, then is retried: the dialog keeps [typed] and the reason, which is gone while the next save runs
@@ -162,6 +168,99 @@ class PlaylistDialogsTest {
         compose.waitForIdle()
         typed.forEach { inDialog(it).assertExists() }
         assertFailureShown()
+    }
+
+    /**
+     * 70sd: a save that hangs lets Cancel or Back close the dialog after [SAVE_TIMEOUT_MS] (a test clock, no real
+     * wait). Its late failure then shows once, on the screen behind, and nothing is saved again.
+     */
+    private fun hangThenCloseThenFail(confirmLabel: String, close: () -> Unit) {
+        full = true
+        gate = CompletableDeferred()
+        compose.mainClock.autoAdvance = false
+        confirm(confirmLabel).performClick()
+        compose.mainClock.advanceTimeBy(SAVE_TIMEOUT_MS - 500)
+        confirm("Cancel").assertIsNotEnabled()
+        compose.mainClock.advanceTimeBy(1_000)
+        confirm("Cancel").assertIsEnabled()
+        close()
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        compose.onNode(isDialog()).assertDoesNotExist()
+
+        gate!!.complete(Unit)
+        compose.waitForIdle()
+        compose.onAllNodesWithText(CustomPlaylistManager.SAVE_ERROR).assertCountEquals(1)
+        assertEquals(1, saves)
+    }
+
+    private fun backPressed() {
+        @Suppress("DEPRECATION") compose.runOnUiThread { ShadowDialog.getLatestDialog().onBackPressed() }
+    }
+
+    /** 70sd: the same reason twice is a new node each time, so it is announced again even with no frame between. */
+    private fun sameFailureTwiceIsNewNode(confirmLabel: String) {
+        full = true
+        confirm(confirmLabel).performClick()
+        compose.waitForIdle()
+        val first = errorNodeId()
+        compose.mainClock.autoAdvance = false
+        confirm(confirmLabel).performSemanticsAction(SemanticsActions.OnClick)
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        assertFailureShown()
+        assert(errorNodeId() != first) { "the second failure reused the first one's node" }
+    }
+
+    @Test
+    fun `a hung create lets Cancel close it after a while, and its late failure shows on My M3Us`() {
+        openCreatePlaylist()
+        hangThenCloseThenFail("Create") { confirm("Cancel").performClick() }
+        assertEquals(listOf("Mine"), onDisk.map { it.name })
+    }
+
+    @Test
+    fun `a hung add group lets Back close it after a while, and its late failure shows on the playlist`() {
+        openAddGroup()
+        hangThenCloseThenFail("Create", ::backPressed)
+    }
+
+    @Test
+    fun `a hung add entry lets Cancel close it after a while, and its late failure shows on the playlist`() {
+        openAddEntry()
+        hangThenCloseThenFail("Add") { confirm("Cancel").performClick() }
+    }
+
+    @Test
+    fun `a hung save that then succeeds stores once and leaves the screen as it is`() {
+        openCreatePlaylist()
+        gate = CompletableDeferred()
+        compose.mainClock.autoAdvance = false
+        confirm("Create").performClick()
+        compose.mainClock.advanceTimeBy(SAVE_TIMEOUT_MS + 500)
+        confirm("Cancel").performClick()
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        // Opened again before the first save is done: a late success must not close this one.
+        compose.onNodeWithContentDescription("Create playlist").performClick()
+        gate!!.complete(Unit)
+        compose.waitForIdle()
+        compose.onNode(isDialog()).assertExists()
+        compose.onAllNodesWithText(CustomPlaylistManager.SAVE_ERROR).assertCountEquals(0)
+        assertEquals(1, saves)
+        assertEquals(listOf("Mine", "Road Trip"), onDisk.map { it.name })
+    }
+
+    @Test
+    fun `the same failure twice in create is announced each time`() {
+        openCreatePlaylist()
+        sameFailureTwiceIsNewNode("Create")
+    }
+
+    @Test
+    fun `the same failure twice in add entry is announced each time`() {
+        openAddEntry()
+        sameFailureTwiceIsNewNode("Add")
     }
 
     /** A rotation keeps the dialog open with [typed] (z1na). */

@@ -254,9 +254,16 @@ internal fun ShareReceiverScreen(
             // Waits for the save, so a failure keeps the typed name in the dialog (z1na).
             onConfirm = { name ->
                 val created = CustomPlaylist(name = name)
-                playlistManager.addPlaylist(created).await().also { if (it == null) selectedId = created.id }
+                playlistManager.addPlaylist(created).await().also {
+                    // Not once closed: the screen may have moved on (70sd).
+                    if (it == null && !closed) {
+                        selectedId = created.id
+                        error = null
+                    }
+                }
             },
             onDismiss = { showCreatePlaylist = false },
+            onLateFailure = { error = it },
         )
     }
 
@@ -272,10 +279,12 @@ internal fun ShareReceiverScreen(
                 onConfirm = { name ->
                     val group = CustomPlaylistGroup(name = name)
                     val failure = playlistManager.addGroup(group, playlist.id).await()
-                    if (failure == null) whenSaved({ playlistManager.addEntry(entry(), group.id, playlist.id) }, onDone)
+                    // Not once closed: the add was given up with it (70sd).
+                    if (failure == null && !closed) whenSaved({ playlistManager.addEntry(entry(), group.id, playlist.id) }, onDone)
                     failure
                 },
                 onDismiss = { showCreateGroup = false },
+                onLateFailure = { error = it },
             )
         }
     }
