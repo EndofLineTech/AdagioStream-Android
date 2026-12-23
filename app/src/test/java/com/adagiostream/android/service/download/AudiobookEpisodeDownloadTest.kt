@@ -13,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -457,5 +458,28 @@ class AudiobookEpisodeDownloadTest {
         val rows = dao.getAll().filter { it.id == recordId }
         assertEquals(listOf("acct-b"), rows.map { it.accountId })
         assertEquals(DownloadStatus.QUEUED, rows.single().status)
+    }
+
+    /** beads_adagio-7jhi: the car's lists show each download's saved cover: a book's by its id, an episode's by its show's. */
+    @Test
+    fun `saved covers are listed by account and book or show, only while their file is there`() = runTest {
+        suspend fun row(id: String, owner: String, cover: String?, onDisk: Boolean = true) {
+            if (cover != null && onDisk) files.append(cover, byteArrayOf(1), 1)
+            dao.upsert(AudiobookDownloadEntity(id = id, accountId = owner, title = id, coverPath = cover, status = DownloadStatus.COMPLETED, createdAt = 1, updatedAt = 1))
+        }
+        row("book", "acct", "/dl/book.webp")
+        row("book", "acct-b", "/dl/book-b.webp") // the same book in another account: its own cover
+        row(AudiobookDownloadManager.episodeRecordId("show", "ep"), "acct", "/dl/show.webp")
+        row("deleted-file", "acct", "/dl/gone.webp", onDisk = false)
+        row("no-cover", "acct", null)
+
+        assertEquals(
+            mapOf(
+                ("acct" to "book") to "file:/dl/book.webp",
+                ("acct-b" to "book") to "file:/dl/book-b.webp",
+                ("acct" to "show") to "file:/dl/show.webp",
+            ),
+            manager.observeCovers().first(),
+        )
     }
 }

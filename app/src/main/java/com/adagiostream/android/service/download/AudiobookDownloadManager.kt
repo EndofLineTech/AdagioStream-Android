@@ -15,12 +15,15 @@ import com.adagiostream.android.service.library.db.AudiobookDownloadEntity
 import com.adagiostream.android.service.library.db.DownloadStatus
 import com.adagiostream.android.util.DebugLogger
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
 /**
@@ -265,6 +268,17 @@ class AudiobookDownloadManager @Inject constructor(
     }
 
     override suspend fun forgetPlaces() = dao.clearPlaces()
+
+    /**
+     * Each download's saved cover as a file address, by account and the item the car lists it under: a book's id, or
+     * an episode's show (its cover is the show's). Only covers whose file is there (beads_adagio-7jhi).
+     */
+    fun observeCovers(): Flow<Map<Pair<String, String>, String>> = dao.observeAll().map { rows ->
+        rows.mapNotNull { row ->
+            val path = row.coverPath?.takeIf(fileStore::exists)?.let(fileStore::resolve) ?: return@mapNotNull null
+            (row.accountId to parseRecordId(row.id).first) to File(path).toURI().toString()
+        }.toMap()
+    }.flowOn(Dispatchers.IO)
 
     // ---- storage accounting -----------------------------------------------
 

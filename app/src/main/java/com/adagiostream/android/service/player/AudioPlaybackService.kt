@@ -51,6 +51,7 @@ import com.adagiostream.android.service.navidrome.Track
 import com.adagiostream.android.service.persistence.LastPlayed
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.account.AccountManager
+import com.adagiostream.android.service.download.AudiobookDownloadManager
 import com.adagiostream.android.service.audiobookshelf.AbsEpisode
 import com.adagiostream.android.service.audiobookshelf.AbsLibrary
 import com.adagiostream.android.service.audiobookshelf.AbsLibraryItem
@@ -110,6 +111,7 @@ class AudioPlaybackService : MediaLibraryService() {
     @Inject lateinit var audiobookPlaybackLauncher: AudiobookPlaybackLauncher
     @Inject lateinit var podcastPlaybackLauncher: PodcastPlaybackLauncher
     @Inject lateinit var carConnection: CarConnection
+    @Inject lateinit var audiobookDownloadManager: AudiobookDownloadManager
 
     @VisibleForTesting internal var mediaLibrarySession: MediaLibrarySession? = null
     @VisibleForTesting internal var sessionPlayer: VLCSessionPlayer? = null
@@ -257,6 +259,7 @@ class AudioPlaybackService : MediaLibraryService() {
         }
 
         refreshRootWhenAccountsProblemChanges()
+        watchDownloadCovers()
 
         // Reactive browse tree updates for dynamic subtitle data (ESPN scores, SXM tracks, EPG)
         serviceScope.launch {
@@ -1864,6 +1867,22 @@ class AudioPlaybackService : MediaLibraryService() {
         }
     }
 
+    /** Downloads' saved covers, by account and book or show; see [absCoverArtUri] (beads_adagio-7jhi). */
+    @Volatile private var downloadCovers = emptyMap<Pair<String, String>, String>()
+
+    /**
+     * Keeps [downloadCovers] up to date, and ends the cover addresses of downloads that are gone, also with their
+     * account. ponytail: while this service runs; one started later ends them on its first list.
+     */
+    @VisibleForTesting internal fun watchDownloadCovers() {
+        serviceScope.launch {
+            audiobookDownloadManager.observeCovers().collect { covers ->
+                downloadCovers = covers
+                CoverProvider.keepDownloadCovers(covers.values)
+            }
+        }
+    }
+
     private fun notifyChildrenChangedAll(parentId: String, itemCount: Int) {
         val controllers = mediaLibrarySession?.connectedControllers ?: emptyList()
         controllers.forEach { controller ->
@@ -1892,9 +1911,13 @@ class AudioPlaybackService : MediaLibraryService() {
         mediaLibrarySession?.sendError(SessionError(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, message))
     }
 
-    /** Cover [Uri] for an ABS library item, without the access token; see [CoverProvider]. */
+    /**
+     * Cover [Uri] for an ABS book or show, without the access token; see [CoverProvider]. A download's saved cover
+     * when the listing account has one, so it shows offline too; the server's otherwise (beads_adagio-7jhi).
+     */
     private fun absCoverArtUri(itemId: String): Uri? =
-        absApi?.coverUrl(itemId)?.let { CoverProvider.uriFor(it.toString()) }
+        (absAccountId()?.let { downloadCovers[it to itemId] } ?: absApi?.coverUrl(itemId)?.toString())
+            ?.let(CoverProvider::uriFor)
 
     /**
      * Persists [source]'s queue/index/current position as the last-played
