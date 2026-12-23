@@ -55,6 +55,7 @@ class ABSProgressSyncQueueTest {
     /** Answers 200 to every batch, as Audiobookshelf does, and 404 for an item that is not in [items]. */
     private fun server(vararg items: String = arrayOf("book1", "book2", "pod1")) = mockk<AudiobookshelfApi> {
         coEvery { hasItem(any()) } answers { firstArg<String>() in items }
+        coEvery { getMe() } returns AbsUser()
         coEvery { batchUpdateProgress(any()) } answers {
             sent = firstArg()
             batches += sent
@@ -1234,16 +1235,73 @@ class ABSProgressSyncQueueTest {
     }
 
     @Test
-    fun `while the salt can't be read, places are held for their account only`() = runTest {
+    fun `while the salt can't be read, nothing is sent, and then only to the account it was read with`() = runTest {
         assertTrue(key.mkdir())
         val twin = account("t", "https://one.example", "ann")
         accounts = listOf(ann, twin)
         val queue = queue()
         queue.enqueue(update("book1", 10.0, 1_000), ann)
-        assertTrue(queue.flush(server(), twin))
-        assertEquals(emptyList<Any>(), sent)
-        assertTrue(queue.flush(server(), ann))
+        assertFalse(queue.flush(server(), twin))
+        assertFalse(queue.flush(server(), ann))
+        assertEquals(emptyList<Any>(), batches)
+
+        assertTrue(key.delete())
+        val restarted = queue()
+        assertTrue(restarted.flush(server(), twin))
+        assertEquals(emptyList<Any>(), batches)
+        assertTrue(restarted.flush(server(), ann))
         assertEquals(10.0, sent.single().currentTime, 0.0)
+    }
+
+    @Test
+    fun `while the salt can't be read, an account changed to another user gets none of the places before`() = runTest {
+        queue().enqueue(update("book1", 10.0, 1_000), ann)
+        assertTrue(key.delete() && key.mkdir())
+        val changed = account("a", "https://one.example", "carl")
+        accounts = listOf(changed)
+        assertFalse(queue().flush(server(), changed))
+        assertEquals(emptyList<Any>(), batches)
+        assertEquals(1, queue().snapshot().size)
+    }
+
+    @Test
+    fun `old-hash places move with an address edit that is the first use after the upgrade`() = runTest {
+        writeOwnedFile(Triple("book1", "a", oldHash("book1", "name ann")))
+        val moved = account("a", "https://new.example", "ann")
+        accounts = listOf(moved, bob, other)
+        queue().accountEdited(ann, moved)
+        assertTrue(queue().flush(server(), moved))
+        assertEquals(50.0, sent.single().currentTime, 0.0)
+    }
+
+    @Test
+    fun `a 404 for every item drops no expired place until the server is shown to be there`() = runTest {
+        accounts = listOf(ann)
+        val queue = queue()
+        queue.enqueue(update("gone", 10.0, 1_000), ann)
+        clock = 1_000 + ABSProgressSyncQueue.EXPIRES_AFTER + 1
+        val api = server("none")
+        coEvery { api.getMe() } throws AudiobookshelfApiException.ServerError(404) // a wrong path, or a proxy reloading
+        assertFalse(queue.flush(api, ann))
+        assertEquals(1, queue().snapshot().size)
+
+        coEvery { api.getMe() } returns AbsUser()
+        assertFalse(queue.flush(api, ann))
+        assertEquals(emptyList<Any>(), queue().snapshot())
+    }
+
+    @Test
+    fun `a 404 next to a found item drops the expired place without asking who is signed in`() = runTest {
+        accounts = listOf(ann)
+        val queue = queue()
+        queue.enqueue(update("gone", 10.0, 1_000), ann)
+        queue.enqueue(update("book1", 20.0, 1_000), ann)
+        clock = 1_000 + ABSProgressSyncQueue.EXPIRES_AFTER + 1
+        val api = server()
+        assertFalse(queue.flush(api, ann))
+        assertEquals(listOf("book1"), sent.map { it.libraryItemId })
+        assertEquals(emptyList<Any>(), queue().snapshot())
+        coVerify(exactly = 0) { api.getMe() }
     }
 
     @Test

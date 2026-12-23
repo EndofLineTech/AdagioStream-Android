@@ -130,7 +130,8 @@ class AudiobookshelfApi(
     /**
      * Whether this user's server has the item, for the progress queue: `GET /api/items/{id}`, not expanded, and only
      * its `id` read, so an item of any shape counts (beads_adagio-nvm4). False on a 403, 404 or 410: not there, or
-     * not this user's. Throws on any other answer, such as a 5xx or a Wi-Fi's sign-in page: it says nothing of the item.
+     * not this user's. Throws on any other answer, such as a 5xx, a Wi-Fi's sign-in page or another item: it says
+     * nothing of this one.
      */
     suspend fun hasItem(id: String): Boolean {
         val request = Request.Builder().url(buildUrl("/api/items/$id")).get().build()
@@ -142,7 +143,10 @@ class AudiobookshelfApi(
                     } catch (e: Exception) {
                         throw AudiobookshelfApiException.DecodingError(e)
                     }
-                    (found as? JsonPrimitive)?.content == id
+                    if ((found as? JsonPrimitive)?.content != id) {
+                        throw AudiobookshelfApiException.DecodingError(IllegalStateException("not the item asked for"))
+                    }
+                    true
                 }
                 403, 404, 410 -> false
                 else -> throw AudiobookshelfApiException.ServerError(resp.code)

@@ -218,12 +218,13 @@ class ABSProgressSyncQueue(
 
     /**
      * A place hashed before beads_adagio-nvm4 (an MD5, with no salt) gets the salted hash of the account here whose
-     * user it names on that server; one no account here matches keeps its hash, held for no one, until it expires.
+     * user it names on that server, or of [also], an account as it was before an edit; one no account matches keeps its
+     * hash, held for no one, until it expires.
      */
-    private fun rekey() {
+    private fun rekey(also: Account? = null) {
         val old = pending.filter { it.owner?.user?.let(::isOldHash) == true }
         if (old.isEmpty()) return
-        val stored = accounts().filter { it.type is AccountType.Audiobookshelf }
+        val stored = listOfNotNull(also) + accounts().filter { it.type is AccountType.Audiobookshelf }
         val rekeyed = pending.map { place ->
             if (place !in old) return@map place
             val account = stored.find { place.owner!!.user!! in oldHashes(it, place.libraryItemId) } ?: return@map place
@@ -462,7 +463,9 @@ class ABSProgressSyncQueue(
         // No user known: they are held for the account's ID, which stays.
         if (before.server() == after.server() || userOf(was) == null || userOf(was) != userOf(now)) return
         synchronized(lock) {
-            read()
+            // Old hashes by the old address too: this may be the first use since they were written.
+            readFiles()
+            rekey(also = before)
             // Copied, not moved: another account of the user may still be on the old address.
             sent.values.filter { it.owner?.user == owner(before, it.libraryItemId).user }
                 .forEach { noteSent(it.copy(owner = owner(after, it.libraryItemId))) }
@@ -524,6 +527,8 @@ class ABSProgressSyncQueue(
             read()
             // Sent and cleared now, a newer place would be forgotten when an older one in a file can be read.
             if (!settled) return false
+            // Without the salt the account's places would not be told from those of the user it had before.
+            if ((account.type as? AccountType.Audiobookshelf)?.let(::userOf) != null && key() == null) return false
             // All is read now, and the markers stopped what they had to: [sent] takes over.
             val markers = pending.filter { it.onServer }
             markers.forEach(::noteSent)
@@ -546,8 +551,9 @@ class ABSProgressSyncQueue(
             val known = own.map { it.libraryItemId }.distinct().filter { hasItem(api, account, it) }
             val done = own.filter { it.libraryItemId in known }
             // An old place for an item its server no longer has can never be sent, unless it may be another's.
+            // Only when the server is shown to be there: a wrong path or a proxy reloading answers 404 for all.
             val gone = own.filter { it.libraryItemId !in known && it.expired() }
-            if (gone.isNotEmpty()) synchronized(lock) {
+            if (gone.isNotEmpty() && (known.isNotEmpty() || runCatching { api.getMe() }.isSuccess)) synchronized(lock) {
                 val dropped = gone.filterNot { it.takenByAnother(but = account) }.toSet()
                 if (pending.any { it in dropped }) {
                     pending = pending.filterNot { it in dropped }
