@@ -1,6 +1,7 @@
 package com.adagiostream.android.service.parsing
 
 import android.util.Base64
+import okhttp3.ResponseBody.Companion.asResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -203,5 +204,68 @@ class XtreamCodesApiTest {
         val ok = listing("Ok", nowSec, nowSec + 60)
         assertEquals(emptyList<String>(), shortGuide("""{"epg_listings":[$ok]}$padding""").map { it.title })
         assertEquals(listOf("Ok"), shortGuide("""{"epg_listings":[$ok]}""".padEnd(1_000_000)).map { it.title })
+    }
+
+    // beads_adagio-b4ud: as iOS parseShortEPG, a bad entry is skipped; the rest of the reply stays.
+    @Test
+    fun `short guide skips entries with an empty title, so a real programme with the same start stays`() {
+        val entries = guide(
+            listing("", nowSec + 60, nowSec + 120),
+            listing("   ", nowSec + 60, nowSec + 150),
+            listing("Real", nowSec + 60, nowSec + 180),
+        )
+        assertEquals(listOf("Real"), entries.map { it.title })
+    }
+
+    @Test
+    fun `short guide skips a bad entry instead of dropping the whole reply`() {
+        val entries = guide(
+            listing("Junk", "\"abc\"", nowSec + 60),
+            """{"start_timestamp":${nowSec + 60},"stop_timestamp":${nowSec + 120}}""", // no title
+            """{"title":7,"start_timestamp":${nowSec + 70},"stop_timestamp":${nowSec + 120}}""",
+            "\"not an object\"",
+            listing("Decimal", "${nowSec + 80}.5", nowSec + 120),
+            listing("Text", "\"${nowSec + 90}\"", "\" ${nowSec + 120} \""),
+        )
+        assertEquals(listOf("Decimal", "Text"), entries.map { it.title })
+        assertEquals((nowSec + 80) * 1000 + 500, entries.first().start)
+    }
+
+    @Test
+    fun `short guide - an ended first entry does not hide a later one with the same start`() {
+        val entries = guide(
+            listing("Ended", nowSec - 120, nowSec - 60),
+            listing("OnNow", nowSec - 120, nowSec + 60),
+        )
+        assertEquals(listOf("OnNow"), entries.map { it.title })
+    }
+
+    @Test
+    fun `short guide cuts titles by character, never inside an emoji or accent`() {
+        val emoji = "a".repeat(199) + "\uD83D\uDE00" + "b"
+        val accent = "a".repeat(199) + "e\u0301" + "b"
+        val entries = guide(listing(emoji, nowSec, nowSec + 60), listing(accent, nowSec + 60, nowSec + 120))
+        assertEquals(listOf("a".repeat(199) + "\uD83D\uDE00", "a".repeat(199) + "e\u0301"), entries.map { it.title })
+    }
+
+    @Test
+    fun `short guide whose Content-Length is over 1 MB is no guide, before reading it`() {
+        val server = mockwebserver3.MockWebServer()
+        server.enqueue(mockwebserver3.MockResponse.Builder().code(200).body("""{"epg_listings":[${listing("Ok", nowSec, nowSec + 60)}]}""").build())
+        server.start()
+        try {
+            // The server says the reply is over 1 MB; the bytes that come are a small valid guide.
+            val client = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+                val response = chain.proceed(chain.request())
+                response.newBuilder().body(response.body.source().asResponseBody(response.body.contentType(), 1_000_001)).build()
+            }.build()
+            val config = com.adagiostream.android.model.AccountType.XtreamCodes(
+                host = server.url("/").toString().trimEnd('/'), username = "demo", password = "demo-pass",
+            )
+            val entries = kotlinx.coroutines.runBlocking { XtreamCodesApi(client).getShortEPG(1, config, nowMs = nowSec * 1000) }
+            assertEquals(emptyList<String>(), entries.map { it.title })
+        } finally {
+            server.close()
+        }
     }
 }

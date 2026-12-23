@@ -720,4 +720,38 @@ class AccountManagerXtreamShortEpgTest {
         assertEquals(listOf("short1", "old2"), manager.titles("one"))
         assertSame(before["two:ch"], manager.epgEntries.value["two:ch"])
     }
+
+    // beads_adagio-b4ud: Delete All My Data leaves no guide in memory, and a rebuild already running doesn't put it back.
+    @Test
+    fun `delete all my data clears the guide and a rebuild in flight does not bring it back`() = guideTest {
+        coEvery { custom.resetAll() } returns Unit
+        one.full = listOf(p("old1", 40, 100))
+        one.short = listOf(p("short1", -50, 30))
+        val manager = guideManager()
+        manager.tune("one")
+        assertEquals(listOf("short1", "old1"), manager.titles("one"))
+
+        // The short guide ends: its rebuild is held on the background dispatcher when the data is deleted.
+        val held = mutableListOf<Runnable>()
+        manager.epgDispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                synchronized(held) { held.add(block) }
+            }
+        }
+        minutes = 31
+        advanceTimeBy(60_001)
+        assertEquals(1, held.size)
+
+        manager.deleteAllData()
+        assertEquals(emptyMap<String, List<EPGEntry>>(), manager.epgEntries.value)
+
+        while (true) {
+            val block = synchronized(held) { held.removeFirstOrNull() } ?: break
+            block.run()
+            testScheduler.runCurrent()
+        }
+        minutes = LONG
+        advanceUntilIdle()
+        assertEquals(emptyMap<String, List<EPGEntry>>(), manager.epgEntries.value)
+    }
 }

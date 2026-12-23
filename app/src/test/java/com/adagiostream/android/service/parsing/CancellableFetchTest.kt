@@ -97,7 +97,7 @@ class CancellableFetchTest {
     @Test
     fun `short EPG cancel is not turned into an empty guide`() {
         server.enqueue(silent())
-        assertCancelsPromptly { XtreamCodesApi(client).getShortEPG(1, xtream()) }
+        assertCancelsPromptly { XtreamCodesApi(client).getShortEPG(1, xtream(), nowMs = 0) }
     }
 
     @Test
