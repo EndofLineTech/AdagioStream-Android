@@ -621,9 +621,9 @@ class VLCPlayerWrapper(
         when (PlaybackContract.terminalGuard(
             retryPending = retryJob?.isActive == true,
             isError = _playbackState.value is PlaybackState.Error,
-            // baw.8: past the stop boundary (gens) an error is the new track's own, even before
-            // its Opening; ignored it left the track in Buffering. Live keeps its retry path.
-            switching = isSwitchingChannels && !(event == TerminalEvent.Error && _playbackSource.value is PlaybackSource.Library),
+            // baw.8/xp98: past the stop boundary (gens) an error is the new track's or book file's own,
+            // even before its Opening; ignored it left the item in Buffering. Live keeps its retry path.
+            switching = isSwitchingChannels && !(event == TerminalEvent.Error && isOnDemand(_playbackSource.value)),
             captured = focus.capture != null,
             bufferedFile = capture != null,
             hasMedia = media != null,
