@@ -41,6 +41,12 @@ interface AudiobookDownloadActions {
      */
     fun observeAll(): Flow<List<AudiobookDownloadEntity>>
 
+    /** [accountId]'s copy of the book [libraryItemId], live; null when it has none (beads_adagio-grgw). */
+    fun observeBook(accountId: String, libraryItemId: String): Flow<AudiobookDownloadEntity?>
+
+    /** [accountId]'s downloads of the show [showLibraryItemId]'s episodes, live (beads_adagio-grgw). */
+    fun observeShowEpisodes(accountId: String, showLibraryItemId: String): Flow<List<AudiobookDownloadEntity>>
+
     /**
      * Queues the book for download. [title]/[author] pre-fill the manifest for
      * immediate UI feedback; the worker overwrites them from the server.
@@ -63,7 +69,10 @@ interface AudiobookDownloadActions {
         author: String? = null,
     )
 
-    /** Cancels [accountId]'s in-flight episode work and removes its files + manifest row; other accounts' copies stay. */
+    /**
+     * Cancels [accountId]'s in-flight episode work and removes its files + manifest row; other accounts' copies, finished
+     * or in flight, stay (beads_adagio-j7t6, aqd3). Also [OfflineAudiobookSource.deleteEpisode].
+     */
     suspend fun deleteEpisode(accountId: String, showLibraryItemId: String, episodeId: String)
 
     /** Cancels and removes every book/episode download of [accountId] — the account is being deleted. */
@@ -141,7 +150,17 @@ class AudiobookDownloadManager @Inject constructor(
 
     override fun observeAll(): Flow<List<AudiobookDownloadEntity>> = dao.observeAll()
 
-    override suspend fun download(account: Account, libraryItemId: String, title: String?, author: String?) {
+    override fun observeBook(accountId: String, libraryItemId: String): Flow<AudiobookDownloadEntity?> =
+        dao.observeDownload(libraryItemId, accountId)
+
+    override fun observeShowEpisodes(accountId: String, showLibraryItemId: String): Flow<List<AudiobookDownloadEntity>> =
+        dao.observeRecordsStartingWith(episodeRecordId(showLibraryItemId, ""), accountId)
+
+    // Under the row's request lock (beads_adagio-grgw): a delete of it in progress finishes first.
+    override suspend fun download(account: Account, libraryItemId: String, title: String?, author: String?) =
+        queue.request(libraryItemId, account.id) { requestBook(account, libraryItemId, title, author) }
+
+    private suspend fun requestBook(account: Account, libraryItemId: String, title: String?, author: String?) {
         val existing = dao.getById(libraryItemId, account.id)
         if (existing?.status == DownloadStatus.COMPLETED && existing.allFilesPresent(fileStore)) return
 
@@ -188,32 +207,29 @@ class AudiobookDownloadManager @Inject constructor(
         author: String?,
     ) {
         val recordId = episodeRecordId(showLibraryItemId, episodeId)
-        val existing = dao.getById(recordId, account.id)
-        if (existing?.status == DownloadStatus.COMPLETED && existing.allFilesPresent(fileStore)) return
+        queue.request(recordId, account.id) { // beads_adagio-grgw
+            val existing = dao.getById(recordId, account.id)
+            if (existing?.status == DownloadStatus.COMPLETED && existing.allFilesPresent(fileStore)) return@request
 
-        dao.insertOrRequestDownload( // beads_adagio-cmk6
-            AudiobookDownloadEntity(
-                id = recordId,
-                accountId = account.id,
-                title = title ?: "Episode",
-                author = author,
-                status = DownloadStatus.QUEUED,
-                createdAt = now(),
-                updatedAt = now(),
-            ),
-        )
-        kick()
+            dao.insertOrRequestDownload( // beads_adagio-cmk6
+                AudiobookDownloadEntity(
+                    id = recordId,
+                    accountId = account.id,
+                    title = title ?: "Episode",
+                    author = author,
+                    status = DownloadStatus.QUEUED,
+                    createdAt = now(),
+                    updatedAt = now(),
+                ),
+            )
+            kick()
+        }
     }
 
     override suspend fun deleteEpisode(accountId: String, showLibraryItemId: String, episodeId: String) {
         val recordId = episodeRecordId(showLibraryItemId, episodeId)
         queue.cancelAndRemove(recordId, accountId) { removeAudiobookDownload(recordId, accountId, dao, fileStore) }
     }
-
-    // beads_adagio-j7t6: accounts can share an episode id. Rows are per account (beads_adagio-aqd3), so only
-    // [accountId]'s copy goes; another account's, finished or in flight, stays.
-    override suspend fun deleteEpisodeOwnedBy(accountId: String, showLibraryItemId: String, episodeId: String) =
-        deleteEpisode(accountId, showLibraryItemId, episodeId)
 
     // beads_adagio-295: otherwise its rows stay QUEUED forever with no account to drain them.
     // NonCancellable like cancelAndRemove (review M1): the account is already gone, a half-done loop strands rows.

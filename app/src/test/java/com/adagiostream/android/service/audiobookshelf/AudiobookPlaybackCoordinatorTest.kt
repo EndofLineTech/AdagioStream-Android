@@ -563,7 +563,7 @@ class AudiobookPlaybackCoordinatorTest {
         }
         /** The account each delete was asked for: only that account's download may go (beads_adagio-j7t6). */
         val deleters = mutableListOf<String>()
-        override suspend fun deleteEpisodeOwnedBy(accountId: String, showLibraryItemId: String, episodeId: String) {
+        override suspend fun deleteEpisode(accountId: String, showLibraryItemId: String, episodeId: String) {
             deleters += accountId
             deletedEpisodes += showLibraryItemId to episodeId
         }
@@ -763,7 +763,7 @@ class AudiobookPlaybackCoordinatorTest {
                 if (seconds == 10.0) gate.await()
                 saved += seconds
             }
-            override suspend fun deleteEpisodeOwnedBy(accountId: String, showLibraryItemId: String, episodeId: String) = Unit
+            override suspend fun deleteEpisode(accountId: String, showLibraryItemId: String, episodeId: String) = Unit
             override suspend fun forgetPlaces() = Unit
         }
         val c = coordinator(offline)

@@ -112,9 +112,13 @@ abstract class NavidromeCacheDatabase : RoomDatabase() {
         /**
          * Builds the production database. SQLite disables foreign-key enforcement
          * by default per-connection, so the callback turns it on for CASCADE.
+         *
+         * No destructive fallback, up or down (beads_adagio-grgw): a missing migration must fail, never wipe the
+         * download index and orphan every music and book file. A database from a newer build has no way down here, so
+         * Room refuses to open it (IllegalStateException) and leaves it as it is.
          */
-        fun build(context: Context): NavidromeCacheDatabase =
-            Room.databaseBuilder(context, NavidromeCacheDatabase::class.java, DB_NAME)
+        fun build(context: Context, name: String = DB_NAME): NavidromeCacheDatabase =
+            Room.databaseBuilder(context, NavidromeCacheDatabase::class.java, name)
                 .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .addCallback(object : RoomDatabase.Callback() {
                     override fun onOpen(db: SupportSQLiteDatabase) {

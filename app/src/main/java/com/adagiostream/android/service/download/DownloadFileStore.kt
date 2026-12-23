@@ -87,6 +87,15 @@ object DownloadPaths {
     fun audiobookCoverFileName(accountId: String, recordId: String): String =
         name("abs_${safe(accountId, "account id")}_${safeRecordId(recordId)}_cover", "webp")
 
+    /**
+     * The names every download had before aqd3, without the account (beads_adagio-grgw). Never written now: only to
+     * find a partial left by a download that was running at the update.
+     */
+    fun oldAudiobookFileName(recordId: String, ino: String, ext: String?): String =
+        name("abs_${safeRecordId(recordId)}_${safe(ino, "inode")}", ext?.takeIf(::isSafeComponent) ?: "audio")
+
+    fun oldAudiobookCoverFileName(recordId: String): String = name("abs_${safeRecordId(recordId)}_cover", "webp")
+
     /** True for a name [audiobookCoverFileName] gives. */
     fun isAudiobookCoverFileName(name: String?): Boolean = name != null && AUDIOBOOK_COVER.matches(name)
 

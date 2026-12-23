@@ -49,10 +49,11 @@ class AudiobookDownloader(
         data class Failed(val cause: Throwable) : Outcome
 
         /**
-         * [download]'s account's row is gone (deleted): nothing more was written or fetched (beads_adagio-cmk6).
+         * [download]'s row (its record for that account) is gone, deleted: nothing more was written or fetched
+         * (beads_adagio-cmk6).
          * Rows are per account (beads_adagio-aqd3), so another account's request never ends a download.
          */
-        data object OwnerChanged : Outcome
+        data object RowGone : Outcome
     }
 
     /**
@@ -60,7 +61,7 @@ class AudiobookDownloader(
      * Idempotent: an existing manifest is reused so a re-enqueue never re-fetches the plan or files already present.
      *
      * beads_adagio-cmk6: writes only the download fields (status, manifest, files, cover), never the place, and only to
-     * [accountId]'s row; if that row was deleted, it stops ([Outcome.OwnerChanged]). Files carry the account in their
+     * [accountId]'s row; if that row was deleted, it stops ([Outcome.RowGone]). Files carry the account in their
      * names (beads_adagio-aqd3), so another account's copy of the same item is never overwritten.
      */
     suspend fun download(libraryItemId: String, accountId: String): Outcome {
@@ -68,9 +69,9 @@ class AudiobookDownloader(
         if (!DownloadPaths.isSafeRecordId(libraryItemId)) {
             return fail(libraryItemId, accountId, UnsafeDownloadPathException("invalid item id"))
         }
-        val existing = dao.getById(libraryItemId, accountId) ?: return Outcome.OwnerChanged
+        val existing = dao.getById(libraryItemId, accountId) ?: return Outcome.RowGone
         if (dao.setDownloadStatus(libraryItemId, accountId, DownloadStatus.DOWNLOADING, null, now()) == 0) {
-            return Outcome.OwnerChanged
+            return Outcome.RowGone
         }
 
         // Reuse the persisted manifest (resume); fetch the plan only once.
@@ -91,7 +92,7 @@ class AudiobookDownloader(
                 libraryItemId, accountId, plan.title, plan.author, plan.duration,
                 encodeManifestFiles(plan.files), encodeManifestChapters(plan.chapters), now(),
             )
-            if (written == 0) return Outcome.OwnerChanged
+            if (written == 0) return Outcome.RowGone
         }
 
         // Cover — best-effort, never fails the book.
@@ -123,7 +124,7 @@ class AudiobookDownloader(
             // Still there before each fetch (beads_adagio-rsgs): a delete stops it here, not a whole file later. Also
             // shows Downloading again after a re-tap set it back to Queued.
             if (dao.setDownloadStatus(libraryItemId, accountId, DownloadStatus.DOWNLOADING, null, now()) == 0) {
-                return Outcome.OwnerChanged
+                return Outcome.RowGone
             }
             try {
                 files.delete(dest) // partial from a failed attempt — re-fetch whole
@@ -138,18 +139,19 @@ class AudiobookDownloader(
             manifest = manifest.toMutableList().also { it[i] = file.copy(localPath = dest) }
             // Per-file persist → process death resumes here. If the row was deleted meanwhile, the delete removes the
             // file by its name.
-            if (dao.setFiles(libraryItemId, accountId, encodeManifestFiles(manifest), now()) == 0) return Outcome.OwnerChanged
+            if (dao.setFiles(libraryItemId, accountId, encodeManifestFiles(manifest), now()) == 0) return Outcome.RowGone
         }
 
         if (dao.setDownloadStatus(libraryItemId, accountId, DownloadStatus.COMPLETED, null, now()) == 0) {
-            return Outcome.OwnerChanged
+            return Outcome.RowGone
         }
+        sweepOldNames(libraryItemId, manifest, dao, files)
         return Outcome.Complete
     }
 
     private suspend fun fail(libraryItemId: String, accountId: String, cause: Throwable): Outcome {
         val error = cause.message ?: cause::class.simpleName
-        if (dao.setDownloadStatus(libraryItemId, accountId, DownloadStatus.FAILED, error, now()) == 0) return Outcome.OwnerChanged
+        if (dao.setDownloadStatus(libraryItemId, accountId, DownloadStatus.FAILED, error, now()) == 0) return Outcome.RowGone
         return Outcome.Failed(cause)
     }
 }
@@ -178,5 +180,32 @@ suspend fun removeAudiobookDownload(
     (row.manifestFiles().map { it.localPath } + row.coverPath + unrecorded)
         .filterNotNull()
         .forEach { files.delete(it) }
+    sweepOldNames(libraryItemId, row.manifestFiles(), dao, files)
     dao.deleteById(libraryItemId, accountId)
+}
+
+/**
+ * beads_adagio-grgw: a download running at the update to per-account names (aqd3) left a partial under the old name,
+ * which no row records. Deletes [recordId]'s old file and cover names, each only when no row could own it: not a
+ * path any row records (a download from before aqd3 keeps its old names), and not the name any row's download writes
+ * now (an old name can read like another download's new one, and a file mid-download is not recorded yet).
+ * Old names are never written any more, so nothing can start using one after the check.
+ */
+internal suspend fun sweepOldNames(
+    recordId: String,
+    manifest: List<AudiobookDownloadFile>,
+    dao: AudiobookDownloadDao,
+    files: DownloadFileStore,
+) {
+    val oldNames = manifest.map { f -> runCatching { DownloadPaths.oldAudiobookFileName(recordId, f.ino, f.ext) }.getOrNull() } +
+        runCatching { DownloadPaths.oldAudiobookCoverFileName(recordId) }.getOrNull()
+    val owned = dao.getAll().flatMap { row ->
+        val rowFiles = row.manifestFiles()
+        rowFiles.map { it.localPath } + row.coverPath +
+            rowFiles.map { f -> runCatching { DownloadPaths.audiobookFileName(row.accountId, row.id, f.ino, f.ext) }.getOrNull() } +
+            runCatching { DownloadPaths.audiobookCoverFileName(row.accountId, row.id) }.getOrNull()
+    }.filterNotNull().mapNotNull(files::resolve).toSet()
+    oldNames.filterNotNull()
+        .filter { name -> files.resolve(name)?.let { it !in owned } == true }
+        .forEach { files.delete(it) }
 }

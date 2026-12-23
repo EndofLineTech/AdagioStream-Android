@@ -1,6 +1,7 @@
 package com.adagiostream.android.service.library.db
 
 import androidx.room.Room
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -53,14 +54,6 @@ class AudiobookDownloadDaoTest {
         dao.upsert(row())
         val read = dao.getById("book1", "acct1")!!
         assertEquals(row(), read)
-    }
-
-    @Test
-    fun `upsert replaces on the same id`() = runTest {
-        dao.upsert(row())
-        dao.upsert(row().copy(status = DownloadStatus.COMPLETED, updatedAt = 2_000L))
-        assertEquals(DownloadStatus.COMPLETED, dao.getById("book1", "acct1")!!.status)
-        assertEquals(1, dao.getAll().size)
     }
 
     @Test
@@ -161,4 +154,37 @@ class AudiobookDownloadDaoTest {
         assertEquals(after, dao.getAll().toSet())
         assertEquals(3, after.size)
     }
+
+    // beads_adagio-grgw: the detail and episode screens read only their own rows.
+    @Test
+    fun `observeDownload is the one account's copy of one record`() = runTest {
+        dao.upsert(row())
+        dao.upsert(row().copy(accountId = "acct2", status = DownloadStatus.QUEUED))
+        dao.upsert(row("book2"))
+        assertEquals(row(), dao.observeDownload("book1", "acct1").first())
+        assertEquals(DownloadStatus.QUEUED, dao.observeDownload("book1", "acct2").first()?.status)
+        assertNull(dao.observeDownload("book3", "acct1").first())
+    }
+
+    @Test
+    fun `observeRecordsStartingWith is the one account's records under the prefix, wildcards taken literally`() = runTest {
+        dao.upsert(row("episode:s_1:ep1"))
+        dao.upsert(row("episode:s_1:ep2").copy(accountId = "acct2"))
+        dao.upsert(row("episode:sX1:ep3")) // `_` is a LIKE wildcard: must not match
+        dao.upsert(row("episode:s%1:ep4"))
+        dao.upsert(row("s_1")) // the show's own id as a book
+        assertEquals(
+            listOf("episode:s_1:ep1"),
+            dao.observeRecordsStartingWith("episode:s_1:", "acct1").first().map { it.id },
+        )
+    }
+}
+
+/**
+ * Test seeding with REPLACE: deletes [record]'s (id, account) row, then inserts it. The app never replaces a whole row
+ * (beads_adagio-cmk6), so the DAO has no such call (beads_adagio-grgw).
+ */
+internal suspend fun AudiobookDownloadDao.upsert(record: AudiobookDownloadEntity) {
+    deleteById(record.id, record.accountId)
+    insertIfAbsent(record)
 }

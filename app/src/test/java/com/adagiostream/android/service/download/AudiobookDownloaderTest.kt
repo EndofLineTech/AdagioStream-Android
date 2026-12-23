@@ -5,6 +5,7 @@ import com.adagiostream.android.service.audiobookshelf.AbsChapter
 import com.adagiostream.android.service.library.db.AudiobookDownloadDao
 import com.adagiostream.android.service.library.db.AudiobookDownloadEntity
 import com.adagiostream.android.service.library.db.NavidromeCacheDatabase
+import com.adagiostream.android.service.library.db.upsert
 import com.adagiostream.android.service.library.db.DownloadStatus
 import java.io.IOException
 import kotlinx.coroutines.Job
@@ -254,6 +255,80 @@ class AudiobookDownloaderTest {
         assertTrue(files.data.keys.toString(), files.data.isEmpty())
     }
 
+    // ---- beads_adagio-grgw: old-name partials from a download running at the update to per-account names ----
+
+    /** A partial under the name every download had before aqd3, which no row records. */
+    private fun oldPartial(name: String) = files.append(name, ByteArray(16) { 9 }, 16)
+
+    @Test
+    fun `grgw - remove sweeps an old-name partial file and cover that no row records`() = runTest {
+        seed("acct1", place = 0.0, withManifest = true)
+        oldPartial("abs_book1_11.m4b")
+        oldPartial("abs_book1_cover.webp")
+
+        removeAudiobookDownload("book1", "acct1", dao, files)
+
+        assertNull(dao.getById("book1", "acct1"))
+        assertTrue(files.data.keys.toString(), files.data.isEmpty())
+    }
+
+    @Test
+    fun `grgw - finishing the download sweeps the old-name partial`() = runTest {
+        seed("acct1", place = 0.0, withManifest = true)
+        oldPartial("abs_book1_11.m4b")
+
+        assertEquals(AudiobookDownloader.Outcome.Complete, downloader().download("book1", "acct1"))
+
+        assertEquals(setOf("abs_acct1_book1_10.m4b", "abs_acct1_book1_11.m4b"), files.data.keys)
+    }
+
+    @Test
+    fun `grgw - an old-name file another row records is kept`() = runTest {
+        // From before aqd3, kept apart with no owner because acct1 has its own copy (beads_adagio-m4no).
+        val legacy = plan.files.map { it.copy(localPath = "abs_book1_${it.ino}.m4b") }
+        legacy.forEach { files.append(it.localPath!!, ByteArray(64) { 7 }, 64) }
+        dao.upsert(
+            AudiobookDownloadEntity(
+                id = "book1", accountId = "", title = "B", status = DownloadStatus.COMPLETED,
+                filesJson = encodeManifestFiles(legacy), createdAt = 1, updatedAt = 1,
+            ),
+        )
+        seed("acct1", place = 0.0, withManifest = true)
+
+        assertEquals(AudiobookDownloader.Outcome.Complete, downloader().download("book1", "acct1"))
+        removeAudiobookDownload("book1", "acct1", dao, files)
+
+        assertEquals(legacy.map { it.localPath!! }.toSet(), files.data.keys)
+        assertTrue(dao.getById("book1", "")!!.allFilesPresent(files))
+    }
+
+    // An old name can read like another download's new one: record `a_b`'s old name for inode `c` is
+    // `abs_a_b_c.mp3`, the new name of account `a`'s record `b`. That one may be mid-download, so unrecorded.
+    @Test
+    fun `grgw - the sweep never deletes another download's file`() = runTest {
+        val file = AudiobookDownloadFile(index = 0, ino = "c", startOffset = 0.0, duration = 10.0, ext = "mp3")
+        dao.upsert(
+            AudiobookDownloadEntity(
+                id = "a_b", accountId = "acct1", title = "X", status = DownloadStatus.FAILED,
+                filesJson = encodeManifestFiles(listOf(file)), createdAt = 1, updatedAt = 1,
+            ),
+        )
+        dao.upsert(
+            AudiobookDownloadEntity(
+                id = "b", accountId = "a", title = "Y", status = DownloadStatus.DOWNLOADING,
+                filesJson = encodeManifestFiles(listOf(file)), createdAt = 1, updatedAt = 1,
+            ),
+        )
+        val inProgress = DownloadPaths.audiobookFileName("a", "b", "c", "mp3")
+        assertEquals("abs_a_b_c.mp3", inProgress)
+        files.append(inProgress, ByteArray(8) { 1 }, 8)
+
+        removeAudiobookDownload("a_b", "acct1", dao, files)
+
+        assertNull(dao.getById("a_b", "acct1"))
+        assertTrue(files.exists(inProgress))
+    }
+
     @Test
     fun `worker copyBody - cancelled during a blocking read appends nothing`() = runTest {
         val files = FakeFileStore()
@@ -463,7 +538,7 @@ class AudiobookDownloaderTest {
     @Test
     fun `rsgs - a row that is gone is not made again and nothing is fetched`() = runTest {
         val outcome = downloader().download("gone", "acct1")
-        assertEquals(AudiobookDownloader.Outcome.OwnerChanged, outcome)
+        assertEquals(AudiobookDownloader.Outcome.RowGone, outcome)
         assertNull(dao.getById("gone", "acct1"))
         assertEquals(0, planFetches)
         assertTrue(fetchedInos.isEmpty())
@@ -485,7 +560,7 @@ class AudiobookDownloaderTest {
             fetchFile = { file, dest -> fetchedInos += file.ino; files.append(dest, ByteArray(64) { 1 }, 64) },
             now = { clock },
         )
-        assertEquals(AudiobookDownloader.Outcome.OwnerChanged, d.download("book1", "acct1"))
+        assertEquals(AudiobookDownloader.Outcome.RowGone, d.download("book1", "acct1"))
         assertEquals(listOf("10"), fetchedInos) // file 11 never fetched
         assertNull(dao.getById("book1", "acct1"))
     }

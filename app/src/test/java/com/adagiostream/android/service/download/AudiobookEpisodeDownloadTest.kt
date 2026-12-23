@@ -8,6 +8,7 @@ import com.adagiostream.android.service.library.db.AudiobookDownloadDao
 import com.adagiostream.android.service.library.db.AudiobookDownloadEntity
 import com.adagiostream.android.service.library.db.DownloadStatus
 import com.adagiostream.android.service.library.db.NavidromeCacheDatabase
+import com.adagiostream.android.service.library.db.upsert
 import io.mockk.mockk
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -304,7 +305,7 @@ class AudiobookEpisodeDownloadTest {
         seedEpisode("show1", "ep1", owner = "acct-b")
         val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
 
-        manager.deleteEpisodeOwnedBy("acct-a", "show1", "ep1")
+        manager.deleteEpisode("acct-a", "show1", "ep1")
 
         assertEquals("acct-b", dao.getById(recordId, "acct-b")?.accountId)
         assertTrue(files.exists("/dl/$recordId.m4b"))
@@ -315,7 +316,7 @@ class AudiobookEpisodeDownloadTest {
         seedEpisode("show1", "ep1", owner = "acct-a")
         val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
 
-        manager.deleteEpisodeOwnedBy("acct-a", "show1", "ep1")
+        manager.deleteEpisode("acct-a", "show1", "ep1")
 
         assertNull(dao.getById(recordId, "acct-a"))
         assertTrue(!files.exists("/dl/$recordId.m4b"))
@@ -327,7 +328,7 @@ class AudiobookEpisodeDownloadTest {
         seedEpisode("show1", "ep1", owner = "")
         val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
 
-        manager.deleteEpisodeOwnedBy("acct-a", "show1", "ep1")
+        manager.deleteEpisode("acct-a", "show1", "ep1")
 
         assertEquals("", dao.getById(recordId, "")?.accountId)
         assertTrue(files.exists("/dl/$recordId.m4b"))
@@ -389,7 +390,7 @@ class AudiobookEpisodeDownloadTest {
         val (t, drain) = startTransfer()
         t.started.await()
 
-        manager.deleteEpisodeOwnedBy("acct-a", "show1", "ep1")
+        manager.deleteEpisode("acct-a", "show1", "ep1")
 
         assertTrue("B's transfer kept going", !t.cancelled)
         assertEquals("acct-b", dao.getById(recordId, "acct-b")?.accountId)
@@ -408,7 +409,7 @@ class AudiobookEpisodeDownloadTest {
         t.onCancel = { manager.downloadEpisode(account("acct-b"), "show1", "ep1") }
         t.started.await()
 
-        manager.deleteEpisodeOwnedBy("acct-a", "show1", "ep1")
+        manager.deleteEpisode("acct-a", "show1", "ep1")
         t.release.complete(Unit)
         drain.join()
 
@@ -420,6 +421,36 @@ class AudiobookEpisodeDownloadTest {
         val drained = mutableListOf<String>()
         queue.drain(notify = {}) { r, _ -> drained += r.accountId; AudiobookDownloader.Outcome.Complete }
         assertEquals(listOf("acct-b"), drained)
+    }
+
+    // beads_adagio-grgw: the same account asks again while its delete runs, after the files went and before the row
+    // does. The request must not be lost with the row: it waits for the delete, then queues a fresh copy.
+    @Test
+    fun `grgw - a re-request between the file delete and the row delete stays queued`() = runTest {
+        useInPlaceQueries()
+        seedEpisode("show1", "ep1", owner = "acct")
+        val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
+        val scope = this
+        lateinit var m: AudiobookDownloadManager
+        var request: kotlinx.coroutines.Job? = null
+        val requestMidDelete = object : AudiobookDownloadDao by dao {
+            override suspend fun deleteById(id: String, accountId: String) {
+                if (request == null) {
+                    request = scope.launch { m.downloadEpisode(account("acct"), "show1", "ep1") }
+                    kotlinx.coroutines.yield() // the request runs now, if nothing holds it back
+                }
+                dao.deleteById(id, accountId)
+            }
+        }
+        m = AudiobookDownloadManager(mockk<Context>(), requestMidDelete, files, queue).also { it.kick = {} }
+
+        m.deleteEpisode("acct", "show1", "ep1")
+        request!!.join()
+
+        assertTrue(!files.exists("/dl/$recordId.m4b"))
+        val row = dao.getById(recordId, "acct")
+        assertEquals(DownloadStatus.QUEUED, row?.status)
+        assertEquals("[]", row?.filesJson) // a fresh copy, not the deleted files
     }
 
     // beads_adagio-aqd3: each account has its own copy. Another account asking for the same episode gets its own row
