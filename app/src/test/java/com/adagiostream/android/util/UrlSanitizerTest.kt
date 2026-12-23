@@ -939,6 +939,27 @@ class UrlSanitizerTest {
         assertTrue("took ${(System.nanoTime() - started) / 1_000_000} ms", System.nanoTime() - started < 2_000_000_000)
     }
 
+    /**
+     * 5x0g: ways to the system log the call scan above doesn't parse. printStackTrace and System.out/err write every
+     * message of the chain (an OkHttp or SSL one can quote the address); an alias or a reference hides a log call.
+     * Only DebugLogger, which redacts its crash stack, may print a stack.
+     */
+    @Test
+    fun `no code writes to the system log around the scanned log calls (5x0g)`() {
+        for (t in listOf("e.printStackTrace()", "t.printStackTrace(System.err)", "System.err.println(x)", "System.out.print(x)",
+            "Log.println(Log.WARN, TAG, msg)", "import android.util.Log as L", "list.forEach(DebugLogger::log)",
+        )) {
+            assertTrue(t, unscannedLog.containsMatchIn(t))
+        }
+        for (t in listOf("Log.d(TAG, msg)", "DebugLogger.log(msg)", "printer.println(x)")) assertFalse(t, unscannedLog.containsMatchIn(t))
+        val files = java.io.File("src/main").walkTopDown().filter { it.extension == "kt" && it.name != "DebugLogger.kt" }.toList()
+        assertTrue("found ${files.size} files", files.size > 50)
+        val hits = files.flatMap { f -> f.readLines().withIndex().filter { unscannedLog.containsMatchIn(it.value) }.map { "${f.name}:${it.index + 1}: ${it.value.trim()}" } }
+        assertEquals(hits.joinToString("\n"), 0, hits.size)
+    }
+
+    private val unscannedLog = Regex("""\.printStackTrace\(|System\.(out|err)\.|Log\.println\(|import android\.util\.Log as|DebugLogger::log""")
+
     private class LogCall(val file: String, val line: Int, val text: String, val values: List<String>) {
         val where get() = "$file:$line"
     }
