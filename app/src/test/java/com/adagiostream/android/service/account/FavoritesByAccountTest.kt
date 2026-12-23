@@ -14,6 +14,7 @@ import com.adagiostream.android.service.persistence.AccountsUnreadableException
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.SettingsLoadResult
 import com.adagiostream.android.service.persistence.favoriteId
+import com.adagiostream.android.service.persistence.oldFavoriteIndex
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
 import com.adagiostream.android.testutil.MainDispatcherRule
 import io.mockk.coEvery
@@ -69,6 +70,9 @@ class FavoritesByAccountTest {
         coEvery { loadFavoriteIds() } answers { stored }
         coEvery { saveFavoriteIds(any()) } answers { stored = firstArg() }
         coEvery { loadOldFavorites() } answers { keptCopy }
+        coEvery { pendingOldFavorites() } answers {
+            if (needsConversion) stored else stored.mapNotNull { id -> oldFavoriteIndex(id)?.let(keptCopy::getOrNull) }
+        }
         coEvery { convertFavorites(any()) } answers {
             keptCopy = stored
             stored = firstArg()
@@ -503,5 +507,78 @@ class FavoritesByAccountTest {
         manager.addAccount(xtream("f"))
         assertEquals(setOf("f:1"), manager.favoriteIds())
         assertNoLogin(stored)
+    }
+
+    /** A shared stream saved under its login before tkxx, as `user:pass@host` (fake login). */
+    private val sharedURL = "http://user:pass@example.com/live/1.ts"
+    private val sharedOldKey = "user:pass@example.com|$sharedURL"
+    private fun shared(id: String, name: String = "user:pass@example.com") =
+        CustomPlaylistEntry(id = id, name = name, streamURL = sharedURL)
+
+    /** The real CustomPlaylistManager, which renames on its read (t1vs), over [onDisk] in [persistence]. */
+    private fun realPlaylists(onDisk: MutableList<List<CustomPlaylist>>): CustomPlaylistManager {
+        coEvery { persistence.loadCustomPlaylistsResult() } answers { Result.success(onDisk.last()) }
+        coEvery { persistence.saveCustomPlaylists(any()) } answers { onDisk += firstArg<List<CustomPlaylist>>() }
+        return CustomPlaylistManager(persistence)
+    }
+
+    private fun managerWith(playlists: CustomPlaylistManager) = AccountManager(
+        persistenceService = persistence,
+        client = OkHttpClient(),
+        sxmMetadataService = mockk<SXMMetadataService>(relaxed = true),
+        espnScoreService = mockk<ESPNScoreService>(relaxed = true) { every { gamesByChannel } returns MutableStateFlow(emptyMap()) },
+        customPlaylistManager = playlists,
+        audiobookDownloads = mockk<AudiobookDownloadActions>(relaxed = true),
+        bookPlaces = { mockk(relaxed = true) },
+    )
+
+    private fun inPlaylist(vararg entries: CustomPlaylistEntry) =
+        listOf(CustomPlaylist(name = "P", groups = listOf(CustomPlaylistGroup(name = "G", entries = entries.toList()))))
+
+    private fun AccountManager.starred(playlists: CustomPlaylistManager) =
+        playlists.playlists.value.flatMap { p -> p.groups.flatMap { g -> g.entries.map { it.asChannel(g.name) } } }
+            .filter { favoriteKey(it) in favoriteKeys.value }.map { it.id }.toSet()
+
+    /**
+     * ey3n: upgrading from before bxtw and t1vs at once. The playlist read renames the entry before the favourites
+     * are matched by `name|stream address`; the favourite must still go to that entry, then the name is renamed.
+     */
+    @Test
+    fun `an old favourite of an entry renamed for its login is kept, from the old file or the kept copy`() = runTest {
+        for (converted in listOf(false, true)) {
+            needsConversion = !converted
+            stored = if (converted) listOf("old:0") else listOf(sharedOldKey)
+            keptCopy = if (converted) listOf(sharedOldKey) else emptyList()
+            accounts = listOf(xtream("a"))
+            val onDisk = mutableListOf(inPlaylist(shared("s1")))
+            val playlists = realPlaylists(onDisk)
+            val manager = managerWith(playlists)
+            manager.awaitInitialLoad()
+
+            assertEquals("converted=$converted", listOf("s1"), stored.map(::favoriteId))
+            assertEquals(setOf("s1"), manager.starred(playlists))
+
+            // The next launch renames it, and the favourite stays with it.
+            val next = realPlaylists(onDisk)
+            val nextManager = managerWith(next)
+            nextManager.awaitInitialLoad()
+            assertEquals("example.com", onDisk.last().single().groups.single().entries.single().name)
+            assertEquals(setOf("s1"), nextManager.starred(next))
+            assertNoLogin(stored)
+        }
+    }
+
+    /** ey3n, the other way: an entry that already had the name the rename gives never takes the old favourite. */
+    @Test
+    fun `an old favourite never goes to another entry with the renamed name`() = runTest {
+        stored = listOf(sharedOldKey)
+        accounts = listOf(xtream("a"))
+        val onDisk = mutableListOf(inPlaylist(shared("s1"), shared("s2", name = "example.com")))
+        val playlists = realPlaylists(onDisk)
+        val manager = managerWith(playlists)
+        manager.awaitInitialLoad()
+
+        assertEquals(listOf("s1"), stored.map(::favoriteId))
+        assertEquals(setOf("s1"), manager.starred(playlists))
     }
 }
