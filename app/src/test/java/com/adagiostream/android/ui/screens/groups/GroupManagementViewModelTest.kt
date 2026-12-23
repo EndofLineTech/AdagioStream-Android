@@ -1,5 +1,6 @@
 package com.adagiostream.android.ui.screens.groups
 
+import com.adagiostream.android.util.moveWithin
 import com.adagiostream.android.service.account.AccountManager
 import com.adagiostream.android.testutil.MainDispatcherRule
 import io.mockk.coEvery
@@ -106,7 +107,7 @@ class GroupManagementViewModelTest {
         val visible = listOf("Echo", "Bravo", "Delta")
         assertEquals(
             listOf("Bravo", "Gone", "Echo", "Delta"),
-            reorderFavorites(full, visible, 0, 1),
+            moveWithin(full, visible, 0, 1),
         )
     }
 
@@ -114,7 +115,7 @@ class GroupManagementViewModelTest {
     fun `reorder drops no favourite when the shown list has one that is no longer saved`() {
         val full = listOf("Bravo", "Echo", "Delta")
         val visible = listOf("Bravo", "Removed", "Echo", "Delta")
-        assertEquals(listOf("Echo", "Bravo", "Delta"), reorderFavorites(full, visible, 2, 0))
+        assertEquals(listOf("Echo", "Bravo", "Delta"), moveWithin(full, visible, 2, 0))
     }
 
     /** beads_adagio-kid0: a failed toggle or delete on the Accounts screen is not this screen's. */

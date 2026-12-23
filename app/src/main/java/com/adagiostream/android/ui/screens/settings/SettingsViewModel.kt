@@ -28,6 +28,7 @@ import com.adagiostream.android.service.metadata.ESPNScoreService
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.AccountStorageException
 import com.adagiostream.android.service.persistence.StoredDataUnreadableException
+import com.adagiostream.android.service.persistence.exportedFavorite
 import com.adagiostream.android.service.persistence.favoriteId
 import com.adagiostream.android.service.player.VLCPlayerWrapper
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
@@ -408,18 +409,6 @@ class SettingsViewModel @Inject constructor(
         return if (safe) UrlSanitizer.redact(host) else UrlSanitizer.address(host)
     }
 
-    /**
-     * A stored favourite, `name|stream address` (as before beads_adagio-bxtw), with only what [UrlSanitizer.address]
-     * keeps of the address, as for the playlist entries: a stream address often holds a login. The address starts
-     * at the first `|` before `scheme://`, as a name can hold a `|` too, and a `:` (`UK|BBC: One`).
-     */
-    private fun exportedFavorite(key: String): String {
-        val split = favoriteAddressStart.find(key)?.range?.first ?: return UrlSanitizer.redact(key)
-        return UrlSanitizer.redact(key.substring(0, split)) + "|" + UrlSanitizer.address(key.substring(split + 1))
-    }
-
-    private val favoriteAddressStart = Regex("""\|(?=[a-zA-Z][a-zA-Z0-9+.-]*://)""")
-
     fun exportMyData() {
         _isExporting.value = true
         _exportError.value = null
@@ -438,7 +427,7 @@ class SettingsViewModel @Inject constructor(
                 val byId = accountManager.channelsOfEveryAccount.associateBy { it.id }
                 val favorites = stored.favorites.map { entry ->
                     byId[favoriteId(entry)]?.let { exportedFavorite("${it.name}|${it.streamURL}") }
-                        ?: if ('\n' in entry) "(channel from a disabled account)" else exportedFavorite(entry)
+                        ?: if ('\n' in entry && !entry.startsWith('\u0000')) "(channel from a disabled account)" else exportedFavorite(entry)
                 }
                 val lovedTracks = stored.lovedTracks
                 // Read from the file, so not renamed by CustomPlaylistManager's read yet (t1vs).
