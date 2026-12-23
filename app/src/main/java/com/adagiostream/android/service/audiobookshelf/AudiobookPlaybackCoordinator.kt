@@ -204,10 +204,11 @@ class AudiobookPlaybackCoordinator(
         while (true) tokens = refreshed[tokens] ?: return tokens
     }
 
-    private class Choice(val accountId: String, val libraryItemId: String, val episodeId: String?, val play: suspend (Request) -> Boolean)
+    /** [user]: see [ABSProgressSyncQueue.userOf]; an account edited to another user keeps its ID (beads_adagio-umw9). */
+    private class Choice(val accountId: String, val user: String?, val libraryItemId: String, val episodeId: String?, val play: suspend (Request) -> Boolean)
 
-    /** Whether the listener chose the active item again, with the same account, unless it has [ended] (beads_adagio-6ix4). */
-    private fun Choice.isActiveItem() = active && !ended && accountId == account?.id &&
+    /** Whether the listener chose the active item again, with the same account and user, unless it has [ended] (beads_adagio-6ix4). */
+    private fun Choice.isActiveItem() = active && !ended && accountId == account?.id && user == account?.let { queue.userOf(it) } &&
         libraryItemId == this@AudiobookPlaybackCoordinator.libraryItemId && episodeId == this@AudiobookPlaybackCoordinator.episodeId
 
     /**
@@ -369,7 +370,7 @@ class AudiobookPlaybackCoordinator(
      * AudiobookPlaybackLauncher calls.
      */
     suspend fun playAudiobook(account: Account, libraryItemId: String, resumeOverride: Double? = null) {
-        playChosen(Choice(account.id, libraryItemId, null) { startPlayback(account, libraryItemId, episodeId = null, context = null, resumeOverride, it) })
+        playChosen(Choice(account.id, queue.userOf(account), libraryItemId, null) { startPlayback(account, libraryItemId, episodeId = null, context = null, resumeOverride, it) })
     }
 
     /**
@@ -389,7 +390,7 @@ class AudiobookPlaybackCoordinator(
         context: PodcastPlaybackContext? = null,
         resumeOverride: Double? = null,
     ) {
-        playChosen(Choice(account.id, showLibraryItemId, episodeId) { startPlayback(account, showLibraryItemId, episodeId, context, resumeOverride, it) })
+        playChosen(Choice(account.id, queue.userOf(account), showLibraryItemId, episodeId) { startPlayback(account, showLibraryItemId, episodeId, context, resumeOverride, it) })
     }
 
     /**
@@ -1035,7 +1036,9 @@ class AudiobookPlaybackCoordinator(
 
     private val FinalState.placeKey get() = placeKey(account, libraryItemId, episodeId)
 
-    private fun placeKey(account: Account, itemId: String, episodeId: String?) = "${account.id}/${progressKey(itemId, episodeId)}"
+    /** Also by user: an account edited to another one keeps its ID, but not its places (beads_adagio-umw9). */
+    private fun placeKey(account: Account, itemId: String, episodeId: String?) =
+        "${account.id}/${queue.userOf(account)}/${progressKey(itemId, episodeId)}"
 
     private suspend fun reopenSession(now: FinalState, playing: AudiobookTimeline?) {
         try {
@@ -1306,8 +1309,8 @@ class AudiobookPlaybackCoordinator(
         val final = finalState() ?: return
         remember(final)
         val reopened = final.sessionId != closedSessionId
-        // Its place is set anew; on another account it is another place (beads_adagio-6ix4).
-        if (final.account.id == nextAccount.id && final.libraryItemId == nextItemId && final.episodeId == nextEpisodeId) {
+        // Its place is set anew; on another account or user it is another place (beads_adagio-6ix4, umw9).
+        if (final.placeKey == placeKey(nextAccount, nextItemId, nextEpisodeId)) {
             if (reopened) final.sessionId?.let { scope.launch { final.api.closeSession(it) } }
         } else if (reopened || final.global != lastSyncedGlobal) {
             scope.launch {

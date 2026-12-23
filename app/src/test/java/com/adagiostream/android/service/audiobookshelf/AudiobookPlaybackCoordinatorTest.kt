@@ -977,6 +977,60 @@ class AudiobookPlaybackCoordinatorTest {
         assertEquals(allowed, player.reopensAllowed)
     }
 
+    /** The account edited to another user on the same server: it keeps its ID (beads_adagio-umw9). */
+    private val otherUser get() = account.copy(
+        type = AccountType.Audiobookshelf(host = "https://abs.example", username = "u2", accessToken = "at2", refreshToken = "rt2"),
+    )
+
+    /** beads_adagio-umw9 */
+    @Test
+    fun `the active item chosen after an edit to another user is not the active item`() = runTest {
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        val allowed = player.reopensAllowed
+        coEvery { api.openPlaybackSession(any(), any(), any(), any()) } throws AudiobookshelfApiException.TimedOut
+        c.playAudiobook(otherUser, "book1")
+        assertEquals(allowed, player.reopensAllowed)
+        // An address-only edit of the same user still is.
+        c.playAudiobook(account.copy(type = (account.type as AccountType.Audiobookshelf).copy(host = "https://abs2.example")), "book1")
+        assertEquals(allowed + 1, player.reopensAllowed)
+    }
+
+    /** beads_adagio-umw9 */
+    @Test
+    fun `after an edit to another user, the same book never resumes from the previous user's live place`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.syncSession(any(), any(), any(), any()) } coAnswers { if (arg<Double>(1) == 20.0) gate.await() }
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        nowMs = 20_000; player.positionMs = 20_000
+        c.onTick() // 20, slow
+        nowMs = 21_000; player.positionMs = 50_000
+        c.onTick()
+        coEvery { api.openPlaybackSession("book1", any(), any(), any()) } returns session("sess2", currentTime = 10.0)
+        c.playAudiobook(otherUser, "book1") // the other user's own place is 10
+        assertEquals(10_000L, player.lastPlay!!.startPositionMs)
+        assertEquals(null, c.lastKnownPlace(otherUser, "book1", null))
+        gate.complete(Unit)
+    }
+
+    /** beads_adagio-umw9 */
+    @Test
+    fun `the same book after an edit to another user still sends the previous user's last place`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.openPlaybackSession("book1", any(), any(), any()) } returns session()
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        player.positionMs = 30_000
+        c.onTick()
+        coEvery { api.openPlaybackSession("book1", any(), any(), any()) } coAnswers { gate.await(); session("sess2") }
+        launch(UnconfinedTestDispatcher(testScheduler)) { c.playAudiobook(otherUser, "book1") }
+        player.positionMs = 42_000 // still heard by the first user while the other one opens
+        c.onTick()
+        gate.complete(Unit)
+        coVerify { api.syncSession("sess1", currentTime = 42.0, timeListened = any(), duration = 400.0) }
+    }
+
     @Test
     fun `a pause after coming back waits for the switch's last sync still on its way`() = runTest {
         val gate = CompletableDeferred<Unit>()
