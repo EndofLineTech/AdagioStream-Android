@@ -1458,4 +1458,78 @@ class UrlSanitizerTest {
         }
         assertEquals("note **** end", UrlSanitizer.redactLog("note p@ss-hunter2! end"))
     }
+
+    /** The by-value pattern as it was before cc8y: a word check on every alternative. The reference for the test below. */
+    private fun oneCheckPerSecret(forms: List<String>) = Regex(
+        forms.joinToString("|") { form ->
+            (if (form.first().isLetterOrDigit()) """(?:(?<![A-Za-z0-9])|(?<=\\[nrtbf])|(?<=\\u[0-9A-Fa-f]{4}))""" else "") +
+                Regex.escape(form) + if (form.last().isLetterOrDigit()) "(?![A-Za-z0-9])" else ""
+        },
+    )
+
+    /** Saved forms as [UrlSanitizer.rememberSecrets] builds them: as written, URL-encoded, JSON-escaped, longest first. */
+    private fun formsOf(secrets: List<String>) = secrets.filter { it.length >= 4 }.flatMap { s ->
+        val encoded = java.net.URLEncoder.encode(s, "UTF-8")
+        listOf(s, encoded, encoded.replace("+", "%20"), s.replace("\\", "\\\\").replace("\"", "\\\""))
+    }.distinct().sortedByDescending { it.length }
+
+    @Test
+    fun `the by-value pattern hides exactly what one check per secret hid (cc8y)`() {
+        val rnd = kotlin.random.Random(149)
+        val chars = "aZ09_-@!.% \\\"é/:=&"
+        val keyWords = listOf("live", "token", "pass", "user", "hunter2", "1234", "p@ss", "@@@@", "ab_c")
+        fun piece() = when (rnd.nextInt(3)) {
+            0 -> keyWords.random(rnd)
+            else -> (1..rnd.nextInt(1, 7)).map { chars[rnd.nextInt(chars.length)] }.joinToString("")
+        }
+        var cases = 0
+        repeat(3_000) {
+            val secrets = mutableListOf<String>()
+            repeat(rnd.nextInt(1, 9)) {
+                val base = if (secrets.isNotEmpty() && rnd.nextBoolean()) secrets.random(rnd) else ""
+                secrets += when (rnd.nextInt(3)) {
+                    0 -> base + piece() // longer than one already saved
+                    1 -> piece() + base
+                    else -> (base + piece() + piece()).let { it.take(rnd.nextInt(1, it.length + 1)) } // a prefix
+                }
+            }
+            val forms = formsOf(secrets)
+            if (forms.isEmpty()) return@repeat
+            val (words, others) = forms.partition { f -> f.all { it.isLetterOrDigit() || it == '_' } }
+            val texts = (1..5).map {
+                (1..rnd.nextInt(1, 12)).joinToString("") {
+                    when (rnd.nextInt(6)) {
+                        0, 1 -> forms.random(rnd).let { f -> if (rnd.nextBoolean()) f else f.take(rnd.nextInt(1, f.length + 1)) }
+                        2 -> listOf("\\n", "\\t", "\\u00e9", " ", "x", "9", "%", "\\").random(rnd)
+                        else -> piece()
+                    }
+                }
+            }
+            for (list in listOf(forms, words, others).filter { it.isNotEmpty() }) {
+                val old = oneCheckPerSecret(list)
+                val new = UrlSanitizer.secretAlternation(list)!!
+                for (text in texts) {
+                    assertEquals("$list over '$text'", old.replace(text, "****"), new.replace(text, "****"))
+                    cases++
+                }
+            }
+        }
+        assertTrue("only $cases cases", cases > 20_000)
+    }
+
+    @Test
+    fun `200 saved forms over 2 MB clean in well under a second (cc8y)`() {
+        val rnd = kotlin.random.Random(7)
+        val forms = (1..200).map { i ->
+            (if (i % 3 == 0) "@" else "") + (1..rnd.nextInt(6, 14)).map { "abcdefghij0123_".random(rnd) }.joinToString("") +
+                if (i % 2 == 0) "!" else ""
+        }.distinct().sortedByDescending { it.length }
+        val pattern = UrlSanitizer.secretAlternation(forms)!!
+        val text = buildString { while (length < 2_000_000) append("GET /live/alice/x?token=abc123 HTTP/1.1 \"ok\" 200\n") }
+        pattern.replace(text.take(10_000), "****") // warm up
+        val start = System.nanoTime()
+        pattern.replace(text, "****")
+        val ms = (System.nanoTime() - start) / 1_000_000
+        assertTrue("took $ms ms", ms < 3_000) // ~13.9 s before cc8y; generous for slow CI
+    }
 }

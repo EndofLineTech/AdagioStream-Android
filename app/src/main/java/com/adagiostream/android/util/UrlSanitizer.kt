@@ -211,23 +211,34 @@ object UrlSanitizer {
                 }.distinct().sortedByDescending { it.length }
                 if (forms.isEmpty()) return null
                 val (words, others) = forms.partition { form -> form.all { it.isLetterOrDigit() || it == '_' } }
-                return Secrets(alternation(others), alternation(words))
+                return Secrets(secretAlternation(others), secretAlternation(words))
             }
-
-            /**
-             * A whole word where it starts or ends with a letter or digit: not after one, unless that is a JSON escape's
-             * (`\nhunter2`), and not before one.
-             */
-            private fun alternation(forms: List<String>): Regex? = if (forms.isEmpty()) null else Regex(
-                forms.joinToString("|") { form ->
-                    (if (form.first().isLetterOrDigit()) WORD_START else "") + Regex.escape(form) +
-                        if (form.last().isLetterOrDigit()) "(?![A-Za-z0-9])" else ""
-                },
-            )
-
-            private const val WORD_START = """(?:(?<![A-Za-z0-9])|(?<=\\[nrtbf])|(?<=\\u[0-9A-Fa-f]{4}))"""
         }
     }
+
+    /**
+     * A whole word where it starts or ends with a letter or digit: not after one, unless that is a JSON escape's
+     * (`\nhunter2`), and not before one. [forms] longest first, so a longer secret wins over a shorter one it starts
+     * with (alternation takes the first that matches, not the longest).
+     * One [WORD_START] for all forms that start with a letter or digit, not one per form: checked at every char, it
+     * made 200 forms over 2 MB take 14 s. Each form keeps its own end check, in the same order, and the two groups never
+     * match at the same place (one starts with a letter or digit, the other not), so the same text is hidden.
+     */
+    internal fun secretAlternation(forms: List<String>): Regex? {
+        if (forms.isEmpty()) return null
+        fun alternatives(group: List<String>) = group.joinToString("|") { form ->
+            Regex.escape(form) + if (form.last().isLetterOrDigit()) "(?![A-Za-z0-9])" else ""
+        }
+        val (words, symbols) = forms.partition { it.first().isLetterOrDigit() }
+        return Regex(
+            listOfNotNull(
+                words.takeIf { it.isNotEmpty() }?.let { "$WORD_START(?:${alternatives(it)})" },
+                symbols.takeIf { it.isNotEmpty() }?.let { alternatives(it) },
+            ).joinToString("|"),
+        )
+    }
+
+    private const val WORD_START = """(?:(?<![A-Za-z0-9])|(?<=\\[nrtbf])|(?<=\\u[0-9A-Fa-f]{4}))"""
 
     private const val MIN_SECRET = 4
 
