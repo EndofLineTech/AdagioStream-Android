@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.IOException
 import java.net.URLDecoder
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -72,7 +73,15 @@ class CustomPlaylistManager @Inject constructor(
     private suspend fun read() {
         persistenceService.loadCustomPlaylistsResult()
             .onSuccess { stored ->
-                val renamed = withoutLoginNames(stored)
+                // ey3n: not an entry an old favourite still names, which would no longer match it (and when they
+                // can't be read, none): renamed at a read after the favourites are matched by channel.
+                val pending = try {
+                    persistenceService.pendingOldFavorites()
+                } catch (_: IOException) {
+                    // Only a file that can't be read for the moment; a broken one reads as empty (readList).
+                    null
+                }
+                val renamed = if (pending == null) stored else withoutLoginNames(stored, pending)
                 _playlists.value = renamed
                 unread = false
                 _loadError.value = null
@@ -281,13 +290,16 @@ class CustomPlaylistManager @Inject constructor(
         /**
          * Builds before tkxx could name a shared stream `user:pass@host` (beads_adagio-t1vs, iOS j43s). Such a name
          * gets the one a share gets now; only the name changes, and a second run changes nothing. For every reader of
-         * the stored playlists: the manager's read, and Export My Data's.
+         * the stored playlists: the manager's read, and Export My Data's. Not an entry that is one of the old
+         * favourites [keep] (`name|stream address`), which match by that name (ey3n).
          */
-        fun withoutLoginNames(playlists: List<CustomPlaylist>): List<CustomPlaylist> = playlists.map { p ->
+        fun withoutLoginNames(playlists: List<CustomPlaylist>, keep: List<String> = emptyList()): List<CustomPlaylist> = playlists.map { p ->
             p.copy(groups = p.groups.map { g ->
                 g.copy(entries = g.entries.map { e ->
                     val name = defaultStreamName(e.streamURL)
-                    if (e.name != name && holdsLogin(e.name, e.streamURL)) e.copy(name = name) else e
+                    // As AccountManager.oldKeys: the address as it is, or decoded.
+                    val named = "${e.name}|${e.streamURL}" in keep || "${e.name}|${decoded(e.streamURL)}" in keep
+                    if (e.name != name && !named && holdsLogin(e.name, e.streamURL)) e.copy(name = name) else e
                 })
             })
         }

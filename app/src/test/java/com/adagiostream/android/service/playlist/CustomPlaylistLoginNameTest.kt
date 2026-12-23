@@ -110,9 +110,14 @@ class CustomPlaylistLoginNameTest {
         }
     }
 
-    private fun persistence(stored: List<CustomPlaylist>, save: (List<CustomPlaylist>) -> Unit = {}) =
+    private fun persistence(
+        stored: List<CustomPlaylist>,
+        pending: () -> List<String> = { emptyList() },
+        save: (List<CustomPlaylist>) -> Unit = {},
+    ) =
         mockk<PersistenceService> {
             coEvery { loadCustomPlaylistsResult() } answers { Result.success(stored) }
+            coEvery { pendingOldFavorites() } answers { pending() }
             coEvery { saveCustomPlaylists(any()) } answers { save(firstArg()) }
         }
 
@@ -120,7 +125,7 @@ class CustomPlaylistLoginNameTest {
     fun `load shows and saves the renamed playlists once`() = runTest {
         val input = stored()
         val saved = mutableListOf<List<CustomPlaylist>>()
-        val manager = CustomPlaylistManager(persistence(input) { saved += it }, RuntimeEnvironment.getApplication())
+        val manager = CustomPlaylistManager(persistence(input, save = { saved += it }), RuntimeEnvironment.getApplication())
 
         assertNotEquals(input, expected(input))
         assertEquals(expected(input), manager.playlists.value)
@@ -142,10 +147,10 @@ class CustomPlaylistLoginNameTest {
         val input = stored()
         var onDisk = input
         var full = true
-        val persistence = persistence(input) {
+        val persistence = persistence(input, save = {
             if (full) throw IOException("https://user:pass@example.com")
             onDisk = it
-        }
+        })
         val manager = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
 
         assertEquals(input, onDisk)
@@ -160,5 +165,19 @@ class CustomPlaylistLoginNameTest {
         val next = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
         assertEquals(expected(input), next.playlists.value)
         assertEquals(expected(input), onDisk)
+    }
+
+    /** ey3n: an entry an old favourite names by `name|stream address` keeps its name until that is matched. */
+    @Test
+    fun `an entry an old favourite names, or any while they can't be read, keeps its name for now`() = runTest {
+        val input = stored()
+        val favourite = renames[0].first
+        val kept = CustomPlaylistManager(persistence(input, pending = { listOf("${favourite.name}|${favourite.streamURL}") }), RuntimeEnvironment.getApplication())
+        val keptName = kept.playlists.value[0].groups[0].entries
+        assertEquals(favourite.name, keptName[0].name)
+        assertEquals(expected(input)[0].groups[0].entries.drop(1), keptName.drop(1))
+
+        val unreadable = CustomPlaylistManager(persistence(input, pending = { throw IOException("unreadable") }), RuntimeEnvironment.getApplication())
+        assertEquals(input, unreadable.playlists.value)
     }
 }

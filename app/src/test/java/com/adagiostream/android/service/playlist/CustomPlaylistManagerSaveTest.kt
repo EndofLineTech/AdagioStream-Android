@@ -37,6 +37,7 @@ class CustomPlaylistManagerSaveTest {
         var full = true
         val persistence = mockk<PersistenceService> {
             coEvery { loadCustomPlaylistsResult() } answers { Result.success(stored) }
+            coEvery { pendingOldFavorites() } returns emptyList()
             coEvery { saveCustomPlaylists(any()) } answers {
                 if (full) throw IOException("https://u:p@secret.example")
                 stored = firstArg()
@@ -63,6 +64,7 @@ class CustomPlaylistManagerSaveTest {
         val read = CompletableDeferred<Unit>()
         val persistence = mockk<PersistenceService> {
             coEvery { loadCustomPlaylistsResult() } coAnswers { onDisk.let { read.await(); Result.success(it) } }
+            coEvery { pendingOldFavorites() } returns emptyList()
             coEvery { saveCustomPlaylists(any()) } answers { onDisk = firstArg() }
         }
         val manager = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
@@ -84,6 +86,7 @@ class CustomPlaylistManagerSaveTest {
         val firstSave = CompletableDeferred<Unit>()
         val persistence = mockk<PersistenceService> {
             coEvery { loadCustomPlaylistsResult() } answers { Result.success(onDisk) }
+            coEvery { pendingOldFavorites() } returns emptyList()
             coEvery { saveCustomPlaylists(any()) } coAnswers {
                 if (!firstSave.isCompleted) {
                     firstSave.await()
@@ -107,6 +110,7 @@ class CustomPlaylistManagerSaveTest {
         val save = CompletableDeferred<Unit>()
         val persistence = mockk<PersistenceService> {
             coEvery { loadCustomPlaylistsResult() } answers { Result.success(onDisk) }
+            coEvery { pendingOldFavorites() } returns emptyList()
             coEvery { saveCustomPlaylists(any()) } coAnswers {
                 save.await()
                 onDisk = firstArg()
@@ -126,6 +130,7 @@ class CustomPlaylistManagerSaveTest {
 
     private fun persistence(read: () -> Result<List<CustomPlaylist>>) = mockk<PersistenceService> {
         coEvery { loadCustomPlaylistsResult() } answers { read() }
+        coEvery { pendingOldFavorites() } returns emptyList()
         coEvery { saveCustomPlaylists(any()) } answers { onDisk = firstArg() }
     }
 
@@ -167,6 +172,7 @@ class CustomPlaylistManagerSaveTest {
         var full = true
         val persistence = mockk<PersistenceService> {
             coEvery { loadCustomPlaylistsResult() } answers { Result.success(onDisk) }
+            coEvery { pendingOldFavorites() } returns emptyList()
             coEvery { saveCustomPlaylists(any()) } answers {
                 if (full) throw IOException("full")
                 onDisk = firstArg()
@@ -196,6 +202,7 @@ class CustomPlaylistManagerSaveTest {
         var full = true
         val persistence = mockk<PersistenceService> {
             coEvery { loadCustomPlaylistsResult() } answers { Result.success(onDisk) }
+            coEvery { pendingOldFavorites() } returns emptyList()
             coEvery { saveCustomPlaylists(any()) } answers {
                 if (full) throw IOException("full")
                 onDisk = firstArg()
@@ -238,6 +245,7 @@ class CustomPlaylistManagerSaveTest {
         var saves = 0
         val persistence = mockk<PersistenceService> {
             coEvery { loadCustomPlaylistsResult() } answers { Result.success(onDisk) }
+            coEvery { pendingOldFavorites() } returns emptyList()
             coEvery { saveCustomPlaylists(any()) } answers {
                 saves++
                 if (full) throw IOException("full")

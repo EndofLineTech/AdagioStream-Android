@@ -40,6 +40,7 @@ class ShareReceiverScreenTest {
     private val manager = CustomPlaylistManager(
         mockk<PersistenceService> {
             coEvery { loadCustomPlaylistsResult() } answers { Result.success(onDisk) }
+            coEvery { pendingOldFavorites() } returns emptyList()
             coEvery { saveCustomPlaylists(any()) } answers {
                 if (full) throw IOException("full")
                 onDisk = firstArg()

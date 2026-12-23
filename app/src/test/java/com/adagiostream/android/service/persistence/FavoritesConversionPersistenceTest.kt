@@ -105,4 +105,18 @@ class FavoritesConversionPersistenceTest {
         val aside = context.noBackupFilesDir.listFiles().orEmpty().filter { it.name.startsWith("favorites.json.") }
         assertEquals(listOf("[\"broken"), aside.map { it.readText() })
     }
+
+    /** ey3n: what a playlist entry's rename waits for. */
+    @Test
+    fun `the old favourites not matched yet are the old file, then the kept ones still named`() = runTest {
+        assertEquals(emptyList<String>(), service.pendingOldFavorites())
+        oldFile.writeText(oldText)
+        assertEquals(service.loadFavoriteIds(), service.pendingOldFavorites())
+
+        service.convertFavorites(listOf("a:1", "old:1"))
+        assertEquals(listOf("Gone|http://h.example/live/fan/made-up-pw/9.ts"), service.pendingOldFavorites())
+
+        service.saveFavoriteIds(listOf("a:1", "a:9"))
+        assertEquals(emptyList<String>(), service.pendingOldFavorites())
+    }
 }

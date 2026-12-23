@@ -405,6 +405,21 @@ class PersistenceService(
     /** The old favourites the [OLD_FAVORITE] entries stand for; see [readList]. */
     suspend fun loadOldFavorites(): List<String> = mutex.withLock { readList(oldFavoritesCopy) }
 
+    /**
+     * The `name|stream address` favourites not matched yet: the old file until [convertFavorites], then those of
+     * the [OLD_FAVORITE] entries. A playlist entry they name keeps its name until then (ey3n). Throws as [readList].
+     */
+    suspend fun pendingOldFavorites(): List<String> = mutex.withLock {
+        when {
+            favoritesNeedConversionNow() -> readList<String>(favoritesFile)
+            !oldFavoritesCopy.exists() -> emptyList()
+            else -> {
+                val old = readList<String>(oldFavoritesCopy)
+                readList<String>(favoriteChannelsFile).mapNotNull { id -> oldFavoriteIndex(id)?.let(old::getOrNull) }
+            }
+        }
+    }
+
     /** In the form they were loaded in. */
     suspend fun saveFavoriteIds(ids: List<String>) = mutex.withLock {
         if (favoritesNeedConversionNow()) return@withLock write(favoritesFile, json.encodeToString(ids))

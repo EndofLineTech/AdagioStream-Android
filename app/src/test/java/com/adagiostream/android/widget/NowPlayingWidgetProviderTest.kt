@@ -130,6 +130,7 @@ class NowPlayingWidgetProviderTest {
             CustomPlaylist(name = "Mine", groups = listOf(CustomPlaylistGroup(name = "G", entries = listOf(entry)))),
         ))
         coEvery { saveCustomPlaylists(any()) } answers { if (saveFails) throw IOException("full") }
+        coEvery { pendingOldFavorites() } returns emptyList()
     }
 
     @Test
