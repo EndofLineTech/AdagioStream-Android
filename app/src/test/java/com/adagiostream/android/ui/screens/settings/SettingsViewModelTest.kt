@@ -589,6 +589,11 @@ class SettingsViewModelTest {
                             name = "http://mona:pw11@tv.example/x",
                             streamURL = "http://hank:123/s3cret@tv.example/x",
                         ),
+                        // Saved before tkxx: renamed in the export too, as the manager renames it on load (t1vs).
+                        com.adagiostream.android.model.CustomPlaylistEntry(
+                            name = "Kitchen olga99",
+                            streamURL = "http://olga:olga99@radio.example/k.mp3",
+                        ),
                     ),
                 ),
             ),
@@ -637,7 +642,7 @@ class SettingsViewModelTest {
         val json = requireNotNull(vm.exportJson.value)
         for (secret in listOf(
             "alice", "hunter2", "bob", "sesame", "carol", "pw3", "dave", "pw4", "erin", "pw5", "pw6", "tok1", "frank", "tok2",
-            "salt2", "gina", "s3 cret", "hank", "s3cret", "ivan", "1234#", "jill", "pw7", "kate", "pw8", "leo", "pw9", "tok3", "pw10", "mona", "pw11",
+            "salt2", "gina", "s3 cret", "hank", "s3cret", "ivan", "1234#", "jill", "pw7", "kate", "pw8", "leo", "pw9", "tok3", "pw10", "mona", "pw11", "olga",
         )) {
             assertTrue("leaked '$secret' in export", !json.contains(secret))
         }
@@ -652,6 +657,7 @@ class SettingsViewModelTest {
         assertTrue(json.contains("logos.example/cam.png"))
         assertTrue(json.contains("art.example"))
         assertTrue(json.contains("\"Cam\""))
+        assertTrue(json, json.contains("\"radio.example\""))
     }
 
     /** beads_adagio-8c9: this screen's copy is from launch, or defaults when that read failed. */
