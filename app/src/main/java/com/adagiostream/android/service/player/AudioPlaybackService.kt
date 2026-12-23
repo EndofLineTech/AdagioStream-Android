@@ -93,7 +93,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.TimeoutCancellationException
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -479,6 +479,7 @@ class AudioPlaybackService : MediaLibraryService() {
                 // Soon or not at all: not minutes into the drive, with a provider that doesn't answer (wkco).
                 withTimeout(PLAY_REQUEST_LIMIT_MS) { resumeInCarNow(askedAtMs) }
             } catch (e: Exception) {
+                if (e is CancellationException && e !is TimeoutCancellationException) throw e // a pause, or the car left
                 DebugLogger.log("Car resume failed: ${e::class.simpleName}", AUTO)
             }
         }
@@ -487,13 +488,14 @@ class AudioPlaybackService : MediaLibraryService() {
     /** Waits only for what the target needs: a book or music doesn't wait for the channels. */
     private suspend fun resumeInCarNow(askedAtMs: Long) {
         val settings = persistenceService.loadSettings()
-        if (settings.carResume == CarResume.OFF) return
+        if (settings.carResume == CarResume.OFF && settings.startupStreamID == null) return
         val target = carTarget(settings)
         // The timeout's clock stops in deep sleep.
         if (SystemClock.elapsedRealtime() - askedAtMs >= PLAY_REQUEST_LIMIT_MS) return
         val isInCall = getSystemService(AudioManager::class.java).mode != AudioManager.MODE_NORMAL
         val plays = shouldResumeInCar(
             settings.carResume,
+            isStartup = target.isStartup,
             targetExists = target.plan != ResumptionPolicy.Plan.NothingToResume,
             somethingLoaded = isSomethingLoaded(),
             isInCall = isInCall,
@@ -930,24 +932,7 @@ class AudioPlaybackService : MediaLibraryService() {
 
             if (session.isAutoCompanionController(controller)) {
                 isOpenInCar = true
-                resumeInCar()
-            }
-
-            // Auto-play startup stream on Android Auto connect if nothing is playing
-            if (vlcPlayerWrapper.playbackSource.value == null) {
-                serviceScope.launch {
-                    // As the car resume: soon or not at all (wkco).
-                    withTimeoutOrNull(PLAY_REQUEST_LIMIT_MS) { accountManager.awaitInitialLoad() } ?: return@launch
-                    val settings = persistenceService.loadSettings()
-                    val startupId = settings.startupStreamID
-                    if (startupId != null) {
-                        val channel = accountManager.visibleChannels.find { it.id == startupId }
-                        if (channel != null && !isSomethingLoaded()) {
-                            DebugLogger.log("onConnect() - auto-playing startup channel: id=${channel.id}", AUTO)
-                            start(Target(ResumptionPolicy.Plan.ResumeChannel(channel), isStartup = true))
-                        }
-                    }
-                }
+                resumeInCar() // the startup station too: only the car's, once per connection (beads_adagio-4he5)
             }
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
                 .buildUpon()

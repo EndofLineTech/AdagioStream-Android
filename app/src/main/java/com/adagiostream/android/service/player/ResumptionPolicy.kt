@@ -80,11 +80,13 @@ object ResumptionPolicy {
 
 /**
  * iOS's `carPlayResumeDecision`: what the setting wants plays only if nothing at all speaks against it. Without its
- * one-attempt input: [CarConnection.tryResume] makes the one attempt, before any of this is known.
+ * one-attempt input: [CarConnection.tryResume] makes the one attempt, before any of this is known. [isStartup]: the
+ * startup station plays whatever the setting, as on CarPlay connect (beads_adagio-4he5).
  */
 internal fun shouldResumeInCar(
     setting: CarResume,
+    isStartup: Boolean,
     targetExists: Boolean,
     somethingLoaded: Boolean,
     isInCall: Boolean,
-): Boolean = setting != CarResume.OFF && targetExists && !somethingLoaded && !isInCall
+): Boolean = (setting != CarResume.OFF || isStartup) && targetExists && !somethingLoaded && !isInCall

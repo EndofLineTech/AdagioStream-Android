@@ -215,12 +215,14 @@ class CarResumeTest {
     fun `only an unblocked attempt with a setting and a target plays`() {
         val bools = listOf(false, true)
         for (setting in CarResume.entries) for (target in bools) for (loaded in bools) for (call in bools) {
-            val expected = setting != CarResume.OFF && target && !loaded && !call
-            assertEquals(
-                "$setting target=$target loaded=$loaded call=$call",
-                expected,
-                shouldResumeInCar(setting, target, loaded, call),
-            )
+            for (startup in bools) {
+                val expected = (setting != CarResume.OFF || startup) && target && !loaded && !call
+                assertEquals(
+                    "$setting startup=$startup target=$target loaded=$loaded call=$call",
+                    expected,
+                    shouldResumeInCar(setting, startup, target, loaded, call),
+                )
+            }
         }
     }
 
@@ -309,6 +311,64 @@ class CarResumeTest {
         verify { wrapper.playStartupStation(jazz, any()) }
     }
 
+    // ---- the startup station: the car's only, once, cancellable, never a crash (beads_adagio-4he5) ----
+
+    @Test
+    fun `the startup station plays in the car with the setting off`() {
+        settings = AppSettings(startupStreamID = "x:1")
+        load(); getIn()
+        verify(exactly = 1) { wrapper.playStartupStation(jazz, any()) }
+    }
+
+    @Test
+    fun `only the car starts the startup station, once per connection`() {
+        settings = AppSettings(startupStreamID = "x:1")
+        val others = listOf(
+            "com.adagiostream.android", "com.android.systemui", "com.google.android.wearable.app",
+            "com.google.android.apps.maps", "com.waze",
+        )
+        load()
+        others.forEach(::connect)
+        assertNothingPlayed("no car")
+        car(true) // the phone is in a car, but there another app is on
+        others.forEach(::connect)
+        assertNothingPlayed("not opened in the car")
+        connect(AUTO_PACKAGE)
+        verify(exactly = 1) { wrapper.playStartupStation(jazz, any()) }
+
+        source.value = null // the user stops it
+        others.forEach(::connect)
+        connect(AUTO_PACKAGE)
+        verify(exactly = 1) { wrapper.playStartupStation(any(), any()) }
+    }
+
+    @Test
+    fun `a pause or stop ends the startup station's wait`() {
+        settings = AppSettings(startupStreamID = "x:1")
+        getIn()
+        service.onPlayerHalted(outputGone = false)
+        load()
+        assertNothingPlayed()
+    }
+
+    @Test
+    fun `a startup station that fails to start doesn't crash the app`() {
+        settings = AppSettings(startupStreamID = "x:1")
+        every { wrapper.playStartupStation(any(), any()) } throws IllegalStateException("no player")
+        // Where a coroutine's uncaught exception goes: on a phone, that ends the app.
+        val crashes = mutableListOf<Throwable>()
+        val thread = Thread.currentThread()
+        val before = thread.uncaughtExceptionHandler
+        thread.setUncaughtExceptionHandler { _, e -> crashes += e }
+        try {
+            load(); getIn()
+        } finally {
+            thread.uncaughtExceptionHandler = before
+        }
+        assertEquals(emptyList<Throwable>(), crashes)
+        assertEquals(null, source.value)
+    }
+
     @Test
     fun `a startup station that is gone leaves the setting to act`() {
         settings = AppSettings(startupStreamID = "gone", carResume = CarResume.LAST_PLAYED)
@@ -382,14 +442,16 @@ class CarResumeTest {
 
     @Test
     fun `nothing starts during a call`() {
-        settings = AppSettings(carResume = CarResume.LAST_PLAYED)
         last = LastPlayed.Channel("x:1")
         val audio = RuntimeEnvironment.getApplication().getSystemService(AudioManager::class.java)
         load()
-        for (mode in listOf(AudioManager.MODE_RINGTONE, AudioManager.MODE_IN_CALL, AudioManager.MODE_IN_COMMUNICATION)) {
-            audio.mode = mode
-            getIn(); car(false)
-            assertNothingPlayed("mode $mode")
+        for (s in listOf(AppSettings(carResume = CarResume.LAST_PLAYED), AppSettings(startupStreamID = "x:2"))) {
+            settings = s
+            for (mode in listOf(AudioManager.MODE_RINGTONE, AudioManager.MODE_IN_CALL, AudioManager.MODE_IN_COMMUNICATION)) {
+                audio.mode = mode
+                getIn(); car(false)
+                assertNothingPlayed("$s mode $mode")
+            }
         }
     }
 
