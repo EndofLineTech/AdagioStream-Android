@@ -92,7 +92,7 @@ class SafeStorageTest {
         )
         val secrets = listOf("zedd", "Pw0rd!", "m3uUser", "m3u Pass", "epgTok9", "xtUser7", "xtPass 7", "subPass9", "accTok1", "refTok1")
         val text = { secrets.joinToString(" | ") { "/$it/" } }
-        val sanitize = { s: String -> com.adagiostream.android.util.UrlSanitizer.redact(s) }
+        val sanitize = { s: String -> com.adagiostream.android.util.UrlSanitizer.redactLog(s) }
 
         service.saveAccounts(accounts)
         secrets.forEach { assertFalse(it, sanitize(text()).contains(it)) }
@@ -111,14 +111,65 @@ class SafeStorageTest {
             Account("a", "A", AccountType.Audiobookshelf("https://absHost3:absHostPw3@abs.example", null, "accTok1", null)),
             Account("m", "M", AccountType.M3U("http://tv.example/get.php?apikey=apiKey55&mac=00ab11cd")),
         )
-        val sanitize = { t: String -> com.adagiostream.android.util.UrlSanitizer.redact(t) }
-        val secrets = listOf("hostUsr1", "hostPw1", "subHost2", "subHostPw2", "absHost3", "absHostPw3", "xtPass77", "apiKey55", "00ab11cd")
+        val sanitize = { t: String -> com.adagiostream.android.util.UrlSanitizer.redactLog(t) }
+        val secrets = listOf("hostUsr1", "hostPw1", "subHost2", "subHostPw2", "absHost3", "absHostPw3", "xtUser7", "xtPass77", "apiKey55", "00ab11cd")
         service.saveAccounts(accounts)
         secrets.forEach { assertFalse(it, sanitize("/$it/").contains(it)) }
 
         blockWritesOf("accounts_v2.enc")
-        assertNotNull(storageError { service.saveAccounts(listOf(m3u)) })
-        secrets.forEach { assertFalse(it, sanitize("/$it/").contains(it)) }
+        val tried = Account("t", "T", AccountType.XtreamCodes("http://t.example", "triedUsr", "triedPw1"))
+        assertNotNull(storageError { service.saveAccounts(listOf(m3u, tried)) })
+        (secrets + "triedUsr" + "triedPw1").forEach { assertFalse(it, sanitize("/$it/").contains(it)) }
+    }
+
+    private val sanitizer = com.adagiostream.android.util.UrlSanitizer
+    private val logFile get() = File(context.filesDir, "adagiostream-debug.log")
+
+    @Test
+    fun `a save that drops an account's secrets cleans them out of the log first (i950)`() = runTest {
+        com.adagiostream.android.util.DebugLogger.init(context)
+        val kept = Account("k", "K", AccountType.XtreamCodes("http://k.example", "keptUsr1", "keptPw11"))
+        val gone = Account("g", "G", AccountType.XtreamCodes("http://g.example", "goneUsr1", "gonePw11"))
+        service.saveAccounts(listOf(kept, gone))
+        logFile.writeText("[t] test goneUsr1 gonePw11 keptPw11\n")
+
+        service.saveAccounts(listOf(kept.copy(type = AccountType.XtreamCodes("http://k.example", "keptUsr1", "newPw111"))))
+
+        assertEquals("[t] test **** **** ****\n", com.adagiostream.android.util.DebugLogger.shareableLogFile()!!.readText())
+        assertEquals("goneUsr1 keptPw11 **** ****", sanitizer.redactLog("goneUsr1 keptPw11 keptUsr1 newPw111"))
+        logFile.delete()
+    }
+
+    @Test
+    fun `a save cancelled while it writes still hides the new secrets and drops the old (i950)`() = runTest {
+        val io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+        val service = PersistenceService(context, json, isUpgradeInstall = { false }, ioDispatcher = io)
+        service.saveAccounts(listOf(Account("o", "O", AccountType.Subsonic("https://s.example", "u", "oldPw111"))))
+        val saving = launch(UnconfinedTestDispatcher(testScheduler)) {
+            service.saveAccounts(listOf(Account("n", "N", AccountType.Subsonic("https://s.example", "u", "newPw111"))))
+        }
+        saving.cancel() // the write is waiting for its thread
+        saving.join()
+        assertEquals("oldPw111 ****", sanitizer.redactLog("oldPw111 newPw111"))
+    }
+
+    @Test
+    fun `a login with a raw slash, hash or question mark in a host is remembered (i950)`() = runTest {
+        service.saveAccounts(listOf(Account("x", "X", AccountType.XtreamCodes("http://hostUsr9:pa/ss#9?@xt.example", "u", "xtPass77"))))
+        assertEquals("a **** ****", sanitizer.redactLog("a hostUsr9 pa/ss#9?"))
+    }
+
+    @Test
+    fun `a parameter that only ends in a login name keeps a short value out of the secrets (i950)`() = runTest {
+        service.saveAccounts(listOf(Account("m", "M", AccountType.M3U("http://tv.example/get.php?bypass=true&sortkey=name&apikey=apiKey55&x_sid=sid9"))))
+        assertEquals("true name **** ****", sanitizer.redactLog("true name apiKey55 sid9"))
+    }
+
+    @Test
+    fun `the stored accounts' secrets are known before the first load (i950)`() {
+        writeAccountsFile(json.encodeToString(listOf(Account("x", "X", AccountType.XtreamCodes("http://x.example", "earlyUsr", "earlyPw1")))))
+        service.rememberStoredSecrets()
+        assertEquals("**** ****", sanitizer.redactLog("earlyUsr earlyPw1"))
     }
 
     @Test

@@ -139,7 +139,7 @@ class DebugLoggerTest {
         var level: Throwable = IllegalStateException("bottom")
         repeat(10) { val up = IllegalStateException("level $it"); repeat(10) { up.addSuppressed(level) }; level = up }
         val top = RuntimeException("token=tok999").apply { addSuppressed(level) }
-        DebugLogger.withoutLogins(top)
+        assertEquals("java.lang.RuntimeException: token=****", DebugLogger.withoutLogins(top).toString())
 
         // Many distinct ones: kept within a budget.
         val wide = RuntimeException("token=tok999").apply { repeat(500) { addSuppressed(IllegalStateException("s$it")) } }
@@ -181,5 +181,40 @@ class DebugLoggerTest {
             DebugLogger.executor = writer
             DebugLogger.isEnabled = false
         }
+    }
+
+    @org.junit.After
+    fun forgetSecrets() = UrlSanitizer.rememberSecrets(emptyList())
+
+    @Test
+    fun `the log files are cleaned of secrets about to be forgotten, before a share reads them (i950)`() {
+        val context = RuntimeEnvironment.getApplication()
+        DebugLogger.init(context)
+        val log = File(context.filesDir, "adagiostream-debug.log").apply { writeText("[t] test gone1234 ok\n[t] /live/alice/s3cret/1.ts\n") }
+        val prev = File(context.filesDir, "adagiostream-debug-prev.log").apply { writeText("[t] older gone1234\n") }
+
+        DebugLogger.cleanFiles(UrlSanitizer.logCleaner(listOf("gone1234")))
+        val shared = DebugLogger.shareableLogFile()!!.readText()
+
+        assertEquals("[t] test **** ok\n[t] /live/****/****/1.ts\n", shared)
+        assertEquals("[t] test **** ok\n[t] /live/alice/s3cret/1.ts\n", log.readText())
+        assertEquals("[t] older ****\n", prev.readText())
+        prev.delete()
+    }
+
+    @Test
+    fun `a crash's thread name and long messages are cleaned, the messages within a budget (i950)`() {
+        val context = RuntimeEnvironment.getApplication()
+        DebugLogger.init(context)
+        val log = File(context.filesDir, "adagiostream-debug.log").apply { delete() }
+        UrlSanitizer.rememberSecrets(listOf("thrd5ecret"))
+        DebugLogger.logCrash(Thread("load thrd5ecret ?token=tok999"), RuntimeException("x"))
+        val text = log.readText()
+        assertFalse(text, text.contains("thrd5ecret") || text.contains("tok999"))
+
+        val long = RuntimeException("token=tok999 " + "word ".repeat(3_000))
+        val safe = DebugLogger.withoutLogins(long)
+        assertFalse(safe.toString().contains("tok999"))
+        assertTrue(safe.toString().length < 10_000)
     }
 }

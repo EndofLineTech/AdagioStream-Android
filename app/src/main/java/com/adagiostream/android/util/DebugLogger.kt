@@ -52,7 +52,7 @@ object DebugLogger {
         if (!isEnabled) return
         val timestamp = dateFormat.format(Date())
         val caller = tag ?: inferCaller()
-        val redacted = UrlSanitizer.redact(message)
+        val redacted = UrlSanitizer.redactLog(message)
         val entry = "[$timestamp] [${category.label}] [$caller] $redacted\n"
 
         // Also emit to logcat for real-time viewing
@@ -85,7 +85,7 @@ object DebugLogger {
 
         val timestamp = dateFormat.format(Date())
         val stack = crashStack(throwable)
-        val entry = "[$timestamp] [CRASH] [thread=${thread.name}]\n$stack\n"
+        val entry = "[$timestamp] [CRASH] [thread=${UrlSanitizer.redactLog(thread.name)}]\n$stack\n"
 
         Log.e("Adagio/CRASH", stack)
 
@@ -127,7 +127,7 @@ object DebugLogger {
 
     /** Redacted stack trace; feeds both the crash logcat line and the log file. */
     internal fun crashStack(throwable: Throwable): String =
-        UrlSanitizer.redact(StringWriter().also { throwable.printStackTrace(PrintWriter(it)) }.toString())
+        UrlSanitizer.redactLog(StringWriter().also { throwable.printStackTrace(PrintWriter(it)) }.toString())
 
     /**
      * [t] for a log line that isn't a crash: each class and frame, of its causes and suppressed ones too, and no
@@ -151,14 +151,24 @@ object DebugLogger {
      */
     internal fun withoutLogins(t: Throwable): Throwable {
         val stack = t.stackTraceToString()
-        return if (UrlSanitizer.redact(stack) == stack) t else RedactedCrash(t, Collections.newSetFromMap(IdentityHashMap()))
+        return if (UrlSanitizer.redactLog(stack) == stack) t else RedactedCrash(t, Collections.newSetFromMap(IdentityHashMap()))
     }
 
     /** At most this many throwables in a cleaned crash: a cycle or a wide tree must not hang the crashing thread. */
     private const val MAX_THROWABLES = 50
 
+    /**
+     * A throwable's text cleaned on the crashing thread: at most this long, so [MAX_THROWABLES] of them stay quick. A
+     * longer one is cut, and its last line group hidden.
+     */
+    private const val MAX_CRASH_TEXT = 4_096
+
+    private fun crashText(t: Throwable): String = t.toString().let {
+        if (it.length > MAX_CRASH_TEXT) UrlSanitizer.redactLog(it.take(MAX_CRASH_TEXT), cutOff = true) else UrlSanitizer.redactLog(it)
+    }
+
     /** [seen]: every throwable copied so far, so each is copied once, and a budget. */
-    private class RedactedCrash(t: Throwable, seen: MutableSet<Throwable>) : Throwable(UrlSanitizer.redact(t.toString())) {
+    private class RedactedCrash(t: Throwable, seen: MutableSet<Throwable>) : Throwable(crashText(t)) {
         init {
             seen += t
             stackTrace = t.stackTrace
@@ -193,18 +203,49 @@ object DebugLogger {
      * Redacted copy of the log for sharing, so lines written before a redactor fix never leave the device raw.
      * Does file IO (≤2 MB); call off the main thread.
      */
-    fun shareableLogFile(): File? {
-        val source = logFile() ?: return null
-        return try {
+    fun shareableLogFile(): File? = afterWrites {
+        val source = logFile() ?: return@afterWrites null
+        try {
             // Line by line: the cleaner cuts long text, and a line it can't clean hides only itself.
             // ponytail: a login an older build split over two raw lines isn't joined here; a saved one is hidden by value.
             File(source.parentFile, SHARE_LOG_FILE).apply {
-                bufferedWriter().use { out -> source.forEachLine { out.write(UrlSanitizer.redact(it)); out.write("\n") } }
+                bufferedWriter().use { out -> source.forEachLine { out.write(UrlSanitizer.redactLog(it)); out.write("\n") } }
             }
         } catch (e: Exception) {
             Log.w(TAG, "Failed to prepare shareable log: ${e.javaClass.simpleName}")
             null
         }
+    }
+
+    /**
+     * Cleans the log files again with [clean], after the writes queued before: for secrets the cleaner is about to
+     * forget, which older lines can still hold (i950). A file that can't be cleaned is deleted.
+     */
+    fun cleanFiles(clean: (String) -> String) = write {
+        val dir = logDir ?: return@write
+        for (name in listOf(LOG_FILE, PREV_LOG_FILE)) {
+            val file = File(dir, name)
+            if (!file.exists()) continue
+            val cleaned = File(dir, "$name.tmp")
+            try {
+                cleaned.bufferedWriter().use { out -> file.forEachLine { out.write(clean(it)); out.write("\n") } }
+                if (!cleaned.renameTo(file)) throw java.io.IOException("not renamed")
+            } catch (e: Exception) {
+                cleaned.delete()
+                file.delete()
+                Log.w(TAG, "Log file deleted: it could not be cleaned (${e.javaClass.simpleName})")
+            }
+        }
+    }
+
+    /** [block] after the writes queued before it, so it reads a file they have cleaned; here if the writer is stopped. */
+    private fun afterWrites(block: () -> File?): File? = try {
+        executor.submit(java.util.concurrent.Callable(block)).get()
+    } catch (_: RejectedExecutionException) {
+        block()
+    } catch (e: Exception) {
+        Log.w(TAG, "Failed to prepare shareable log: ${e.javaClass.simpleName}")
+        null
     }
 
     fun clearLogs() {
