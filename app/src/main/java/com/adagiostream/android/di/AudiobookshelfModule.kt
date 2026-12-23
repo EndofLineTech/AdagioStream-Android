@@ -1,6 +1,7 @@
 package com.adagiostream.android.di
 
 import android.content.Context
+import android.media.AudioManager
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.service.account.AccountManager
 import com.adagiostream.android.service.audiobookshelf.ABSProgressSyncQueue
@@ -83,6 +84,7 @@ object AudiobookshelfModule {
         persistenceService: PersistenceService,
         accountManager: Lazy<AccountManager>,
         offlineBooks: OfflineAudiobookSource,
+        @ApplicationContext context: Context,
     ): AudiobookPlaybackCoordinator {
         val tokenPersistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         return AudiobookPlaybackCoordinator(
@@ -106,6 +108,7 @@ object AudiobookshelfModule {
                 }
             },
             offlineBooks = offlineBooks,
+            isInCall = { context.getSystemService(AudioManager::class.java).mode != AudioManager.MODE_NORMAL },
         ).also {
             wrapper.isOpeningBook = { it.isOpening }
             wrapper.onListenerPlay = it::onListenerPlay

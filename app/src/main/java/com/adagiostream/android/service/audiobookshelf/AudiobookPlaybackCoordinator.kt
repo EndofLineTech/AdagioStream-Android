@@ -90,6 +90,8 @@ class AudiobookPlaybackCoordinator(
     /** Where [player] lives; [scope] and callers may be on any thread. */
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     internal val clock: () -> Long = System::currentTimeMillis,
+    /** A phone or VoIP call is on: what nobody tapped must not start in it (beads_adagio-noqh). */
+    private val isInCall: () -> Boolean = { false },
 ) {
 
     companion object {
@@ -238,10 +240,13 @@ class AudiobookPlaybackCoordinator(
         /** Call on [mainDispatcher], right before acting on it. */
         fun isWanted(): Boolean = isLast() && !isHeld() && clock() < deadline
 
-        /** [isWanted] for a play that is ready. One that is held is kept now: play can come at any moment. */
+        /**
+         * [isWanted] for a play that is ready. One that is held is kept now: play can come at any moment. One that
+         * nobody tapped checks for a call again: one may have begun during the fetch, as on iOS (beads_adagio-noqh).
+         */
         fun mayStart(): Boolean {
             if (choice != null && isLast() && isHeld()) held = this
-            return isWanted()
+            return isWanted() && !(isUnasked && isInCall())
         }
 
         /** A finished item starts over only when the listener chooses it (parity-t68.66). [place]: where it would go on. */
