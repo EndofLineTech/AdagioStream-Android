@@ -14,7 +14,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
  * SEPARATE from the JSON [com.adagiostream.android.service.persistence.PersistenceService]
  * (accounts/settings/IPTV), per the ratified baw.1.1 decision.
  *
- * Version 2 adds `audiobook_downloads`; version 3 keys it per account (beads_adagio-aqd3). `exportSchema = true` writes the schema
+ * Version 2 adds `audiobook_downloads`; version 3 keys it per account (beads_adagio-aqd3); version 4 adds whose place
+ * each download's is (beads_adagio-y99u). `exportSchema = true` writes the schema
  * JSON under `app/schemas/` so each change ships with a diffable migration.
  * Foreign keys are enabled via the open callback so CASCADE deletes actually
  * fire on SQLite.
@@ -27,7 +28,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DownloadEntity::class,
         AudiobookDownloadEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class NavidromeCacheDatabase : RoomDatabase() {
@@ -110,6 +111,18 @@ abstract class NavidromeCacheDatabase : RoomDatabase() {
         }
 
         /**
+         * v3 → v4 (beads_adagio-y99u): `placeUser`, whose place a download's `currentTime` is. Nullable, no default,
+         * no backfill: every existing place is kept, with no user, which means the account's current user's. Rows and
+         * files are untouched. Undo: a build before v4 can't open a v4 database (no way down), so drop the column
+         * by hand (SQLite 3.35+) and stamp v3.
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `audiobook_downloads` ADD COLUMN `placeUser` TEXT")
+            }
+        }
+
+        /**
          * Builds the production database. SQLite disables foreign-key enforcement
          * by default per-connection, so the callback turns it on for CASCADE.
          *
@@ -119,7 +132,7 @@ abstract class NavidromeCacheDatabase : RoomDatabase() {
          */
         fun build(context: Context, name: String = DB_NAME): NavidromeCacheDatabase =
             Room.databaseBuilder(context, NavidromeCacheDatabase::class.java, name)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .addCallback(object : RoomDatabase.Callback() {
                     override fun onOpen(db: SupportSQLiteDatabase) {
                         super.onOpen(db)

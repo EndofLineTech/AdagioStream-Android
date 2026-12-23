@@ -79,7 +79,7 @@ class NavidromeCacheMigrationTest {
         }
 
         val db = Room.databaseBuilder(RuntimeEnvironment.getApplication(), NavidromeCacheDatabase::class.java, dbName)
-            .addMigrations(NavidromeCacheDatabase.MIGRATION_1_2, NavidromeCacheDatabase.MIGRATION_2_3)
+            .addMigrations(NavidromeCacheDatabase.MIGRATION_1_2, NavidromeCacheDatabase.MIGRATION_2_3, NavidromeCacheDatabase.MIGRATION_3_4)
             .allowMainThreadQueries()
             .build()
         try {
@@ -105,6 +105,37 @@ class NavidromeCacheMigrationTest {
             dao.insertIfAbsent(AudiobookDownloadEntity(id = "book1", accountId = "acct-b", title = "Book", status = "queued", createdAt = 5, updatedAt = 5))
             assertEquals(setOf("acct-a", "acct-b"), dao.getAll().filter { it.id == "book1" }.map { it.accountId }.toSet())
             assertEquals(42.5, dao.getById("book1", "acct-a")!!.currentTime, 1e-9)
+        } finally {
+            db.close()
+        }
+    }
+
+    /** beads_adagio-y99u: every place is kept, with no user, which is the account's current user's. */
+    @Test
+    fun `3 to 4 keeps every download with its place, and no user`() = runTest {
+        createAt(3, freshFile()).use { db ->
+            db.execSQL(
+                "INSERT INTO audiobook_downloads (id, accountId, title, author, coverPath, duration, status, filesJson, " +
+                    "chaptersJson, currentTime, error, createdAt, updatedAt) VALUES " +
+                    "('book1', 'acct-a', 'Book', 'Author', '/dl/abs_book1_cover.webp', 60.0, 'completed', ?, '[]', 42.5, NULL, 1, 2), " +
+                    "('book1', 'acct-b', 'Book', NULL, NULL, 60.0, 'completed', ?, '[]', 7.0, NULL, 3, 4)",
+                arrayOf(bookFiles, bookFiles),
+            )
+        }
+        val db = NavidromeCacheDatabase.build(RuntimeEnvironment.getApplication(), dbName)
+        try {
+            val dao = db.audiobookDownloadDao()
+            assertEquals(
+                AudiobookDownloadEntity(
+                    id = "book1", accountId = "acct-a", title = "Book", author = "Author",
+                    coverPath = "/dl/abs_book1_cover.webp", duration = 60.0, status = "completed",
+                    filesJson = bookFiles, chaptersJson = "[]", currentTime = 42.5, error = null, createdAt = 1, updatedAt = 2,
+                    placeUser = null,
+                ),
+                dao.getById("book1", "acct-a"),
+            )
+            assertEquals(7.0, dao.getById("book1", "acct-b")!!.currentTime, 1e-9)
+            assertEquals(2, dao.getAll().size)
         } finally {
             db.close()
         }

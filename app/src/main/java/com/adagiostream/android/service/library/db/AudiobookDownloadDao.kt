@@ -37,9 +37,22 @@ interface AudiobookDownloadDao {
     @Query("SELECT * FROM audiobook_downloads")
     suspend fun getAll(): List<AudiobookDownloadEntity>
 
-    /** Only when the download is [accountId]'s: its place is that account's (beads_adagio-7ro9). */
-    @Query("UPDATE audiobook_downloads SET currentTime = :seconds, updatedAt = :updatedAt WHERE id = :id AND accountId = :accountId")
-    suspend fun updateCurrentTime(id: String, accountId: String, seconds: Double, updatedAt: Long)
+    /**
+     * Only when the download is [accountId]'s: its place is that account's (beads_adagio-7ro9), and [placeUser]'s, the
+     * user who heard it (beads_adagio-y99u).
+     */
+    @Query(
+        "UPDATE audiobook_downloads SET currentTime = :seconds, placeUser = :placeUser, updatedAt = :updatedAt " +
+            "WHERE id = :id AND accountId = :accountId",
+    )
+    suspend fun updateCurrentTime(id: String, accountId: String, placeUser: String, seconds: Double, updatedAt: Long)
+
+    /**
+     * [accountId]'s places with no user (saved before v4) become [placeUser]'s, the account's user before an edit to
+     * another one (beads_adagio-y99u). Places, rows and files are kept. Safe to repeat.
+     */
+    @Query("UPDATE audiobook_downloads SET placeUser = :placeUser WHERE accountId = :accountId AND placeUser IS NULL")
+    suspend fun keepPlacesWith(accountId: String, placeUser: String): Int
 
     /** "Delete All My Data": every place goes, the downloads stay (beads_adagio-6qq5). */
     @Query("UPDATE audiobook_downloads SET currentTime = 0")

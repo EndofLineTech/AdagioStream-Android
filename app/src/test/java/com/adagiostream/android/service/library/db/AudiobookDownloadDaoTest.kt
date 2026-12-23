@@ -59,17 +59,32 @@ class AudiobookDownloadDaoTest {
     @Test
     fun `updateCurrentTime persists the offline resume cache`() = runTest {
         dao.upsert(row())
-        dao.updateCurrentTime("book1", row().accountId, 250.0, 3_000L)
+        dao.updateCurrentTime("book1", row().accountId, "hash-a", 250.0, 3_000L)
         val read = dao.getById("book1", "acct1")!!
         assertEquals(250.0, read.currentTime, 1e-9)
+        assertEquals("hash-a", read.placeUser)
         assertEquals(3_000L, read.updatedAt)
     }
 
     @Test
     fun `updateCurrentTime leaves a book downloaded by another account alone`() = runTest {
         dao.upsert(row())
-        dao.updateCurrentTime("book1", "acct2", 250.0, 3_000L)
+        dao.updateCurrentTime("book1", "acct2", "hash-b", 250.0, 3_000L)
         assertEquals(row(), dao.getById("book1", "acct1"))
+    }
+
+    /** beads_adagio-y99u */
+    @Test
+    fun `keepPlacesWith gives only the account's places with no user, and keeps every place`() = runTest {
+        dao.upsert(row())
+        dao.upsert(row("book2").copy(placeUser = "hash-b"))
+        dao.upsert(row("book3").copy(accountId = "acct2"))
+        assertEquals(1, dao.keepPlacesWith("acct1", "hash-a"))
+        assertEquals(0, dao.keepPlacesWith("acct1", "hash-c")) // again: nothing more
+        assertEquals(
+            listOf(row().copy(placeUser = "hash-a"), row("book2").copy(placeUser = "hash-b"), row("book3").copy(accountId = "acct2")),
+            dao.getAll().sortedBy { it.id },
+        )
     }
 
     @Test

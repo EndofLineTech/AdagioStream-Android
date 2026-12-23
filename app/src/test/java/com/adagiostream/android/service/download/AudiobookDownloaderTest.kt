@@ -400,7 +400,7 @@ class AudiobookDownloaderTest {
     @Test
     fun `cmk6 - a place saved while the book downloads is kept`() = runTest {
         seed("acct1", place = 10.0)
-        val outcome = downloaderWhile { dao.updateCurrentTime("book1", "acct1", 120.0, 2) }.download("book1", "acct1")
+        val outcome = downloaderWhile { dao.updateCurrentTime("book1", "acct1", "", 120.0, 2) }.download("book1", "acct1")
         assertTrue(outcome is AudiobookDownloader.Outcome.Complete)
         assertEquals(120.0, dao.getById("book1", "acct1")!!.currentTime, 1e-9)
     }
@@ -408,7 +408,7 @@ class AudiobookDownloaderTest {
     @Test
     fun `cmk6 - the resume path (manifest present) keeps a place saved meanwhile`() = runTest {
         seed("acct1", place = 10.0, withManifest = true)
-        downloaderWhile { dao.updateCurrentTime("book1", "acct1", 120.0, 2) }.download("book1", "acct1")
+        downloaderWhile { dao.updateCurrentTime("book1", "acct1", "", 120.0, 2) }.download("book1", "acct1")
         val row = dao.getById("book1", "acct1")!!
         assertEquals(0, planFetches)
         assertEquals(DownloadStatus.COMPLETED, row.status)
@@ -448,7 +448,7 @@ class AudiobookDownloaderTest {
             // The save lands between the manager's read and its write.
             val racing = object : AudiobookDownloadDao by dao {
                 override suspend fun getById(id: String, accountId: String) =
-                    dao.getById(id, accountId).also { dao.updateCurrentTime(id, "acct1", 99.0, 2) }
+                    dao.getById(id, accountId).also { dao.updateCurrentTime(id, "acct1", "", 99.0, 2) }
             }
             val m = AudiobookDownloadManager(io.mockk.mockk(), racing, files, AudiobookDownloadQueue(racing)).also { it.kick = {} }
             if (episode) m.downloadEpisode(account("acct1"), "book1", "ep1") else m.download(account("acct1"), "book1")
@@ -479,7 +479,7 @@ class AudiobookDownloaderTest {
     @Test
     fun `cmk6 - a complete download stays as it is when another account asks`() = runTest {
         downloader().download("book1", "acct1")
-        dao.updateCurrentTime("book1", "acct1", 200.0, 2)
+        dao.updateCurrentTime("book1", "acct1", "", 200.0, 2)
         val before = dao.getById("book1", "acct1")!!
         manager().download(account("acct2"), "book1")
         assertEquals(before, dao.getById("book1", "acct1"))
@@ -490,7 +490,7 @@ class AudiobookDownloaderTest {
     fun `aqd3 - A then B then A keeps each account's own place`() = runTest {
         seed("acct1", place = 50.0)
         manager().download(account("acct2"), "book1")
-        dao.updateCurrentTime("book1", "acct2", 30.0, 2)
+        dao.updateCurrentTime("book1", "acct2", "", 30.0, 2)
         manager().download(account("acct1"), "book1")
         assertEquals(50.0, dao.getById("book1", "acct1")!!.currentTime, 1e-9)
         assertEquals(30.0, dao.getById("book1", "acct2")!!.currentTime, 1e-9)

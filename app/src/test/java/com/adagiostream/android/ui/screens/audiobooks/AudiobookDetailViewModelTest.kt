@@ -84,6 +84,7 @@ class AudiobookDetailViewModelTest {
         override suspend fun deleteEpisode(accountId: String, showLibraryItemId: String, episodeId: String) = Unit
         override suspend fun deleteAllForAccount(accountId: String) = Unit
         override suspend fun giveOwnerlessTo(accountId: String) = Unit
+        override suspend fun keepPlacesWith(accountId: String, user: String?) = Unit
     }
 
     @Before
