@@ -262,6 +262,58 @@ class AccountManagerAccountSafetyTest {
         assertEquals("Could not save your saved songs.", manager.error.value)
     }
 
+    // beads_adagio-uhoy: a song saved while a shared stream had its login as its name keeps no copy of that name.
+    @Test
+    fun `saved songs of an entry renamed for its login get its new name`() = runTest {
+        val entry = com.adagiostream.android.model.CustomPlaylistEntry(name = "example.com", streamURL = "http://user:pass@example.com/1.ts")
+        val playlists = MutableStateFlow(emptyList<com.adagiostream.android.model.CustomPlaylist>())
+        every { custom.playlists } returns playlists
+        var songs = listOf(saved("A").copy(channelName = "user:pass@example.com"), saved("B").copy(channelName = "Kitchen Radio"))
+        coEvery { persistence.loadLovedTracks() } answers { songs }
+        coEvery { persistence.saveLovedTracks(any()) } answers { songs = firstArg() }
+        firstRead.complete(Unit)
+        val manager = manager()
+        manager.awaitInitialLoad()
+        assertEquals(listOf("user:pass@example.com", "Kitchen Radio"), manager.lovedTracks.value.map { it.channelName })
+
+        // The playlists load after the saved songs.
+        playlists.value = listOf(com.adagiostream.android.model.CustomPlaylist(
+            name = "Mine", groups = listOf(com.adagiostream.android.model.CustomPlaylistGroup(name = "G", entries = listOf(entry))),
+        ))
+        assertEquals(listOf("example.com", "Kitchen Radio"), manager.lovedTracks.value.map { it.channelName })
+        assertEquals(manager.lovedTracks.value, songs)
+        assertEquals(listOf("A", "B"), songs.map { it.artist })
+    }
+
+    // Review of uhoy: a password alone is too likely in a channel name ("radio"); a saved song keeps its channel.
+    @Test
+    fun `a saved song whose channel name holds only an entry's password keeps it`() = runTest {
+        val entry = com.adagiostream.android.model.CustomPlaylistEntry(name = "host", streamURL = "http://dj:radio@host/x")
+        every { custom.playlists } returns MutableStateFlow(listOf(com.adagiostream.android.model.CustomPlaylist(
+            name = "Mine", groups = listOf(com.adagiostream.android.model.CustomPlaylistGroup(name = "G", entries = listOf(entry))),
+        )))
+        coEvery { persistence.loadLovedTracks() } returns listOf(saved("A").copy(channelName = "BBC Radio 2"))
+        firstRead.complete(Unit)
+        val manager = manager()
+        manager.awaitInitialLoad()
+        assertEquals(listOf("BBC Radio 2"), manager.lovedTracks.value.map { it.channelName })
+        coVerify(exactly = 0) { persistence.saveLovedTracks(any()) }
+    }
+
+    @Test
+    fun `saved songs holding no entry's login are not saved again`() = runTest {
+        val entry = com.adagiostream.android.model.CustomPlaylistEntry(name = "Kitchen Radio", streamURL = "http://user:pass@example.com/1.ts")
+        every { custom.playlists } returns MutableStateFlow(listOf(com.adagiostream.android.model.CustomPlaylist(
+            name = "Mine", groups = listOf(com.adagiostream.android.model.CustomPlaylistGroup(name = "G", entries = listOf(entry))),
+        )))
+        coEvery { persistence.loadLovedTracks() } returns listOf(saved("A").copy(channelName = "Kitchen Radio"), saved("B"))
+        firstRead.complete(Unit)
+        val manager = manager()
+        manager.awaitInitialLoad()
+        assertEquals(listOf("Kitchen Radio", "C"), manager.lovedTracks.value.map { it.channelName })
+        coVerify(exactly = 0) { persistence.saveLovedTracks(any()) }
+    }
+
     @Test
     fun `a reset during the first read does not bring the old accounts back`() = runTest {
         coEvery { persistence.loadLovedTracks() } returns listOf(saved("Old"))

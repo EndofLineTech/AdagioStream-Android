@@ -19,10 +19,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import java.io.IOException
 
 /** beads_adagio-8c9: a playlist change that can't be stored is undone and reported, and does not crash. */
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
 class CustomPlaylistManagerSaveTest {
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
@@ -38,7 +42,7 @@ class CustomPlaylistManagerSaveTest {
                 stored = firstArg()
             }
         }
-        val manager = CustomPlaylistManager(persistence)
+        val manager = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
 
         manager.createPlaylist("New")
         assertEquals(listOf("Old"), manager.playlists.value.map { it.name })
@@ -61,7 +65,7 @@ class CustomPlaylistManagerSaveTest {
             coEvery { loadCustomPlaylistsResult() } coAnswers { onDisk.let { read.await(); Result.success(it) } }
             coEvery { saveCustomPlaylists(any()) } answers { onDisk = firstArg() }
         }
-        val manager = CustomPlaylistManager(persistence)
+        val manager = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
 
         manager.renamePlaylist(old.id, "Renamed")
         val new = manager.createPlaylist("New")
@@ -88,7 +92,7 @@ class CustomPlaylistManagerSaveTest {
                 onDisk = firstArg()
             }
         }
-        val manager = CustomPlaylistManager(persistence)
+        val manager = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
 
         manager.createPlaylist("Fails")
         manager.createPlaylist("Kept")
@@ -108,7 +112,7 @@ class CustomPlaylistManagerSaveTest {
                 onDisk = firstArg()
             }
         }
-        val manager = CustomPlaylistManager(persistence)
+        val manager = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
 
         manager.createPlaylist("Before")
         val reset = launch(UnconfinedTestDispatcher(testScheduler)) { manager.resetAll() }
@@ -129,7 +133,7 @@ class CustomPlaylistManagerSaveTest {
     fun `playlists that can't be read for a moment are never replaced, and are read again at the next change`() = runTest {
         var readable = false
         val manager = CustomPlaylistManager(
-            persistence { if (readable) Result.success(onDisk) else Result.failure(IOException("busy")) },
+            persistence { if (readable) Result.success(onDisk) else Result.failure(IOException("busy")) }, RuntimeEnvironment.getApplication(),
         )
 
         manager.createPlaylist("Refused")
@@ -151,7 +155,7 @@ class CustomPlaylistManagerSaveTest {
 
     @Test
     fun `playlists that are broken for good don't keep new ones from being saved`() = runTest {
-        val manager = CustomPlaylistManager(persistence { Result.failure(SerializationException("broken")) })
+        val manager = CustomPlaylistManager(persistence { Result.failure(SerializationException("broken")) }, RuntimeEnvironment.getApplication())
         manager.createPlaylist("New")
         assertEquals(listOf("New"), onDisk.map { it.name })
         assertNull(manager.saveError.value)
@@ -168,7 +172,7 @@ class CustomPlaylistManagerSaveTest {
                 onDisk = firstArg()
             }
         }
-        val manager = CustomPlaylistManager(persistence)
+        val manager = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
         val entry = CustomPlaylistEntry(name = "Shared", streamURL = "https://a.example/1")
 
         val playlist = manager.createPlaylist("New")
@@ -197,7 +201,7 @@ class CustomPlaylistManagerSaveTest {
                 onDisk = firstArg()
             }
         }
-        val manager = CustomPlaylistManager(persistence)
+        val manager = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
         val playlist = CustomPlaylist(name = "New", groups = listOf(CustomPlaylistGroup(name = "Group")))
         val entry = CustomPlaylistEntry(name = "Shared", streamURL = "https://a.example/1")
 
@@ -212,7 +216,7 @@ class CustomPlaylistManagerSaveTest {
     /** beads_adagio-deuc.3: a screen left open on a deleted playlist is not told a save failed. */
     @Test
     fun `changing a playlist that is gone is not a save error, but adding to it is`() = runTest {
-        val manager = CustomPlaylistManager(persistence { Result.success(onDisk) })
+        val manager = CustomPlaylistManager(persistence { Result.success(onDisk) }, RuntimeEnvironment.getApplication())
 
         manager.renameGroup("g", "Renamed", "gone")
         manager.deleteGroup("g", "gone")
@@ -240,7 +244,7 @@ class CustomPlaylistManagerSaveTest {
                 onDisk = firstArg()
             }
         }
-        val manager = CustomPlaylistManager(persistence)
+        val manager = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
         manager.createPlaylist("Lost")
         assertEquals("Could not save your playlists.", manager.saveError.value)
         full = false

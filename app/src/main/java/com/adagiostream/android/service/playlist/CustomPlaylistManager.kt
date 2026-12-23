@@ -1,5 +1,6 @@
 package com.adagiostream.android.service.playlist
 
+import android.content.Context
 import com.adagiostream.android.defaultStreamName
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.CustomPlaylist
@@ -9,6 +10,8 @@ import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.unreadableMessage
 import com.adagiostream.android.util.DebugLogger
 import com.adagiostream.android.util.UrlSanitizer
+import com.adagiostream.android.widget.NowPlayingWidgetProvider
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -28,6 +31,8 @@ import javax.inject.Singleton
 @Singleton
 class CustomPlaylistManager @Inject constructor(
     private val persistenceService: PersistenceService,
+    /** For the widget's copy of an entry name (uhoy). */
+    @ApplicationContext private val context: Context,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -72,6 +77,8 @@ class CustomPlaylistManager @Inject constructor(
                 unread = false
                 _loadError.value = null
                 if (renamed == stored) return@onSuccess
+                // Before the store forgets the old names: a failed save renames again at the next read (uhoy).
+                NowPlayingWidgetProvider.renameChannel(context, renamedNames(stored, renamed))
                 // Stored in one step or not at all: on a failure the file stays as it was, and the next read renames again.
                 try {
                     persistenceService.saveCustomPlaylists(renamed)
@@ -291,7 +298,21 @@ class CustomPlaylistManager @Inject constructor(
          * path or query don't count. As iOS ShareURLValidation.nameHoldsLogin.
          * ponytail: the login ends at the first `/ ? #`, so a password with an unencoded `/` is matched only whole.
          */
-        internal fun holdsLogin(name: String, url: String): Boolean {
+        /** Old name to new name of each entry [withoutLoginNames] renamed, from [before] and its result [after]. */
+        private fun renamedNames(before: List<CustomPlaylist>, after: List<CustomPlaylist>): Map<String, String> {
+            fun names(p: List<CustomPlaylist>) = p.flatMap { it.groups }.flatMap { it.entries }.map { it.name }
+            return names(before).zip(names(after)).filter { (old, new) -> old != new }.toMap()
+        }
+
+        internal fun holdsLogin(name: String, url: String): Boolean =
+            loginPieces(url, withPassword = true).any { name.contains(it, ignoreCase = true) }
+
+        /**
+         * What of [url] counts as its login in a name, for [holdsLogin]: [url] whole, `user:password`, `user@host`,
+         * and only [withPassword], the password alone. Without it for names of other things (saved songs, uhoy), which
+         * a short word as a password ("radio") would rename.
+         */
+        internal fun loginPieces(url: String, withPassword: Boolean): List<String> {
             val authority = url.substringAfter("://", "").substringBefore('/').substringBefore('?').substringBefore('#')
             val login = authority.substringBeforeLast('@', "")
             val user = login.substringBefore(':')
@@ -299,11 +320,11 @@ class CustomPlaylistManager @Inject constructor(
             val host = UrlSanitizer.host(url) ?: authority.substringAfterLast('@')
             val pieces = mutableListOf(url)
             for ((u, p) in listOf(user to password, decoded(user) to decoded(password))) {
-                if (p.length >= MIN_PASSWORD) pieces += p
+                if (withPassword && p.length >= MIN_PASSWORD) pieces += p
                 if (u.isNotEmpty() && p.isNotEmpty()) pieces += "$u:$p"
                 if (u.isNotEmpty()) pieces += "$u@$host"
             }
-            return pieces.any { it.isNotEmpty() && name.contains(it, ignoreCase = true) }
+            return pieces.filter { it.isNotEmpty() }
         }
 
         /** `+` stays a `+`: these are addresses, not form bodies. A bad escape leaves [text] as it is. */
