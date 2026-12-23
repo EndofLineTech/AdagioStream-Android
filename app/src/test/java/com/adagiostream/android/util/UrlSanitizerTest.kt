@@ -957,6 +957,17 @@ class UrlSanitizerTest {
     }
 
     @Test
+    fun `the longest share made of at signs is checked quickly, with few login candidates (PR 136)`() {
+        val url = "http://a:" + "@".repeat(UrlSanitizer.MAX_SHARED_URL_LENGTH - 9)
+        assertEquals(url, UrlSanitizer.sharedStreamUrl(url))
+        val started = System.nanoTime()
+        assertTrue(com.adagiostream.android.service.playlist.CustomPlaylistManager.logins(url).size <= 258)
+        assertTrue(com.adagiostream.android.service.playlist.CustomPlaylistManager.loginPieces(url, withPassword = true).size < 3_000)
+        assertEquals("Shared Stream", com.adagiostream.android.sharedEntryName("a", url))
+        assertTrue("too slow", System.nanoTime() - started < 5_000_000_000L)
+    }
+
+    @Test
     fun `sharedStreamUrl finds nothing in text with no URL or more than one (b9s8)`() {
         for (t in listOf(
             "", "My Station", "ftp://h/x", "see ftp://h/x", "http://h/a http://h/b", "One http://h/a\nTwo https://h/b",

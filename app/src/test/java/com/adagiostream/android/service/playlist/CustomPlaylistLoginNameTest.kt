@@ -14,6 +14,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -119,6 +120,26 @@ class CustomPlaylistLoginNameTest {
                 assertFalse(e.name.contains(piece, ignoreCase = true))
             }
         }
+    }
+
+    @Test
+    fun `a long stored address with many at signs is checked quickly, and a password with an at under the cap is still found (PR 136)`() {
+        val long = "http://a:" + "@".repeat(65_536) + "/x"
+        val input = listOf(CustomPlaylist(name = "Mine", groups = listOf(CustomPlaylistGroup(name = "G", entries = listOf(
+            entry("Jazz", long), entry("Jazz", "http://" + "b".repeat(65_536) + ":" + "@".repeat(65_536)),
+        )))))
+        val started = System.nanoTime()
+        assertEquals(input, CustomPlaylistManager.withoutLoginNames(input))
+        // What is held: a few copies of the address, never one per at sign.
+        for (url in input[0].groups[0].entries.map { it.streamURL }) {
+            assertTrue("too much memory", CustomPlaylistManager.loginPieces(url, withPassword = true).sumOf { it.length } < 16 * url.length)
+        }
+        assertTrue("too slow", System.nanoTime() - started < 5_000_000_000L)
+
+        val password = "p@" + "s".repeat(200) + "/x"
+        val url = "http://bob:$password@h.example/1.ts"
+        assertTrue(CustomPlaylistManager.holdsLogin("Radio $password", url))
+        assertTrue(CustomPlaylistManager.holdsLogin("bob@h.example", url))
     }
 
     private fun persistence(

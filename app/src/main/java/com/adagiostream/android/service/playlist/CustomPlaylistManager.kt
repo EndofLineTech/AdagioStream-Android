@@ -325,11 +325,18 @@ class CustomPlaylistManager @Inject constructor(
          */
         internal fun loginPieces(url: String, withPassword: Boolean): List<String> {
             val rest = url.substringAfter("://", "")
+            val parsedHost = UrlSanitizer.host(url)
             val pieces = mutableListOf(url)
             for (login in logins(url)) {
                 val user = login.substringBefore(':')
                 val password = login.substringAfter(':', "")
-                val host = UrlSanitizer.host(url) ?: rest.removePrefix("$login@").substringBefore('/').substringBefore('?').substringBefore('#')
+                // At most MAX_LOOSE characters (a host name is at most 253), so no address makes this one copy per `@`.
+                val host = parsedHost ?: (login.length + 1).let { start ->
+                    if (start > rest.length) "" else {
+                        val end = rest.indexOfAny(charArrayOf('/', '?', '#'), start).takeIf { it >= 0 } ?: rest.length
+                        rest.substring(start, minOf(end, start + MAX_LOOSE))
+                    }
+                }
                 for ((u, p) in listOf(user to password, decoded(user) to decoded(password))) {
                     if (withPassword && p.length >= MIN_PASSWORD) pieces += p
                     if (u.isNotEmpty() && p.isNotEmpty()) pieces += "$u:$p"
@@ -343,22 +350,25 @@ class CustomPlaylistManager @Inject constructor(
          * Each `user:password` (or `user`) [url] may start with, "" for none. As a URL parser reads it: up to the last
          * `@` before the first `/ ? #`. And, for a raw `/ ? # @` in the password (4ug1): a user name without
          * `/ ? # @ [`, then up to each later `@`. Not where the password is a port and path (`h:8080/x?m=a@b.c`),
-         * unless a host and `/ ? # :` follow the `@`, as UrlSanitizer's loose login reads it.
+         * unless a host and `/ ? # :` follow the `@`, as UrlSanitizer's loose login reads it. A loose user name and
+         * password are at most [MAX_LOOSE] characters each, as in its `\S{0,256}@`: so any address, of any length or
+         * number of `@`, gives at most that many short candidates (PR #136).
          * ponytail: `bob:12?ss@h.example` with nothing after the host reads as a port, so its login is missed; as in logs.
          */
         internal fun logins(url: String): List<String> {
             val rest = url.substringAfter("://", "")
             val strict = rest.substringBefore('/').substringBefore('?').substringBefore('#').substringBeforeLast('@', "")
             val colon = rest.indexOf(':')
-            if (colon <= 0 || rest.substring(0, colon).any { it in "/?#@[" }) return listOf(strict)
-            val loose = rest.indices.filter { it > colon && rest[it] == '@' }.map { rest.substring(0, it) }.filter { login ->
-                !portAndPath.matches(login.substring(colon + 1)) || hostAndDelimiter.containsMatchIn(rest.substring(login.length + 1))
+            if (colon !in 1..MAX_LOOSE || rest.substring(0, colon).any { it in "/?#@[" }) return listOf(strict)
+            val loose = (colon + 1..minOf(colon + 1 + MAX_LOOSE, rest.length - 1)).filter { rest[it] == '@' }.map { rest.substring(0, it) }.filter { login ->
+                !portAndPath.matches(login.substring(colon + 1)) || hostAndDelimiter.matchesAt(rest, login.length + 1)
             }
             return (listOf(strict) + loose).distinct()
         }
 
+        private const val MAX_LOOSE = 256
         private val portAndPath = Regex("""\d{1,5}[/?].*""", RegexOption.DOT_MATCHES_ALL)
-        private val hostAndDelimiter = Regex("""^[\w.-]+[/?#:]""")
+        private val hostAndDelimiter = Regex("""[\w.-]{1,256}[/?#:]""")
 
         /**
          * `+` stays a `+`: these are addresses, not form bodies. Each run of `%XX` escapes is decoded on its own, so a
