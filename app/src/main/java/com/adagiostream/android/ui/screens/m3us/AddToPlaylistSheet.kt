@@ -183,6 +183,7 @@ fun AddToPlaylistSheet(
                 showCreatePlaylist = false
                 val created = CustomPlaylist(name = name)
                 whenSaved(playlistManager.addPlaylist(created)) { selectedId = created.id }
+                null // closed above; the error shows on this screen
             },
             onDismiss = { showCreatePlaylist = false },
         )
@@ -201,6 +202,7 @@ fun AddToPlaylistSheet(
                     playlistManager.addGroup(name, playlist.id)?.let { group ->
                         whenSaved(playlistManager.addChannel(channel, group.id, playlist.id), onDismiss)
                     }
+                    null
                 },
                 onDismiss = { showCreateGroup = false },
             )

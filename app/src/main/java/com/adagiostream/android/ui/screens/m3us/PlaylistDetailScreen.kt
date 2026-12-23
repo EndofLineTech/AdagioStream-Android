@@ -39,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +59,7 @@ import com.adagiostream.android.util.UrlSanitizer
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -161,10 +163,7 @@ fun PlaylistDetailScreen(
             title = "New Group",
             label = "Group name",
             confirmText = "Create",
-            onConfirm = { name ->
-                viewModel.addGroup(name)
-                showAddGroupDialog = false
-            },
+            onConfirm = { name -> viewModel.addGroup(name) },
             onDismiss = { showAddGroupDialog = false },
         )
     }
@@ -175,10 +174,7 @@ fun PlaylistDetailScreen(
             label = "Group name",
             initialValue = group.name,
             confirmText = "Rename",
-            onConfirm = { name ->
-                viewModel.renameGroup(group.id, name)
-                renameGroupTarget = null
-            },
+            onConfirm = { name -> viewModel.renameGroup(group.id, name) },
             onDismiss = { renameGroupTarget = null },
         )
     }
@@ -186,10 +182,7 @@ fun PlaylistDetailScreen(
     addEntryToGroup?.let { group ->
         AddManualEntryDialog(
             groupName = group.name,
-            onConfirm = { name, url, logoUrl ->
-                viewModel.addManualEntry(name, url, logoUrl, group.id)
-                addEntryToGroup = null
-            },
+            onConfirm = { name, url, logoUrl -> viewModel.addManualEntry(name, url, logoUrl, group.id) },
             onDismiss = { addEntryToGroup = null },
         )
     }
@@ -308,15 +301,19 @@ private fun EntryRow(
     }
 }
 
+/** As [TextInputDialog]: closes once saved, else keeps every field and says why (p624). */
 @Composable
 private fun AddManualEntryDialog(
     groupName: String,
-    onConfirm: (name: String, url: String, logoUrl: String?) -> Unit,
+    onConfirm: suspend (name: String, url: String, logoUrl: String?) -> String?,
     onDismiss: () -> Unit,
 ) {
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
     var logoUrl by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -346,12 +343,20 @@ private fun AddManualEntryDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                error?.let { SaveErrorText(it) }
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { onConfirm(name.trim(), url.trim(), logoUrl.trim().ifBlank { null }) },
-                enabled = name.isNotBlank() && url.isNotBlank(),
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        error = onConfirm(name.trim(), url.trim(), logoUrl.trim().ifBlank { null })
+                        busy = false
+                        if (error == null) onDismiss()
+                    }
+                },
+                enabled = name.isNotBlank() && url.isNotBlank() && !busy,
             ) {
                 Text("Add")
             }

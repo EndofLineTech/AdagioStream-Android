@@ -25,7 +25,7 @@ class PlaylistDetailViewModelTest {
     fun tearDown() = Dispatchers.resetMain()
 
     @Test
-    fun `typed addresses lose the blanks around them`() {
+    fun `typed addresses lose the blanks around them`() = kotlinx.coroutines.test.runTest {
         val added = mutableListOf<CustomPlaylistEntry>()
         val manager = mockk<CustomPlaylistManager>(relaxed = true) {
             every { playlists } returns MutableStateFlow(emptyList())
