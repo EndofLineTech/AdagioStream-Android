@@ -125,7 +125,7 @@ internal fun ShareReceiverScreen(
             busy = false
         }
     }
-    fun entry() = CustomPlaylistEntry(name = streamName.trim().ifBlank { "Shared Stream" }, streamURL = url)
+    fun entry() = CustomPlaylistEntry(name = sharedEntryName(streamName, url), streamURL = url)
 
     Scaffold(
         topBar = {
@@ -279,3 +279,27 @@ internal const val MAX_STREAM_NAME_LENGTH = 200
 
 /** The name a shared stream starts with: its host alone, as a login can be anywhere else in the address (tkxx). */
 internal fun defaultStreamName(url: String): String = (UrlSanitizer.host(url) ?: "Shared Stream").take(MAX_STREAM_NAME_LENGTH)
+
+/**
+ * The name a shared stream is saved with: the typed name, trimmed, else its host, else "Shared Stream" (l5g). Typed
+ * text that could hold the login counts as no name. As iOS ProviderFormValidation.sharedEntryName.
+ */
+internal fun sharedEntryName(typed: String?, url: String): String = usableName(typed, url) ?: defaultStreamName(url)
+
+/**
+ * [text] trimmed, or null when empty or when it could hold a login, ignoring case: `://`, `@`, [url] whole, or, raw
+ * or decoded, its user name, password, query or path (other than `/`). As iOS ShareURLValidation.usableName.
+ * ponytail: a very short user name or path (`a`) sends most typed names to the host; safe side of the trade.
+ */
+internal fun usableName(text: String?, url: String): String? {
+    val name = text?.trim().orEmpty()
+    if (name.isEmpty()) return null
+    val rest = url.substringAfter("://", "")
+    val authority = rest.substringBefore('/').substringBefore('?').substringBefore('#')
+    val login = authority.substringBeforeLast('@', "")
+    val path = rest.removePrefix(authority).substringBefore('?').substringBefore('#').takeIf { it != "/" }.orEmpty()
+    val query = rest.substringAfter('?', "").substringBefore('#')
+    val parts = listOf(login.substringBefore(':'), login.substringAfter(':', ""), query, path)
+    val pieces = listOf("://", "@", url) + parts + parts.map { CustomPlaylistManager.decoded(it) }
+    return name.takeUnless { pieces.any { it.isNotEmpty() && name.contains(it, ignoreCase = true) } }
+}

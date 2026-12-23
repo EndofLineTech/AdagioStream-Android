@@ -36,4 +36,37 @@ class ShareReceiverNameTest {
         val url = "http://" + "a".repeat(5_000) + ".example/x"
         assertEquals(MAX_STREAM_NAME_LENGTH, defaultStreamName(url).length)
     }
+
+    @Test
+    fun `a typed name is kept, trimmed of spaces and newlines (l5g)`() {
+        val url = "http://alice:s3cret@iptv.example.com:8080/live/12.ts?token=t0k"
+        assertEquals("Jazz FM", sharedEntryName("  Jazz FM\n", url))
+        assertEquals("BBC 1", sharedEntryName("BBC 1", "http://radio.example/"))
+        assertEquals("BBC 1", sharedEntryName("BBC 1", "http://radio.example"))
+    }
+
+    @Test
+    fun `an empty name gets the host, else the plain name, as on iOS (l5g)`() {
+        for (typed in listOf(null, "", "   ", "\n\t")) {
+            assertEquals("iptv.example.com", sharedEntryName(typed, "http://alice:s3cret@iptv.example.com:8080/x.ts"))
+            assertEquals("Shared Stream", sharedEntryName(typed, "rtsp://alice:s3cret@/stream"))
+        }
+    }
+
+    @Test
+    fun `a typed name that could hold the address or login counts as no name, ignoring case (l5g)`() {
+        val url = "http://alice%40home:s3%2Bcret@iptv.example.com:8080/live/12.ts?token=t0k"
+        for (typed in listOf(
+            "rtsp://x", "me@home", url, url.uppercase(),
+            "alice%40home", "ALICE@HOME", "s3%2Bcret", "S3+CRET",
+            "token=t0k", "/live/12.ts", "Jazz /LIVE/12.TS",
+        )) assertEquals(typed, "iptv.example.com", sharedEntryName(typed, url))
+        // Path with a space, decoded and raw.
+        val spaced = "http://radio.example/my%20show"
+        assertEquals("radio.example", sharedEntryName("/my show", spaced))
+        assertEquals("radio.example", sharedEntryName("/my%20show", spaced))
+        // A user name with no password counts too.
+        assertEquals("radio.example", sharedEntryName("bob's radio", "http://bob@radio.example/"))
+        assertEquals("Shared Stream", sharedEntryName("http://a", "rtsp://alice:s3cret@/stream"))
+    }
 }

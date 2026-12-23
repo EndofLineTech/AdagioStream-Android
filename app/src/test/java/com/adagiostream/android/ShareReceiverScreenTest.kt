@@ -64,6 +64,36 @@ class ShareReceiverScreenTest {
         assertEquals(1, closed)
     }
 
+    private fun saveNamed(typed: String): String {
+        show()
+        compose.onNodeWithText("Stream name").performTextReplacement(typed)
+        compose.onNodeWithText("Mine").performClick()
+        compose.onNodeWithText("Radio").performClick()
+        compose.waitForIdle()
+        return onDisk.single().groups.single().entries.single().name
+    }
+
+    @Test
+    fun `the name field starts as the host, never the login (l5g)`() {
+        show()
+        compose.onAllNodesWithText("iptv.example.com").assertCountEquals(2) // the field and the host line
+    }
+
+    @Test
+    fun `an emptied name is saved as the host, as on iOS (l5g)`() {
+        assertEquals("iptv.example.com", saveNamed("  "))
+    }
+
+    @Test
+    fun `a typed name holding the login is saved as the host (l5g)`() {
+        assertEquals("iptv.example.com", saveNamed("Listen: $url"))
+    }
+
+    @Test
+    fun `a typed name is saved trimmed (l5g)`() {
+        assertEquals("Jazz", saveNamed(" Jazz "))
+    }
+
     @Test
     fun `a save that fails is shown and the screen stays open`() {
         full = true

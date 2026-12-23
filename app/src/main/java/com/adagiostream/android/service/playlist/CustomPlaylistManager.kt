@@ -340,7 +340,7 @@ class CustomPlaylistManager @Inject constructor(
         }
 
         /** `+` stays a `+`: these are addresses, not form bodies. A bad escape leaves [text] as it is. */
-        private fun decoded(text: String): String =
+        internal fun decoded(text: String): String =
             runCatching { URLDecoder.decode(text.replace("+", "%2B"), "UTF-8") }.getOrDefault(text)
 
         /** Shorter passwords (`1`) are too likely in a name the user chose (`BBC 1`). */
