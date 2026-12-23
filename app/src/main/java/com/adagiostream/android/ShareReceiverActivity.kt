@@ -250,6 +250,7 @@ internal fun ShareReceiverScreen(
                 showCreatePlaylist = false
                 val created = CustomPlaylist(name = name)
                 whenSaved(playlistManager.addPlaylist(created)) { selectedId = created.id }
+                null // closed above; the error shows on this screen
             },
             onDismiss = { showCreatePlaylist = false },
         )
@@ -268,6 +269,7 @@ internal fun ShareReceiverScreen(
                     playlistManager.addGroup(name, playlist.id)?.let { group ->
                         whenSaved(playlistManager.addEntry(entry(), group.id, playlist.id), onDone)
                     }
+                    null
                 },
                 onDismiss = { showCreateGroup = false },
             )

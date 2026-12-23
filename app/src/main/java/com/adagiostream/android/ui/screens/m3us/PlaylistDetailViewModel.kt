@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.model.CustomPlaylistEntry
+import com.adagiostream.android.model.CustomPlaylistGroup
 import com.adagiostream.android.service.player.VLCPlayerWrapper
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -34,17 +35,20 @@ class PlaylistDetailViewModel @Inject constructor(
     /** A change made here that could not be saved, shown here (deuc.2). */
     val saveError: StateFlow<String?> = playlistManager.saveError
 
-    fun addGroup(name: String) = playlistManager.addGroup(name, playlistId)
-    fun renameGroup(groupId: String, name: String) = playlistManager.renameGroup(groupId, name, playlistId)
+    /** These answer null once stored, else why not (p624). */
+    suspend fun addGroup(name: String): String? =
+        playlistManager.failureOf(playlistManager.addGroup(CustomPlaylistGroup(name = name), playlistId))
+    suspend fun renameGroup(groupId: String, name: String): String? =
+        playlistManager.failureOf(playlistManager.renameGroup(groupId, name, playlistId))
     fun deleteGroup(groupId: String) = playlistManager.deleteGroup(groupId, playlistId)
 
-    fun addManualEntry(name: String, url: String, logoUrl: String?, groupId: String) {
+    suspend fun addManualEntry(name: String, url: String, logoUrl: String?, groupId: String): String? {
         val entry = CustomPlaylistEntry(
             name = name,
             streamURL = url.trim(),
             logoURL = logoUrl?.trim()?.ifEmpty { null },
         )
-        playlistManager.addEntry(entry, groupId, playlistId)
+        return playlistManager.failureOf(playlistManager.addEntry(entry, groupId, playlistId))
     }
 
     fun removeEntry(entryId: String, groupId: String) = playlistManager.removeEntry(entryId, groupId, playlistId)

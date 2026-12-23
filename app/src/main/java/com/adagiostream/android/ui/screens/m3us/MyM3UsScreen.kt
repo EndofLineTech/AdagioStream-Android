@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +51,9 @@ import com.adagiostream.android.ui.screens.accounts.AccountsErrorText
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -147,10 +151,7 @@ fun MyM3UsScreen(
             title = "New Playlist",
             label = "Playlist name",
             confirmText = "Create",
-            onConfirm = { name ->
-                viewModel.createPlaylist(name)
-                showCreateDialog = false
-            },
+            onConfirm = { name -> viewModel.createPlaylist(name) },
             onDismiss = { showCreateDialog = false },
         )
     }
@@ -161,10 +162,7 @@ fun MyM3UsScreen(
             label = "Playlist name",
             initialValue = playlist.name,
             confirmText = "Rename",
-            onConfirm = { name ->
-                viewModel.renamePlaylist(playlist.id, name)
-                renameTarget = null
-            },
+            onConfirm = { name -> viewModel.renamePlaylist(playlist.id, name) },
             onDismiss = { renameTarget = null },
         )
     }
@@ -333,33 +331,50 @@ private fun PlaylistRow(
     }
 }
 
+/**
+ * [onConfirm] answers null once saved, and the dialog closes through [onDismiss]; else why not, and it stays open
+ * with what was typed and says so (p624). It can't be confirmed again while that runs.
+ */
 @Composable
 internal fun TextInputDialog(
     title: String,
     label: String,
     initialValue: String = "",
     confirmText: String = "OK",
-    onConfirm: (String) -> Unit,
+    onConfirm: suspend (String) -> String?,
     onDismiss: () -> Unit,
 ) {
     var text by remember { mutableStateOf(initialValue) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                label = { Text(label) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Column {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = { Text(label) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                error?.let { SaveErrorText(it) }
+            }
         },
         confirmButton = {
             TextButton(
-                onClick = { onConfirm(text.trim()) },
-                enabled = text.isNotBlank(),
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        error = onConfirm(text.trim())
+                        busy = false
+                        if (error == null) onDismiss()
+                    }
+                },
+                enabled = text.isNotBlank() && !busy,
             ) {
                 Text(confirmText)
             }
@@ -367,5 +382,16 @@ internal fun TextInputDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
         },
+    )
+}
+
+/** Why a dialog's save failed, inside the dialog, so what was typed is still there to try again (p624). */
+@Composable
+internal fun SaveErrorText(message: String) {
+    Text(
+        text = message,
+        color = MaterialTheme.colorScheme.error,
+        style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier.padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
     )
 }

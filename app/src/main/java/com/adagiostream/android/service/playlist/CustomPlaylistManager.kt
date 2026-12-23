@@ -147,11 +147,9 @@ class CustomPlaylistManager @Inject constructor(
 
     fun addPlaylist(playlist: CustomPlaylist): Deferred<Boolean> = mutate { add(playlist) }
 
-    fun renamePlaylist(playlistId: String, name: String) {
-        mutate {
-            val i = indexOfFirst { it.id == playlistId }
-            if (i >= 0) this[i] = this[i].copy(name = name, updatedAt = System.currentTimeMillis())
-        }
+    fun renamePlaylist(playlistId: String, name: String): Deferred<Boolean> = mutate {
+        val i = indexOfFirst { it.id == playlistId }
+        if (i >= 0) this[i] = this[i].copy(name = name, updatedAt = System.currentTimeMillis())
     }
 
     fun deletePlaylist(playlistId: String) {
@@ -176,19 +174,22 @@ class CustomPlaylistManager @Inject constructor(
 
     // Group operations
 
-    fun addGroup(name: String, playlistId: String): CustomPlaylistGroup? {
-        val group = CustomPlaylistGroup(name = name)
-        mutatePlaylist(playlistId, adds = true) { it.copy(groups = it.groups + group) }
-        return group
-    }
+    fun addGroup(name: String, playlistId: String): CustomPlaylistGroup? =
+        CustomPlaylistGroup(name = name).also { addGroup(it, playlistId) }
 
-    fun renameGroup(groupId: String, name: String, playlistId: String) {
+    fun addGroup(group: CustomPlaylistGroup, playlistId: String): Deferred<Boolean> =
+        mutatePlaylist(playlistId, adds = true) { it.copy(groups = it.groups + group) }
+
+    fun renameGroup(groupId: String, name: String, playlistId: String): Deferred<Boolean> =
         mutatePlaylist(playlistId) { playlist ->
             playlist.copy(groups = playlist.groups.map {
                 if (it.id == groupId) it.copy(name = name) else it
             })
         }
-    }
+
+    /** Null once [save] is stored, else why not, for the dialog that made it to show (p624). */
+    suspend fun failureOf(save: Deferred<Boolean>): String? =
+        if (save.await()) null else saveError.value ?: SAVE_ERROR
 
     fun deleteGroup(groupId: String, playlistId: String) {
         mutatePlaylist(playlistId) { playlist ->
