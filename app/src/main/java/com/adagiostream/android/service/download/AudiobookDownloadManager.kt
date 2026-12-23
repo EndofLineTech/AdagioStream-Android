@@ -8,8 +8,10 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.adagiostream.android.model.Account
+import com.adagiostream.android.service.audiobookshelf.ABSProgressSyncQueue
 import com.adagiostream.android.service.audiobookshelf.OfflineAudiobook
 import com.adagiostream.android.service.audiobookshelf.OfflineAudiobookSource
+import com.adagiostream.android.service.audiobookshelf.placeUserOf
 import com.adagiostream.android.service.library.db.AudiobookDownloadDao
 import com.adagiostream.android.service.library.db.AudiobookDownloadEntity
 import com.adagiostream.android.service.library.db.DownloadStatus
@@ -80,6 +82,13 @@ interface AudiobookDownloadActions {
 
     /** Gives the downloads from before per-account rows to [accountId], the only ABS account (beads_adagio-m4no). */
     suspend fun giveOwnerlessTo(accountId: String)
+
+    /**
+     * [accountId] is about to be edited from [user] to another user (beads_adagio-y99u): its places with no user stay
+     * [user]'s ([ABSProgressSyncQueue.userOf]; unknown: nobody's). Before the edit is saved, so an edit that fails or
+     * is cut short leaves only correctly kept places. Places and files are kept.
+     */
+    suspend fun keepPlacesWith(accountId: String, user: String?)
 }
 
 /**
@@ -275,12 +284,17 @@ class AudiobookDownloadManager @Inject constructor(
             currentTime = row.currentTime,
             timeline = row.offlineTimeline(fileStore),
             accountId = row.accountId,
+            placeUser = row.placeUser,
         )
     }
 
-    override suspend fun savePosition(accountId: String, libraryItemId: String, episodeId: String?, seconds: Double) {
+    override suspend fun savePosition(accountId: String, libraryItemId: String, episodeId: String?, user: String?, seconds: Double) {
         val id = if (episodeId != null) episodeRecordId(libraryItemId, episodeId) else libraryItemId
-        dao.updateCurrentTime(id, accountId, seconds, now())
+        dao.updateCurrentTime(id, accountId, placeUserOf(user), seconds, now())
+    }
+
+    override suspend fun keepPlacesWith(accountId: String, user: String?) {
+        dao.keepPlacesWith(accountId, placeUserOf(user))
     }
 
     override suspend fun forgetPlaces() = dao.clearPlaces()

@@ -606,10 +606,10 @@ class AudiobookPlaybackCoordinator(
         return progress?.isFinished == true
     }
 
-    /** The download's saved place is its own account's only (beads_adagio-7ro9). */
+    /** The download's saved place is its own account's (beads_adagio-7ro9) and user's (beads_adagio-y99u) only. */
     private fun offlinePlace(account: Account, offline: OfflineAudiobook, episodeId: String?): Double? =
         lastKnown(placeKey(account, offline.libraryItemId, episodeId))
-            ?: offline.currentTime.takeIf { it > 0.0 && offline.accountId == account.id }
+            ?: offline.placeOf(queue.userOf(account))?.takeIf { it > 0.0 && offline.accountId == account.id }
 
     private fun startOnline(
         api: AudiobookshelfApi,
@@ -1067,7 +1067,10 @@ class AudiobookPlaybackCoordinator(
         scope.launch {
             cachedPlaces.run(f.placeKey, f.readOrder) {
                 placesWrite.withLock {
-                    if (f.readOrder > placesDeletedUpTo) runCatching { offline.savePosition(f.account.id, f.libraryItemId, f.episodeId, f.global) }
+                    if (f.readOrder > placesDeletedUpTo) runCatching {
+                        // As the user who heard it: a session still playing after an edit to another user keeps its own.
+                        offline.savePosition(f.account.id, f.libraryItemId, f.episodeId, queue.userOf(f.account), f.global)
+                    }
                 }
             }
         }
@@ -1270,7 +1273,10 @@ class AudiobookPlaybackCoordinator(
     private fun deletePlayed() {
         val showId = libraryItemId ?: return
         val epId = episodeId ?: return
-        val owner = account?.id ?: return // read now: the next item may be on another account (beads_adagio-j7t6)
+        val played = account ?: return
+        val owner = played.id // read now: the next item may be on another account (beads_adagio-j7t6)
+        // The account edited to another user since: the copy is that user's now, and not played by them (beads_adagio-y99u).
+        if (queue.userOf(currentAccount(played)) != queue.userOf(played)) return
         scope.launch {
             if (shouldAutoDeleteEpisode(finished = true, settingOn = persistenceService?.loadSettings()?.autoDeleteEpisodeAfterPlayed == true)) {
                 runCatching { offlineBooks?.deleteEpisode(owner, showId, epId) }

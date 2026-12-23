@@ -585,6 +585,7 @@ class AccountManager @Inject constructor(
     internal suspend fun changeAccounts(
         onSaved: () -> Unit = {},
         andThen: suspend () -> Unit = {},
+        beforeSave: suspend () -> Unit = {},
         change: (List<Account>) -> List<Account>,
     ) {
         withContext(NonCancellable) {
@@ -594,7 +595,10 @@ class AccountManager @Inject constructor(
                 accountsUnreadable?.let { throw it }
                 val updated = change(_accounts.value)
                 // Nothing to store, for example when the account to change is gone.
-                if (updated != _accounts.value) persistenceService.saveAccounts(updated)
+                if (updated != _accounts.value) {
+                    beforeSave()
+                    persistenceService.saveAccounts(updated)
+                }
                 onSaved()
                 _accounts.value = updated
                 _accountsError.value = null
@@ -791,6 +795,7 @@ class AccountManager @Inject constructor(
             onSaved = { noteSignIn(account); notifyAccountEdited(account.id) },
             // Its queued book places follow it, with the edit and before the next one (beads_adagio-ousq, -h0fp).
             andThen = { before?.let { withContext(Dispatchers.IO) { bookPlaces.get().accountEdited(it, account) } } },
+            beforeSave = { before?.let { keepDownloadPlaces(it, account) } },
         ) { accounts ->
             before = accounts.find { it.id == account.id }
             accounts.map { if (it.id == account.id) account else it }
@@ -800,6 +805,23 @@ class AccountManager @Inject constructor(
         } finally {
             // Its old addresses can hold the old login (beads_adagio-ycic). After the reload, which gives the new ones.
             before?.takeIf { it.type != account.type }?.let { forgetCovers(it, logos) }
+        }
+    }
+
+    /**
+     * [before] is about to be saved as [after]: when that is another user, its downloads' places with no user stay
+     * [before]'s user's (beads_adagio-y99u). Before the save, so a failed or cut-short edit leaves them correctly kept;
+     * a failure here saves nothing. An address-only edit by the same user changes nothing.
+     */
+    private suspend fun keepDownloadPlaces(before: Account, after: Account) {
+        if (before.type !is AccountType.Audiobookshelf) return
+        val user = bookPlaces.get().userOf(before)
+        if (user == bookPlaces.get().userOf(after)) return
+        try {
+            withContext(Dispatchers.IO) { audiobookDownloads.keepPlacesWith(before.id, user) }
+        } catch (_: Exception) {
+            DebugLogger.log("Edited account not saved: its downloads' places could not be kept", DebugLogger.Category.DOWNLOAD)
+            throw AccountStorageException("Your accounts could not be saved on this device, so nothing was changed. Try again.")
         }
     }
 

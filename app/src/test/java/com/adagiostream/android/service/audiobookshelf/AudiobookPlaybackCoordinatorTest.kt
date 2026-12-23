@@ -556,8 +556,11 @@ class AudiobookPlaybackCoordinatorTest {
         override suspend fun completeBook(accountId: String, libraryItemId: String): OfflineAudiobook? = book.also { lookups += accountId }
         override suspend fun completeEpisode(accountId: String, showLibraryItemId: String, episodeId: String): OfflineAudiobook? =
             episode.also { lookups += accountId }
-        override suspend fun savePosition(accountId: String, libraryItemId: String, episodeId: String?, seconds: Double) {
+        /** The user of each saved place (beads_adagio-y99u). */
+        val saverUsers = mutableListOf<String?>()
+        override suspend fun savePosition(accountId: String, libraryItemId: String, episodeId: String?, user: String?, seconds: Double) {
             savers += accountId
+            saverUsers += user
             if (episodeId == null) savedPositions += libraryItemId to seconds
             else savedEpisodePositions += Triple(libraryItemId, episodeId, seconds)
         }
@@ -759,7 +762,7 @@ class AudiobookPlaybackCoordinatorTest {
         val offline = object : OfflineAudiobookSource {
             override suspend fun completeBook(accountId: String, libraryItemId: String): OfflineAudiobook? = offlineBook()
             override suspend fun completeEpisode(accountId: String, showLibraryItemId: String, episodeId: String): OfflineAudiobook? = null
-            override suspend fun savePosition(accountId: String, libraryItemId: String, episodeId: String?, seconds: Double) {
+            override suspend fun savePosition(accountId: String, libraryItemId: String, episodeId: String?, user: String?, seconds: Double) {
                 if (seconds == 10.0) gate.await()
                 saved += seconds
             }
@@ -1029,6 +1032,89 @@ class AudiobookPlaybackCoordinatorTest {
         c.onTick()
         gate.complete(Unit)
         coVerify { api.syncSession("sess1", currentTime = 42.0, timeListened = any(), duration = 400.0) }
+    }
+
+    // ---- beads_adagio-y99u: a download's saved place is its user's ---------
+
+    private fun offlineAt(currentTime: Double, of: Account?) =
+        offlineBook(currentTime).copy(placeUser = of?.let { placeUserOf(queue.userOf(it)) })
+
+    private fun noSession() {
+        coEvery { api.openPlaybackSession(any(), any(), any(), any()) } throws AudiobookshelfApiException.Unreachable(IOException("no route"))
+    }
+
+    /** beads_adagio-y99u */
+    @Test
+    fun `after an edit to another user, a downloaded book never resumes from the previous user's saved place`() = runTest {
+        noSession()
+        coordinator(FakeOfflineSource(offlineAt(50.0, of = account))).playAudiobook(otherUser, "book1")
+        assertEquals(0L, player.lastPlay!!.startPositionMs)
+        assertNull(queue.pendingPosition(otherUser, "book1"))
+    }
+
+    /** beads_adagio-y99u */
+    @Test
+    fun `a downloaded book resumes from its own user's saved place, also after an address-only edit`() = runTest {
+        noSession()
+        val moved = account.copy(type = (account.type as AccountType.Audiobookshelf).copy(host = "https://abs2.example"))
+        coordinator(FakeOfflineSource(offlineAt(50.0, of = account))).playAudiobook(moved, "book1")
+        assertEquals(50_000L, player.lastPlay!!.startPositionMs)
+    }
+
+    /** beads_adagio-y99u: one saved before users were kept is the account's current user's. */
+    @Test
+    fun `a downloaded book's place with no user is the account's current user's`() = runTest {
+        noSession()
+        coordinator(FakeOfflineSource(offlineAt(50.0, of = null))).playAudiobook(otherUser, "book1")
+        assertEquals(50_000L, player.lastPlay!!.startPositionMs)
+    }
+
+    /** beads_adagio-y99u */
+    @Test
+    fun `a downloaded place is saved as its user's, also by a session still playing after an edit to another user`() = runTest {
+        noSession()
+        val offline = FakeOfflineSource(offlineBook())
+        val c = coordinator(offline)
+        c.playAudiobook(account, "book1")
+        stored0 = otherUser // the account is edited meanwhile
+        player.positionMs = 30_000
+        c.seekTo(30.0)
+        c.stop()
+        assertEquals(listOf(queue.userOf(account)), offline.saverUsers.distinct())
+        c.playAudiobook(otherUser, "book1")
+        player.positionMs = 40_000
+        c.seekTo(40.0)
+        c.stop()
+        assertEquals(queue.userOf(otherUser), offline.saverUsers.last())
+    }
+
+    /** beads_adagio-y99u: the account's copy is the new user's now, and they have not played it. */
+    @Test
+    fun `an episode finished by the previous user is not auto-deleted once the account is another user's`() = runTest {
+        for (then in listOf("next", "same episode", "stop")) {
+            setUp()
+            stored0 = null
+            stubEpisodeSessions()
+            var online = false
+            coEvery { api.openPlaybackSession("show1", "ep2", any(), any()) } coAnswers {
+                if (online) episodeSession("esess2") else throw IOException("offline")
+            }
+            val offline = FakeOfflineSource()
+            val c = coordinator(offline, fakePersistence(AppSettings(autoDeleteEpisodeAfterPlayed = true)))
+            c.playPodcastEpisode(account, "show1", "ep1", podcastContext())
+            player.positionMs = 1_800_000
+            playerState.value = PlaybackState.Buffering
+            c.onFileEnded()
+            pass(10_000)
+            online = true
+            stored0 = otherUser // edited to another user
+            when (then) {
+                "next" -> c.playPodcastEpisode(otherUser, "show1", "ep2", podcastContext())
+                "same episode" -> c.playPodcastEpisode(otherUser, "show1", "ep1", podcastContext())
+                "stop" -> c.stop()
+            }
+            assertEquals(then, emptyList<Any>(), offline.deletedEpisodes)
+        }
     }
 
     @Test
