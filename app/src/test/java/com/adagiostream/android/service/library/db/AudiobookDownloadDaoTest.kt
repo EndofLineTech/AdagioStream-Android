@@ -122,4 +122,43 @@ class AudiobookDownloadDaoTest {
         assertNull(dao.getById("book1", "acct2"))
         assertEquals(listOf(row()), dao.getAll())
     }
+
+    // beads_adagio-m4no: rows from before aqd3 have no owner; the only ABS account gets them.
+    @Test
+    fun `ownerless rows go to the account as they are, other accounts' rows stay`() = runTest {
+        dao.upsert(row().copy(accountId = ""))
+        dao.upsert(row("ep").copy(accountId = "", status = DownloadStatus.QUEUED))
+        dao.upsert(row("other").copy(accountId = "acct2"))
+
+        assertEquals(OwnerlessResult(given = 2, kept = 0), dao.giveOwnerlessTo("acct1"))
+        assertEquals(row(), dao.getById("book1", "acct1")) // same files, cover, place, status
+        assertEquals(row("ep").copy(status = DownloadStatus.QUEUED), dao.getById("ep", "acct1"))
+        assertEquals(row("other").copy(accountId = "acct2"), dao.getById("other", "acct2"))
+        assertEquals(3, dao.getAll().size)
+    }
+
+    @Test
+    fun `the account's own row of an item is kept, and the ownerless one stays as it was`() = runTest {
+        val own = row().copy(title = "Own copy", currentTime = 99.0)
+        val ownerless = row().copy(accountId = "", filesJson = "[]")
+        dao.upsert(own)
+        dao.upsert(ownerless)
+
+        assertEquals(OwnerlessResult(given = 0, kept = 1), dao.giveOwnerlessTo("acct1"))
+        assertEquals(own, dao.getById("book1", "acct1"))
+        assertEquals(ownerless, dao.getById("book1", ""))
+    }
+
+    @Test
+    fun `giving ownerless rows again changes nothing`() = runTest {
+        dao.upsert(row())
+        dao.upsert(row().copy(accountId = ""))
+        dao.upsert(row("book2").copy(accountId = ""))
+        dao.giveOwnerlessTo("acct1")
+        val after = dao.getAll().toSet()
+
+        assertEquals(OwnerlessResult(given = 0, kept = 1), dao.giveOwnerlessTo("acct1"))
+        assertEquals(after, dao.getAll().toSet())
+        assertEquals(3, after.size)
+    }
 }

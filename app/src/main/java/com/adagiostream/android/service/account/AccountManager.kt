@@ -534,9 +534,27 @@ class AccountManager @Inject constructor(
             _accounts.value = persistenceService.loadAccounts()
             accountsUnreadable = null
             _accountsError.value = null
+            giveOwnerlessDownloads()
         } catch (e: AccountsUnreadableException) {
             accountsUnreadable = e
             _accountsError.value = e.message
+        }
+    }
+
+    /**
+     * beads_adagio-m4no: downloads from before per-account rows go to the only Audiobookshelf account, on or off;
+     * with two or more nobody can tell whose they are, so they stay hidden. Call with [accountsMutex] held: no account
+     * comes or goes meanwhile. A failure leaves them as they were and never stops reading or changing accounts.
+     */
+    private suspend fun giveOwnerlessDownloads() {
+        // Null for none and for two or more.
+        val abs = _accounts.value.singleOrNull { it.type is AccountType.Audiobookshelf } ?: return
+        try {
+            audiobookDownloads.giveOwnerlessTo(abs.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            DebugLogger.log("Earlier ABS downloads not given: ${e::class.simpleName}", DebugLogger.Category.DOWNLOAD)
         }
     }
 
@@ -562,6 +580,7 @@ class AccountManager @Inject constructor(
                 onSaved()
                 _accounts.value = updated
                 _accountsError.value = null
+                giveOwnerlessDownloads() // the first ABS account may just have come
                 andThen()
             }
         }
