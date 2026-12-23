@@ -14,10 +14,16 @@
         <exclude domain="file" path="adagiostream-debug.log" />
         <exclude domain="file" path="adagiostream-debug-prev.log" />
         <exclude domain="file" path="adagiostream-debug-share.log" />
+        <exclude domain="file" path="adagiostream-debug.log.tmp" />
+        <exclude domain="file" path="adagiostream-debug-prev.log.tmp" />
+    <exclude domain="file" path="adagiostream-debug.log.tmp" />
+    <exclude domain="file" path="adagiostream-debug-prev.log.tmp" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="accounts_v2.enc" />
         <exclude domain="file" path="accounts_encrypted.json" />
         <exclude domain="file" path="accounts.json" />
+        <exclude domain="file" path="adagiostream-debug.log.tmp" />
+        <exclude domain="file" path="adagiostream-debug-prev.log.tmp" />
     </device-transfer>
 </data-extraction-rules>

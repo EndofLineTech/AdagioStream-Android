@@ -217,4 +217,35 @@ class DebugLoggerTest {
         assertFalse(safe.toString().contains("tok999"))
         assertTrue(safe.toString().length < 10_000)
     }
+
+    private val cleaningCopies = listOf("adagiostream-debug.log.tmp", "adagiostream-debug-prev.log.tmp")
+
+    @Test
+    fun `a log file's copy left by a cut-short clean is deleted at start and by clearing the logs (PR 149)`() {
+        val context = RuntimeEnvironment.getApplication()
+        val copies = cleaningCopies.map { File(context.filesDir, it) }
+        copies.forEach { it.writeText("[t] gone1234") }
+        DebugLogger.init(context)
+        copies.forEach { assertFalse(it.name, it.exists()) }
+
+        copies.forEach { it.writeText("[t] gone1234") }
+        DebugLogger.clearLogs() // also what Delete All My Data calls
+        DebugLogger.shareableLogFile() // after the queued writes
+        copies.forEach { assertFalse(it.name, it.exists()) }
+    }
+
+    @Test
+    fun `every file with log text is kept out of backup and device transfer like the log (PR 149)`() {
+        val logs = listOf("adagiostream-debug.log", "adagiostream-debug-prev.log", "adagiostream-debug-share.log")
+        val backup = File("src/main/res/xml/backup_rules.xml").readText()
+        val extraction = File("src/main/res/xml/data_extraction_rules.xml").readText()
+        val cloud = extraction.substringAfter("<cloud-backup>").substringBefore("</cloud-backup>")
+        val transfer = extraction.substringAfter("<device-transfer>").substringBefore("</device-transfer>")
+        for (name in logs + cleaningCopies) {
+            for ((what, rules) in listOf("backup" to backup, "cloud" to cloud)) {
+                assertTrue("$name in $what", rules.contains("<exclude domain=\"file\" path=\"$name\" />"))
+            }
+        }
+        for (name in cleaningCopies) assertTrue(name, transfer.contains("<exclude domain=\"file\" path=\"$name\" />"))
+    }
 }

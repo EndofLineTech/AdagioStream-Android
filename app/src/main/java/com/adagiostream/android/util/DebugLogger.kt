@@ -42,7 +42,14 @@ object DebugLogger {
 
     fun init(context: Context) {
         logDir = context.filesDir
+        // Left by a rewrite cut short (cleanFiles): log text, never kept.
+        for (name in LOG_FILES) File(context.filesDir, "$name$CLEANING").delete()
     }
+
+    private val LOG_FILES = listOf(LOG_FILE, PREV_LOG_FILE)
+
+    /** The suffix of a log file's cleaned copy while [cleanFiles] writes it. Not backed up, like the logs. */
+    private const val CLEANING = ".tmp"
 
     fun log(
         message: String,
@@ -223,10 +230,10 @@ object DebugLogger {
      */
     fun cleanFiles(clean: (String) -> String) = write {
         val dir = logDir ?: return@write
-        for (name in listOf(LOG_FILE, PREV_LOG_FILE)) {
+        for (name in LOG_FILES) {
             val file = File(dir, name)
             if (!file.exists()) continue
-            val cleaned = File(dir, "$name.tmp")
+            val cleaned = File(dir, "$name$CLEANING")
             try {
                 cleaned.bufferedWriter().use { out -> file.forEachLine { out.write(clean(it)); out.write("\n") } }
                 if (!cleaned.renameTo(file)) throw java.io.IOException("not renamed")
@@ -254,6 +261,7 @@ object DebugLogger {
             File(dir, LOG_FILE).delete()
             File(dir, PREV_LOG_FILE).delete()
             File(dir, SHARE_LOG_FILE).delete()
+            for (name in LOG_FILES) File(dir, "$name$CLEANING").delete()
         }
     }
 

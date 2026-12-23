@@ -216,13 +216,15 @@ object UrlSanitizer {
 
             /**
              * A whole word where it starts or ends with a letter or digit: not after one, unless that is a JSON escape's
-             * (`\nhunter2`), and not before one.
+             * (`\nhunter2`), and not before one. Grouped by those two, so each check runs once per place, not once per
+             * secret: per secret, 60 of them took seconds on a 2 MB log.
              */
             private fun alternation(forms: List<String>): Regex? = if (forms.isEmpty()) null else Regex(
-                forms.joinToString("|") { form ->
-                    (if (form.first().isLetterOrDigit()) WORD_START else "") + Regex.escape(form) +
-                        if (form.last().isLetterOrDigit()) "(?![A-Za-z0-9])" else ""
-                },
+                forms.groupBy { it.first().isLetterOrDigit() to it.last().isLetterOrDigit() }.entries
+                    .joinToString("|") { (ends, group) ->
+                        (if (ends.first) WORD_START else "") + group.joinToString("|", "(?:", ")") { Regex.escape(it) } +
+                            if (ends.second) "(?![A-Za-z0-9])" else ""
+                    },
             )
 
             private const val WORD_START = """(?:(?<![A-Za-z0-9])|(?<=\\[nrtbf])|(?<=\\u[0-9A-Fa-f]{4}))"""
