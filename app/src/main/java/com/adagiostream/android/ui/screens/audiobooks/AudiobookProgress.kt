@@ -92,7 +92,9 @@ internal val AudiobookshelfApiException.userMessage: String
             "The request timed out. Check your network connection."
         is AudiobookshelfApiException.ServerError ->
             "Server error (HTTP $statusCode). Try again later."
-        is AudiobookshelfApiException.InvalidUrl ->
+        is AudiobookshelfApiException.InvalidUrl,
+        is AudiobookshelfApiException.NoStreamUrl,
+        ->
             "Invalid server URL. Check the address in Settings → Accounts."
         is AudiobookshelfApiException.DecodingError ->
             "Unexpected server response. The server may need updating."

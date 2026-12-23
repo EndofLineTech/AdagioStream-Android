@@ -466,7 +466,9 @@ class AddAccountViewModel @Inject constructor(
             "Can't reach server — check the URL"
         is AudiobookshelfApiException.ServerError ->
             "Server error (HTTP ${e.statusCode}). Try again later."
-        is AudiobookshelfApiException.InvalidUrl ->
+        is AudiobookshelfApiException.InvalidUrl,
+        is AudiobookshelfApiException.NoStreamUrl, // playback only
+        ->
             "Enter a valid server URL"
         is AudiobookshelfApiException.SessionNotFound,
         is AudiobookshelfApiException.DecodingError ->

@@ -416,6 +416,7 @@ class AudiobookPlaybackCoordinator(
      */
     suspend fun freshFileUrl(): String {
         val (api, file) = withContext(mainDispatcher) { checkNotNull(this@AudiobookPlaybackCoordinator.api) to checkNotNull(currentFile) }
+        AudiobookshelfUrl.resolve(api.hostBase, file.contentUrl) ?: throw AudiobookshelfApiException.NoStreamUrl
         api.getLibraries()
         return api.resolveContentUrl(file.contentUrl)?.toString() ?: throw AudiobookshelfApiException.ReauthRequired
     }
@@ -656,7 +657,6 @@ class AudiobookPlaybackCoordinator(
         lastChapterTitle = timeline.chapterAt(resume)?.title
         active = true
         loadFileAt(resume, renewUrl = false)
-        if (!active) return // loadFileAt ended the book
         player.retargetSleepTimer(chapterEndAhead(resume)) // the same book, opened somewhere else
         startTicker()
     }
@@ -704,7 +704,6 @@ class AudiobookPlaybackCoordinator(
         lastChapterTitle = offline.timeline.chapterAt(resume)?.title
         active = true
         loadFileAt(resume)
-        if (!active) return // loadFileAt ended the book
         player.retargetSleepTimer(chapterEndAhead(resume)) // the same book, opened somewhere else
         startTicker()
     }
@@ -1084,18 +1083,18 @@ class AudiobookPlaybackCoordinator(
         // No token after a refused refresh (beads_adagio-6qeb): the player asks freshFileUrl, which takes a newer
         // stored sign-in or says the session expired, and the book waits at its place.
         val url = signed ?: api?.let { AudiobookshelfUrl.resolve(it.hostBase, path)?.toString() }
+        // No address at all (beads_adagio-9m6w, iOS openingFailed): it says so and waits paused at its place; play
+        // asks freshFileUrl again.
         if (url == null) {
             DebugLogger.log("ABS loadFileAt: unresolvable content URL", DebugLogger.Category.PLAYER)
-            _openFailures.tryEmit("Could not build audiobook stream URL.") // iOS's words; never the address
-            stop()
-            return
+            _openFailures.tryEmit(AudiobookshelfApiException.NoStreamUrl.message.orEmpty()) // never the address
         }
         currentFile = location.file
         lastObservedGlobal = globalSeconds.coerceIn(0.0, tl.totalDuration)
         val source = buildSource(lastObservedGlobal)
         _nowPlaying.value = source
         // Rate is passed per load — libVLC resets it on every media change.
-        player.playAudiobookFile(url, source, (location.fileOffset * 1000).toLong(), speed, renewUrl || signed == null, paused)
+        player.playAudiobookFile(url.orEmpty(), source, (location.fileOffset * 1000).toLong(), speed, renewUrl || signed == null, paused || url == null)
     }
 
     private fun buildSource(globalSeconds: Double): PlaybackSource.Audiobook =

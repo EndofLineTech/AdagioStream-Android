@@ -27,9 +27,11 @@ import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaStyleNotificationHelper
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import androidx.media3.session.CommandButton
 import com.adagiostream.android.R
+import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AutoSourceOrder
 import com.adagiostream.android.model.AppSettings
@@ -54,6 +56,7 @@ import com.adagiostream.android.service.audiobookshelf.AbsLibrary
 import com.adagiostream.android.service.audiobookshelf.AbsLibraryItem
 import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApi
+import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiException
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiProvider
 import com.adagiostream.android.service.audiobookshelf.PodcastPlaybackContext
 import com.adagiostream.android.service.audiobookshelf.PodcastShow
@@ -161,6 +164,16 @@ class AudioPlaybackService : MediaLibraryService() {
      * [resolveAbsApiNow] (mirrors [resolveSubsonicApiNow]).
      */
     private var absApi: AudiobookshelfApi? = null
+
+    /** The account [absApi] signs in to: set with it, so rows from its caches carry its account (beads_adagio-9m6w). */
+    private var absApiAccountId: String? = null
+
+    /** [absApi] for [accounts], picked as the provider picks it. */
+    private fun takeAbsApi(accounts: List<Account>): AudiobookshelfApi? {
+        absApi = audiobookshelfApiProvider.apiFrom(accounts)
+        absApiAccountId = accounts.firstOrNull { it.isEnabled && it.type is AccountType.Audiobookshelf }?.id
+        return absApi
+    }
 
     /**
      * Book-type libraries for the "Audiobooks" root, or null when not fetched
@@ -322,9 +335,9 @@ class AudioPlaybackService : MediaLibraryService() {
                 // returns the SAME instance (no cache reset); an account
                 // add/edit/delete returns a different one → drop the browse
                 // caches so stale libraries/books never survive an account swap.
-                val newAbsApi = audiobookshelfApiProvider.apiFrom(accounts)
-                val absChanged = newAbsApi !== absApi
-                absApi = newAbsApi
+                val oldAbsApi = absApi
+                val newAbsApi = takeAbsApi(accounts)
+                val absChanged = newAbsApi !== oldAbsApi
                 if (absChanged) {
                     cachedAbsLibraries = null
                     cachedAbsBooks.clear()
@@ -1458,7 +1471,7 @@ class AudioPlaybackService : MediaLibraryService() {
             if (account != null) {
                 audiobookPlaybackLauncher.play(account, bookId, null) // the coordinator handles its errors
             } else {
-                DebugLogger.log("ABS Auto book tap: its Audiobookshelf account is gone or turned off", AUTO)
+                tellCarAccountGone("book")
             }
             return mediaItems
         }
@@ -1486,7 +1499,7 @@ class AudioPlaybackService : MediaLibraryService() {
                 }
                 podcastPlaybackLauncher.play(account, showId, episodeId, context) // the coordinator handles its errors
             } else {
-                DebugLogger.log("ABS Auto episode tap: its Audiobookshelf account is gone or turned off", AUTO)
+                tellCarAccountGone("episode")
             }
             return mediaItems
         }
@@ -1688,6 +1701,7 @@ class AudioPlaybackService : MediaLibraryService() {
         serviceScope.launch {
             try {
                 val books = api.getLibraryItems(libraryId)
+                if (api !== absApi) return@launch // another account's, which its rows would carry (beads_adagio-9m6w)
                 cachedAbsBooks[libraryId] = books
                 DebugLogger.log("ABS Auto: ${books.size} books cached for library", AUTO)
                 notifyChildrenChangedAll(notifyParentId, books.size)
@@ -1794,6 +1808,7 @@ class AudioPlaybackService : MediaLibraryService() {
                 val order = persistenceService.loadSettings().podcastEpisodeSortOrder
                 val item = api.getItem(showId)
                 val episodes = sortedEpisodes(item.media?.episodes ?: emptyList(), order)
+                if (api !== absApi) return@launch // another account's, which its rows would carry (beads_adagio-9m6w)
                 cachedPodcastEpisodes[showId] = episodes
                 // Record the show title so the tap handler / episode metadata
                 // resolve it even when the show list wasn't browsed first.
@@ -1862,14 +1877,20 @@ class AudioPlaybackService : MediaLibraryService() {
      * can arrive before the reactive accounts watcher's first emission.
      */
     private fun resolveAbsApiNow(): AudiobookshelfApi? =
-        absApi ?: audiobookshelfApiProvider.apiFrom(accountManager.accounts.value)?.also { absApi = it }
+        absApi ?: takeAbsApi(accountManager.accounts.value)
 
     /**
-     * The account the browse lists come from, the same one [resolveAbsApiNow] picks: its rows carry it, so a tap
-     * plays through it (beads_adagio-wrmk). ponytail: read when the rows are built, not when they were fetched;
-     * an account swap drops the caches, so the two match.
+     * The account the browse lists come from: its rows carry it, so a tap plays through it (beads_adagio-wrmk). The
+     * one [absApi] signs in to, not the first in the accounts, which change before [absApi] does (beads_adagio-9m6w).
      */
-    private fun absAccountId(): String? = audiobookshelfAccounts().firstOrNull()?.id
+    private fun absAccountId(): String? = absApiAccountId
+
+    /** A tapped row's account is gone: the car says so, in iOS's words, as its deleted account has no sign-in left. */
+    private fun tellCarAccountGone(what: String) {
+        DebugLogger.log("ABS Auto $what tap: its Audiobookshelf account is gone", AUTO)
+        val message = AudiobookshelfApiException.ReauthRequired.message.orEmpty()
+        mediaLibrarySession?.sendError(SessionError(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, message))
+    }
 
     /** Cover [Uri] for an ABS library item, without the access token; see [CoverProvider]. */
     private fun absCoverArtUri(itemId: String): Uri? =

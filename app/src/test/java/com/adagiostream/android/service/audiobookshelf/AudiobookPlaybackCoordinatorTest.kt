@@ -58,7 +58,10 @@ class AudiobookPlaybackCoordinatorTest {
 
     /** Records play/seek/rate/stop calls and serves a settable file position. */
     private class FakeAudiobookFilePlayer : AudiobookFilePlayer {
-        data class Play(val url: String, val source: PlaybackSource.Audiobook, val startPositionMs: Long, val rate: Float)
+        data class Play(
+            val url: String, val source: PlaybackSource.Audiobook, val startPositionMs: Long, val rate: Float,
+            val renewUrl: Boolean = false, val paused: Boolean = false,
+        )
 
         val played = mutableListOf<Play>()
         val seeks = mutableListOf<Long>()
@@ -83,7 +86,7 @@ class AudiobookPlaybackCoordinatorTest {
         ) {
             sourceFlow.value = source
             touched("play")
-            played += Play(streamUrl, source, startPositionMs, rate)
+            played += Play(streamUrl, source, startPositionMs, rate, renewUrl, paused)
             calls += "play"
             positionMs = startPositionMs
         }
@@ -2570,19 +2573,6 @@ class AudiobookPlaybackCoordinatorTest {
     // ---- beads_adagio-7xku -------------------------------------------------
 
     @Test
-    fun `a book that ends while its file loads leaves no ticker running`() = runTest {
-        every { api.resolveContentUrl(any()) } returns null
-        every { api.hostBase } returns "not a host" // no address at all: the book ends
-        val c = coordinator()
-        c.playAudiobook(account, "book1")
-        assertNull(c.nowPlaying.value)
-        var ticks = 0
-        beforeMain = { ticks++ }
-        testScope.advanceTimeBy(5_000)
-        assertEquals(0, ticks)
-    }
-
-    @Test
     fun `a tick's sync still waiting for Main never replaces the place the stop kept`() = runTest {
         val waiting = ArrayDeque<Runnable>()
         val queuedMain = object : CoroutineDispatcher() {
@@ -2672,32 +2662,49 @@ class AudiobookPlaybackCoordinatorTest {
     fun `reopening the same book within a second of a pause keeps the pause's place`() =
         pausedBeforeTheNextTick { it.playAudiobook(account, "book1") }
 
+    /**
+     * beads_adagio-9m6w, iOS openingFailed: the book stays loaded and paused at its place, and play asks for the
+     * address again (the player calls [AudiobookPlaybackCoordinator.freshFileUrl]).
+     */
     @Test
-    fun `a book whose address can't be built says so, without the address`() = runTest {
+    fun `a book whose address can't be built says so and waits paused at its place for play`() = runTest {
         every { api.resolveContentUrl(any()) } returns null
         every { api.hostBase } returns "not a host"
+        coEvery { api.getLibraries() } returns emptyList()
+        coEvery { api.openPlaybackSession(any(), any(), any(), any()) } returns session(currentTime = 120.0)
         val c = coordinator()
         assertEquals(listOf("Could not build audiobook stream URL."), shownWhile(c) { c.playAudiobook(account, "book1") })
-        assertNull(c.nowPlaying.value)
+        assertEquals("still loaded", "My Book", c.nowPlaying.value?.bookTitle)
+        assertEquals("not ended", 0, player.stopCount)
+        val load = player.lastPlay!!
+        assertTrue("paused, and play asks for the address", load.paused && load.renewUrl)
+        assertEquals("at its place: 120 s = 20 s into file 1", 20_000L, load.startPositionMs)
+        assertEquals(120.0, c.globalPositionSeconds(), 1e-9)
+
+        val again = runCatching { c.freshFileUrl() }.exceptionOrNull()
+        assertEquals("play says so again", "Could not build audiobook stream URL.", again?.message)
+        assertEquals(120.0, c.globalPositionSeconds(), 1e-9)
+
+        every { api.hostBase } returns "https://abs.example"
+        every { api.resolveContentUrl(any()) } answers { ("https://abs.example" + firstArg<String>() + "?token=x").toHttpUrl() }
+        assertTrue("play opens it once it can", c.freshFileUrl().contains("/hls/file1.m4b"))
+        c.stop()
+        coVerify { api.syncSession("sess1", currentTime = 120.0, timeListened = any(), duration = any()) }
     }
 
     @Test
-    fun `a book that ends while its file loads, online or downloaded, leaves the sleep timer alone`() = runTest {
+    fun `a download whose address can't be built also waits paused at its place`() = runTest {
         every { api.resolveContentUrl(any()) } returns null
         every { api.hostBase } returns "not a host"
-        // A download whose files aren't local paths: they need the server's address too.
-        val download = offlineBook().copy(timeline = AudiobookTimeline(audioTracks, chapters))
-        coordinator().playAudiobook(account, "book1")
-        assertEquals("online", emptyList<Double?>(), player.retargets)
         coEvery { api.openPlaybackSession(any(), any(), any(), any()) } throws AudiobookshelfApiException.Unreachable(IOException("no route"))
+        // A download whose files aren't local paths: they need the server's address too.
+        val download = offlineBook(currentTime = 120.0).copy(timeline = AudiobookTimeline(audioTracks, chapters))
         val c = coordinator(FakeOfflineSource(download))
         c.playAudiobook(account, "book1")
-        assertNull(c.nowPlaying.value)
-        assertEquals("downloaded", emptyList<Double?>(), player.retargets)
-        var ticks = 0
-        beforeMain = { ticks++ }
-        testScope.advanceTimeBy(5_000)
-        assertEquals(0, ticks)
+        assertEquals(0, player.stopCount)
+        assertTrue(player.lastPlay!!.paused)
+        assertEquals(20_000L, player.lastPlay!!.startPositionMs)
+        assertEquals(120.0, c.globalPositionSeconds(), 1e-9)
     }
 
     // ---- Delete All My Data (beads_adagio-6qq5) ----------------------------
