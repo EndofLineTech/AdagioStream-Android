@@ -275,6 +275,22 @@ class FavoritesByAccountTest {
         )
     }
 
+    /** kk7y: a copy's own key goes to its channel only, and never when another account's channel has it too. */
+    @Test
+    fun `matching a copy's own old key`() {
+        val old = listOf("Mine|http://h/1.ts", "Both|http://h/2.ts")
+        val channels = listOf(
+            channel("a:1", "One", "http://h/1.ts", "a"),
+            channel("a:2", "Two", "http://h/2.ts", "a"),
+            channel("b:2", "Both", "http://h/2.ts", "b"),
+        )
+        val copyKeys = mapOf("a:1" to setOf("Mine|http://h/1.ts"), "a:2" to setOf("Both|http://h/2.ts"))
+        assertEquals(
+            listOf("a:1", "old:1"),
+            AccountManager.matchOldFavorites(listOf("old:0", "old:1"), old, channels, copyKeys = copyKeys).map(::favoriteId),
+        )
+    }
+
     /** F1: a device transfer keeps the favourites file, not the accounts, which are added again with new IDs. */
     @Test
     fun `favourites come back when the same account is added again with a new ID`() = runTest {
@@ -342,6 +358,50 @@ class FavoritesByAccountTest {
         manager.awaitInitialLoad()
 
         assertEquals(listOf("a:1"), stored.map(::favoriteId))
+    }
+
+    /**
+     * kk7y: before bxtw a copy's favourite was its own `name|stream address` (entry.asChannel), so a copy named
+     * apart from its channel had a key of its own. Since bxtw a copy shows its channel's favourite, so it goes there.
+     */
+    @Test
+    fun `an old favourite of a playlist copy with its own name goes to its channel`() = runTest {
+        for (converted in listOf(false, true)) {
+            needsConversion = !converted
+            stored = if (converted) listOf("old:0") else listOf(oldKey("My One", 1))
+            keptCopy = if (converted) listOf(oldKey("My One", 1)) else emptyList()
+            accounts = listOf(xtream("a"))
+            playlists.value = listOf(CustomPlaylist(name = "P", groups = listOf(CustomPlaylistGroup(name = "G", entries = listOf(copyOf("a:1", "My One", 1))))))
+            val manager = manager()
+            manager.awaitInitialLoad()
+            val copy = playlists.value.single().groups.single().entries.single().asChannel("G")
+
+            assertEquals("converted=$converted", listOf("a:1"), stored.map(::favoriteId))
+            assertTrue(manager.favoriteKey(copy) in manager.favoriteKeys.value)
+            assertNoLogin(stored)
+        }
+    }
+
+    /** kk7y with ey3n: a copy named for its login keeps that name until its own old favourite is matched. */
+    @Test
+    fun `an old favourite of a copy renamed for its login goes to its channel, then the copy is renamed`() = runTest {
+        val url = address(1)
+        stored = listOf("$url|$url")
+        accounts = listOf(xtream("a"))
+        val onDisk = mutableListOf(inPlaylist(CustomPlaylistEntry(id = "c1", name = url, streamURL = url, sourceChannelID = "a:1")))
+        val playlists = realPlaylists(onDisk)
+        val manager = managerWith(playlists)
+        manager.awaitInitialLoad()
+
+        assertEquals(listOf("a:1"), stored.map(::favoriteId))
+        assertEquals(setOf("c1"), manager.starred(playlists))
+
+        val next = realPlaylists(onDisk)
+        val nextManager = managerWith(next)
+        nextManager.awaitInitialLoad()
+        assertTrue(onDisk.last().single().groups.single().entries.single().name != url)
+        assertEquals(setOf("c1"), nextManager.starred(next))
+        assertNoLogin(stored)
     }
 
     /** B2: before the conversion, the old keys hold the login as typed; the addresses now encode it. */
