@@ -529,7 +529,9 @@ class MusicPlaybackCoordinatorTest {
     }
 
     @Test
-    fun `offline mode suppresses scrobbles and the artwork url`() {
+    fun `offline mode does not gate scrobbles or the artwork url`() {
+        // baw.20: matches iOS — offline mode is browse-only, so a streamed track
+        // still gets its cover art, now-playing and submission scrobble.
         val ps = fakePersistence(AppSettings(offlineMode = true))
         val offline = MusicPlaybackCoordinator(queue, fakePlayer, persistenceService = ps)
         offline.scope = testScope
@@ -537,13 +539,14 @@ class MusicPlaybackCoordinatorTest {
 
         offline.playAlbum(tracks(1), startIndex = 0, api = mockApi)
 
-        // Playback itself still starts…
         assertEquals("track-0", fakePlayer.lastTrackId)
-        // …but no artwork fetch URL is exposed to the sheet / media notification…
-        assertNull(offline.nowPlayingArtworkUrl.value)
-        // …and neither the now-playing nor the threshold scrobble fires.
+        assertEquals(
+            "https://music.example.com/rest/getCoverArt.view?id=c1",
+            offline.nowPlayingArtworkUrl.value,
+        )
+        coVerify(exactly = 1) { mockApi.scrobble("track-0", submission = false) }
         offline.reportPlaybackProgress(90L) // 50% of the 180s fixture track
-        coVerify(exactly = 0) { mockApi.scrobble(any(), any()) }
+        coVerify(exactly = 1) { mockApi.scrobble("track-0", submission = true) }
     }
 
     @Test
@@ -602,9 +605,7 @@ class MusicPlaybackCoordinatorTest {
 
         offline.playAlbum(tracks(1), startIndex = 0, api = mockApi)
 
-        // Matches iOS: no gating on the stream URL itself. (Artwork/scrobbles
-        // remain suppressed — that's Android's pre-existing baw.12 behaviour,
-        // untouched by this bead.)
+        // Matches iOS: no gating on the stream URL itself.
         val url = fakePlayer.lastStreamUrl!!
         assertTrue("expected a network stream url but was $url", url.contains("/rest/stream.view"))
         assertEquals(0, fakePlayer.stopCount)
