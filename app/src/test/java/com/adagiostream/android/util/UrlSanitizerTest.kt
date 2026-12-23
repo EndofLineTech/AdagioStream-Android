@@ -1329,7 +1329,7 @@ class UrlSanitizerTest {
 
     // --- cleaning by value: the saved accounts' secrets (w002.4, x2vo) ---
 
-    @org.junit.After
+    @org.junit.Before @org.junit.After
     fun forgetSecrets() = UrlSanitizer.rememberSecrets(emptyList())
 
     @Test
@@ -1343,25 +1343,119 @@ class UrlSanitizerTest {
             "note: s3?cret and \"pa\\\"ss#1\"",
             "u=al%2520ice",                               // encoded twice
         )) {
-            val out = UrlSanitizer.redact(text)
+            val out = UrlSanitizer.redactLog(text)
             for (secret in listOf("al ice", "al%20ice", "al+ice", "123/s3cret", "s3?cret", "pa\"ss#1", "al%2520ice")) {
                 assertFalse("'$secret' in $out", out.contains(secret))
             }
         }
-        assertEquals("http://h/****/x.ts", UrlSanitizer.redact("http://h/al%20ice/x.ts"))
+        assertEquals("http://h/****/x.ts", UrlSanitizer.redactLog("http://h/al%20ice/x.ts"))
     }
 
     @Test
     fun `a saved secret is hidden only as a whole word, and short ones are left to the patterns (w002)`() {
         UrlSanitizer.rememberSecrets(listOf("tune", "ab", ""))
-        assertEquals("tunes /****/ fortune ab", UrlSanitizer.redact("tunes /tune/ fortune ab"))
+        assertEquals("tunes /****/ fortune ab", UrlSanitizer.redactLog("tunes /tune/ fortune ab"))
     }
 
     @Test
     fun `a saved secret with regex characters is matched as it is written (PR 112)`() {
         val secret = "a(b).*\$\\E[c]+?"
         UrlSanitizer.rememberSecrets(listOf(secret))
-        assertEquals("pw ****", UrlSanitizer.redact("pw $secret"))
-        assertEquals("pw ab.*", UrlSanitizer.redact("pw ab.*"))
+        assertEquals("pw ****", UrlSanitizer.redactLog("pw $secret"))
+        assertEquals("pw ab.*", UrlSanitizer.redactLog("pw ab.*"))
+    }
+
+    @Test
+    fun `a saved secret is hidden by value in a log only, not in what a screen or export shows (i950)`() {
+        UrlSanitizer.rememberSecrets(listOf("john", "hunter22"))
+        assertEquals("https://john.example/x hunter22", UrlSanitizer.redact("https://john.example/x hunter22"))
+        assertEquals("https://****.example/x ****", UrlSanitizer.redactLog("https://john.example/x hunter22"))
+    }
+
+    @Test
+    fun `a saved secret that is also a key word leaves the patterns their context (i950)`() {
+        UrlSanitizer.rememberSecrets(listOf("live", "token", "Bearer", "user", "Basic"))
+        for (text in listOf(
+            "http://h/live/alice/s3cret/1.ts",
+            "http://h/x?token=s3cret&a=1",
+            "Authorization: Bearer s3cret",
+            "Authorization: Basic s3cret",
+            "user=s3cret",
+            "{\"token\":\"s3cret\"}",
+        )) {
+            val out = UrlSanitizer.redactLog(text)
+            for (secret in listOf("alice", "s3cret", "live", "token", "Bearer", "Basic", "user")) {
+                assertFalse("'$secret' in $out", out.contains(secret))
+            }
+        }
+    }
+
+    @Test
+    fun `a saved secret is hidden next to a letter where it starts or ends with a symbol, and after a JSON escape (i950)`() {
+        UrlSanitizer.rememberSecrets(listOf("#abc1", "xyz9!", "hunter22", "it's<b>"))
+        for (text in listOf(
+            "id x#abc1 end", "id xyz9!y end",
+            "\"msg\\nhunter22\"", "\"msg\\thunter22\\r\"", "\"\\u00e9hunter22\"",
+            "{\"note\":\"it\\u0027s\\u003cb\\u003e\"}",
+        )) {
+            val out = UrlSanitizer.redactLog(text)
+            for (secret in listOf("abc1", "xyz9", "hunter22", "it's", "<b>", "u0027s")) {
+                assertFalse("'$secret' in $out", out.contains(secret))
+            }
+        }
+        assertEquals("fortune22 hunter222", UrlSanitizer.redactLog("fortune22 hunter222"))
+    }
+
+    @Test
+    fun `Gson's escapes of quote and angle brackets are written plainly (i950)`() {
+        assertEquals("it's <b>", UrlSanitizer.redact("it\\u0027s \\u003cb\\u003e"))
+    }
+
+    @Test
+    fun `a saved secret cut in half at the 65,536 limit shows neither half (i950)`() {
+        UrlSanitizer.rememberSecrets(listOf("hunter2secret"))
+        for (start in 65_530..65_536) {
+            val text = "[k]\n".repeat(start / 4) + " ".repeat(start % 4) + "hunter2secret tail"
+            assertEquals(start, text.indexOf("hunter2secret"))
+            val out = UrlSanitizer.redactLog(text)
+            assertTrue(out.startsWith("[k]\n[k]\n"))
+            assertFalse(start.toString(), out.contains("hunt") || out.contains("cret"))
+        }
+    }
+
+    @Test
+    fun `a cleaner for given secrets hides them and leaves the remembered ones as they are (i950)`() {
+        UrlSanitizer.rememberSecrets(listOf("kept1234"))
+        val clean = UrlSanitizer.logCleaner(listOf("gone1234", "live"))
+        assertEquals("a **** kept1234", clean("a gone1234 kept1234"))
+        assertEquals("http://h/****/****/****/1.ts", clean("http://h/live/alice/s3cret/1.ts"))
+        assertEquals("a gone1234 ****", UrlSanitizer.redactLog("a gone1234 kept1234"))
+    }
+
+    @Test
+    fun `a login parameter is the one the pattern hides, and only a long value of a name that just ends in one is a secret (i950)`() {
+        for (name in listOf("x_sid", "a.mac", "x-st", "sid", "password", "apikey", "access_token", "bypass", "xsid", "host", "latest", "type")) {
+            val hidden = UrlSanitizer.redact("?$name=zzzz") != "?$name=zzzz"
+            assertEquals(name, hidden, UrlSanitizer.isLoginParam(name))
+        }
+        assertTrue(UrlSanitizer.isLoginParam("x_sid") && UrlSanitizer.isLoginParam("a.mac") && UrlSanitizer.isLoginParam("x-st"))
+        assertFalse(UrlSanitizer.isLoginParam("xsid") || UrlSanitizer.isLoginParam("host"))
+        assertFalse(UrlSanitizer.isLoginParamValue("bypass", "true"))
+        assertFalse(UrlSanitizer.isLoginParamValue("sortkey", "name"))
+        assertFalse(UrlSanitizer.isLoginParamValue("hotkey", "live"))
+        assertFalse(UrlSanitizer.isLoginParamValue("host", "apiKey55apiKey55"))
+        assertTrue(UrlSanitizer.isLoginParamValue("apikey", "apiKey55"))
+        assertTrue(UrlSanitizer.isLoginParamValue("pass", "ab12"))
+        assertTrue(UrlSanitizer.isLoginParamValue("x_sid", "abcd"))
+    }
+
+    @Test
+    fun `a saved secret that starts with a shorter saved one is hidden whole (PR 149 round 2)`() {
+        UrlSanitizer.rememberSecrets(listOf("p@ss", "p@ss-hunter2!", "p@ss!"))
+        for (text in listOf("pw=p@ss-hunter2! end", "note p@ss-hunter2! end", "note p%40ss-hunter2%21 end", "note p@ss! end", "note p%40ss%21 end")) {
+            val out = UrlSanitizer.redactLog(text)
+            for (part in listOf("p@ss", "p%40ss", "hunter2", "!", "%21")) assertFalse("'$part' in $out", out.contains(part))
+        }
+        assertEquals("note **** end", UrlSanitizer.redactLog("note p@ss-hunter2! end"))
     }
 }

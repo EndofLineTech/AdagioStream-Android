@@ -250,17 +250,54 @@ class PersistenceService(
 
     /** The login in an address: its user info and the values of its login parameters. */
     private fun urlSecrets(url: String): List<String> {
-        val parsed = url.toHttpUrlOrNull() ?: return emptyList()
-        return listOf(parsed.username, parsed.password) +
-            parsed.queryParameterNames.filter(UrlSanitizer::isLoginParam).flatMap { parsed.queryParameterValues(it).filterNotNull() }
+        val parsed = url.toHttpUrlOrNull() ?: return rawUserInfo(url)
+        return listOf(parsed.username, parsed.password) + parsed.queryParameterNames.flatMap { name ->
+            parsed.queryParameterValues(name).filterNotNull().filter { UrlSanitizer.isLoginParamValue(name, it) }
+        }
     }
 
-    /** The accounts whose secrets the log cleaner hides: the last ones loaded or saved. Guarded by [mutex]. */
-    private var rememberedAccounts: List<Account> = emptyList()
+    /**
+     * OkHttp reads no address with a raw `/ # ?` in its password: then all from `://` to the last `@`, split at its
+     * first `:`. ponytail: an address it refuses for another reason, with an `@` in its query, gives a wrong secret
+     * that is only hidden too often.
+     */
+    private fun rawUserInfo(url: String): List<String> {
+        val info = url.substringAfter("://", "").substringBeforeLast('@', "")
+        return if (info.isEmpty()) emptyList() else listOf(info.substringBefore(':'), info.substringAfter(':', ""))
+    }
 
-    /** Never in the way of loading or saving. */
-    private fun rememberSecrets(accounts: List<Account>) {
-        runCatching { UrlSanitizer.rememberSecrets(accounts.flatMap(::loginSecrets)) }
+    private fun secretsOf(accounts: List<Account>): Set<String> = accounts.flatMap(::loginSecrets).toSet()
+
+    /** What the log cleaner hides by value now. Guarded by [mutex]. */
+    private var heldSecrets: Set<String> = emptySet()
+
+    /**
+     * Has the log cleaner hide [secrets] from now on. Secrets it drops are first cleaned out of the log files, as
+     * older lines can hold them (i950). Never in the way of loading or saving.
+     */
+    private fun rememberSecrets(secrets: Set<String>) {
+        val dropped = heldSecrets - secrets
+        heldSecrets = secrets
+        try {
+            if (dropped.isNotEmpty()) DebugLogger.cleanFiles(UrlSanitizer.logCleaner(dropped))
+            UrlSanitizer.rememberSecrets(secrets)
+        } catch (_: Exception) {
+            DebugLogger.log("Log cleaner: the saved secrets could not be taken")
+        }
+    }
+
+    /**
+     * The stored accounts' secrets for the log cleaner, at start before anything logs (i950). Never throws. Left to
+     * a load or save under way, which sets them.
+     */
+    fun rememberStoredSecrets() {
+        if (!mutex.tryLock()) return
+        try {
+            if (heldSecrets.isEmpty()) rememberSecrets(secretsOf(readStoredAccounts().mapNotNull(::decodeAccount)))
+        } catch (_: Exception) {
+        } finally {
+            mutex.unlock()
+        }
     }
 
     /** Null for an account this version can't decode, such as a type added by a newer one. */
@@ -304,8 +341,7 @@ class PersistenceService(
         if (accounts.isEmpty() && stored.isNotEmpty()) {
             throw AccountsUnreadableException(AccountsUnreadableException.NOT_UNDERSTOOD)
         }
-        rememberedAccounts = accounts
-        rememberSecrets(accounts)
+        rememberSecrets(secretsOf(accounts))
         accounts
     }
 
@@ -322,7 +358,7 @@ class PersistenceService(
      */
     suspend fun saveAccounts(accounts: List<Account>): Unit = mutex.withLock {
         // Old and new until written: a failed save may log the new ones, and the old ones stay in use.
-        rememberSecrets(rememberedAccounts + accounts)
+        rememberSecrets(heldSecrets + secretsOf(accounts))
         withContext(NonCancellable + ioDispatcher) {
             val undecodable = readStoredAccounts().filter { decodeAccount(it) == null }
             try {
@@ -333,9 +369,9 @@ class PersistenceService(
                     "Your accounts could not be saved on this device, so nothing was changed. Try again.",
                 )
             }
+            // Here, as a save cancelled meanwhile is still written.
+            rememberSecrets(secretsOf(accounts))
         }
-        rememberedAccounts = accounts
-        rememberSecrets(accounts)
     }
 
     /**
