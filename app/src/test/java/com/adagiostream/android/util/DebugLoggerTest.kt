@@ -8,6 +8,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.shadows.ShadowLog
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
@@ -143,5 +144,42 @@ class DebugLoggerTest {
         // Many distinct ones: kept within a budget.
         val wide = RuntimeException("token=tok999").apply { repeat(500) { addSuppressed(IllegalStateException("s$it")) } }
         assertTrue(DebugLogger.withoutLogins(wide).suppressed.size <= 50)
+    }
+
+    @Test
+    fun `a stack for the log has classes and frames but no message, also of causes and suppressed ones (5x0g)`() {
+        val cause = IllegalStateException("http://h/live/alice/s3cret/1.ts")
+        val t = RuntimeException("open My Channel", cause).apply { addSuppressed(Throwable("submitted for Bob's list")) }
+
+        val text = DebugLogger.stackForLog(t)
+
+        for (secret in listOf("alice", "s3cret", "My Channel", "Bob")) assertFalse(text, text.contains(secret))
+        assertTrue(text, text.startsWith("java.lang.RuntimeException\n\tat "))
+        assertTrue(text, text.contains("Caused by: java.lang.IllegalStateException\n"))
+        assertTrue(text, text.contains("Suppressed: java.lang.Throwable\n"))
+        assertTrue(text, text.contains("DebugLoggerTest"))
+        val loop = RuntimeException("a").also { val b = IllegalStateException("b", it); it.initCause(b) }
+        assertTrue(DebugLogger.stackForLog(loop).lines().size < 1_000) // a cause cycle ends
+    }
+
+    @Test
+    fun `logging and clearing never throw into the caller, and say the file was not written (5x0g)`() {
+        val context = RuntimeEnvironment.getApplication()
+        DebugLogger.init(context)
+        val writer = DebugLogger.executor
+        DebugLogger.isEnabled = true
+        try {
+            DebugLogger.executor = java.util.concurrent.Executors.newSingleThreadExecutor().apply { shutdown() }
+            ShadowLog.clear()
+            DebugLogger.log("first")
+            DebugLogger.log("second")
+            DebugLogger.clearLogs()
+            val said = ShadowLog.getLogsForTag("DebugLogger").map { it.msg }
+            assertEquals(said.toString(), 3, said.count { it.contains("not written") })
+            assertTrue(ShadowLog.getLogsForTag("Adagio/GENERAL").any { it.msg == "second" })
+        } finally {
+            DebugLogger.executor = writer
+            DebugLogger.isEnabled = false
+        }
     }
 }

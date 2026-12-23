@@ -2,6 +2,7 @@ package com.adagiostream.android.util
 
 import android.content.Context
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import com.adagiostream.android.BuildConfig
 import java.io.File
 import java.io.PrintWriter
@@ -11,7 +12,9 @@ import java.util.Collections
 import java.util.Date
 import java.util.IdentityHashMap
 import java.util.Locale
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -32,7 +35,9 @@ object DebugLogger {
     var isEnabled: Boolean = false
 
     private var logDir: File? = null
-    private val executor = Executors.newSingleThreadExecutor()
+    /** Never shut down (see [logCrash]); a test swaps it. */
+    @VisibleForTesting
+    internal var executor: ExecutorService = Executors.newSingleThreadExecutor()
     private val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
 
     fun init(context: Context) {
@@ -53,9 +58,9 @@ object DebugLogger {
         // Also emit to logcat for real-time viewing
         Log.d("Adagio/${category.label}", redacted)
 
-        executor.execute {
+        write {
             try {
-                val dir = logDir ?: return@execute
+                val dir = logDir ?: return@write
                 val logFile = File(dir, LOG_FILE)
                 rotateIfNeeded(dir, logFile)
 
@@ -65,7 +70,7 @@ object DebugLogger {
                 }
                 logFile.appendText(entry)
             } catch (e: Exception) {
-                Log.w(TAG, "Failed to write log: ${e.message}")
+                Log.w(TAG, "Failed to write log: ${e.javaClass.simpleName}")
             }
         }
     }
@@ -93,7 +98,7 @@ object DebugLogger {
             }
             logFile.appendText(entry)
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to write crash log: ${e.message}")
+            Log.w(TAG, "Failed to write crash log: ${e.javaClass.simpleName}")
         }
     }
 
@@ -123,6 +128,22 @@ object DebugLogger {
     /** Redacted stack trace; feeds both the crash logcat line and the log file. */
     internal fun crashStack(throwable: Throwable): String =
         UrlSanitizer.redact(StringWriter().also { throwable.printStackTrace(PrintWriter(it)) }.toString())
+
+    /**
+     * [t] for a log line that isn't a crash: each class and frame, of its causes and suppressed ones too, and no
+     * message, which can quote an address, a login or a name (5x0g).
+     */
+    internal fun stackForLog(t: Throwable): String = buildString {
+        val seen = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
+        fun add(x: Throwable, label: String, indent: String) {
+            if (seen.size >= MAX_THROWABLES || !seen.add(x)) return
+            append(indent).append(label).append(x.javaClass.name).append('\n')
+            for (frame in x.stackTrace) append(indent).append("\tat ").append(frame).append('\n')
+            for (s in x.suppressed) add(s, "Suppressed: ", "$indent\t")
+            x.cause?.let { add(it, "Caused by: ", indent) }
+        }
+        add(t, "", "")
+    }.trimEnd()
 
     /**
      * [t] for the system's crash handler, whose report (Play Console, bug reports) holds every message as it is.
@@ -181,17 +202,26 @@ object DebugLogger {
                 bufferedWriter().use { out -> source.forEachLine { out.write(UrlSanitizer.redact(it)); out.write("\n") } }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to prepare shareable log: ${e.message}")
+            Log.w(TAG, "Failed to prepare shareable log: ${e.javaClass.simpleName}")
             null
         }
     }
 
     fun clearLogs() {
-        executor.execute {
-            val dir = logDir ?: return@execute
+        write {
+            val dir = logDir ?: return@write
             File(dir, LOG_FILE).delete()
             File(dir, PREV_LOG_FILE).delete()
             File(dir, SHARE_LOG_FILE).delete()
+        }
+    }
+
+    /** A logger must never crash the app: a refused write is only said, in the system log. */
+    private fun write(block: () -> Unit) {
+        try {
+            executor.execute(block)
+        } catch (_: RejectedExecutionException) {
+            Log.w(TAG, "Log file not written: the writer is stopped")
         }
     }
 

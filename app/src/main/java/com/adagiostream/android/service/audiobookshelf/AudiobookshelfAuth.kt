@@ -282,7 +282,7 @@ class AudiobookshelfAuth(
             // next launch. Add a write retry only if that shows up in the field.
             // Never log token contents.
             DebugLogger.log(
-                "Audiobookshelf token persistence failed: ${e.javaClass.simpleName}: ${e.message}",
+                "Audiobookshelf token persistence failed: ${e.javaClass.simpleName}",
                 DebugLogger.Category.GENERAL,
             )
         }

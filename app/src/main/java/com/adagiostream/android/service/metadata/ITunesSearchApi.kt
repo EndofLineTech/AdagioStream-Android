@@ -28,7 +28,7 @@ class ITunesSearchApi(private val client: OkHttpClient) {
             val result = json.decodeFromString<ITunesSearchResponse>(body)
             result.results.firstOrNull()?.trackViewUrl
         } catch (e: Exception) {
-            DebugLogger.log("iTunes Search API failed: ${e.message}", DebugLogger.Category.SXM)
+            DebugLogger.log("iTunes Search API failed: ${e.javaClass.simpleName}", DebugLogger.Category.SXM)
             null
         }
     }

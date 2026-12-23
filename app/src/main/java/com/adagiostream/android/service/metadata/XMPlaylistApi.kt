@@ -38,7 +38,7 @@ class XMPlaylistApi(
             DebugLogger.log("Fetched ${stations.size} XMPlaylist stations", DebugLogger.Category.SXM)
             stations.map { MatchableStation(it.name, it.deeplink) }
         } catch (e: Exception) {
-            DebugLogger.log("Failed to fetch station list: ${e.message}", DebugLogger.Category.SXM)
+            DebugLogger.log("Failed to fetch station list: ${e.javaClass.simpleName}", DebugLogger.Category.SXM)
             null
         }
     }
@@ -78,7 +78,7 @@ class XMPlaylistApi(
             }
             Result.success(byDeeplink)
         } catch (e: Exception) {
-            DebugLogger.log("Failed to fetch feed: ${e.message}", DebugLogger.Category.SXM)
+            DebugLogger.log("Failed to fetch feed: ${e.javaClass.simpleName}", DebugLogger.Category.SXM)
             Result.failure(e)
         }
     }
@@ -106,7 +106,7 @@ class XMPlaylistApi(
             mergeIntoHistory(deeplink, tracks)
             Result.success(tracks.firstOrNull())
         } catch (e: Exception) {
-            DebugLogger.log("Failed to fetch track for $deeplink: ${e.message}", DebugLogger.Category.SXM)
+            DebugLogger.log("Failed to fetch track for $deeplink: ${e.javaClass.simpleName}", DebugLogger.Category.SXM)
             Result.failure(e)
         }
     }

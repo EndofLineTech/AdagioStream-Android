@@ -880,14 +880,295 @@ class UrlSanitizerTest {
         assertEquals(hits.joinToString("\n"), 0, hits.size)
     }
 
-    /** Every line of src/main that calls a logger, as "File.kt: line". */
-    private fun logLines(): List<Pair<String, String>> {
+    /**
+     * 5x0g: a log call may write only values known to be safe; anything else fails here, whatever its name. Values
+     * are each `$x` and `${...}` in the call's strings and each piece of code outside them (a `+ x`, a message
+     * variable, a throwable), over any number of lines. Safe: constants, counts, ids, times, booleans, class names,
+     * text through UrlSanitizer or a *ForLog helper, and the values listed in [safeLogValues] with why.
+     */
+    @Test
+    fun `a log call writes only values known to be safe (5x0g)`() {
+        val calls = logCalls()
+        assertTrue("found ${calls.size} log calls", calls.size > 200)
+        val used = mutableSetOf<String>()
+        val hits = calls.flatMap { c ->
+            c.values.filterNot { v -> isSafeLogValue(v) || "${c.file}: $v".let { k -> (k in safeLogValues).also { if (it) used += k } } }
+                .map { "${c.where}: $it" }
+        }
+        assertEquals(hits.joinToString("\n"), 0, hits.size)
+        val stale = safeLogValues.keys - used
+        assertEquals("listed as safe but no longer logged: $stale", emptySet<String>(), stale)
+    }
+
+    @Test
+    fun `the log scan fails on each kind of value the bead found it missing (5x0g)`() {
+        fun flagged(src: String) = scanLogCalls("X.kt", src).flatMap { it.values }.filterNot(::isSafeLogValue)
+        val d = "$"
+        for ((src, value) in listOf(
+            """DebugLogger.log("play ${d}channel", DebugLogger.Category.PLAYER)""" to "channel", // Channel.toString holds streamURL
+            """DebugLogger.log("GET ${d}request")""" to "request",
+            """DebugLogger.log("open ${d}mrl", AUTO)""" to "mrl",
+            """DebugLogger.log("link ${d}{links.first()}")""" to "links.first()",
+            """DebugLogger.log("names ${d}channelNames")""" to "channelNames", // plural names
+            """DebugLogger.log("groups ${d}{groups.joinToString()}")""" to "groups.joinToString()",
+            """DebugLogger.log("open " + url, DebugLogger.Category.VLC)""" to "url", // concatenation
+            "DebugLogger.log(\n    \"Failed to open \" +\n        streamUrl,\n    DebugLogger.Category.PLAYER,\n)" to "streamUrl", // several lines
+            "DebugLogger.log(\n    \"\"\"fetch ${d}{track.streamUrl}\"\"\".trimIndent(),\n)" to "track.streamUrl",
+            """DebugLogger.log("failed: ${d}{e.message}")""" to "e.message",
+            """DebugLogger.log("failed: ${d}e")""" to "e",
+            """Log.e(TAG, "failed", e)""" to "e", // a throwable prints its messages
+            """log("capture ${d}{UrlSanitizer.redact(a) + name}")""" to "UrlSanitizer.redact(a) + name",
+            """DebugLogger.log(message)""" to "message", // built elsewhere: unknown
+        )) {
+            assertEquals(src, listOf(value), flagged(src))
+        }
+        val safe = """DebugLogger.log("ok ${d}{channel.id} ${d}{items.size} ${d}{e::class.simpleName} ${d}{e.javaClass.simpleName} """ +
+            """${d}{UrlSanitizer.address(url)} ${d}{browseIdForLog(parentId)} ${d}{query.length} ${d}{positionMs}ms ${d}isPlaying """ +
+            """${d}{x != null} ${d}MAX_RETRIES", category = DebugLogger.Category.PLAYER, tag = "T") // not ${d}url
+            |private fun log(message: String) = Unit""".trimMargin()
+        assertEquals(emptyList<String>(), flagged(safe))
+        assertEquals(1, scanLogCalls("X.kt", safe).size) // a helper's declaration is not a call
+        for (v in listOf("item.mediaId", "parentId")) assertFalse(v, isSafeLogValue(v)) // browse ids can be group names
+    }
+
+    @Test
+    fun `the log scan is linear in the size of the code (5x0g)`() {
+        val src = "DebugLogger.log(\"a ${'$'}{x.size}\" + \"b\", DebugLogger.Category.GENERAL)\n".repeat(20_000)
+        val started = System.nanoTime()
+        assertEquals(20_000, scanLogCalls("X.kt", src).size)
+        assertTrue("took ${(System.nanoTime() - started) / 1_000_000} ms", System.nanoTime() - started < 2_000_000_000)
+    }
+
+    /**
+     * 5x0g: ways to the system log the call scan above doesn't parse. printStackTrace and System.out/err write every
+     * message of the chain (an OkHttp or SSL one can quote the address); an alias or a reference hides a log call.
+     * Only DebugLogger, which redacts its crash stack, may print a stack.
+     */
+    @Test
+    fun `no code writes to the system log around the scanned log calls (5x0g)`() {
+        for (t in listOf("e.printStackTrace()", "t.printStackTrace(System.err)", "System.err.println(x)", "System.out.print(x)",
+            "Log.println(Log.WARN, TAG, msg)", "import android.util.Log as L", "list.forEach(DebugLogger::log)",
+        )) {
+            assertTrue(t, unscannedLog.containsMatchIn(t))
+        }
+        for (t in listOf("Log.d(TAG, msg)", "DebugLogger.log(msg)", "printer.println(x)")) assertFalse(t, unscannedLog.containsMatchIn(t))
+        val files = java.io.File("src/main").walkTopDown().filter { it.extension == "kt" && it.name != "DebugLogger.kt" }.toList()
+        assertTrue("found ${files.size} files", files.size > 50)
+        val hits = files.flatMap { f -> f.readLines().withIndex().filter { unscannedLog.containsMatchIn(it.value) }.map { "${f.name}:${it.index + 1}: ${it.value.trim()}" } }
+        assertEquals(hits.joinToString("\n"), 0, hits.size)
+    }
+
+    private val unscannedLog = Regex("""\.printStackTrace\(|System\.(out|err)\.|Log\.println\(|import android\.util\.Log as|DebugLogger::log""")
+
+    private class LogCall(val file: String, val line: Int, val text: String, val values: List<String>) {
+        val where get() = "$file:$line"
+    }
+
+    /** Every log call in src/main. */
+    private fun logCalls(): List<LogCall> {
         val files = java.io.File("src/main").walkTopDown().filter { it.extension == "kt" }.toList()
         assertTrue("found ${files.size} files", files.size > 50)
-        return files.flatMap { f ->
-            f.readLines().filter { Regex("""\b(log|Log\.\w)\(""").containsMatchIn(it) }.map { f.name to it.trim() }
+        return files.flatMap { scanLogCalls(it.name, it.readText()) }
+    }
+
+    /** For the name scans above: every log call as "File.kt" and its text on one line. */
+    private fun logLines(): List<Pair<String, String>> = logCalls().map { it.file to it.text.replace(Regex("""\s*\n\s*"""), " ") }
+
+    private val logCallStart = Regex("""(?<![\w.])(?:DebugLogger\.log|(?:android\.util\.)?Log\.(?:v|d|i|w|e|wtf)|log|println|print)\(""")
+
+    /** One pass over [src] per call, from its `(` to the matching `)`. */
+    private fun scanLogCalls(file: String, src: String): List<LogCall> {
+        val calls = mutableListOf<LogCall>()
+        var line = 1
+        var counted = 0
+        for (m in logCallStart.findAll(src)) {
+            if (src.regionMatches(maxOf(0, m.range.first - 4), "fun ", 0, 4)) continue
+            for (k in counted until m.range.first) if (src[k] == '\n') line++
+            counted = m.range.first
+            val p = LogCallParser(src)
+            val args = p.args(m.range.last)
+            assertNotNull("$file:$line: log call never closes", args)
+            val values = args!!.flatMap { (code, inStrings) ->
+                val rest = code.replace(Regex("""^\s*\w+\s*=(?!=)"""), "") // a named argument
+                    .replace(Regex("""(""|'')(\.trim(Indent|Margin)\(\))?"""), "")
+                inStrings + rest.split(Regex("""(?<!\+)\+(?![+=])""")).map { it.trim() }.filter { it.isNotEmpty() }
+            }
+            calls += LogCall(file, line, src.substring(m.range.first, p.i), values)
+        }
+        return calls
+    }
+
+    private class LogCallParser(val s: String) {
+        var i = 0
+        private val inStrings = mutableListOf<String>()
+
+        /** From the `(` at [open]: each argument as its code outside strings, and the values in its strings. */
+        fun args(open: Int): List<Pair<String, List<String>>>? {
+            val args = mutableListOf<Pair<String, List<String>>>()
+            val code = StringBuilder()
+            var depth = 1
+            i = open + 1
+            while (i < s.length) {
+                val c = s[i]
+                when {
+                    s.startsWith("//", i) -> i = s.indexOf('\n', i).let { if (it < 0) s.length else it }
+                    s.startsWith("/*", i) -> i = s.indexOf("*/", i).let { if (it < 0) s.length else it + 2 }
+                    c == '\'' -> { i = s.indexOf('\'', i + if (s.getOrNull(i + 1) == '\\') 3 else 2) + 1; if (i == 0) i = s.length; code.append("''") }
+                    c == '"' -> { string(keep = true); code.append("\"\"") }
+                    c == ',' && depth == 1 || c == ')' && depth == 1 -> {
+                        args += code.toString() to inStrings.toList()
+                        code.clear(); inStrings.clear(); i++
+                        if (c == ')') return args
+                    }
+                    else -> { if (c in "([{") depth++ else if (c in ")]}") depth--; code.append(c); i++ }
+                }
+            }
+            return null
+        }
+
+        /** At a `"`: on past the string, keeping each `$x` and `${...}` in it. */
+        private fun string(keep: Boolean) {
+            val raw = s.startsWith("\"\"\"", i)
+            i += if (raw) 3 else 1
+            while (i < s.length) {
+                val c = s[i]
+                val next = s.getOrNull(i + 1)
+                when {
+                    raw && s.startsWith("\"\"\"", i) -> { i += 3; while (s.getOrNull(i) == '"') i++; return }
+                    !raw && c == '\\' -> i += 2
+                    !raw && c == '"' -> { i++; return }
+                    c == '$' && next == '{' -> {
+                        i += 2
+                        val from = i
+                        template()
+                        if (keep) inStrings += s.substring(from, i - 1).trim()
+                    }
+                    c == '$' && next != null && (next.isLetter() || next == '_') -> {
+                        val from = ++i
+                        while (i < s.length && (s[i].isLetterOrDigit() || s[i] == '_')) i++
+                        if (keep) inStrings += s.substring(from, i)
+                    }
+                    else -> i++
+                }
+            }
+        }
+
+        /** Inside `${`: on past its `}`. A string in it is part of the one value. */
+        private fun template() {
+            var depth = 1
+            while (i < s.length) {
+                when (s[i]) {
+                    '"' -> string(keep = false)
+                    '{' -> { depth++; i++ }
+                    '}' -> { depth--; i++; if (depth == 0) return }
+                    else -> i++
+                }
+            }
         }
     }
+
+    /** Safe by its form, wherever it is logged. Browse ids (mediaId, parentId) can be an IPTV group name: not ids here. */
+    private val safeLogForms = listOf(
+        Regex("""[A-Z][A-Z0-9_]*|(DebugLogger\.)?Category\.\w+|\d+"""), // constants, literal numbers
+        Regex("""[\w?!.\[\]]*(\.size|\.length|Count)"""), // counts
+        Regex("""[\w?!.\[\]]*(::class\.simpleName|\.javaClass\??\.simpleName)"""), // a class name, never its message
+        Regex("""[\w?!.\[\]]*(\.id|(?<!media)(?<!parent)Id)"""), // ids
+        Regex("""[\w?!.\[\]]*(Ms|Seconds)(\(\))?"""), // times
+        Regex("""([\w?!.]*\.)?(is|has)[A-Z]\w*|[\w?!.]+ [!=]= null"""), // booleans
+        Regex("""[\w?!.]*\.(packageName|uid)"""), // which app is connected (Android Auto), not who
+    )
+
+    private val cleanedLogValue = Regex("""^(UrlSanitizer\.(redact|address|host)|([\w.]+\.)?\w+ForLog)\(""")
+
+    /** By form, or the whole value is one call to UrlSanitizer or a *ForLog helper. */
+    private fun isSafeLogValue(v: String): Boolean {
+        if (safeLogForms.any { it.matches(v) }) return true
+        val m = cleanedLogValue.find(v) ?: return false
+        var depth = 0
+        for (k in m.range.last until v.length) {
+            if (v[k] == '(') depth++ else if (v[k] == ')' && --depth == 0) return k == v.length - 1
+        }
+        return false
+    }
+
+    /** "File.kt: value" safe only there, and why. A new log value goes here only with a reason a reviewer can check. */
+    private val safeLogValues = mapOf(
+        "DebugLogger.kt: category.label" to "a Category enum label",
+        "DebugLogger.kt: redacted" to "the message after UrlSanitizer.redact, as written to the file",
+        "DebugLogger.kt: stack" to "crashStack: the crash, through UrlSanitizer.redact; PO may want messages dropped here too",
+        "TimeShiftBuffer.kt: message" to "the log(message) helper; its callers are scanned as log calls",
+        "TimeShiftBuffer.kt: e.reason" to "GiveUp/NotBufferable: only our own texts, or an exception class name",
+        "VLCPlayerWrapper.kt: event.reason" to "TimeShiftBuffer.Event.Direct: our own texts or an exception class name",
+        "VLCPlayerWrapper.kt: reason" to "retryOrFail/playDirect/retryConnection: callers pass our own texts or event.reason",
+        "VLCPlayerWrapper.kt: what" to "PlayerThread.run: callers pass literals (capture, close capture, command)",
+        "AccountManager.kt: what" to "changeSaved: callers pass literals",
+        "AudioPlaybackService.kt: what" to "tellCarAccountGone: callers pass \"book\" or \"episode\"",
+        "AudioPlaybackService.kt: label" to "prefetchMusicList: callers pass \"playlist\" or \"album\"",
+        "ESPNScoreService.kt: scoreLogLine" to "built two lines above from counts only",
+        "AccountManager.kt: track.title" to "a song title (hjae)",
+        "AccountManager.kt: track.artist" to "a song artist (hjae)",
+        "DownloadWorker.kt: track.title" to "a song title (hjae)",
+        "AudioPlaybackService.kt: track.title" to "a song title (hjae)",
+        "VLCPlayerWrapper.kt: source.currentTrack.title" to "a song title (hjae)",
+        "VLCPlayerWrapper.kt: source.bookTitle" to "an audiobook title, from the server like a song title (hjae)",
+        "SXMMetadataService.kt: source.serialName" to "SXMMetadataSource enum constant",
+        "SXMMetadataService.kt: newSource.serialName" to "SXMMetadataSource enum constant",
+        "XMPlaylistApi.kt: deeplink" to "an SXM station id from the public station list, not a user's",
+        "StellarTunerLogApi.kt: response.code" to "an HTTP status code",
+        "XMPlaylistApi.kt: response.code" to "an HTTP status code",
+        "CastManager.kt: error" to "a Cast status code (Int)",
+        "DownloadWorker.kt: byStatus" to "a map of download status enum to count",
+        "DownloadWorker.kt: result" to "a WorkManager Result: success, retry or failure",
+        "AudioPlaybackService.kt: settings.carResume" to "CarResume enum",
+        "AudioPlaybackService.kt: intent?.action" to "an intent action: ours or the system's media button",
+        "AudioPlaybackService.kt: customCommand.customAction" to "our own custom command names",
+        "AudioPlaybackService.kt: controller.controllerVersion" to "a Media3 library version number",
+        "AudioPlaybackService.kt: if (plan.episodeId == null) \"book\" else \"episode\"" to "one of two literals",
+        "AudioPlaybackService.kt: cached?.size ?: \"uncached\"" to "a count or a literal",
+        "VLCPlayerWrapper.kt: event" to "TerminalEvent enum",
+        "VLCPlayerWrapper.kt: action" to "TerminalAction enum",
+        "VLCPlayerWrapper.kt: plan" to "TimeShiftPolicy.ResumePlan: objects, or Reopen(heardAtMs)",
+        "VLCPlayerWrapper.kt: fired" to "SleepTimer: Off, Countdown(ms, minutes) or EndOfChapter(seconds)",
+        "VLCSessionPlayer.kt: currentPlaybackState" to "a Media3 STATE_* Int",
+        "VLCSessionPlayer.kt: seekCommand" to "a Media3 COMMAND_* Int",
+        "VLCSessionPlayer.kt: repeatMode" to "a Media3 REPEAT_MODE_* Int",
+        "AudiobookPlaybackCoordinator.kt: now.global" to "a position in seconds",
+        "AudiobookDownloadQueue.kt: anyFailed" to "a boolean",
+        "AudiobookDownloadManager.kt: pending" to "a count",
+        "AudiobookDownloadManager.kt: result.given" to "a count",
+        "AudiobookDownloadManager.kt: result.kept" to "a count",
+        "DownloadWorker.kt: completed" to "a count",
+        "DownloadWorker.kt: anyFailed" to "a boolean",
+        "SXMMetadataService.kt: exactMatches" to "a count",
+        "SXMMetadataService.kt: wordMatches" to "a count",
+        "ESPNScoreService.kt: interval / 1000" to "seconds",
+        "ESPNScoreService.kt: currentPollInterval / 1000" to "seconds",
+        "ESPNScoreService.kt: epgMatched" to "a count",
+        "TimeShiftBuffer.kt: end" to "a byte count",
+        "VLCSessionPlayer.kt: currentPlayWhenReady" to "a boolean",
+        "VLCSessionPlayer.kt: playWhenReady" to "a boolean",
+        "VLCSessionPlayer.kt: ignoresPlay" to "a boolean",
+        "VLCSessionPlayer.kt: shuffleModeEnabled" to "a boolean",
+        "VLCSessionPlayer.kt: mediaItemIndex" to "an index",
+        "VLCSessionPlayer.kt: playbackParameters.speed" to "a playback speed",
+        "AudioPlaybackService.kt: plays" to "a boolean",
+        "AudioPlaybackService.kt: fromFavorites" to "a boolean",
+        "AudioPlaybackService.kt: flags" to "onStartCommand flags (Int)",
+        "AudioPlaybackService.kt: page" to "a page number",
+        "AudioPlaybackService.kt: pageSize" to "a page size",
+        "VLCPlayerWrapper.kt: pct" to "a buffering percentage",
+        "VLCPlayerWrapper.kt: readBytes" to "a byte count",
+        "VLCPlayerWrapper.kt: playedAbuffers" to "a count",
+        "VLCPlayerWrapper.kt: subItems" to "a count",
+        "VLCPlayerWrapper.kt: playlistExpansions" to "a count",
+        "VLCPlayerWrapper.kt: now - shift.pausedAtMs" to "milliseconds",
+        "VLCPlayerWrapper.kt: timeSinceTeardown" to "milliseconds",
+        "VLCPlayerWrapper.kt: source.index" to "an index",
+        "VLCPlayerWrapper.kt: rate" to "a playback rate",
+        "VLCPlayerWrapper.kt: paused" to "a boolean",
+        "VLCPlayerWrapper.kt: target" to "a position in milliseconds",
+        "VLCPlayerWrapper.kt: index" to "an index",
+    )
 
     // --- isSharableStreamUrl() tests ---
 

@@ -231,7 +231,7 @@ class AudioPlaybackService : MediaLibraryService() {
         // multi-file book ends, the coordinator loads the next file on the timeline.
         vlcPlayerWrapper.onAudiobookFileEnded = { audiobookPlaybackCoordinator.onFileEnded() }
         buildSession()
-        DebugLogger.log("MediaLibrarySession built, session=$mediaLibrarySession", AUTO)
+        DebugLogger.log("MediaLibrarySession built: ${mediaLibrarySession != null}", AUTO)
 
         // Refresh the lists in the car whose content changed (debounced to batch rapid changes during init).
         // Media3 only passes it on to a controller that has that list open.
@@ -655,7 +655,7 @@ class AudioPlaybackService : MediaLibraryService() {
         mediaLibrarySession?.release()
         mediaLibrarySession = MediaLibrarySession.Builder(this, sessionPlayer, LibraryCallback())
             .build()
-        DebugLogger.log("buildSession() - session created: token=${mediaLibrarySession?.token}", AUTO)
+        DebugLogger.log("buildSession() - session created", AUTO)
 
         // Use our pre-created "playback" channel + ID so Media3's MediaStyle notification
         // replaces the placeholder posted in onStartCommand (instead of racing on a different channel).
@@ -819,7 +819,7 @@ class AudioPlaybackService : MediaLibraryService() {
             DebugLogger.log("Foreground service started", AUTO)
             true
         } catch (e: IllegalStateException) {
-            DebugLogger.log("Foreground refused: ${e.message}", AUTO)
+            DebugLogger.log("Foreground refused: ${e.javaClass.simpleName}", AUTO)
             false
         }
     }
@@ -1042,7 +1042,7 @@ class AudioPlaybackService : MediaLibraryService() {
             mediaItems: List<MediaItem>,
         ): ListenableFuture<List<MediaItem>> {
             DebugLogger.log("onAddMediaItems() - ${mediaItems.size} item(s) from ${controller.packageName}", AUTO)
-            mediaItems.forEach { DebugLogger.log("  mediaId=${it.mediaId}, uri=${UrlSanitizer.address(it.localConfiguration?.uri?.toString())}", AUTO) }
+            mediaItems.forEach { DebugLogger.log("  mediaId=${browseIdForLog(it.mediaId)}, uri=${UrlSanitizer.address(it.localConfiguration?.uri?.toString())}", AUTO) }
 
             val future = SettableFuture.create<List<MediaItem>>()
             var answer = mediaItems // until something is found
@@ -1119,7 +1119,7 @@ class AudioPlaybackService : MediaLibraryService() {
             browser: MediaSession.ControllerInfo,
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<MediaItem>> {
-            DebugLogger.log("onGetLibraryRoot() - browser: pkg=${browser.packageName}, uid=${browser.uid}, params=$params", AUTO)
+            DebugLogger.log("onGetLibraryRoot() - browser: pkg=${browser.packageName}, uid=${browser.uid}, recent=${params?.isRecent}, offline=${params?.isOffline}, suggested=${params?.isSuggested}", AUTO)
             val root = MediaItem.Builder()
                 .setMediaId(ROOT_ID)
                 .setMediaMetadata(
@@ -1439,7 +1439,7 @@ class AudioPlaybackService : MediaLibraryService() {
                                     )
                                 }
                             } catch (e: Exception) {
-                                DebugLogger.log("Music playlist track fetch failed [$playlistId]: ${e.message}", AUTO)
+                                DebugLogger.log("Music playlist track fetch failed [$playlistId]: ${e.javaClass.simpleName}", AUTO)
                             }
                         }
                     }
@@ -1648,7 +1648,7 @@ class AudioPlaybackService : MediaLibraryService() {
                     mediaLibrarySession?.notifyChildrenChanged(controller, mediaId, items.size, null)
                 }
             } catch (e: Exception) {
-                DebugLogger.log("Music $label pre-fetch failed: ${e.message}", AUTO)
+                DebugLogger.log("Music $label pre-fetch failed: ${e.javaClass.simpleName}", AUTO)
             }
         }
     }
