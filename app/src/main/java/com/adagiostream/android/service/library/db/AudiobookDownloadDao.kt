@@ -16,15 +16,23 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface AudiobookDownloadDao {
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsert(record: AudiobookDownloadEntity)
-
     /** [accountId]'s copy of [id]: every account has its own (beads_adagio-aqd3). */
     @Query("SELECT * FROM audiobook_downloads WHERE id = :id AND accountId = :accountId")
     suspend fun getById(id: String, accountId: String): AudiobookDownloadEntity?
 
     @Query("SELECT * FROM audiobook_downloads ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<AudiobookDownloadEntity>>
+
+    /** [accountId]'s copy of [id], live: the detail screen's button (beads_adagio-grgw). */
+    @Query("SELECT * FROM audiobook_downloads WHERE id = :id AND accountId = :accountId")
+    fun observeDownload(id: String, accountId: String): Flow<AudiobookDownloadEntity?>
+
+    /**
+     * [accountId]'s rows whose id starts with [prefix], live: one show's episodes (beads_adagio-grgw). substr, not
+     * LIKE: ids may hold `_` and `%`, which LIKE reads as wildcards.
+     */
+    @Query("SELECT * FROM audiobook_downloads WHERE accountId = :accountId AND substr(id, 1, length(:prefix)) = :prefix")
+    fun observeRecordsStartingWith(prefix: String, accountId: String): Flow<List<AudiobookDownloadEntity>>
 
     @Query("SELECT * FROM audiobook_downloads")
     suspend fun getAll(): List<AudiobookDownloadEntity>

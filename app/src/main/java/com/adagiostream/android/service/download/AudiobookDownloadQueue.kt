@@ -52,6 +52,23 @@ class AudiobookDownloadQueue @Inject constructor(
     private val lock = Mutex()
 
     /**
+     * One per (record id, account): its removal against its requests (beads_adagio-grgw). Not [lock]: a cancelled
+     * transfer can take a read timeout to unwind, and other items' requests must not wait for that.
+     * ponytail: one small Mutex per key ever requested or removed in this process, never dropped; prune if it shows.
+     */
+    private val keyLocks = ConcurrentHashMap<Pair<String, String>, Mutex>()
+
+    private fun keyLock(recordId: String, accountId: String) = keyLocks.getOrPut(recordId to accountId) { Mutex() }
+
+    /**
+     * Runs [request] (a download request for [accountId]'s [recordId]) never in the middle of that row's
+     * [cancelAndRemove] (beads_adagio-grgw): otherwise a request between its file delete and its row delete is lost
+     * with the row. It waits for the removal, then sees no row and makes a fresh one.
+     */
+    suspend fun <T> request(recordId: String, accountId: String, request: suspend () -> T): T =
+        keyLock(recordId, accountId).withLock { request() }
+
+    /**
      * Cancels [accountId]'s transfer of [recordId] if it's in flight, waits for it to unwind,
      * then runs [remove] (files THEN row). Under the pick lock, so the drainer
      * can't pick the row between the cancel and the removal. Another account's
@@ -66,9 +83,11 @@ class AudiobookDownloadQueue @Inject constructor(
         accountId: String,
         remove: suspend () -> Unit,
     ) = withContext(NonCancellable) {
-        lock.withLock {
-            inFlight[recordId to accountId]?.cancelAndJoin()
-            remove()
+        keyLock(recordId, accountId).withLock {
+            lock.withLock {
+                inFlight[recordId to accountId]?.cancelAndJoin()
+                remove()
+            }
         }
     }
 
@@ -135,7 +154,7 @@ class AudiobookDownloadQueue @Inject constructor(
                 // Never strand the row in DOWNLOADING; unless it was deleted meanwhile (beads_adagio-15nb).
                 val error = e.message ?: e::class.simpleName
                 if (dao.setDownloadStatus(row.id, row.accountId, DownloadStatus.FAILED, error, System.currentTimeMillis()) == 0) {
-                    AudiobookDownloader.Outcome.OwnerChanged
+                    AudiobookDownloader.Outcome.RowGone
                 } else {
                     AudiobookDownloader.Outcome.Failed(e)
                 }
@@ -154,7 +173,7 @@ class AudiobookDownloadQueue @Inject constructor(
                 null -> DebugLogger.log("ABS download cancelled: ${row.id}", DebugLogger.Category.DOWNLOAD)
                 AudiobookDownloader.Outcome.Complete -> Unit
                 // beads_adagio-cmk6: its row was deleted meanwhile.
-                AudiobookDownloader.Outcome.OwnerChanged -> DebugLogger.log("ABS download gone: ${row.id}", DebugLogger.Category.DOWNLOAD)
+                AudiobookDownloader.Outcome.RowGone -> DebugLogger.log("ABS download gone: ${row.id}", DebugLogger.Category.DOWNLOAD)
             }
         }
         DebugLogger.log("ABS drainer done: attempted=${attempted.size} anyFailed=$anyFailed", DebugLogger.Category.DOWNLOAD)
@@ -184,6 +203,6 @@ fun AudiobookDownloadEntity.isPendingDownload(): Boolean =
 /** Marks the picked [row] terminally FAILED: its account isn't the active ABS account. Not if it was deleted since. */
 internal suspend fun failAccountUnavailable(dao: AudiobookDownloadDao, row: AudiobookDownloadEntity): AudiobookDownloader.Outcome {
     val written = dao.setDownloadStatus(row.id, row.accountId, DownloadStatus.FAILED, ACCOUNT_UNAVAILABLE_ERROR, System.currentTimeMillis())
-    if (written == 0) return AudiobookDownloader.Outcome.OwnerChanged
+    if (written == 0) return AudiobookDownloader.Outcome.RowGone
     return AudiobookDownloader.Outcome.Failed(IllegalStateException(ACCOUNT_UNAVAILABLE_ERROR))
 }

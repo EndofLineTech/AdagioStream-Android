@@ -11,12 +11,16 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 
 /**
+ * Every upgrade path to the current version keeps the data (beads_adagio-grgw), and a database from a newer build is
+ * refused, never wiped.
+ *
  * v2 → v3 (beads_adagio-aqd3): `audiobook_downloads` keyed by (id, accountId). Every row keeps its owner, place and
  * file paths, and after it two accounts can each have a copy of one item.
  *
@@ -30,10 +34,23 @@ class NavidromeCacheMigrationTest {
 
     private val dbName = "migration-test.db"
 
-    /** A v2 database exactly as the exported schema describes it. Unit tests run in the module folder. */
-    private fun createV2(file: File): SQLiteDatabase {
+    private val schemaDir = File("schemas/${NavidromeCacheDatabase::class.java.name}")
+
+    /** The current version: the newest exported schema. */
+    private val current = schemaDir.listFiles()!!.mapNotNull { it.name.removeSuffix(".json").toIntOrNull() }.max()
+
+    private fun freshFile(name: String = dbName): File =
+        RuntimeEnvironment.getApplication().getDatabasePath(name).apply { parentFile!!.mkdirs(); delete() }
+
+    private fun createV2(file: File): SQLiteDatabase = createAt(2, file)
+
+    /**
+     * A database exactly as the exported schema [version] describes it, stamped [stamp]. Unit tests run in the module
+     * folder.
+     */
+    private fun createAt(version: Int, file: File, stamp: Int = version): SQLiteDatabase {
         val schema = Json.parseToJsonElement(
-            File("schemas/${NavidromeCacheDatabase::class.java.name}/2.json").readText(),
+            File(schemaDir, "$version.json").readText(),
         ).jsonObject.getValue("database").jsonObject
         val db = SQLiteDatabase.openOrCreateDatabase(file, null)
         schema.getValue("entities").jsonArray.forEach { entity ->
@@ -42,7 +59,7 @@ class NavidromeCacheMigrationTest {
             sqls.forEach { db.execSQL(it.jsonPrimitive.content.replace("\${TABLE_NAME}", table)) }
         }
         schema.getValue("setupQueries").jsonArray.forEach { db.execSQL(it.jsonPrimitive.content) }
-        db.version = 2
+        db.version = stamp
         return db
     }
 
@@ -51,8 +68,7 @@ class NavidromeCacheMigrationTest {
 
     @Test
     fun `2 to 3 keeps every row with its owner, place and files`() = runTest {
-        val file = RuntimeEnvironment.getApplication().getDatabasePath(dbName).apply { parentFile!!.mkdirs(); delete() }
-        createV2(file).use { db ->
+        createV2(freshFile()).use { db ->
             db.execSQL(
                 "INSERT INTO audiobook_downloads (id, accountId, title, author, coverPath, duration, status, filesJson, " +
                     "chaptersJson, currentTime, error, createdAt, updatedAt) VALUES " +
@@ -91,6 +107,53 @@ class NavidromeCacheMigrationTest {
             assertEquals(42.5, dao.getById("book1", "acct-a")!!.currentTime, 1e-9)
         } finally {
             db.close()
+        }
+    }
+
+    /** A finished music download, as every version since v1 stores it. */
+    private fun SQLiteDatabase.insertMusicDownload() = execSQL(
+        "INSERT INTO downloads (id, status, localPath, resumeOffset, bytesTotal, error, createdAt, updatedAt) " +
+            "VALUES ('t1', 'completed', '/dl/t1.mp3', 0, 4242, NULL, 1, 2)",
+    )
+
+    // A fresh install of each earlier version, opened by the app's own builder (own file: the test app opens the real one) (its migration list, no fallback):
+    // Room migrates it to the current version and checks the result, and the music download is still there.
+    @Test
+    fun `every earlier version upgrades to the current one and keeps its music downloads`() = runTest {
+        for (from in 1 until current) {
+            createAt(from, freshFile()).use { it.insertMusicDownload() }
+            val db = NavidromeCacheDatabase.build(RuntimeEnvironment.getApplication(), dbName)
+            try {
+                assertEquals("from v$from", "/dl/t1.mp3", db.downloadDao().getById("t1")?.localPath)
+                assertEquals("from v$from", 0, db.audiobookDownloadDao().getAll().size)
+                assertEquals("from v$from", current, db.openHelper.readableDatabase.version)
+            } finally {
+                db.close()
+            }
+        }
+    }
+
+    // A database from a newer build (a rollback): no migration down exists, so Room refuses to open it. It must be a
+    // refusal, never a wipe: every music and book download row is still there afterwards.
+    @Test
+    fun `a database from a newer version is refused and kept as it is`() = runTest {
+        val file = freshFile()
+        createAt(current, file, stamp = current + 1).use { it.insertMusicDownload() }
+
+        val db = NavidromeCacheDatabase.build(RuntimeEnvironment.getApplication(), dbName)
+        try {
+            val refused = runCatching { db.downloadDao().getAll() }.exceptionOrNull()
+            assertTrue("$refused", refused is IllegalStateException)
+        } finally {
+            db.close()
+        }
+
+        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { raw ->
+            assertEquals(current + 1, raw.version)
+            raw.rawQuery("SELECT localPath FROM downloads WHERE id = 't1'", null).use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("/dl/t1.mp3", c.getString(0))
+            }
         }
     }
 }

@@ -21,7 +21,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -50,11 +54,14 @@ class AudiobookDetailViewModel @Inject constructor(
      * Download-button state, live from the offline manifest row (59p.1.6): the ABS account's own row only
      * (beads_adagio-aqd3), another account's copy is not this one's to play or delete.
      */
+    @OptIn(ExperimentalCoroutinesApi::class)
     val downloadState: StateFlow<DownloadUiState> =
-        combine(accountRepository.accounts, downloadActions.observeAll()) { accounts, rows ->
-            val accountId = accounts.firstOrNull { it.isEnabled && it.type is AccountType.Audiobookshelf }?.id
-            rows.firstOrNull { it.id == itemId && it.accountId == accountId }.toDownloadUiState()
-        }
+        accountRepository.accounts
+            .map { accounts -> accounts.firstOrNull { it.isEnabled && it.type is AccountType.Audiobookshelf }?.id }
+            .distinctUntilChanged()
+            // This row only, not the whole table on every write (beads_adagio-grgw).
+            .flatMapLatest { accountId -> accountId?.let { downloadActions.observeBook(it, itemId) } ?: flowOf(null) }
+            .map { it.toDownloadUiState() }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DownloadUiState.NOT_DOWNLOADED)
 
     private val _api = MutableStateFlow<AudiobookshelfApi?>(null)
