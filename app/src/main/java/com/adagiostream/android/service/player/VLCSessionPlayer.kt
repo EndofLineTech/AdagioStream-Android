@@ -441,7 +441,7 @@ class VLCSessionPlayer(
                     .build()
             }
             val meta = activeItem.mediaMetadata
-            DebugLogger.log("getState() - mediaId=${activeItem.mediaId}, artist=${meta.artist}, artwork=${UrlSanitizer.address(meta.artworkUri?.toString())}", AUTO)
+            DebugLogger.log("getState() - mediaId=${activeItem.mediaId}, artwork=${UrlSanitizer.address(meta.artworkUri?.toString())}", AUTO)
 
             // Build playlist from channel list so Media3 exposes skip next/previous actions
             val channels = vlcWrapper.channelList.value

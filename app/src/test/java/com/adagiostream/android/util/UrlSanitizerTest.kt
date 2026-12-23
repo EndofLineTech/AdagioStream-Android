@@ -852,8 +852,12 @@ class UrlSanitizerTest {
      */
     @Test
     fun `no log call writes a channel or entry name (hjae)`() {
-        val name = Regex("""(?i)\$(\{[\w.?!()\[\]]*?(\.name|\.station|mediametadata\.title|meta\.title)\b|\{?\w*(channel|stream|account|entry|playlist)name\b|\{?(name|station)\b)""")
-        for (t in listOf("\${channel.name}", "\${_currentChannel.value?.name}", "\$channelName", "\${it.mediaMetadata.title}", "\${meta.station}", "\$name")) {
+        // For a station item, metadata artist is the channel name (guide on) or its group, so it's flagged too.
+        val name = Regex("""(?i)\$(\{[\w.?!()\[\]]*?(\.name|\.station|\.username|\.password|\.accountname|mediametadata\.(title|artist)|meta\.(title|artist))\b|\{?\w*(channel|stream|account|entry|playlist)name\b|\{?(name|station|username|password)\b)""")
+        for (t in listOf("\${channel.name}", "\${_currentChannel.value?.name}", "\$channelName", "\${it.mediaMetadata.title}", "\${meta.station}", "\$name",
+            "\${meta.artist}", "\${it.mediaMetadata.artist}", "\$username", "\$userName", "\$password", "\${account.username}",
+            "\${creds.password}", "\${channel.accountName}", "\${_currentChannel.value?.accountName}",
+        )) {
             assertTrue(t, name.containsMatchIn(t))
         }
         for (t in listOf("\${track.title}", "\${track.artist}", "\${channel.id}", "\${names.size}")) assertFalse(t, name.containsMatchIn(t))
