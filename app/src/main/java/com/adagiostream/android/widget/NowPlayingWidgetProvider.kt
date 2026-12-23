@@ -8,6 +8,8 @@ import android.content.Context
 import android.content.Intent
 import android.view.KeyEvent
 import android.widget.RemoteViews
+import androidx.annotation.VisibleForTesting
+import com.adagiostream.android.BuildConfig
 import com.adagiostream.android.MainActivity
 import com.adagiostream.android.R
 import com.adagiostream.android.model.Channel
@@ -49,28 +51,36 @@ class NowPlayingWidgetProvider : AppWidgetProvider() {
 
         /**
          * The stored channel name, when [renamed] (old name to new) renames it, gets its new name, on screen too: an
-         * entry name that held its login (beads_adagio-uhoy). Stored at once, as the caller then forgets the old names.
+         * entry name that held its login (beads_adagio-uhoy). False when the new name could not be stored: the caller
+         * then keeps the old names, so its next read renames again (zxbu).
          */
-        fun renameChannel(context: Context, renamed: Map<String, String>) = guarded {
+        fun renameChannel(context: Context, renamed: Map<String, String>): Boolean = guarded {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val name = renamed[prefs.getString(KEY_CHANNEL, null) ?: return@guarded] ?: return@guarded
-            prefs.edit().putString(KEY_CHANNEL, name).commit()
+            val name = renamed[prefs.getString(KEY_CHANNEL, null)] ?: return@guarded true
+            if (!prefs.edit().putString(KEY_CHANNEL, name).commit()) return@guarded false
             updateWidget(context, name, prefs.getString(KEY_STATUS, null), prefs.getBoolean(KEY_IS_PLAYING, false))
-        }
+            true
+        } ?: false
+
+        /** Debug builds rethrow in [guarded], so a bug of ours shows (zxbu). Visible for testing a release build. */
+        @VisibleForTesting
+        internal var rethrow = BuildConfig.DEBUG
 
         /**
-         * The widget is never worth a crash (beads_adagio-km0z): AppWidgetManager throws while the system shuts down,
-         * say, and its callers are the playlist load at launch and the playback service. Logs the exception type only.
+         * The widget is never worth a crash in a release build (beads_adagio-km0z): AppWidgetManager or PendingIntent
+         * throw while the system shuts down, say, and its callers are the playlist load at launch, the playback
+         * service and the widget broadcast. Null on a failure, whose exception type alone is logged.
          */
-        private inline fun guarded(block: () -> Unit) {
+        private inline fun <T> guarded(block: () -> T): T? =
             try {
                 block()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: RuntimeException) {
+                if (rethrow) throw e
                 DebugLogger.log("Widget update failed: ${e.javaClass.simpleName}", DebugLogger.Category.GENERAL)
+                null
             }
-        }
 
         private fun buildRemoteViews(
             context: Context,
@@ -117,12 +127,14 @@ class NowPlayingWidgetProvider : AppWidgetProvider() {
     }
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val channelName = prefs.getString(KEY_CHANNEL, null)
-        val status = prefs.getString(KEY_STATUS, null)
-        val isPlaying = prefs.getBoolean(KEY_IS_PLAYING, false)
-        val views = buildRemoteViews(context, channelName, status, isPlaying)
-        appWidgetManager.updateAppWidget(appWidgetIds, views)
+        guarded {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val channelName = prefs.getString(KEY_CHANNEL, null)
+            val status = prefs.getString(KEY_STATUS, null)
+            val isPlaying = prefs.getBoolean(KEY_IS_PLAYING, false)
+            val views = buildRemoteViews(context, channelName, status, isPlaying)
+            appWidgetManager.updateAppWidget(appWidgetIds, views)
+        }
     }
 }
 
