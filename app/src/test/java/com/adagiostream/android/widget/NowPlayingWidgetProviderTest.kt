@@ -2,6 +2,7 @@ package com.adagiostream.android.widget
 
 import android.appwidget.AppWidgetManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.view.KeyEvent
 import android.view.View
@@ -18,6 +19,7 @@ import com.adagiostream.android.service.playlist.CustomPlaylistManager
 import com.adagiostream.android.testutil.MainDispatcherRule
 import com.adagiostream.android.testutil.TestFixtures
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -122,6 +124,27 @@ class NowPlayingWidgetProviderTest {
         NowPlayingWidgetProvider.updateWidget(context, "user:pass@example.com", "Paused", isPlaying = false)
         CustomPlaylistManager(persistence(saveFails = true), context)
         assertEquals("example.com", context.getSharedPreferences("widget_prefs", Context.MODE_PRIVATE).getString("channel_name", null))
+    }
+
+    // beads_adagio-km0z: AppWidgetManager can throw (the system shutting down, say); the playlists still load and save.
+    @Test
+    fun `a widget that throws neither crashes the load nor stops the renamed playlists`() = runTest {
+        for (failure in listOf(IllegalStateException("shutting down"), SecurityException("no"))) {
+            val context = object : ContextWrapper(RuntimeEnvironment.getApplication()) {
+                override fun getSystemService(name: String): Any? =
+                    if (name == Context.APPWIDGET_SERVICE) throw failure else super.getSystemService(name)
+            }
+            NowPlayingWidgetProvider.updateWidget(context, "user:pass@example.com", "Paused", isPlaying = false)
+            val persistence = persistence()
+            val manager = CustomPlaylistManager(persistence, context)
+
+            val renamed = manager.playlists.value[0].groups[0].entries[0].name
+            assertEquals("example.com", renamed)
+            assertEquals(true, manager.isLoaded.value)
+            assertEquals(null, manager.loadError.value)
+            coVerify(exactly = 1) { persistence.saveCustomPlaylists(match { it[0].groups[0].entries[0].name == "example.com" }) }
+            assertEquals("example.com", context.getSharedPreferences("widget_prefs", Context.MODE_PRIVATE).getString("channel_name", null))
+        }
     }
 
     private fun persistence(saveFails: Boolean = false) = mockk<PersistenceService> {
