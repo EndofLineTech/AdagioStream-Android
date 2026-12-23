@@ -186,9 +186,16 @@ fun AddToPlaylistSheet(
             // Waits for the save, so a failure keeps the typed name in the dialog (z1na).
             onConfirm = { name ->
                 val created = CustomPlaylist(name = name)
-                playlistManager.addPlaylist(created).await().also { if (it == null) selectedId = created.id }
+                playlistManager.addPlaylist(created).await().also {
+                    // Not once closed: the screen may have moved on (70sd).
+                    if (it == null && !closed) {
+                        selectedId = created.id
+                        error = null
+                    }
+                }
             },
             onDismiss = { showCreatePlaylist = false },
+            onLateFailure = { error = it },
         )
     }
 
@@ -204,10 +211,12 @@ fun AddToPlaylistSheet(
                 onConfirm = { name ->
                     val group = CustomPlaylistGroup(name = name)
                     val failure = playlistManager.addGroup(group, playlist.id).await()
-                    if (failure == null) whenSaved({ playlistManager.addChannel(channel, group.id, playlist.id) }, onDismiss)
+                    // Not once closed: the add was given up with it (70sd).
+                    if (failure == null && !closed) whenSaved({ playlistManager.addChannel(channel, group.id, playlist.id) }, onDismiss)
                     failure
                 },
                 onDismiss = { showCreateGroup = false },
+                onLateFailure = { error = it },
             )
         }
     }

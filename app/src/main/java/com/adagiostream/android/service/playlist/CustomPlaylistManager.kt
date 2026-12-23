@@ -131,11 +131,15 @@ class CustomPlaylistManager @Inject constructor(
                 _playlists.value = updated
                 _saveError.value = null
                 null
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 // Without the cause, which can quote an address.
                 DebugLogger.log("Could not save playlists", DebugLogger.Category.GENERAL)
-                // Still unread: say why, and the way out (iOS: refusedMessage).
-                (if (unread) unreadableMessage("playlists", forGood = false) else SAVE_ERROR).also { _saveError.value = it }
+                when {
+                    e is Gone -> GONE_ERROR
+                    // Still unread: say why, and the way out (iOS: refusedMessage).
+                    unread -> unreadableMessage("playlists", forGood = false)
+                    else -> SAVE_ERROR
+                }.also { _saveError.value = it }
             }
         }
     }
@@ -201,7 +205,7 @@ class CustomPlaylistManager @Inject constructor(
 
     fun addEntry(entry: CustomPlaylistEntry, groupId: String, playlistId: String): Deferred<String?> =
         mutatePlaylist(playlistId, adds = true) { playlist ->
-            check(playlist.groups.any { it.id == groupId }) // not added, so not saved either: see [mutatePlaylist]
+            if (playlist.groups.none { it.id == groupId }) throw Gone() // not added, so not saved either: see [mutatePlaylist]
             playlist.copy(groups = playlist.groups.map { group ->
                 if (group.id == groupId) group.copy(entries = group.entries + entry) else group
             })
@@ -258,8 +262,8 @@ class CustomPlaylistManager @Inject constructor(
     // Internal helper
 
     /**
-     * When the playlist is not there, a change that [adds] fails, as a save does (as after the playlist's creation
-     * could not be saved): saving nothing would clear [saveError], and what was to be added would be gone without a
+     * When the playlist is not there, a change that [adds] fails with [GONE_ERROR] (as after the playlist's creation
+     * could not be saved, or its delete): saving nothing would clear [saveError], and what was to be added would be gone without a
      * word. Any other change has nothing left to change, as on a screen left open after a delete (deuc.3), and so
      * stores nothing.
      */
@@ -270,14 +274,19 @@ class CustomPlaylistManager @Inject constructor(
     ): Deferred<String?> = mutate {
         val i = indexOfFirst { it.id == playlistId }
         if (i < 0) {
-            check(!adds)
+            if (adds) throw Gone()
             return@mutate
         }
         this[i] = transform(this[i]).copy(updatedAt = System.currentTimeMillis())
     }
 
+    /** What a change adds to is not there: [GONE_ERROR] (70sd). */
+    private class Gone : Exception()
+
     companion object {
         const val SAVE_ERROR = "Could not save your playlists."
+        /** An add to a playlist or group that is not there (deleted, or never stored): 70sd. */
+        const val GONE_ERROR = "That playlist or group no longer exists."
 
         /**
          * Builds before tkxx could name a shared stream `user:pass@host` (beads_adagio-t1vs, iOS j43s). Such a name
