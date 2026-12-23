@@ -24,6 +24,7 @@ class FavoritesConversionPersistenceTest {
     private val oldFile = File(context.filesDir, "favorites.json")
     private val newFile = File(context.filesDir, "favorite_channels.json")
     private val copy = File(context.noBackupFilesDir, "favorites_before_ids.json")
+    private val GONE = "Gone|http://h.example/live/fan/made-up-pw/9.ts"
     private val oldText = """["One|http://h.example/live/fan/made-up-pw/1.ts","Gone|http://h.example/live/fan/made-up-pw/9.ts"]"""
 
     @Test
@@ -38,11 +39,15 @@ class FavoritesConversionPersistenceTest {
         assertFalse(oldFile.exists())
         assertFalse(newFile.readText().contains("made-up-pw"))
         assertEquals(listOf("a:1", "old:1"), service.loadFavoriteIds())
-        assertEquals(oldText, copy.readText())
         assertEquals(context.noBackupFilesDir, copy.parentFile)
-        assertEquals(listOf("One|http://h.example/live/fan/made-up-pw/1.ts", "Gone|http://h.example/live/fan/made-up-pw/9.ts"), service.loadOldFavorites())
-        // The export names the one not matched yet as it was stored; Settings leaves out its login.
-        assertEquals(listOf("a:1", "Gone|http://h.example/live/fan/made-up-pw/9.ts"), service.loadForExport().favorites)
+        // cahj B3 and item 4: only the one not matched, and without its login: a hash of it, and its export name.
+        assertFalse(copy.readText().contains("made-up-pw"))
+        val kept = service.loadOldFavorites()
+        assertEquals("", kept[0])
+        assertEquals(oldFavoriteHash(GONE), oldFavoriteHash(kept[1]))
+        val exported = service.loadForExport().favorites
+        assertEquals("a:1", exported[0])
+        assertEquals("Gone|http://h.example (ts)", exportedFavorite(exported[1]))
 
         // Every entry converted: the copy goes.
         service.saveFavoriteIds(listOf("a:1", "a:9"))
@@ -114,9 +119,68 @@ class FavoritesConversionPersistenceTest {
         assertEquals(service.loadFavoriteIds(), service.pendingOldFavorites())
 
         service.convertFavorites(listOf("a:1", "old:1"))
-        assertEquals(listOf("Gone|http://h.example/live/fan/made-up-pw/9.ts"), service.pendingOldFavorites())
+        assertEquals(listOf(oldFavoriteHash(GONE)), service.pendingOldFavorites().map(::oldFavoriteHash))
 
         service.saveFavoriteIds(listOf("a:1", "a:9"))
         assertEquals(emptyList<String>(), service.pendingOldFavorites())
+    }
+
+    /** cahj: a copy kept by an earlier build holds logins; the next load hashes it, saves keep only what is needed. */
+    @Test
+    fun `a kept copy with logins is hashed at the next load, and keeps only the entries still needed`() = runTest {
+        newFile.writeText("""["old:0","a:2","old:1"]""")
+        copy.writeText(oldText)
+
+        assertEquals(listOf("old:0", "a:2", "old:1"), service.loadFavoriteIds())
+        assertFalse(copy.readText().contains("made-up-pw"))
+        assertEquals(oldText.removeSurrounding("[\"", "\"]").split("\",\"").map(::oldFavoriteHash), service.loadOldFavorites().map(::oldFavoriteHash))
+
+        service.saveFavoriteIds(listOf("a:2", "old:1"))
+        assertEquals(listOf("", oldFavoriteHash(GONE)), service.loadOldFavorites().map { if (it.isEmpty()) it else oldFavoriteHash(it) })
+
+        service.saveFavoriteIds(listOf("a:2"))
+        assertFalse(copy.exists())
+    }
+
+    /** cahj B4: favourites the old app saved after a downgrade are converted, and the converted ones stay. */
+    @Test
+    fun `after a downgrade and upgrade, favourites of both versions are kept`() = runTest {
+        oldFile.writeText(oldText)
+        service.convertFavorites(listOf("a:1", "old:1"))
+        // The old app again: it knows only favorites.json.
+        oldFile.writeText("""["One|http://h.example/live/fan/made-up-pw/1.ts","Three|http://h.example/live/fan/made-up-pw/3.ts","Four|http://h.example/live/fan/made-up-pw/4.ts"]""")
+
+        assertTrue(service.favoritesNeedConversion())
+        assertEquals(3, service.loadFavoriteIds().size)
+        assertEquals(listOf(oldFavoriteHash(GONE), oldFavoriteHash("One|http://h.example/live/fan/made-up-pw/1.ts"), oldFavoriteHash("Three|http://h.example/live/fan/made-up-pw/3.ts"), oldFavoriteHash("Four|http://h.example/live/fan/made-up-pw/4.ts")).toSet(),
+            service.pendingOldFavorites().map(::oldFavoriteHash).toSet())
+
+        // One is a:1 again, one favourite; Three matched to b:3; Four not yet.
+        assertEquals(listOf("a:1", "old:1", "b:3", "old:4"), service.convertFavorites(listOf("a:1", "b:3", "old:2")))
+
+        assertFalse(oldFile.exists())
+        assertEquals(listOf("a:1", "old:1", "b:3", "old:4"), service.loadFavoriteIds())
+        assertFalse(copy.readText().contains("made-up-pw"))
+        val kept = service.loadOldFavorites()
+        assertEquals(oldFavoriteHash(GONE), oldFavoriteHash(kept[1]))
+        assertEquals(oldFavoriteHash("Four|http://h.example/live/fan/made-up-pw/4.ts"), oldFavoriteHash(kept[4]))
+        assertEquals(listOf("", "", ""), listOf(kept[0], kept[2], kept[3]))
+    }
+
+    /** cahj B5: a broken favourites file is set aside, and so the kept copy its entries need stays too. */
+    @Test
+    fun `a broken favourites file does not lose the kept copy`() = runTest {
+        oldFile.writeText(oldText)
+        service.convertFavorites(listOf("old:0", "old:1"))
+        newFile.writeText("[\"old:0\", broken")
+
+        assertEquals(emptyList<String>(), service.loadFavoriteIds())
+        service.saveFavoriteIds(listOf("a:9"))
+        val fresh = PersistenceService(context, Json { ignoreUnknownKeys = true }, isUpgradeInstall = { false })
+        fresh.saveFavoriteIds(listOf("a:8"))
+
+        assertTrue(copy.exists())
+        assertEquals(2, fresh.loadOldFavorites().count { it.isNotEmpty() })
+        assertTrue(context.noBackupFilesDir.listFiles().orEmpty().any { it.name.startsWith("favorite_channels.json.") && it.readText().contains("old:0") })
     }
 }

@@ -1,5 +1,6 @@
 package com.adagiostream.android.ui.screens.groups
 
+import com.adagiostream.android.util.moveWithin
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.service.account.AccountManager
@@ -82,21 +83,9 @@ class GroupManagementViewModel @Inject constructor(
         val full = accountManager.favoriteGroupNames.value
         if (fromIndex !in visible.indices || toIndex !in visible.indices || fromIndex == toIndex) return
         viewModelScope.launch {
-            accountManager.updateFavoriteGroupOrder(reorderFavorites(full, visible, fromIndex, toIndex))
+            accountManager.updateFavoriteGroupOrder(moveWithin(full, visible, fromIndex, toIndex))
         }
     }
-}
-
-/**
- * Moves one favourite within [visible] (the favourites shown, in saved order) and writes the result
- * back into [full], so saved favourites that are not currently shown keep their place.
- */
-internal fun reorderFavorites(full: List<String>, visible: List<String>, from: Int, to: Int): List<String> {
-    // [visible] can lag behind [full]: a name no longer saved must not push a real favourite out.
-    val moved = visible.toMutableList().also { it.add(to, it.removeAt(from)) }.filter { it in full }
-    val shown = moved.toSet()
-    val it = moved.iterator()
-    return full.map { name -> if (name in shown) it.next() else name }
 }
 
 /** Favourite-section index of a lazy-list item [key] ("fav_<name>"), or -1 for anything else. */
