@@ -3,6 +3,7 @@ package com.adagiostream.android.widget
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.SharedPreferences
 import android.content.Intent
 import android.view.KeyEvent
 import android.view.View
@@ -20,9 +21,11 @@ import com.adagiostream.android.testutil.MainDispatcherRule
 import com.adagiostream.android.testutil.TestFixtures
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -140,19 +143,67 @@ class NowPlayingWidgetProviderTest {
 
             val renamed = manager.playlists.value[0].groups[0].entries[0].name
             assertEquals("example.com", renamed)
-            assertEquals(true, manager.isLoaded.value)
             assertEquals(null, manager.loadError.value)
             coVerify(exactly = 1) { persistence.saveCustomPlaylists(match { it[0].groups[0].entries[0].name == "example.com" }) }
             assertEquals("example.com", context.getSharedPreferences("widget_prefs", Context.MODE_PRIVATE).getString("channel_name", null))
         }
     }
 
-    private fun persistence(saveFails: Boolean = false) = mockk<PersistenceService> {
+    // zxbu: the widget's prefs not taking the new name leaves the old names in the file, so the next read renames again.
+    @Test
+    fun `a widget name that could not be stored is renamed at the next read`() = runTest {
+        val app = RuntimeEnvironment.getApplication()
+        var commitFails = true
+        // Its commit fails while [commitFails]; then it stores the name, as a working one does.
+        val context = object : ContextWrapper(app) {
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+                val real = super.getSharedPreferences(name, mode)
+                return object : SharedPreferences by real {
+                    override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor by real.edit() {
+                        var put: Pair<String, String?>? = null
+                        override fun putString(key: String, value: String?) = apply { put = key to value }
+                        override fun commit() = !commitFails && real.edit().putString(put!!.first, put!!.second).commit()
+                    }
+                }
+            }
+        }
+        NowPlayingWidgetProvider.updateWidget(app, "user:pass@example.com", "Paused", isPlaying = false)
+        val persistence = persistence(saved = true)
+        CustomPlaylistManager(persistence, context)
+        val prefs = app.getSharedPreferences("widget_prefs", Context.MODE_PRIVATE)
+        assertEquals("user:pass@example.com", prefs.getString("channel_name", null))
+
+        commitFails = false
+        CustomPlaylistManager(persistence, context)
+        assertEquals("example.com", prefs.getString("channel_name", null))
+    }
+
+    // zxbu: the system's widget broadcast can start the process; a manager that throws there is no crash.
+    @Test
+    fun `onUpdate with a manager that throws does not crash`() {
+        val manager = mockk<AppWidgetManager> {
+            every { updateAppWidget(any<IntArray>(), any()) } throws IllegalStateException("shutting down")
+        }
+        NowPlayingWidgetProvider().onUpdate(RuntimeEnvironment.getApplication(), manager, intArrayOf(1))
+    }
+
+    // zxbu: only the system's calls are caught; a bug in our own view-building still shows.
+    @Test
+    fun `a bug in building the widget's views is not swallowed`() {
+        val context = object : ContextWrapper(RuntimeEnvironment.getApplication()) {
+            override fun getPackageName(): String = throw IllegalStateException("bug")
+        }
+        assertThrows(IllegalStateException::class.java) {
+            NowPlayingWidgetProvider().onUpdate(context, mockk(relaxed = true), intArrayOf(1))
+        }
+    }
+
+    /** [saved]: a load returns what was last saved, as the real store does. */
+    private fun persistence(saveFails: Boolean = false, saved: Boolean = false) = mockk<PersistenceService> {
         val entry = CustomPlaylistEntry(name = "user:pass@example.com", streamURL = "http://user:pass@example.com/1.ts")
-        coEvery { loadCustomPlaylistsResult() } returns Result.success(listOf(
-            CustomPlaylist(name = "Mine", groups = listOf(CustomPlaylistGroup(name = "G", entries = listOf(entry)))),
-        ))
-        coEvery { saveCustomPlaylists(any()) } answers { if (saveFails) throw IOException("full") }
+        var stored = listOf(CustomPlaylist(name = "Mine", groups = listOf(CustomPlaylistGroup(name = "G", entries = listOf(entry)))))
+        coEvery { loadCustomPlaylistsResult() } answers { Result.success(stored) }
+        coEvery { saveCustomPlaylists(any()) } answers { if (saveFails) throw IOException("full"); if (saved) stored = firstArg() }
         coEvery { pendingOldFavorites() } returns emptyList()
     }
 

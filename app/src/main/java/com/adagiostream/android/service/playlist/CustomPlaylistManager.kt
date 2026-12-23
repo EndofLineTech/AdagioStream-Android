@@ -86,8 +86,9 @@ class CustomPlaylistManager @Inject constructor(
                 unread = false
                 _loadError.value = null
                 if (renamed == stored) return@onSuccess
-                // Before the store forgets the old names: a failed save renames again at the next read (uhoy).
-                NowPlayingWidgetProvider.renameChannel(context, renamedNames(stored, renamed))
+                // Before the store forgets the old names: a failed save renames again at the next read (uhoy). So
+                // does a widget that could not store its new name, as the file then keeps the old names (zxbu).
+                if (!NowPlayingWidgetProvider.renameChannel(context, renamedNames(stored, renamed))) return@onSuccess
                 // Stored in one step or not at all: on a failure the file stays as it was, and the next read renames again.
                 try {
                     persistenceService.saveCustomPlaylists(renamed)
