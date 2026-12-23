@@ -14,8 +14,6 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.SerializationException
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
@@ -45,12 +43,12 @@ class CustomPlaylistManagerSaveTest {
         }
         val manager = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
 
-        manager.createPlaylist("New")
+        manager.addPlaylist(CustomPlaylist(name = "New"))
         assertEquals(listOf("Old"), manager.playlists.value.map { it.name })
         assertEquals("Could not save your playlists.", manager.saveError.value)
 
         full = false
-        manager.createPlaylist("New")
+        manager.addPlaylist(CustomPlaylist(name = "New"))
         assertEquals(listOf("Old", "New"), manager.playlists.value.map { it.name })
         assertEquals(stored, manager.playlists.value)
         assertNull(manager.saveError.value)
@@ -70,8 +68,8 @@ class CustomPlaylistManagerSaveTest {
         val manager = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
 
         manager.renamePlaylist(old.id, "Renamed")
-        val new = manager.createPlaylist("New")
-        val group = manager.addGroup("Group", new.id)!!
+        val new = CustomPlaylist(name = "New").also { manager.addPlaylist(it) }
+        val group = CustomPlaylistGroup(name = "Group").also { manager.addGroup(it, new.id) }
         manager.addEntry(CustomPlaylistEntry(name = "Shared", streamURL = "https://a.example/1"), group.id, new.id)
         assertEquals(listOf(old), onDisk)
 
@@ -97,8 +95,8 @@ class CustomPlaylistManagerSaveTest {
         }
         val manager = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
 
-        manager.createPlaylist("Fails")
-        manager.createPlaylist("Kept")
+        manager.addPlaylist(CustomPlaylist(name = "Fails"))
+        manager.addPlaylist(CustomPlaylist(name = "Kept"))
         firstSave.complete(Unit)
 
         assertEquals(listOf("Old", "Kept"), onDisk.map { it.name })
@@ -118,9 +116,9 @@ class CustomPlaylistManagerSaveTest {
         }
         val manager = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
 
-        manager.createPlaylist("Before")
+        manager.addPlaylist(CustomPlaylist(name = "Before"))
         val reset = launch(UnconfinedTestDispatcher(testScheduler)) { manager.resetAll() }
-        manager.createPlaylist("After")
+        manager.addPlaylist(CustomPlaylist(name = "After"))
         save.complete(Unit)
         reset.join()
 
@@ -141,14 +139,14 @@ class CustomPlaylistManagerSaveTest {
             persistence { if (readable) Result.success(onDisk) else Result.failure(IOException("busy")) }, RuntimeEnvironment.getApplication(),
         )
 
-        manager.createPlaylist("Refused")
+        manager.addPlaylist(CustomPlaylist(name = "Refused"))
         assertEquals(listOf(old), onDisk)
         // beads_adagio-lqf4, deuc.1: says why, and not Delete All My Data, as they can be read again (iOS:
         // StoredDataProblem.locked's message for "playlists").
         assertEquals("Your playlists can't be read right now. Unlock the device and try again.", manager.saveError.value)
 
         readable = true
-        manager.createPlaylist("New")
+        manager.addPlaylist(CustomPlaylist(name = "New"))
         assertEquals(listOf("Old", "New"), onDisk.map { it.name })
         assertEquals(onDisk, manager.playlists.value)
         assertNull(manager.saveError.value)
@@ -158,7 +156,7 @@ class CustomPlaylistManagerSaveTest {
     @Test
     fun `playlists that are broken for good don't keep new ones from being saved`() = runTest {
         val manager = CustomPlaylistManager(persistence { Result.failure(SerializationException("broken")) }, RuntimeEnvironment.getApplication())
-        manager.createPlaylist("New")
+        manager.addPlaylist(CustomPlaylist(name = "New"))
         assertEquals(listOf("New"), onDisk.map { it.name })
         assertNull(manager.saveError.value)
     }
@@ -178,9 +176,9 @@ class CustomPlaylistManagerSaveTest {
         val manager = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
         val entry = CustomPlaylistEntry(name = "Shared", streamURL = "https://a.example/1")
 
-        val playlist = manager.createPlaylist("New")
+        val playlist = CustomPlaylist(name = "New").also { manager.addPlaylist(it) }
         full = false
-        val group = manager.addGroup("Group", playlist.id)!!
+        val group = CustomPlaylistGroup(name = "Group").also { manager.addGroup(it, playlist.id) }
         manager.addEntry(entry, group.id, playlist.id)
         assertEquals("Could not save your playlists.", manager.saveError.value)
         assertEquals(listOf(old), onDisk)
@@ -209,12 +207,32 @@ class CustomPlaylistManagerSaveTest {
         val playlist = CustomPlaylist(name = "New", groups = listOf(CustomPlaylistGroup(name = "Group")))
         val entry = CustomPlaylistEntry(name = "Shared", streamURL = "https://a.example/1")
 
-        assertFalse(manager.addPlaylist(playlist).await())
-        assertFalse(manager.addEntry(entry, playlist.groups[0].id, playlist.id).await())
+        assertEquals("Could not save your playlists.", manager.addPlaylist(playlist).await())
+        assertEquals("Could not save your playlists.", manager.addEntry(entry, playlist.groups[0].id, playlist.id).await())
         full = false
-        assertTrue(manager.addPlaylist(playlist).await())
-        assertTrue(manager.addEntry(entry, playlist.groups[0].id, playlist.id).await())
+        assertNull(manager.addPlaylist(playlist).await())
+        assertNull(manager.addEntry(entry, playlist.groups[0].id, playlist.id).await())
         assertEquals(listOf(entry), onDisk[1].groups[0].entries)
+    }
+
+    /** z1na: each change answers its own reason, not that of a change made after it. */
+    @Test
+    fun `a change answers why it failed, not why a later one did`() = runTest {
+        var reads = 0
+        val persistence = mockk<PersistenceService> {
+            // The read at launch and the first change's fail; the second change's works.
+            coEvery { loadCustomPlaylistsResult() } answers {
+                if (reads++ < 2) Result.failure(IOException("busy")) else Result.success(onDisk)
+            }
+            coEvery { pendingOldFavorites() } returns emptyList()
+            coEvery { saveCustomPlaylists(any()) } throws IOException("full")
+        }
+        val manager = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
+
+        val first = manager.addPlaylist(CustomPlaylist(name = "First"))
+        val second = manager.addPlaylist(CustomPlaylist(name = "Second"))
+        assertEquals("Could not save your playlists.", second.await())
+        assertEquals("Your playlists can't be read right now. Unlock the device and try again.", first.await())
     }
 
     /** beads_adagio-deuc.3: a screen left open on a deleted playlist is not told a save failed. */
@@ -230,7 +248,7 @@ class CustomPlaylistManagerSaveTest {
         assertNull(manager.saveError.value)
         assertEquals(listOf(old), onDisk)
 
-        manager.addGroup("Group", "gone")
+        manager.addGroup(CustomPlaylistGroup(name = "Group"), "gone")
         assertEquals("Could not save your playlists.", manager.saveError.value)
         assertEquals(listOf(old), onDisk)
     }
@@ -250,7 +268,7 @@ class CustomPlaylistManagerSaveTest {
             }
         }
         val manager = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
-        manager.createPlaylist("Lost")
+        manager.addPlaylist(CustomPlaylist(name = "Lost"))
         assertEquals("Could not save your playlists.", manager.saveError.value)
         full = false
         saves = 0
@@ -275,10 +293,10 @@ class CustomPlaylistManagerSaveTest {
             }
         }
         val manager = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
-        val playlist = manager.createPlaylist("Lost")
+        val playlist = CustomPlaylist(name = "Lost").also { manager.addPlaylist(it) }
         full = false
 
-        manager.addGroup("Group", playlist.id)
+        manager.addGroup(CustomPlaylistGroup(name = "Group"), playlist.id)
         assertEquals("Could not save your playlists.", manager.saveError.value)
         assertEquals(listOf(old), onDisk)
     }

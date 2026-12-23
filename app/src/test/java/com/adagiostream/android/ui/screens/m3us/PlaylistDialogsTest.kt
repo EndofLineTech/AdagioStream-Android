@@ -1,15 +1,25 @@
 package com.adagiostream.android.ui.screens.m3us
 
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.SavedStateHandle
 import com.adagiostream.android.model.CustomPlaylist
@@ -28,6 +38,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.shadows.ShadowDialog
 import java.io.IOException
 
 /**
@@ -58,33 +69,60 @@ class PlaylistDialogsTest {
         }, RuntimeEnvironment.getApplication(),
     )
 
-    private fun myM3Us() = compose.setContent {
+    /** Set when a test checks that a rotation keeps the dialog. */
+    private var restore: StateRestorationTester? = null
+    private fun show(content: @Composable () -> Unit) =
+        restore?.setContent(content) ?: compose.setContent(content)
+
+    private val myM3UsViewModel by lazy {
         val accounts = mockk<AccountManager> {
             every { accounts } returns MutableStateFlow(emptyList())
             every { accountsError } returns MutableStateFlow(null)
         }
-        MyM3UsScreen(onPlaylistClick = {}, onEditAccount = {}, viewModel = MyM3UsViewModel(manager, accounts))
+        MyM3UsViewModel(manager, accounts)
     }
+    private fun myM3Us() = show { MyM3UsScreen(onPlaylistClick = {}, onEditAccount = {}, viewModel = myM3UsViewModel) }
 
-    private fun detail() = compose.setContent {
-        PlaylistDetailScreen(
-            onBack = {},
-            viewModel = PlaylistDetailViewModel(SavedStateHandle(mapOf("playlistId" to playlist.id)), manager, mockk(relaxed = true)),
-        )
+    private val detailViewModel by lazy {
+        PlaylistDetailViewModel(SavedStateHandle(mapOf("playlistId" to playlist.id)), manager, mockk(relaxed = true))
     }
+    private fun detail() = show { PlaylistDetailScreen(onBack = {}, viewModel = detailViewModel) }
 
     private fun inDialog(text: String): SemanticsNodeInteraction =
         compose.onNode(hasText(text) and hasAnyAncestor(isDialog()))
 
     private fun confirm(label: String) = compose.onNode(hasText(label) and hasClickAction() and hasAnyAncestor(isDialog()))
 
-    /** Fails once, then is retried: the dialog keeps [typed] and the reason, then closes with one change stored. */
+    /** The reason, once, in the dialog, under a field marked as in error (z1na). */
+    private fun assertFailureShown() {
+        inDialog(CustomPlaylistManager.SAVE_ERROR).assertExists()
+        compose.onAllNodesWithText(CustomPlaylistManager.SAVE_ERROR).assertCountEquals(1)
+        compose.onAllNodes(hasSetTextAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.Error))
+            .assertCountEquals(1)
+        // Read with the field, so a screen reader on it hears why.
+        compose.onNode(hasSetTextAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.Error))
+            .assert(hasText(CustomPlaylistManager.SAVE_ERROR))
+    }
+
+    /**
+     * Fails twice, then is retried: the dialog keeps [typed] and the reason, which is gone while the next save runs
+     * (so it is announced again), then closes with one change stored.
+     */
     private fun failThenRetry(confirmLabel: String, typed: List<String>) {
         full = true
         confirm(confirmLabel).performClick()
         compose.waitForIdle()
         typed.forEach { inDialog(it).assertExists() }
-        inDialog(CustomPlaylistManager.SAVE_ERROR).assertExists()
+        assertFailureShown()
+
+        gate = CompletableDeferred()
+        confirm(confirmLabel).performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText(CustomPlaylistManager.SAVE_ERROR).assertCountEquals(0)
+        gate!!.complete(Unit)
+        gate = null
+        compose.waitForIdle()
+        assertFailureShown()
 
         full = false
         confirm(confirmLabel).performClick()
@@ -92,10 +130,14 @@ class PlaylistDialogsTest {
         compose.onNode(isDialog()).assertDoesNotExist()
     }
 
-    /** A second confirm while the first save runs stores nothing more. */
+    /** A second confirm, in the same frame or while the first save runs, stores nothing more. */
     private fun confirmTwiceWhileSaving(confirmLabel: String) {
         gate = CompletableDeferred()
-        confirm(confirmLabel).performClick()
+        // Both taps before the button can be redrawn as disabled.
+        compose.mainClock.autoAdvance = false
+        confirm(confirmLabel).performSemanticsAction(SemanticsActions.OnClick)
+        confirm(confirmLabel).performSemanticsAction(SemanticsActions.OnClick)
+        compose.mainClock.autoAdvance = true
         compose.waitForIdle()
         confirm(confirmLabel).assertIsNotEnabled()
         confirm(confirmLabel).performClick()
@@ -104,6 +146,30 @@ class PlaylistDialogsTest {
         compose.waitForIdle()
         assertEquals(1, saves)
         compose.onNode(isDialog()).assertDoesNotExist()
+    }
+
+    /** Neither Cancel nor Back closes the dialog while it saves, so a failure is still shown in it with [typed]. */
+    private fun dismissWhileSavingThenFail(confirmLabel: String, typed: List<String>) {
+        full = true
+        gate = CompletableDeferred()
+        confirm(confirmLabel).performClick()
+        compose.waitForIdle()
+        confirm("Cancel").assertIsNotEnabled()
+        confirm("Cancel").performSemanticsAction(SemanticsActions.OnClick)
+        @Suppress("DEPRECATION") compose.runOnUiThread { ShadowDialog.getLatestDialog().onBackPressed() }
+        compose.waitForIdle()
+        gate!!.complete(Unit)
+        compose.waitForIdle()
+        typed.forEach { inDialog(it).assertExists() }
+        assertFailureShown()
+    }
+
+    /** A rotation keeps the dialog open with [typed] (z1na). */
+    private fun rotationKeeps(open: () -> Unit, typed: List<String>) {
+        restore = StateRestorationTester(compose)
+        open()
+        restore!!.emulateSavedInstanceStateRestore()
+        typed.forEach { inDialog(it).assertExists() }
     }
 
     private fun openCreatePlaylist() {
@@ -165,6 +231,7 @@ class PlaylistDialogsTest {
     fun `rename playlist can't be confirmed twice`() {
         openRenamePlaylist()
         confirmTwiceWhileSaving("Rename")
+        assertEquals(listOf("Road Trip"), onDisk.map { it.name })
     }
 
     @Test
@@ -192,6 +259,7 @@ class PlaylistDialogsTest {
     fun `rename group can't be confirmed twice`() {
         openRenameGroup()
         confirmTwiceWhileSaving("Rename")
+        assertEquals(listOf("Talk"), onDisk.single().groups.map { it.name })
     }
 
     @Test
@@ -206,5 +274,60 @@ class PlaylistDialogsTest {
         openAddEntry()
         confirmTwiceWhileSaving("Add")
         assertEquals(listOf("Jazz FM"), onDisk.single().groups.single().entries.map { it.name })
+    }
+
+    @Test
+    fun `create playlist can't be closed while saving, and a failure shows in it`() {
+        openCreatePlaylist()
+        dismissWhileSavingThenFail("Create", listOf("Road Trip"))
+    }
+
+    @Test
+    fun `rename playlist can't be closed while saving, and a failure shows in it`() {
+        openRenamePlaylist()
+        dismissWhileSavingThenFail("Rename", listOf("Road Trip"))
+    }
+
+    @Test
+    fun `add group can't be closed while saving, and a failure shows in it`() {
+        openAddGroup()
+        dismissWhileSavingThenFail("Create", listOf("Talk"))
+    }
+
+    @Test
+    fun `rename group can't be closed while saving, and a failure shows in it`() {
+        openRenameGroup()
+        dismissWhileSavingThenFail("Rename", listOf("Talk"))
+    }
+
+    @Test
+    fun `add entry can't be closed while saving, and a failure shows in it`() {
+        openAddEntry()
+        dismissWhileSavingThenFail("Add", listOf("Jazz FM", "http://radio.example/jazz"))
+    }
+
+    @Test
+    fun `a rotation keeps the create playlist dialog`() {
+        rotationKeeps(::openCreatePlaylist, listOf("Road Trip"))
+    }
+
+    @Test
+    fun `a rotation keeps the rename playlist dialog`() {
+        rotationKeeps(::openRenamePlaylist, listOf("Road Trip"))
+    }
+
+    @Test
+    fun `a rotation keeps the add group dialog`() {
+        rotationKeeps(::openAddGroup, listOf("Talk"))
+    }
+
+    @Test
+    fun `a rotation keeps the rename group dialog`() {
+        rotationKeeps(::openRenameGroup, listOf("Talk"))
+    }
+
+    @Test
+    fun `a rotation keeps the add entry dialog`() {
+        rotationKeeps(::openAddEntry, listOf("Jazz FM", "http://radio.example/jazz", "http://radio.example/logo.png"))
     }
 }

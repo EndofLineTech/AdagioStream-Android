@@ -41,9 +41,9 @@ class MyM3UsViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
     /** These answer null once stored, else why not (p624). */
-    suspend fun createPlaylist(name: String): String? = playlistManager.failureOf(playlistManager.addPlaylist(CustomPlaylist(name = name)))
+    suspend fun createPlaylist(name: String): String? = playlistManager.addPlaylist(CustomPlaylist(name = name)).await()
     suspend fun renamePlaylist(playlistId: String, name: String): String? =
-        playlistManager.failureOf(playlistManager.renamePlaylist(playlistId, name))
+        playlistManager.renamePlaylist(playlistId, name).await()
     fun deletePlaylist(playlistId: String) = playlistManager.deletePlaylist(playlistId)
     fun movePlaylists(from: Int, to: Int) = playlistManager.movePlaylists(from, to)
 

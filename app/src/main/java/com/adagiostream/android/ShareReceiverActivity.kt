@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.model.CustomPlaylistEntry
+import com.adagiostream.android.model.CustomPlaylistGroup
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
 import com.adagiostream.android.ui.screens.m3us.TextInputDialog
 import com.adagiostream.android.ui.theme.AdagioStreamTheme
@@ -117,13 +118,16 @@ internal fun ShareReceiverScreen(
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     /** Goes on only once [save] is stored; else says so and stays (b9s8, deuc.2). */
-    fun whenSaved(save: Deferred<Boolean>, then: () -> Unit) {
+    fun whenSaved(save: () -> Deferred<String?>, then: () -> Unit) {
+        // Two taps in one frame, before the list is redrawn as disabled (z1na).
+        if (busy) return
         busy = true
         error = null
         scope.launch {
-            // The manager's reason: also why, when the stored playlists can't be read (deuc.1).
-            if (save.await()) then() else error = playlistManager.saveError.value ?: CustomPlaylistManager.SAVE_ERROR
+            // The manager's reason for this save: also why, when the stored playlists can't be read (deuc.1).
+            error = save().await()
             busy = false
+            if (error == null) then()
         }
     }
     fun entry() = CustomPlaylistEntry(name = sharedEntryName(streamName, url), streamURL = url)
@@ -161,7 +165,8 @@ internal fun ShareReceiverScreen(
                     maxLines = 2,
                 )
             }
-            error?.let {
+            // While a dialog that saves is open, its failure shows in it alone (z1na).
+            error?.takeIf { !showCreatePlaylist && !showCreateGroup }?.let {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = it,
@@ -213,7 +218,7 @@ internal fun ShareReceiverScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable(enabled = !busy) {
-                                    whenSaved(playlistManager.addEntry(entry(), group.id, playlist.id), onDone)
+                                    whenSaved({ playlistManager.addEntry(entry(), group.id, playlist.id) }, onDone)
                                 }
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -246,11 +251,10 @@ internal fun ShareReceiverScreen(
             title = "New Playlist",
             label = "Playlist name",
             confirmText = "Create",
+            // Waits for the save, so a failure keeps the typed name in the dialog (z1na).
             onConfirm = { name ->
-                showCreatePlaylist = false
                 val created = CustomPlaylist(name = name)
-                whenSaved(playlistManager.addPlaylist(created)) { selectedId = created.id }
-                null // closed above; the error shows on this screen
+                playlistManager.addPlaylist(created).await().also { if (it == null) selectedId = created.id }
             },
             onDismiss = { showCreatePlaylist = false },
         )
@@ -263,13 +267,13 @@ internal fun ShareReceiverScreen(
                 title = "New Group",
                 label = "Group name",
                 confirmText = "Create",
+                // The group first, so a failure keeps the typed name in the dialog. Once it is stored the dialog
+                // closes and the stream is added as from the list, so a retry can't add the group twice (z1na).
                 onConfirm = { name ->
-                    showCreateGroup = false
-                    // Changes are stored in turn, and an entry for a group that was not stored fails too.
-                    playlistManager.addGroup(name, playlist.id)?.let { group ->
-                        whenSaved(playlistManager.addEntry(entry(), group.id, playlist.id), onDone)
-                    }
-                    null
+                    val group = CustomPlaylistGroup(name = name)
+                    val failure = playlistManager.addGroup(group, playlist.id).await()
+                    if (failure == null) whenSaved({ playlistManager.addEntry(entry(), group.id, playlist.id) }, onDone)
+                    failure
                 },
                 onDismiss = { showCreateGroup = false },
             )

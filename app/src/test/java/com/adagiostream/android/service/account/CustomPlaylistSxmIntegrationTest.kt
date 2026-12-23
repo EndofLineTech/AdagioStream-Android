@@ -1,5 +1,7 @@
 package com.adagiostream.android.service.account
 
+import com.adagiostream.android.model.CustomPlaylistGroup
+import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.CustomPlaylistEntry
 import com.adagiostream.android.service.metadata.ESPNScoreService
@@ -59,8 +61,8 @@ class CustomPlaylistSxmIntegrationTest {
         manager.awaitInitialLoad()
         runCurrent()
 
-        val playlist = customManager.createPlaylist("Local")
-        val group = requireNotNull(customManager.addGroup("Custom SXM", playlist.id))
+        val playlist = CustomPlaylist(name = "Local").also { customManager.addPlaylist(it) }
+        val group = CustomPlaylistGroup(name = "Custom SXM").also { customManager.addGroup(it, playlist.id) }
         customManager.addEntry(
             CustomPlaylistEntry(name = "The Highway", streamURL = "https://stream.example/live"),
             group.id,

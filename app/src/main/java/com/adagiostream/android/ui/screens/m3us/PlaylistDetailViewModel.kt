@@ -37,9 +37,9 @@ class PlaylistDetailViewModel @Inject constructor(
 
     /** These answer null once stored, else why not (p624). */
     suspend fun addGroup(name: String): String? =
-        playlistManager.failureOf(playlistManager.addGroup(CustomPlaylistGroup(name = name), playlistId))
+        playlistManager.addGroup(CustomPlaylistGroup(name = name), playlistId).await()
     suspend fun renameGroup(groupId: String, name: String): String? =
-        playlistManager.failureOf(playlistManager.renameGroup(groupId, name, playlistId))
+        playlistManager.renameGroup(groupId, name, playlistId).await()
     fun deleteGroup(groupId: String) = playlistManager.deleteGroup(groupId, playlistId)
 
     suspend fun addManualEntry(name: String, url: String, logoUrl: String?, groupId: String): String? {
@@ -48,7 +48,7 @@ class PlaylistDetailViewModel @Inject constructor(
             streamURL = url.trim(),
             logoURL = logoUrl?.trim()?.ifEmpty { null },
         )
-        return playlistManager.failureOf(playlistManager.addEntry(entry, groupId, playlistId))
+        return playlistManager.addEntry(entry, groupId, playlistId).await()
     }
 
     fun removeEntry(entryId: String, groupId: String) = playlistManager.removeEntry(entryId, groupId, playlistId)

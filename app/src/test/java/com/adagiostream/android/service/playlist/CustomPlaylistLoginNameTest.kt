@@ -158,7 +158,7 @@ class CustomPlaylistLoginNameTest {
         assertNotNull(manager.saveError.value)
 
         full = false
-        manager.createPlaylist("New")
+        manager.addPlaylist(CustomPlaylist(name = "New"))
         assertEquals(expected(input), onDisk.dropLast(1))
 
         onDisk = input
