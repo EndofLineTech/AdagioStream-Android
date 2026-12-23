@@ -37,4 +37,16 @@ class PlaylistDetailViewModelTest {
         assertEquals(listOf("http://h/logo.png", null), added.map { it.logoURL })
         assertEquals("http://h/a", added.first().streamURL)
     }
+
+    /** deuc.2: a group or entry change that is not saved is reported on this screen, not only on My M3Us. */
+    @Test
+    fun `the playlist save error shows here too`() {
+        val error = MutableStateFlow<String?>("Could not save your playlists.")
+        val manager = mockk<CustomPlaylistManager>(relaxed = true) {
+            every { playlists } returns MutableStateFlow(emptyList())
+            every { saveError } returns error
+        }
+        val viewModel = PlaylistDetailViewModel(SavedStateHandle(mapOf("playlistId" to "p")), manager, mockk(relaxed = true))
+        assertEquals("Could not save your playlists.", viewModel.saveError.value)
+    }
 }

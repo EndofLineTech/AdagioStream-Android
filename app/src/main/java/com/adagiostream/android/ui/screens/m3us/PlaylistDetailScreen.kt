@@ -53,6 +53,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.adagiostream.android.model.CustomPlaylistEntry
 import com.adagiostream.android.model.CustomPlaylistGroup
 import com.adagiostream.android.ui.components.RetryableAsyncImage
+import com.adagiostream.android.ui.screens.accounts.AccountsErrorText
 import com.adagiostream.android.util.UrlSanitizer
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -65,6 +66,7 @@ fun PlaylistDetailScreen(
     viewModel: PlaylistDetailViewModel = hiltViewModel(),
 ) {
     val playlist by viewModel.playlist.collectAsStateWithLifecycle()
+    val saveError by viewModel.saveError.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showAddGroupDialog by remember { mutableStateOf(false) }
     var addEntryToGroup by remember { mutableStateOf<CustomPlaylistGroup?>(null) }
@@ -112,6 +114,7 @@ fun PlaylistDetailScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    saveError?.let { AccountsErrorText(it, Modifier.padding(16.dp)) }
                     Text("No groups yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(modifier = Modifier.height(4.dp))
                     TextButton(onClick = { showAddGroupDialog = true }) {
@@ -127,6 +130,11 @@ fun PlaylistDetailScreen(
                     .fillMaxSize()
                     .padding(padding),
             ) {
+                saveError?.let {
+                    item(key = "save_error") {
+                        AccountsErrorText(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                    }
+                }
                 for (group in currentPlaylist.groups) {
                     item(key = "header_${group.id}") {
                         GroupHeader(
