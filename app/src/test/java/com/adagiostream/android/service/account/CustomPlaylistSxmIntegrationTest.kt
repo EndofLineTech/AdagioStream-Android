@@ -50,7 +50,7 @@ class CustomPlaylistSxmIntegrationTest {
     fun `real custom group operations persist reload and never transfer selection on rename`() = runTest {
         val persistence = PersistenceService(context, json, isUpgradeInstall = { false }, ioDispatcher = Dispatchers.Unconfined)
         persistence.saveSettings(AppSettings(sxmChannelGroups = setOf("Custom SXM")))
-        val customManager = CustomPlaylistManager(persistence)
+        val customManager = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
         val metadata = mockk<SXMMetadataService>(relaxed = true)
         val espn = mockk<ESPNScoreService>(relaxed = true) {
             every { gamesByChannel } returns MutableStateFlow(emptyMap())
@@ -82,7 +82,7 @@ class CustomPlaylistSxmIntegrationTest {
         val editor = buildSxmGroupEditorState(inventory, manager.sxmChannelGroups.value) as SxmGroupEditorState.Groups
         assertEquals(listOf("Custom SXM"), editor.unavailable.map { it.name })
 
-        val reloadedManager = CustomPlaylistManager(persistence)
+        val reloadedManager = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
         runCurrent()
         assertEquals("Renamed", reloadedManager.playlists.value.single().groups.single().name)
 
@@ -96,7 +96,7 @@ class CustomPlaylistSxmIntegrationTest {
         ) as SxmGroupEditorState.Groups
         assertEquals(listOf("Custom SXM"), afterDelete.unavailable.map { it.name })
 
-        val afterDeleteReload = CustomPlaylistManager(persistence)
+        val afterDeleteReload = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
         runCurrent()
         assertTrue(afterDeleteReload.playlists.value.single().groups.isEmpty())
     }

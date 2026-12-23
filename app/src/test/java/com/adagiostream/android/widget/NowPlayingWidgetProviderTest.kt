@@ -1,20 +1,33 @@
 package com.adagiostream.android.widget
 
 import android.appwidget.AppWidgetManager
+import android.content.Context
 import android.content.Intent
 import android.view.KeyEvent
 import android.view.View
+import android.widget.TextView
 import com.adagiostream.android.R
+import com.adagiostream.android.model.CustomPlaylist
+import com.adagiostream.android.model.CustomPlaylistEntry
+import com.adagiostream.android.model.CustomPlaylistGroup
 import com.adagiostream.android.model.PlaybackState
+import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.player.AudioPlaybackService
 import com.adagiostream.android.service.player.PlaybackSource
+import com.adagiostream.android.service.playlist.CustomPlaylistManager
+import com.adagiostream.android.testutil.MainDispatcherRule
 import com.adagiostream.android.testutil.TestFixtures
+import io.mockk.coEvery
+import io.mockk.mockk
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import java.io.IOException
 
 /**
  * beads_adagio-2np: the widget's play/pause tap must reach the media session even
@@ -25,6 +38,8 @@ import org.robolectric.Shadows.shadowOf
  */
 @RunWith(RobolectricTestRunner::class)
 class NowPlayingWidgetProviderTest {
+    @get:Rule
+    val mainDispatcherRule = MainDispatcherRule()
 
     @Test
     fun `toggle intent targets AudioPlaybackService with media button action`() {
@@ -77,6 +92,45 @@ class NowPlayingWidgetProviderTest {
         val channel = TestFixtures.makeChannel(name = "Jazz FM")
         assertEquals("Jazz FM", widgetTitle(channel, PlaybackSource.Radio(channel), PlaybackState.Playing))
         assertEquals("Jazz FM", widgetTitle(channel, track, PlaybackState.Buffering))
+    }
+
+    // beads_adagio-uhoy: the widget keeps no old entry name that held its login once the playlists are renamed.
+    @Test
+    fun `loading playlists renames the widget's channel when it was a renamed entry's old name`() = runTest {
+        val context = RuntimeEnvironment.getApplication()
+        val manager = AppWidgetManager.getInstance(context)
+        val id = shadowOf(manager).createWidget(NowPlayingWidgetProvider::class.java, R.layout.widget_now_playing)
+        fun shown() = shadowOf(manager).getViewFor(id).findViewById<TextView>(R.id.widget_channel_name).text.toString()
+        val prefs = context.getSharedPreferences("widget_prefs", Context.MODE_PRIVATE)
+        fun load(widgetName: String) {
+            NowPlayingWidgetProvider.updateWidget(context, widgetName, "Paused", isPlaying = false)
+            CustomPlaylistManager(persistence(), context)
+        }
+
+        load("user:pass@example.com")
+        assertEquals("example.com", prefs.getString("channel_name", null))
+        assertEquals("example.com", shown())
+        assertEquals("Paused", prefs.getString("status", null))
+
+        load("Kitchen Radio")
+        assertEquals("Kitchen Radio", shown())
+    }
+
+    @Test
+    fun `the widget is renamed even when the renamed playlists can't be saved, so the next load can try again`() = runTest {
+        val context = RuntimeEnvironment.getApplication()
+        NowPlayingWidgetProvider.updateWidget(context, "user:pass@example.com", "Paused", isPlaying = false)
+        CustomPlaylistManager(persistence(saveFails = true), context)
+        assertEquals("example.com", context.getSharedPreferences("widget_prefs", Context.MODE_PRIVATE).getString("channel_name", null))
+    }
+
+    private fun persistence(saveFails: Boolean = false) = mockk<PersistenceService> {
+        val entry = CustomPlaylistEntry(name = "user:pass@example.com", streamURL = "http://user:pass@example.com/1.ts")
+        coEvery { loadCustomPlaylistsResult() } returns Result.success(listOf(
+            CustomPlaylist(name = "Mine", groups = listOf(CustomPlaylistGroup(name = "G", entries = listOf(entry)))),
+        ))
+        coEvery { saveCustomPlaylists(any()) } answers { if (saveFails) throw IOException("full") }
+        coEvery { pendingOldFavorites() } returns emptyList()
     }
 
     @Test

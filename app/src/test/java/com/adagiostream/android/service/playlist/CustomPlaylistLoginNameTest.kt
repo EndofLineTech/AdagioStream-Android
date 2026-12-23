@@ -16,6 +16,9 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Rule
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import java.io.IOException
 
 /**
@@ -23,6 +26,7 @@ import java.io.IOException
  * entries whose name holds their own login, and only their name.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
 class CustomPlaylistLoginNameTest {
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
@@ -121,7 +125,7 @@ class CustomPlaylistLoginNameTest {
     fun `load shows and saves the renamed playlists once`() = runTest {
         val input = stored()
         val saved = mutableListOf<List<CustomPlaylist>>()
-        val manager = CustomPlaylistManager(persistence(input, save = { saved += it }))
+        val manager = CustomPlaylistManager(persistence(input, save = { saved += it }), RuntimeEnvironment.getApplication())
 
         assertNotEquals(input, expected(input))
         assertEquals(expected(input), manager.playlists.value)
@@ -132,7 +136,7 @@ class CustomPlaylistLoginNameTest {
     fun `load saves nothing when no name holds a login`() = runTest {
         val clean = expected(stored())
         val persistence = persistence(clean)
-        val manager = CustomPlaylistManager(persistence)
+        val manager = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
 
         assertEquals(clean, manager.playlists.value)
         coVerify(exactly = 0) { persistence.saveCustomPlaylists(any()) }
@@ -147,7 +151,7 @@ class CustomPlaylistLoginNameTest {
             if (full) throw IOException("https://user:pass@example.com")
             onDisk = it
         })
-        val manager = CustomPlaylistManager(persistence)
+        val manager = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
 
         assertEquals(input, onDisk)
         assertEquals(expected(input), manager.playlists.value)
@@ -158,7 +162,7 @@ class CustomPlaylistLoginNameTest {
         assertEquals(expected(input), onDisk.dropLast(1))
 
         onDisk = input
-        val next = CustomPlaylistManager(persistence)
+        val next = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
         assertEquals(expected(input), next.playlists.value)
         assertEquals(expected(input), onDisk)
     }
@@ -168,12 +172,12 @@ class CustomPlaylistLoginNameTest {
     fun `an entry an old favourite names, or any while they can't be read, keeps its name for now`() = runTest {
         val input = stored()
         val favourite = renames[0].first
-        val kept = CustomPlaylistManager(persistence(input, pending = { listOf("${favourite.name}|${favourite.streamURL}") }))
+        val kept = CustomPlaylistManager(persistence(input, pending = { listOf("${favourite.name}|${favourite.streamURL}") }), RuntimeEnvironment.getApplication())
         val keptName = kept.playlists.value[0].groups[0].entries
         assertEquals(favourite.name, keptName[0].name)
         assertEquals(expected(input)[0].groups[0].entries.drop(1), keptName.drop(1))
 
-        val unreadable = CustomPlaylistManager(persistence(input, pending = { throw IOException("unreadable") }))
+        val unreadable = CustomPlaylistManager(persistence(input, pending = { throw IOException("unreadable") }), RuntimeEnvironment.getApplication())
         assertEquals(input, unreadable.playlists.value)
     }
 }

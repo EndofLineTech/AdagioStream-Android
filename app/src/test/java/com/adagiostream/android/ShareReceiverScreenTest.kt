@@ -23,6 +23,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import java.io.IOException
 
 /** beads_adagio-b9s8, beads_adagio-deuc.2: the share-in screen closes only once the stream is stored. */
@@ -39,11 +40,12 @@ class ShareReceiverScreenTest {
     private val manager = CustomPlaylistManager(
         mockk<PersistenceService> {
             coEvery { loadCustomPlaylistsResult() } answers { Result.success(onDisk) }
+            coEvery { pendingOldFavorites() } returns emptyList()
             coEvery { saveCustomPlaylists(any()) } answers {
                 if (full) throw IOException("full")
                 onDisk = firstArg()
             }
-        },
+        }, RuntimeEnvironment.getApplication(),
     )
 
     private fun show() = compose.setContent { ShareReceiverScreen(url, manager, onDone = { closed++ }) }

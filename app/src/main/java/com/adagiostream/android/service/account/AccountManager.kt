@@ -8,6 +8,7 @@ import com.adagiostream.android.model.epgFor
 import com.adagiostream.android.model.epgKey
 import com.adagiostream.android.model.sharedGuideId
 import com.adagiostream.android.model.ChannelGroup
+import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.model.EPGEntry
 import com.adagiostream.android.model.LovedTrack
 import com.adagiostream.android.model.ChannelGroupingMode
@@ -639,6 +640,10 @@ class AccountManager @Inject constructor(
                 rebuildGroups()
                 refreshRawInventoryAndSxm()
             }
+        }
+        scope.launch {
+            storedStateRead.await()
+            customPlaylistManager.playlists.collect(::renameLovedLoginNames)
         }
     }
 
@@ -1405,6 +1410,25 @@ class AccountManager @Inject constructor(
             persistenceService.saveLovedTracks(updated)
             _lovedTracks.value = updated
         }
+
+    /**
+     * A saved song's channel name that holds a playlist entry's login (saved before tkxx, when a shared stream could
+     * be named `user:pass@host`) gets that entry's name, as the entry got (beads_adagio-uhoy). Checked whenever the
+     * playlists change, so a crash or a failed save is put right at the next launch.
+     * Not by a password alone, which a channel's name can hold ("radio").
+     * ponytail: any entry's login, so an account channel whose name holds an entry's `user:password`, `user@host`
+     * or address is renamed too.
+     */
+    private suspend fun renameLovedLoginNames(playlists: List<CustomPlaylist>) {
+        val logins = playlists.flatMap { it.groups }.flatMap { it.entries }.filter { '@' in it.streamURL }
+            .map { it.name to CustomPlaylistManager.loginPieces(it.streamURL, withPassword = false) }
+        if (logins.isEmpty()) return
+        fun newName(name: String) = logins.firstOrNull { (entryName, pieces) ->
+            entryName != name && pieces.any { name.contains(it, ignoreCase = true) }
+        }?.first
+        if (_lovedTracks.value.none { newName(it.channelName) != null }) return
+        changeLovedTracks { tracks -> tracks.map { t -> newName(t.channelName)?.let { t.copy(channelName = it) } ?: t } }
+    }
 
     suspend fun toggleLovedTrack(track: TrackMetadata, channelName: String) = changeLovedTracks { tracks ->
         val existing = tracks.find { it.artist == track.artist && it.title == track.title }

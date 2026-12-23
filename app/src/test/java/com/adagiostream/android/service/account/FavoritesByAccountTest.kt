@@ -38,6 +38,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -519,7 +520,7 @@ class FavoritesByAccountTest {
     private fun realPlaylists(onDisk: MutableList<List<CustomPlaylist>>): CustomPlaylistManager {
         coEvery { persistence.loadCustomPlaylistsResult() } answers { Result.success(onDisk.last()) }
         coEvery { persistence.saveCustomPlaylists(any()) } answers { onDisk += firstArg<List<CustomPlaylist>>() }
-        return CustomPlaylistManager(persistence)
+        return CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
     }
 
     private fun managerWith(playlists: CustomPlaylistManager) = AccountManager(
