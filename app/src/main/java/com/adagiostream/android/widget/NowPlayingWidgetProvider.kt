@@ -8,6 +8,8 @@ import android.content.Context
 import android.content.Intent
 import android.view.KeyEvent
 import android.widget.RemoteViews
+import androidx.annotation.VisibleForTesting
+import com.adagiostream.android.BuildConfig
 import com.adagiostream.android.MainActivity
 import com.adagiostream.android.R
 import com.adagiostream.android.model.Channel
@@ -31,19 +33,20 @@ class NowPlayingWidgetProvider : AppWidgetProvider() {
             channelName: String?,
             status: String?,
             isPlaying: Boolean,
-        ) {
-            guarded {
-                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-                    .putString(KEY_CHANNEL, channelName)
-                    .putString(KEY_STATUS, status)
-                    .putBoolean(KEY_IS_PLAYING, isPlaying)
-                    .apply()
+        ) = guarded {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putString(KEY_CHANNEL, channelName)
+                .putString(KEY_STATUS, status)
+                .putBoolean(KEY_IS_PLAYING, isPlaying)
+                .apply()
+
+            val manager = AppWidgetManager.getInstance(context)
+            val ids = manager.getAppWidgetIds(ComponentName(context, NowPlayingWidgetProvider::class.java))
+            if (ids.isNotEmpty()) {
+                val views = buildRemoteViews(context, channelName, status, isPlaying)
+                manager.updateAppWidget(ids, views)
             }
-            val manager = guarded { AppWidgetManager.getInstance(context) } ?: return
-            val ids = guarded { manager.getAppWidgetIds(ComponentName(context, NowPlayingWidgetProvider::class.java)) }
-            if (ids == null || ids.isEmpty()) return
-            val views = buildRemoteViews(context, channelName, status, isPlaying)
-            guarded { manager.updateAppWidget(ids, views) }
         }
 
         /**
@@ -51,20 +54,22 @@ class NowPlayingWidgetProvider : AppWidgetProvider() {
          * entry name that held its login (beads_adagio-uhoy). False when the new name could not be stored: the caller
          * then keeps the old names, so its next read renames again (zxbu).
          */
-        fun renameChannel(context: Context, renamed: Map<String, String>): Boolean {
-            val prefs = guarded { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) } ?: return false
-            val old = guarded { prefs.getString(KEY_CHANNEL, null) ?: "" } ?: return false
-            val name = renamed[old] ?: return true
-            if (guarded { prefs.edit().putString(KEY_CHANNEL, name).commit() } != true) return false
+        fun renameChannel(context: Context, renamed: Map<String, String>): Boolean = guarded {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val name = renamed[prefs.getString(KEY_CHANNEL, null)] ?: return@guarded true
+            if (!prefs.edit().putString(KEY_CHANNEL, name).commit()) return@guarded false
             updateWidget(context, name, prefs.getString(KEY_STATUS, null), prefs.getBoolean(KEY_IS_PLAYING, false))
-            return true
-        }
+            true
+        } ?: false
+
+        /** Debug builds rethrow in [guarded], so a bug of ours shows (zxbu). Visible for testing a release build. */
+        @VisibleForTesting
+        internal var rethrow = BuildConfig.DEBUG
 
         /**
-         * The system's part of the widget is never worth a crash (beads_adagio-km0z): AppWidgetManager throws while
-         * the system shuts down, say, and its callers are the playlist load at launch, the playback service and the
-         * widget broadcast. Only around system calls, so a bug of ours still shows (zxbu). Null on a failure, whose
-         * exception type alone is logged.
+         * The widget is never worth a crash in a release build (beads_adagio-km0z): AppWidgetManager or PendingIntent
+         * throw while the system shuts down, say, and its callers are the playlist load at launch, the playback
+         * service and the widget broadcast. Null on a failure, whose exception type alone is logged.
          */
         private inline fun <T> guarded(block: () -> T): T? =
             try {
@@ -72,6 +77,7 @@ class NowPlayingWidgetProvider : AppWidgetProvider() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: RuntimeException) {
+                if (rethrow) throw e
                 DebugLogger.log("Widget update failed: ${e.javaClass.simpleName}", DebugLogger.Category.GENERAL)
                 null
             }
@@ -121,14 +127,14 @@ class NowPlayingWidgetProvider : AppWidgetProvider() {
     }
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        val prefs = guarded { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
-        val views = buildRemoteViews(
-            context,
-            prefs?.getString(KEY_CHANNEL, null),
-            prefs?.getString(KEY_STATUS, null),
-            prefs?.getBoolean(KEY_IS_PLAYING, false) ?: false,
-        )
-        guarded { appWidgetManager.updateAppWidget(appWidgetIds, views) }
+        guarded {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val channelName = prefs.getString(KEY_CHANNEL, null)
+            val status = prefs.getString(KEY_STATUS, null)
+            val isPlaying = prefs.getBoolean(KEY_IS_PLAYING, false)
+            val views = buildRemoteViews(context, channelName, status, isPlaying)
+            appWidgetManager.updateAppWidget(appWidgetIds, views)
+        }
     }
 }
 

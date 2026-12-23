@@ -8,6 +8,7 @@ import android.content.Intent
 import android.view.KeyEvent
 import android.view.View
 import android.widget.TextView
+import com.adagiostream.android.BuildConfig
 import com.adagiostream.android.R
 import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.model.CustomPlaylistEntry
@@ -45,6 +46,12 @@ import java.io.IOException
 class NowPlayingWidgetProviderTest {
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
+
+    /** Unit tests run as debug, which rethrows (zxbu); [block] runs as a release build, which doesn't. */
+    private inline fun asRelease(block: () -> Unit) {
+        NowPlayingWidgetProvider.rethrow = false
+        try { block() } finally { NowPlayingWidgetProvider.rethrow = BuildConfig.DEBUG }
+    }
 
     @Test
     fun `toggle intent targets AudioPlaybackService with media button action`() {
@@ -132,20 +139,22 @@ class NowPlayingWidgetProviderTest {
     // beads_adagio-km0z: AppWidgetManager can throw (the system shutting down, say); the playlists still load and save.
     @Test
     fun `a widget that throws neither crashes the load nor stops the renamed playlists`() = runTest {
-        for (failure in listOf(IllegalStateException("shutting down"), SecurityException("no"))) {
-            val context = object : ContextWrapper(RuntimeEnvironment.getApplication()) {
-                override fun getSystemService(name: String): Any? =
-                    if (name == Context.APPWIDGET_SERVICE) throw failure else super.getSystemService(name)
-            }
-            NowPlayingWidgetProvider.updateWidget(context, "user:pass@example.com", "Paused", isPlaying = false)
-            val persistence = persistence()
-            val manager = CustomPlaylistManager(persistence, context)
+        asRelease {
+            for (failure in listOf(IllegalStateException("shutting down"), SecurityException("no"))) {
+                val context = object : ContextWrapper(RuntimeEnvironment.getApplication()) {
+                    override fun getSystemService(name: String): Any? =
+                        if (name == Context.APPWIDGET_SERVICE) throw failure else super.getSystemService(name)
+                }
+                NowPlayingWidgetProvider.updateWidget(context, "user:pass@example.com", "Paused", isPlaying = false)
+                val persistence = persistence()
+                val manager = CustomPlaylistManager(persistence, context)
 
-            val renamed = manager.playlists.value[0].groups[0].entries[0].name
-            assertEquals("example.com", renamed)
-            assertEquals(null, manager.loadError.value)
-            coVerify(exactly = 1) { persistence.saveCustomPlaylists(match { it[0].groups[0].entries[0].name == "example.com" }) }
-            assertEquals("example.com", context.getSharedPreferences("widget_prefs", Context.MODE_PRIVATE).getString("channel_name", null))
+                val renamed = manager.playlists.value[0].groups[0].entries[0].name
+                assertEquals("example.com", renamed)
+                assertEquals(null, manager.loadError.value)
+                coVerify(exactly = 1) { persistence.saveCustomPlaylists(match { it[0].groups[0].entries[0].name == "example.com" }) }
+                assertEquals("example.com", context.getSharedPreferences("widget_prefs", Context.MODE_PRIVATE).getString("channel_name", null))
+            }
         }
     }
 
@@ -184,17 +193,21 @@ class NowPlayingWidgetProviderTest {
         val manager = mockk<AppWidgetManager> {
             every { updateAppWidget(any<IntArray>(), any()) } throws IllegalStateException("shutting down")
         }
-        NowPlayingWidgetProvider().onUpdate(RuntimeEnvironment.getApplication(), manager, intArrayOf(1))
+        asRelease { NowPlayingWidgetProvider().onUpdate(RuntimeEnvironment.getApplication(), manager, intArrayOf(1)) }
     }
 
-    // zxbu: only the system's calls are caught; a bug in our own view-building still shows.
+    // zxbu: a debug build (unit tests run as one) rethrows, so a bug in building the widget's views still shows.
     @Test
-    fun `a bug in building the widget's views is not swallowed`() {
+    fun `a debug build rethrows a widget failure`() {
+        assertEquals(true, BuildConfig.DEBUG)
         val context = object : ContextWrapper(RuntimeEnvironment.getApplication()) {
             override fun getPackageName(): String = throw IllegalStateException("bug")
         }
         assertThrows(IllegalStateException::class.java) {
             NowPlayingWidgetProvider().onUpdate(context, mockk(relaxed = true), intArrayOf(1))
+        }
+        assertThrows(IllegalStateException::class.java) {
+            NowPlayingWidgetProvider.updateWidget(context, "Jazz FM", "Playing", isPlaying = true)
         }
     }
 
