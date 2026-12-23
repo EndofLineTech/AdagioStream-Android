@@ -181,6 +181,7 @@ class AudiobookPlaybackCoordinatorTest {
     private lateinit var playerState: MutableStateFlow<PlaybackState>
     private lateinit var sourceFlow: MutableStateFlow<PlaybackSource?>
     private var nowMs = 0L
+    private var inCall = false
     private val opens = mutableListOf<Pair<AudiobookshelfAuth.Tokens?, (AudiobookshelfAuth.Tokens?) -> Unit>>()
     private val stored = mutableListOf<AudiobookshelfAuth.Tokens?>()
     private var stored0: Account? = null
@@ -190,6 +191,7 @@ class AudiobookPlaybackCoordinatorTest {
 
     @Before
     fun setUp() {
+        inCall = false
         player = FakeAudiobookFilePlayer()
         queue = ABSProgressSyncQueue(File(tmp.root, "queue.json").apply { delete() }) // some tests set up more than once
         playerState = MutableStateFlow(PlaybackState.Playing)
@@ -235,6 +237,7 @@ class AudiobookPlaybackCoordinatorTest {
         scope = scope,
         mainDispatcher = mainDispatcher,
         clock = { nowMs },
+        isInCall = { inCall },
     )
 
     /** What Main does before it gets to the next dispatch. */
@@ -1909,6 +1912,29 @@ class AudiobookPlaybackCoordinatorTest {
         player.pause++
         gate.complete(Unit)
         assertEquals(1, player.played.size)
+    }
+
+    /** beads_adagio-noqh: the in-call check before the start can't see a call that rings during the fetch. */
+    @Test
+    fun `a book started by itself does not start in a call that began while it was opening`() = runTest {
+        for (offline in listOf(false, true)) {
+            setUp()
+            stubProgress(finished = false)
+            val gate = CompletableDeferred<Unit>()
+            coEvery { api.openPlaybackSession("book1", any(), any(), any()) } coAnswers {
+                gate.await()
+                if (offline) throw IOException("offline") else session()
+            }
+            val c = coordinator(FakeOfflineSource(offlineBook()))
+            var started: Boolean? = null
+            launch(UnconfinedTestDispatcher(testScheduler)) { started = c.resumeUnasked(account, "book1", null) }
+            inCall = true
+            gate.complete(Unit)
+            pass(20_000)
+            assertEquals("offline=$offline", false, started)
+            assertEquals("offline=$offline", 0, player.played.size)
+            if (!offline) coVerify(exactly = 1) { api.closeSession(any()) }
+        }
     }
 
     /** parity-t68.66. The server opens a finished item at 0, so its place alone doesn't tell. */
