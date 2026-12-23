@@ -102,12 +102,12 @@ data class TimeShiftStatus(val mode: Mode, val ms: Long) {
         get() = if (mode == Mode.Behind) this else copy(ms = ms / 5_000 * 5_000).takeIf { it.ms > 0 }
 
     /**
-     * What a screen reader says: [spoken], with a growing buffer in 30 s steps (plain Paused before the
-     * first). TalkBack re-reads a focused node whenever its description changes, so this changes at most
+     * What a screen reader says: [spoken], with a growing buffer in 30 s steps (just the mode, Paused or
+     * Interrupted, before the first). TalkBack re-reads a focused node whenever its description changes, so this changes at most
      * 4 times in the 2 min window (beads_adagio-lp6). [coarse] keeps 5 s steps for the widget and notification.
      */
     val spokenCoarse: String
-        get() = if (mode == Mode.Behind) spoken else copy(ms = ms / 30_000 * 30_000).takeIf { it.ms > 0 }?.spoken ?: "Paused"
+        get() = if (mode == Mode.Behind) spoken else copy(ms = ms / 30_000 * 30_000).takeIf { it.ms > 0 }?.spoken ?: "$mode"
 }
 
 /** Accessibility label of the LIVE control, and the name of its car / notification action. */

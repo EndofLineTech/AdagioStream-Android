@@ -22,18 +22,22 @@ class TimeShiftSemanticsTest {
     val compose = createComposeRule()
 
     @Test
-    fun `semantics hold inside a 30 s step and change at the next`() {
-        val status = mutableStateOf(TimeShiftStatus(Mode.Paused, 30_000))
+    fun `semantics hold inside a 30 s step and change at the next, for each held mode`() {
+        val status = mutableStateOf(TimeShiftStatus(Mode.Paused, 2_000))
         compose.setContent { Box(Modifier.testTag("status").timeShiftSemantics(status.value)) }
-        fun description() = compose.onNodeWithTag("status").fetchSemanticsNode().config[SemanticsProperties.ContentDescription]
-
-        val first = description()
-        assertEquals(listOf("Paused, 30 seconds saved"), first)
-        for (ms in 31_000L..59_000L step 1_000) {
-            status.value = TimeShiftStatus(Mode.Paused, ms)
-            assertEquals("at $ms ms", first, description())
+        fun descriptionAt(mode: Mode, ms: Long): List<String> {
+            status.value = TimeShiftStatus(mode, ms)
+            return compose.onNodeWithTag("status").fetchSemanticsNode().config[SemanticsProperties.ContentDescription]
         }
-        status.value = TimeShiftStatus(Mode.Paused, 60_000)
-        assertEquals(listOf("Paused, 1 minute saved"), description())
+
+        for (mode in listOf(Mode.Paused, Mode.Interrupted)) {
+            // Before the first step: the mode's own word, never zero, never the other mode.
+            for (ms in 2_000L..29_000L step 1_000) assertEquals("$mode at $ms ms", listOf("$mode"), descriptionAt(mode, ms))
+            assertEquals(listOf("$mode, 30 seconds saved"), descriptionAt(mode, 30_000))
+            for (ms in 31_000L..59_000L step 1_000) {
+                assertEquals("$mode at $ms ms", listOf("$mode, 30 seconds saved"), descriptionAt(mode, ms))
+            }
+            assertEquals(listOf("$mode, 1 minute saved"), descriptionAt(mode, 60_000))
+        }
     }
 }

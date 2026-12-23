@@ -156,7 +156,7 @@ class TimeShiftPolicyTest {
     fun `the spoken form steps every 30 s while saving so TalkBack doesn't re-read a focused status (lp6)`() {
         for (mode in listOf(Mode.Paused, Mode.Interrupted)) {
             fun spoken(ms: Long) = TimeShiftStatus(mode, ms).spokenCoarse
-            assertEquals("Paused", spoken(29_999))
+            assertEquals("$mode", spoken(29_999))
             assertEquals("$mode, 30 seconds saved", spoken(30_000))
             assertEquals("$mode, 30 seconds saved", spoken(59_999))
             assertEquals("$mode, 1 minute saved", spoken(60_000))
@@ -174,10 +174,12 @@ class TimeShiftPolicyTest {
         for (mode in listOf(Mode.Paused, Mode.Interrupted)) {
             val status = TimeShiftStatus(mode, 4_999)
             assertNull(status.coarse)
-            assertEquals("Paused", status.spokenCoarse)
+            assertEquals("$mode", status.spokenCoarse)
             assertEquals("Paused", radioStatusText(PlaybackState.Paused, status.coarse))
         }
         assertEquals("Paused", TimeShiftStatus(Mode.Paused, 5_000).spokenCoarse)
+        // An interruption resumes on its own, so it is never spoken as Paused (AC7, AC8).
+        assertEquals("Interrupted", TimeShiftStatus(Mode.Interrupted, 20_000).spokenCoarse)
         // The exact form starts at the 2 s minimum, and so does the delay after a resume.
         assertEquals(HoldAction.Show(null), hold(1_999))
         assertEquals(HoldAction.Show(TimeShiftStatus(Mode.Paused, 2_000)), hold(2_000))
