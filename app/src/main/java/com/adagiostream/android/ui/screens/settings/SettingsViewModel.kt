@@ -3,6 +3,7 @@ package com.adagiostream.android.ui.screens.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.BuildConfig
+import com.adagiostream.android.defaultStreamName
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.AppearanceMode
@@ -409,6 +410,14 @@ class SettingsViewModel @Inject constructor(
         return if (safe) UrlSanitizer.redact(host) else UrlSanitizer.address(host)
     }
 
+    /**
+     * A saved song's or the car station's channel name, for the export: the name its channel had, and before tkxx a
+     * shared stream could be named with its address, login included (p1bk, iOS 879a exportableChannelName). Any address
+     * shape (`://`, `@`) gets the name a share gets now: its host, else "Shared Stream". The saved name is not changed.
+     * ponytail: a login typed into a name with no address shape can't be told apart; needs the stream address saved with it.
+     */
+    private fun exportedChannelName(name: String): String = if ("://" in name || '@' in name) defaultStreamName(name) else name
+
     fun exportMyData() {
         _isExporting.value = true
         _exportError.value = null
@@ -434,7 +443,10 @@ class SettingsViewModel @Inject constructor(
                 val playlists = CustomPlaylistManager.withoutLoginNames(stored.playlists)
                 // Without AccountManager's own entries, which start with a NUL and are not group names.
                 val settings = stored.settings.let { saved ->
-                    saved.copy(enabledGroups = saved.enabledGroups?.filterNot { it.startsWith('\u0000') }?.toSet())
+                    saved.copy(
+                        enabledGroups = saved.enabledGroups?.filterNot { it.startsWith('\u0000') }?.toSet(),
+                        carResumeStation = saved.carResumeStation?.let { it.copy(name = exportedChannelName(it.name)) },
+                    )
                 }
 
                 val export = buildJsonObject {
@@ -485,7 +497,9 @@ class SettingsViewModel @Inject constructor(
                     })
 
                     put("lovedTracks", prettyJson.encodeToJsonElement(
-                        lovedTracks.map { it.copy(albumArtURL = it.albumArtURL?.let(UrlSanitizer::redact)) },
+                        lovedTracks.map {
+                            it.copy(albumArtURL = it.albumArtURL?.let(UrlSanitizer::redact), channelName = exportedChannelName(it.channelName))
+                        },
                     ))
                     // Same reason as the M3U url. CustomPlaylistManager.exportAsM3U stays raw on purpose:
                     // it is a working playlist the user chooses to share.

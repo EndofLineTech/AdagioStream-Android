@@ -565,6 +565,45 @@ class SettingsViewModelTest {
         for (secret in listOf("bob", "sesame", "alice", "hunter2", "carol", "pw3", "dave", "pw4")) assertFalse(secret, json.contains(secret))
     }
 
+    /**
+     * beads_adagio-p1bk (iOS 879a): a saved song and the car's station keep the name their channel had, and a shared
+     * stream saved before tkxx could be named with its address, login included. The export names such a channel as a
+     * share is named now (its host, else "Shared Stream"), and writes nothing back.
+     */
+    @Test
+    fun `the export holds no login in a saved song's or the car station's channel name, and saves nothing`() = runTest {
+        val names = listOf(
+            "http://dave:pw7secret@tv.example/live/1.ts", "dave:pw7secret@tv.example",
+            "http://tv.example/get.php?username=dave&password=pw7secret", "Hits 1",
+        )
+        val songs = names.map { com.adagiostream.android.model.LovedTrack(artist = "A", title = "Song", channelName = it) }
+        val settings = AppSettings(carResumeStation = CarResumeStation("c1", names[0]))
+        every { persistenceService.loadSettingsSync() } returns AppSettings()
+        coEvery { persistenceService.loadForExport() } returns StoredForExport(songs, emptyList(), settings)
+        every { accountManager.accounts } returns MutableStateFlow(emptyList())
+        val vm = createViewModel()
+        advanceUntilIdle()
+        io.mockk.clearMocks(persistenceService, answers = false)
+
+        vm.exportMyData()
+        advanceUntilIdle()
+
+        val json = requireNotNull(vm.exportJson.value)
+        for (secret in listOf("dave", "pw7secret")) assertFalse(json, json.contains(secret))
+        val export = Json.parseToJsonElement(json).jsonObject
+        assertEquals(
+            listOf("tv.example", "Shared Stream", "tv.example", "Hits 1"),
+            export.getValue("lovedTracks").jsonArray.map { it.jsonObject.getValue("channelName").jsonPrimitive.content },
+        )
+        val station = export.getValue("settings").jsonObject.getValue("carResumeStation").jsonObject
+        assertEquals("tv.example", station.getValue("name").jsonPrimitive.content)
+        assertEquals("c1", station.getValue("id").jsonPrimitive.content)
+        coVerify(exactly = 0) { persistenceService.saveLovedTracks(any()) }
+        coVerify(exactly = 0) { persistenceService.saveSettings(any()) }
+        coVerify(exactly = 0) { persistenceService.updateSettings(any()) }
+        coVerify(exactly = 0) { persistenceService.saveCustomPlaylists(any()) }
+    }
+
     @Test
     fun `an export that fails otherwise says so, without the cause`() = runTest {
         coEvery { persistenceService.loadForExport() } throws java.io.IOException("https://u:p@secret.example")

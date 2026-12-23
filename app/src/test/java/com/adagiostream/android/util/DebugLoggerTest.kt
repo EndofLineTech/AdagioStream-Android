@@ -94,6 +94,33 @@ class DebugLoggerTest {
         }
     }
 
+    /**
+     * beads_adagio-p1bk: no log line names a channel today (ids only), but every line goes through redactLog, so a
+     * channel name an older build gave a shared stream, its address with the login, is logged without the login.
+     */
+    @Test
+    fun `a channel name holding a stream's login is logged without it (p1bk)`() {
+        val context = RuntimeEnvironment.getApplication()
+        DebugLogger.init(context)
+        val file = File(context.filesDir, "adagiostream-debug.log").apply { delete() }
+        DebugLogger.isEnabled = true
+        try {
+            val names = listOf(
+                "http://dave:pw7secret@tv.example/live/1.ts", "dave:pw7secret@tv.example",
+                "http://tv.example/get.php?username=dave&password=pw7secret",
+            )
+            names.forEach { DebugLogger.log("channel name=$it") }
+            DebugLogger.log("done")
+            val until = System.currentTimeMillis() + 5_000
+            while (!(file.exists() && file.readText().contains("done")) && System.currentTimeMillis() < until) Thread.sleep(20)
+            val text = file.readText()
+            assertEquals(text, 3, Regex("channel name=").findAll(text).count())
+            for (secret in listOf("dave", "pw7secret")) assertFalse(text, text.contains(secret))
+        } finally {
+            DebugLogger.isEnabled = false
+        }
+    }
+
     @Test
     fun `the previous crash handler is called even when the crash can't be cleaned or logged, and is wrapped once (ywu3)`() {
         val original = Thread.getDefaultUncaughtExceptionHandler()
