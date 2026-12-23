@@ -298,7 +298,7 @@ class SXMMetadataService(
                 }
 
                 if (!matched) {
-                    DebugLogger.log("Unmatched SXM channel: '${channel.name}'", DebugLogger.Category.SXM)
+                    DebugLogger.log("Unmatched SXM channel: id=${channel.id}", DebugLogger.Category.SXM)
                 }
             }
 

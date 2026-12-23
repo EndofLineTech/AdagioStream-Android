@@ -566,7 +566,7 @@ class AudioPlaybackService : MediaLibraryService() {
      */
     private suspend fun resume(plan: ResumptionPolicy.Plan, keepsList: Boolean = true): List<MediaItem> = when (plan) {
         is ResumptionPolicy.Plan.ResumeChannel -> {
-            DebugLogger.log("Resuming channel: ${plan.channel.name}", AUTO)
+            DebugLogger.log("Resuming channel: id=${plan.channel.id}", AUTO)
             if (!keepsList || vlcPlayerWrapper.channelList.value.none { it.id == plan.channel.id }) {
                 vlcPlayerWrapper.setChannelList(accountManager.listWithoutTap(plan.channel))
             }
@@ -866,7 +866,7 @@ class AudioPlaybackService : MediaLibraryService() {
             accountManager.channels.value,
             customPlaylistManager.playlists.value,
         )
-        DebugLogger.log("channelListForContext() - fromFavorites=$fromFavorites, channel=${channel.name}, resultSize=${result.size}", AUTO)
+        DebugLogger.log("channelListForContext() - fromFavorites=$fromFavorites, channelId=${channel.id}, resultSize=${result.size}", AUTO)
         return result
     }
 
@@ -912,7 +912,7 @@ class AudioPlaybackService : MediaLibraryService() {
                     if (startupId != null) {
                         val channel = accountManager.channels.value.find { it.id == startupId }
                         if (channel != null && !isSomethingLoaded()) {
-                            DebugLogger.log("onConnect() - auto-playing startup channel: ${channel.name}", AUTO)
+                            DebugLogger.log("onConnect() - auto-playing startup channel: id=${channel.id}", AUTO)
                             start(Target(ResumptionPolicy.Plan.ResumeChannel(channel), isStartup = true))
                         }
                     }
@@ -1026,7 +1026,7 @@ class AudioPlaybackService : MediaLibraryService() {
             mediaItems: List<MediaItem>,
         ): ListenableFuture<List<MediaItem>> {
             DebugLogger.log("onAddMediaItems() - ${mediaItems.size} item(s) from ${controller.packageName}", AUTO)
-            mediaItems.forEach { DebugLogger.log("  mediaId=${it.mediaId}, title=${it.mediaMetadata.title}, uri=${UrlSanitizer.address(it.localConfiguration?.uri?.toString())}", AUTO) }
+            mediaItems.forEach { DebugLogger.log("  mediaId=${it.mediaId}, uri=${UrlSanitizer.address(it.localConfiguration?.uri?.toString())}", AUTO) }
 
             val future = SettableFuture.create<List<MediaItem>>()
             var answer = mediaItems // until something is found
@@ -1212,7 +1212,7 @@ class AudioPlaybackService : MediaLibraryService() {
                         } else if (order == AutoSourceOrder.MUSIC_FIRST) mediaItems + channelItems else channelItems + mediaItems
                     }
                     FAVORITES_ID -> {
-                        favorites.forEach { DebugLogger.log("  Favorite: id=${it.id}, name=${it.name}", AUTO) }
+                        favorites.forEach { DebugLogger.log("  Favorite: id=${it.id}", AUTO) }
                         favorites.map { buildPlayableItem(it, mediaId = "$FAVORITE_ITEM_PREFIX${it.id}") }
                     }
                     LOVED_SONGS_ID -> lovedTracks.map { track ->
@@ -1507,7 +1507,7 @@ class AudioPlaybackService : MediaLibraryService() {
         return mediaItems.map { item ->
             val channel = requestedChannel(item.mediaId, allSearchable)
             if (channel != null) {
-                DebugLogger.log("  Resolved channel: ${channel.name} (group=${channel.group})", AUTO)
+                DebugLogger.log("  Resolved channel: id=${channel.id}", AUTO)
                 val fromFavorites = item.mediaId.startsWith(FAVORITE_ITEM_PREFIX)
                 vlcPlayerWrapper.setChannelList(channelListForContext(channel, fromFavorites))
                 vlcPlayerWrapper.play(channel)
