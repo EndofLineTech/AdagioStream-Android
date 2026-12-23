@@ -50,6 +50,11 @@ class CoverProvider : ContentProvider() {
             urls.values.removeAll(isGone)
         }
 
+        /** Ends the addresses of downloaded covers not in [kept]: their download or its account is gone (beads_adagio-7jhi). */
+        fun keepDownloadCovers(kept: Collection<String>) = forget { url ->
+            url !in kept && Uri.parse(url).scheme == "file" && onPhone(url) != null
+        }
+
         /**
          * The address to hand out for the cover at [url], on a server or on the phone, or null for one that can't be
          * shown. Never [url] itself: it is logged, and the car can't read the app's files (beads_adagio-hnkk).
@@ -80,13 +85,17 @@ class CoverProvider : ContentProvider() {
          * app calls a picture: never the app's other files or its own providers. The provider is the name after
          * the last `@`, as the content resolver reads it.
          */
-        private fun loadable(context: Context, uri: Uri): Any? = when (uri.scheme) {
-            "file" -> File(uri.path!!).takeIf { AppFileDownloadStore(context).resolve(it.path) == it.canonicalPath }
-            else -> uri.toString().takeIf {
-                val name = uri.authority!!.substringAfterLast('@')
-                context.packageManager.resolveContentProvider(name, 0)?.packageName != context.packageName &&
-                    context.contentResolver.getType(uri)?.startsWith("image/") == true
+        private fun loadable(context: Context, uri: Uri): Any? = try {
+            when (uri.scheme) {
+                "file" -> File(uri.path!!).takeIf { AppFileDownloadStore(context).resolve(it.path) == it.canonicalPath }
+                else -> uri.toString().takeIf {
+                    val name = uri.authority!!.substringAfterLast('@')
+                    context.packageManager.resolveContentProvider(name, 0)?.packageName != context.packageName &&
+                        context.contentResolver.getType(uri)?.startsWith("image/") == true
+                }
             }
+        } catch (_: Exception) {
+            null // a path that can't be read, or another app's provider that fails: nothing to load
         }
 
         /** [url] without the login parts that change while the picture stays the same, so it keeps its address. */
@@ -109,22 +118,25 @@ class CoverProvider : ContentProvider() {
         // No address in the messages: the caller may log them.
         val url = uri.lastPathSegment?.let { urls[it] } ?: throw FileNotFoundException("Unknown cover")
         val context = requireNotNull(context)
-        val data = if (UrlSanitizer.isHttpUrl(url)) url else onPhone(url)?.let { loadable(context, it) }
-            ?: throw FileNotFoundException("Not a cover")
         val loader = SingletonImageLoader.get(context)
         var cover: ParcelFileDescriptor? = null
-        // The picture is opened while Coil holds it, not looked up in the disk cache afterwards: it isn't there
-        // when another request was still writing it. Nothing is decoded: the caller does that.
-        val request = ImageRequest.Builder(context).data(data)
-            .decoderFactory { result, _, _ ->
-                Decoder {
-                    cover = ParcelFileDescriptor.open(result.source.file().toFile(), ParcelFileDescriptor.MODE_READ_ONLY)
-                    DecodeResult(BlackholeDecoder.Factory.EMPTY_IMAGE, isSampled = false)
+        // Not a child of the wait: a picture that trickles in, or another app that never says what its content is
+        // (beads_adagio-7jhi), can't be interrupted, but the caller can leave.
+        val loading = CoroutineScope(Dispatchers.IO).async {
+            val data = if (UrlSanitizer.isHttpUrl(url)) url else onPhone(url)?.let { loadable(context, it) }
+                ?: return@async null
+            // The picture is opened while Coil holds it, not looked up in the disk cache afterwards: it isn't there
+            // when another request was still writing it. Nothing is decoded: the caller does that.
+            val request = ImageRequest.Builder(context).data(data)
+                .decoderFactory { result, _, _ ->
+                    Decoder {
+                        cover = ParcelFileDescriptor.open(result.source.file().toFile(), ParcelFileDescriptor.MODE_READ_ONLY)
+                        DecodeResult(BlackholeDecoder.Factory.EMPTY_IMAGE, isSampled = false)
+                    }
                 }
-            }
-            .diskCacheKey(stableKey(url)).memoryCachePolicy(CachePolicy.DISABLED).build()
-        // Not a child of the wait: a picture that trickles in can't be interrupted, but the caller can leave.
-        val loading = CoroutineScope(Dispatchers.IO).async { loader.execute(request) }
+                .diskCacheKey(stableKey(url)).memoryCachePolicy(CachePolicy.DISABLED).build()
+            loader.execute(request)
+        }
         try {
             runBlocking { withTimeoutOrNull(loadLimitMs) { loading.await() } }
                 ?: throw FileNotFoundException("Cover not loaded")

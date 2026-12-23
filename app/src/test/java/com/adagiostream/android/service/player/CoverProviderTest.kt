@@ -548,18 +548,62 @@ class CoverProviderTest {
         assertArrayEquals(picture, open(uriFor("content://com.example.pictures/a.png")))
     }
 
+    /** beads_adagio-7jhi: asking another app what its content is counts toward the time limit, so it can't hang. */
+    @Test
+    fun `another app that never says what its content is is given up on`() {
+        installPictures()
+        val hung = java.util.concurrent.CountDownLatch(1)
+        Pictures.hang = hung
+        try {
+            CoverProvider.loadLimitMs = 300
+            val start = System.nanoTime()
+            val uri = uriFor("content://com.example.pictures/a.png")
+            // On a thread of its own, so that a wait without a limit fails here instead of hanging the tests.
+            val outcome = java.util.concurrent.CompletableFuture.supplyAsync { outcome(uri) }.get(5, TimeUnit.SECONDS)
+            val tookMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
+            assertTrue(outcome, "FileNotFoundException" in outcome)
+            assertTrue("took $tookMs ms", tookMs in 300..5_000)
+        } finally {
+            hung.countDown()
+            Pictures.hang = null
+        }
+    }
+
+    /** beads_adagio-7jhi: once a download is gone, by itself or with its account, its cover's address loads nothing. */
+    @Test
+    fun `a gone download's cover address loads nothing, the others still load`() {
+        val downloads = java.io.File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_MUSIC), "downloads").apply { mkdirs() }
+        fun cover(id: String) = java.io.File(downloads, DownloadPaths.audiobookCoverFileName("acct", id)).apply { writeBytes(picture) }
+        val kept = cover("kept").toURI().toString()
+        val gone = cover("gone").toURI().toString()
+        val onServer = server.url("/api/items/b/cover?token=secret").toString()
+        val uris = listOf(kept, gone, onServer).map(::uriFor)
+        uris.forEach { assertArrayEquals(it.toString(), picture, open(it)) }
+
+        CoverProvider.keepDownloadCovers(setOf(kept))
+
+        assertArrayEquals(picture, open(uris[0]))
+        assertThrows(FileNotFoundException::class.java) { open(uris[1]) }
+        assertArrayEquals(picture, open(uris[2]))
+    }
+
     /** Another app's pictures, as a picture provider would serve them. */
     class Pictures : android.content.ContentProvider() {
         companion object {
             var picture = ByteArray(0)
             var type: String? = "image/png"
+            /** While set, asking for the type waits for it. */
+            @Volatile var hang: java.util.concurrent.CountDownLatch? = null
         }
         override fun openFile(uri: Uri, mode: String): android.os.ParcelFileDescriptor {
             val file = java.io.File.createTempFile("picture", ".png").apply { writeBytes(picture); deleteOnExit() }
             return android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
         }
         override fun onCreate() = true
-        override fun getType(uri: Uri) = type
+        override fun getType(uri: Uri): String? {
+            hang?.await()
+            return type
+        }
         override fun query(uri: Uri, p: Array<String>?, s: String?, a: Array<String>?, o: String?) = null
         override fun insert(uri: Uri, values: android.content.ContentValues?) = null
         override fun update(uri: Uri, v: android.content.ContentValues?, s: String?, a: Array<String>?) = 0
