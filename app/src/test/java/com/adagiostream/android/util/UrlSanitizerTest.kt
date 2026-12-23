@@ -841,13 +841,37 @@ class UrlSanitizerTest {
     fun `no log call writes an address as it is (hgd)`() {
         val address = Regex("""(?i)\$\{?[\w.?!()]*(ur[il]|address|location)\b""")
         val safe = Regex("""\$\{UrlSanitizer\.address\(.*?\)\}""")
+        val hits = logLines().filter { (_, line) -> address.containsMatchIn(safe.replace(line, "")) }
+        assertEquals(hits.joinToString("\n"), 0, hits.size)
+    }
+
+    /**
+     * A channel, entry or account name can hold a login (old custom-playlist names did, and users type them):
+     * log ids instead. Song titles and artists are fine; a channel's media item title or station is its name.
+     * ponytail: same name-only, one-line scan as above.
+     */
+    @Test
+    fun `no log call writes a channel or entry name (hjae)`() {
+        // For a station item, metadata artist is the channel name (guide on) or its group, so it's flagged too.
+        val name = Regex("""(?i)\$(\{[\w.?!()\[\]]*?(\.name|\.station|\.username|\.password|\.accountname|mediametadata\.(title|artist)|meta\.(title|artist))\b|\{?\w*(channel|stream|account|entry|playlist)name\b|\{?(name|station|username|password)\b)""")
+        for (t in listOf("\${channel.name}", "\${_currentChannel.value?.name}", "\$channelName", "\${it.mediaMetadata.title}", "\${meta.station}", "\$name",
+            "\${meta.artist}", "\${it.mediaMetadata.artist}", "\$username", "\$userName", "\$password", "\${account.username}",
+            "\${creds.password}", "\${channel.accountName}", "\${_currentChannel.value?.accountName}",
+        )) {
+            assertTrue(t, name.containsMatchIn(t))
+        }
+        for (t in listOf("\${track.title}", "\${track.artist}", "\${channel.id}", "\${names.size}")) assertFalse(t, name.containsMatchIn(t))
+        val hits = logLines().filter { (_, line) -> name.containsMatchIn(line) }
+        assertEquals(hits.joinToString("\n"), 0, hits.size)
+    }
+
+    /** Every line of src/main that calls a logger, as "File.kt: line". */
+    private fun logLines(): List<Pair<String, String>> {
         val files = java.io.File("src/main").walkTopDown().filter { it.extension == "kt" }.toList()
         assertTrue("found ${files.size} files", files.size > 50)
-        val hits = files.flatMap { f ->
-            f.readLines().filter { Regex("""\b(log|Log\.\w)\(""").containsMatchIn(it) && address.containsMatchIn(safe.replace(it, "")) }
-                .map { "${f.name}: ${it.trim()}" }
+        return files.flatMap { f ->
+            f.readLines().filter { Regex("""\b(log|Log\.\w)\(""").containsMatchIn(it) }.map { f.name to it.trim() }
         }
-        assertEquals(hits.joinToString("\n"), 0, hits.size)
     }
 
     // --- isSharableStreamUrl() tests ---

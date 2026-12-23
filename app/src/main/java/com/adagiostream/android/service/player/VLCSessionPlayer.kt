@@ -424,7 +424,7 @@ class VLCSessionPlayer(
             // If currentMediaItem is stale (e.g. combine flow hasn't caught up), use the
             // actual current channel for the active slot so AA never shows wrong metadata.
             val activeItem = if (item.mediaId == currentChannel.id) item else {
-                DebugLogger.log("getState() - STALE currentMediaItem: item.mediaId=${item.mediaId} vs currentChannel.id=${currentChannel.id} (${currentChannel.name}), rebuilding", AUTO)
+                DebugLogger.log("getState() - STALE currentMediaItem: item.mediaId=${item.mediaId} vs currentChannel.id=${currentChannel.id}, rebuilding", AUTO)
                 MediaItem.Builder()
                     .setMediaId(currentChannel.id)
                     .setUri(currentChannel.streamURL)
@@ -441,7 +441,7 @@ class VLCSessionPlayer(
                     .build()
             }
             val meta = activeItem.mediaMetadata
-            DebugLogger.log("getState() - mediaId=${activeItem.mediaId}, title=${meta.title}, artist=${meta.artist}, station=${meta.station}, artwork=${UrlSanitizer.address(meta.artworkUri?.toString())}", AUTO)
+            DebugLogger.log("getState() - mediaId=${activeItem.mediaId}, artwork=${UrlSanitizer.address(meta.artworkUri?.toString())}", AUTO)
 
             // Build playlist from channel list so Media3 exposes skip next/previous actions
             val channels = vlcWrapper.channelList.value
@@ -553,7 +553,7 @@ class VLCSessionPlayer(
                 // Media3 may send COMMAND_SEEK_TO_MEDIA_ITEM with a specific index
                 val channels = vlcWrapper.channelList.value
                 if (mediaItemIndex in channels.indices) {
-                    DebugLogger.log("handleSeek() - seeking to channel index $mediaItemIndex: ${channels[mediaItemIndex].name}", AUTO)
+                    DebugLogger.log("handleSeek() - seeking to channel index $mediaItemIndex: id=${channels[mediaItemIndex].id}", AUTO)
                     vlcWrapper.play(channels[mediaItemIndex])
                 }
             }

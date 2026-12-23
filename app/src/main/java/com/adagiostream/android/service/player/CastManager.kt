@@ -143,7 +143,7 @@ class CastManager(private val context: Context) {
                 .build()
 
             client.load(loadRequest)
-            DebugLogger.log("Cast: loading ${channel.name}", DebugLogger.Category.PLAYER)
+            DebugLogger.log("Cast: loading channel id=${channel.id}", DebugLogger.Category.PLAYER)
         } catch (e: Exception) {
             DebugLogger.log("Cast: loadMedia error — ${e::class.simpleName}", DebugLogger.Category.PLAYER)
             _remotePlaybackState.value = PlaybackState.Error(castErrorMessage(e))

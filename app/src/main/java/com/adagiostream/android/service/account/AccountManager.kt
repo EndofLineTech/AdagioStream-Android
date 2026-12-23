@@ -1361,7 +1361,7 @@ class AccountManager @Inject constructor(
             try {
                 val entries = epgParser.parse(url)
                 if (generation != channelLoadGeneration.get()) return
-                DebugLogger.log("Loaded ${entries.size} EPG channels from ${account.name}", DebugLogger.Category.GENERAL)
+                DebugLogger.log("Loaded ${entries.size} EPG channels for account=${account.id}", DebugLogger.Category.GENERAL)
                 // Ignore a download for an account that was disabled, deleted or edited meanwhile;
                 // an empty guide keeps the last good one.
                 val current = _accounts.value.find { it.id == account.id }
@@ -1474,10 +1474,10 @@ class AccountManager @Inject constructor(
         // (beads_adagio-59p.3.4).
         val stationId = sxmMetadataService.stationIdForChannel(channel.id)
         if (stationId == null) {
-            DebugLogger.log("No SXM station mapping for channel: '${channel.name}' (id=${channel.id})", DebugLogger.Category.SXM)
+            DebugLogger.log("No SXM station mapping for channel id=${channel.id}", DebugLogger.Category.SXM)
             return
         }
-        DebugLogger.log("Starting SXM metadata polling for '${channel.name}' → station='$stationId'", DebugLogger.Category.SXM)
+        DebugLogger.log("Starting SXM metadata polling for channel id=${channel.id} → station='$stationId'", DebugLogger.Category.SXM)
         val generation = sxmRuntimeGeneration
         trackMetadataJob = scope.launch {
             while (true) {

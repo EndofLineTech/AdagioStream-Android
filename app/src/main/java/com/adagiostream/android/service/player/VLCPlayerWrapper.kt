@@ -407,7 +407,7 @@ class VLCPlayerWrapper(
         val now = SystemClock.elapsedRealtime()
         if (state !is PlaybackState.Error && now - networkReconnectAtMs < NETWORK_COOLDOWN_MS) return
         networkReconnectAtMs = now
-        DebugLogger.log("Another network — reconnecting ${channel.name}", DebugLogger.Category.PLAYER)
+        DebugLogger.log("Another network — reconnecting channel id=${channel.id}", DebugLogger.Category.PLAYER)
         // Through our own connection the player plays on from its buffer. Otherwise a fresh start.
         if (retryJob?.isActive != true && capture?.reconnect() == true) return
         playLiveNow(channel)
@@ -421,7 +421,7 @@ class VLCPlayerWrapper(
                 val channel = _currentChannel.value
                 // Asleep, a session that reconnects by itself must not start playing: the next play casts.
                 if (channel != null && _playbackState.value !is PlaybackState.Idle && !focus.sleepHold) {
-                    DebugLogger.log("Cast connected — transferring ${channel.name} to Cast", DebugLogger.Category.PLAYER)
+                    DebugLogger.log("Cast connected — transferring channel id=${channel.id} to Cast", DebugLogger.Category.PLAYER)
                     // Stop local VLC playback but keep current channel
                     isSwitchingChannels = true
                     // The stop runs on vlc-player, outside this try: log a failure there
@@ -446,7 +446,7 @@ class VLCPlayerWrapper(
                 if (channel != null && (focus.sleepHold || castPaused)) {
                     pauseRadioWithoutBuffer() // e.g. the receiver's idle timeout, long after it was paused
                 } else if (channel != null) {
-                    DebugLogger.log("Cast disconnected — resuming ${channel.name} locally", DebugLogger.Category.PLAYER)
+                    DebugLogger.log("Cast disconnected — resuming channel id=${channel.id} locally", DebugLogger.Category.PLAYER)
                     doPlay(channel)
                 }
             } catch (e: Exception) {
@@ -523,7 +523,7 @@ class VLCPlayerWrapper(
         }
         when (event.type) {
             MediaPlayer.Event.Opening -> {
-                DebugLogger.log("Opening stream for ${_currentChannel.value?.name}", DebugLogger.Category.VLC)
+                DebugLogger.log("Opening stream for channel id=${_currentChannel.value?.id}", DebugLogger.Category.VLC)
                 if (!isBehind) _playbackState.value = PlaybackState.Buffering
             }
             MediaPlayer.Event.Buffering -> {
@@ -536,7 +536,7 @@ class VLCPlayerWrapper(
                 }
             }
             MediaPlayer.Event.Playing -> {
-                DebugLogger.log("Playing ${_currentChannel.value?.name}", DebugLogger.Category.VLC)
+                DebugLogger.log("Playing channel id=${_currentChannel.value?.id}", DebugLogger.Category.VLC)
                 hasReceivedPlayingEvent = true
                 retryJob?.cancel()
                 _playbackState.value = if (isBehind) PlaybackState.CatchingUp else PlaybackState.Playing
@@ -766,7 +766,7 @@ class VLCPlayerWrapper(
         if (retryCount < MAX_RETRIES) {
             retryConnection(reason)
         } else {
-            DebugLogger.log("$reason for ${_currentChannel.value?.name} (retries exhausted)", DebugLogger.Category.VLC)
+            DebugLogger.log("$reason for channel id=${_currentChannel.value?.id} (retries exhausted)", DebugLogger.Category.VLC)
             _playbackState.value = PlaybackState.Error(exhaustedMessage)
             stopBitratePolling()
             endCapture() // libVLC can fail while our connection is fine
@@ -1352,7 +1352,7 @@ class VLCPlayerWrapper(
         if (_currentChannel.value?.isSameStation(channel) == true && !castManager.isCasting.value &&
             (hasSavedAudio || state is PlaybackState.Buffering || PlaybackContract.countsListening(state))
         ) {
-            DebugLogger.log("play(): ${channel.name} is already on ($state)", DebugLogger.Category.PLAYER)
+            DebugLogger.log("play(): channel id=${channel.id} is already on ($state)", DebugLogger.Category.PLAYER)
             // Next and previous go from where it was chosen, which may list it under another id.
             _currentChannel.value = channel
             lastChannel = channel
@@ -1391,7 +1391,7 @@ class VLCPlayerWrapper(
 
     /** Starts [channel] live, even if it is already on. */
     fun playFromLive(channel: Channel) {
-        DebugLogger.log("playFromLive(): channel=${channel.name}, buffer=${bufferDurationSeconds}s, url=${UrlSanitizer.address(channel.streamURL)}", DebugLogger.Category.PLAYER)
+        DebugLogger.log("playFromLive(): channelId=${channel.id}, buffer=${bufferDurationSeconds}s, url=${UrlSanitizer.address(channel.streamURL)}", DebugLogger.Category.PLAYER)
 
         lastChannel = channel
         listenerPause = 0
@@ -1412,7 +1412,7 @@ class VLCPlayerWrapper(
         val timeSinceTeardown = System.currentTimeMillis() - lastTeardownTime
         val shouldDebounce = isAlreadyPlaying || (lastTeardownTime > 0 && timeSinceTeardown < DEBOUNCE_WINDOW_MS)
         if (shouldDebounce) {
-            DebugLogger.log("Debouncing play for ${channel.name} (alreadyPlaying=$isAlreadyPlaying, timeSinceTeardown=${timeSinceTeardown}ms)", DebugLogger.Category.PLAYER)
+            DebugLogger.log("Debouncing play for channel id=${channel.id} (alreadyPlaying=$isAlreadyPlaying, timeSinceTeardown=${timeSinceTeardown}ms)", DebugLogger.Category.PLAYER)
             // Guard against stale VLC events during the debounce window —
             // doPlay() will handle the actual stop when the delay expires.
             isSwitchingChannels = true
@@ -1455,7 +1455,7 @@ class VLCPlayerWrapper(
         startPlaybackService()
 
         if (castManager.isCasting.value) {
-            DebugLogger.log("doPlay(): casting ${channel.name} to Cast device", DebugLogger.Category.PLAYER)
+            DebugLogger.log("doPlay(): casting channel id=${channel.id} to Cast device", DebugLogger.Category.PLAYER)
             // Casting from the start: VLC never opens the playlist, so the receiver gets the
             // channel URL as before (ponytail: a .pls/.m3u station won't play on Cast until
             // it was played locally first; resolving it here would need our own fetch+parse).
@@ -1870,7 +1870,7 @@ class VLCPlayerWrapper(
         listenerChoices++
         listenerPause = 0
         lastCut = null
-        DebugLogger.log("stop(): channel=${_currentChannel.value?.name}", DebugLogger.Category.PLAYER)
+        DebugLogger.log("stop(): channelId=${_currentChannel.value?.id}", DebugLogger.Category.PLAYER)
         pendingPlayJob?.cancel()
         retryJob?.cancel()
         stablePlaybackJob?.cancel()
@@ -1903,7 +1903,7 @@ class VLCPlayerWrapper(
         val current = skipFrom() ?: return
         val channelList = _channelList.value
         val index = channelList.indexOfFirst { it.id == current.id }
-        DebugLogger.log("playNext(): current=${current.name}, index=$index, listSize=${channelList.size}", DebugLogger.Category.PLAYER)
+        DebugLogger.log("playNext(): currentId=${current.id}, index=$index, listSize=${channelList.size}", DebugLogger.Category.PLAYER)
         if (index >= 0) {
             play(channelList[(index + 1) % channelList.size])
         }
@@ -1914,7 +1914,7 @@ class VLCPlayerWrapper(
         val current = skipFrom() ?: return
         val channelList = _channelList.value
         val index = channelList.indexOfFirst { it.id == current.id }
-        DebugLogger.log("playPrevious(): current=${current.name}, index=$index, listSize=${channelList.size}", DebugLogger.Category.PLAYER)
+        DebugLogger.log("playPrevious(): currentId=${current.id}, index=$index, listSize=${channelList.size}", DebugLogger.Category.PLAYER)
         if (index >= 0) {
             play(channelList[(index - 1 + channelList.size) % channelList.size])
         }
