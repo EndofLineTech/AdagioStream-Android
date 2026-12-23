@@ -153,14 +153,33 @@ class TimeShiftPolicyTest {
     }
 
     @Test
+    fun `the spoken form steps every 30 s while saving so TalkBack doesn't re-read a focused status (lp6)`() {
+        for (mode in listOf(Mode.Paused, Mode.Interrupted)) {
+            fun spoken(ms: Long) = TimeShiftStatus(mode, ms).spokenCoarse
+            assertEquals("$mode", spoken(29_999))
+            assertEquals("$mode, 30 seconds saved", spoken(30_000))
+            assertEquals("$mode, 30 seconds saved", spoken(59_999))
+            assertEquals("$mode, 1 minute saved", spoken(60_000))
+            assertEquals("$mode, 1 minute 30 seconds saved", spoken(90_000))
+            assertEquals("$mode, 2 minutes saved", spoken(120_000))
+        }
+        // A fixed delay doesn't grow, so it stays exact.
+        assertEquals("49 seconds behind live", TimeShiftStatus(Mode.Behind, 49_000).spokenCoarse)
+        // The widget and notification keep their 5 s steps.
+        assertEquals(TimeShiftStatus(Mode.Paused, 35_000), TimeShiftStatus(Mode.Paused, 39_000).coarse)
+    }
+
+    @Test
     fun `zero is never shown or spoken`() {
         for (mode in listOf(Mode.Paused, Mode.Interrupted)) {
             val status = TimeShiftStatus(mode, 4_999)
             assertNull(status.coarse)
-            assertEquals("Paused", status.spokenCoarse)
+            assertEquals("$mode", status.spokenCoarse)
             assertEquals("Paused", radioStatusText(PlaybackState.Paused, status.coarse))
         }
-        assertEquals("Paused, 5 seconds saved", TimeShiftStatus(Mode.Paused, 5_000).spokenCoarse)
+        assertEquals("Paused", TimeShiftStatus(Mode.Paused, 5_000).spokenCoarse)
+        // An interruption resumes on its own, so it is never spoken as Paused (AC7, AC8).
+        assertEquals("Interrupted", TimeShiftStatus(Mode.Interrupted, 20_000).spokenCoarse)
         // The exact form starts at the 2 s minimum, and so does the delay after a resume.
         assertEquals(HoldAction.Show(null), hold(1_999))
         assertEquals(HoldAction.Show(TimeShiftStatus(Mode.Paused, 2_000)), hold(2_000))
