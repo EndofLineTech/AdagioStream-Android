@@ -257,21 +257,11 @@ class MusicPlaybackCoordinator @Inject constructor(
         val durationSeconds = track.duration?.toLong()
         if (LibraryPlaybackPolicy.shouldSubmit(elapsedSeconds, durationSeconds)) {
             scrobbleSubmitted = true
-            if (!offlineMode()) {
-                scope.launch {
-                    api.scrobble(track.id, submission = true)
-                }
+            scope.launch {
+                api.scrobble(track.id, submission = true)
             }
         }
     }
-
-    /**
-     * Offline mode suppresses scrobbles — playback of downloaded tracks must
-     * fire no network requests (baw.12). `false` when no PersistenceService is
-     * wired (plain-JVM tests), matching pre-baw.12 behaviour.
-     */
-    private fun offlineMode(): Boolean =
-        persistenceService?.settings?.value?.offlineMode == true
 
     private fun advanceOrStop() {
         val next = queue.next()
@@ -313,10 +303,8 @@ class MusicPlaybackCoordinator @Inject constructor(
         // stream URL once a track is already queued. So: an already-streaming
         // queue keeps streaming if offline is toggled mid-track, auto-advance into
         // an undownloaded track still streams, and toggling offline never hard-stops
-        // playback. Android's pre-existing artwork/scrobble suppression below
-        // (baw.12) is intentionally kept — iOS doesn't do that either, but it's out
-        // of this bead's scope and not the "won't make any network requests"
-        // guarantee (that copy refers to the Music tab's browse behavior).
+        // playback. Artwork and scrobbles aren't gated on offline mode either
+        // (baw.20) — only on a null api.
         val localPath = downloadLocator.localPathFor(track.id)
         val streamUrl = LocalFirstResolver.resolve(
             localPath = localPath,
@@ -330,17 +318,16 @@ class MusicPlaybackCoordinator @Inject constructor(
             clearNowPlayingAndStop()
             return
         }
-        // Cover art is a network fetch — suppressed in offline mode (baw.17).
-        // NowPlayingSheet and the media notification degrade to placeholder art.
-        _nowPlayingArtworkUrl.value = if (api == null || offlineMode()) {
+        // No api → no cover-art URL; NowPlayingSheet and the media notification
+        // fall back to placeholder art.
+        _nowPlayingArtworkUrl.value = if (api == null) {
             null
         } else {
             track.coverArt?.let { api.getCoverArtUrl(it)?.toString() }
         }
         // Reset per-track scrobble guard and fire now-playing notification (baw.5.1).
-        // Suppressed in offline mode — no network calls while offline (baw.12).
         scrobbleSubmitted = false
-        if (api != null && !offlineMode()) {
+        if (api != null) {
             scope.launch {
                 api.scrobble(track.id, submission = false)
             }
