@@ -56,7 +56,7 @@ class CastManager(private val context: Context) {
                 }
                 else -> PlaybackState.Idle
             }
-            DebugLogger.log("Cast remote state: $newState", DebugLogger.Category.PLAYER)
+            DebugLogger.log("Cast remote state: ${newState::class.simpleName}", DebugLogger.Category.PLAYER)
             _remotePlaybackState.value = newState
         }
     }
@@ -111,7 +111,7 @@ class CastManager(private val context: Context) {
             }
             DebugLogger.log("CastManager initialized successfully", DebugLogger.Category.PLAYER)
         } catch (e: Exception) {
-            DebugLogger.log("Cast unavailable: ${e::class.simpleName} — ${e.message}", DebugLogger.Category.PLAYER)
+            DebugLogger.log("Cast unavailable: ${e::class.simpleName}", DebugLogger.Category.PLAYER)
         }
     }
 
@@ -154,7 +154,7 @@ class CastManager(private val context: Context) {
         try {
             remoteMediaClient?.pause()
         } catch (e: Exception) {
-            DebugLogger.log("Cast: pause() error — ${e.message}", DebugLogger.Category.PLAYER)
+            DebugLogger.log("Cast: pause() error — ${e.javaClass.simpleName}", DebugLogger.Category.PLAYER)
         }
     }
 
@@ -163,7 +163,7 @@ class CastManager(private val context: Context) {
         try {
             remoteMediaClient?.setStreamVolume(volume)
         } catch (e: Exception) {
-            DebugLogger.log("Cast: setStreamVolume() error — ${e.message}", DebugLogger.Category.PLAYER)
+            DebugLogger.log("Cast: setStreamVolume() error — ${e.javaClass.simpleName}", DebugLogger.Category.PLAYER)
         }
     }
 
@@ -178,7 +178,7 @@ class CastManager(private val context: Context) {
         try {
             remoteMediaClient?.stop()
         } catch (e: Exception) {
-            DebugLogger.log("Cast: stop() error — ${e.message}", DebugLogger.Category.PLAYER)
+            DebugLogger.log("Cast: stop() error — ${e.javaClass.simpleName}", DebugLogger.Category.PLAYER)
         }
         _remotePlaybackState.value = PlaybackState.Idle
     }

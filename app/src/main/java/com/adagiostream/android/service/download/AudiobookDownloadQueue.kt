@@ -149,7 +149,7 @@ class AudiobookDownloadQueue @Inject constructor(
                 is AudiobookDownloader.Outcome.Failed -> {
                     // A terminal failure (review L2) would only burn retries.
                     if (dao.getById(row.id, row.accountId)?.isTerminallyFailed() != true) anyFailed = true
-                    DebugLogger.log("ABS download failed: ${row.id} — ${outcome.cause.message}", DebugLogger.Category.DOWNLOAD)
+                    DebugLogger.log("ABS download failed: ${row.id} — ${outcome.cause.javaClass.simpleName}", DebugLogger.Category.DOWNLOAD)
                 }
                 null -> DebugLogger.log("ABS download cancelled: ${row.id}", DebugLogger.Category.DOWNLOAD)
                 AudiobookDownloader.Outcome.Complete -> Unit

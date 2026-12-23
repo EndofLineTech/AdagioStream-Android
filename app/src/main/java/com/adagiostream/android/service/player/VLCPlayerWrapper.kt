@@ -1137,7 +1137,7 @@ class VLCPlayerWrapper(
         val (readEnd, writeEnd) = try {
             ParcelFileDescriptor.createPipe()
         } catch (e: IOException) {
-            DebugLogger.log("TimeShift: no pipe: ${e.message}", DebugLogger.Category.TIMESHIFT)
+            DebugLogger.log("TimeShift: no pipe: ${e.javaClass.simpleName}", DebugLogger.Category.TIMESHIFT)
             return playDirect("no pipe")
         }
         val gen = haltPlayer()
@@ -1299,7 +1299,7 @@ class VLCPlayerWrapper(
         try {
             ContextCompat.startForegroundService(context, Intent(context, AudioPlaybackService::class.java))
         } catch (e: IllegalStateException) {
-            DebugLogger.log("Playing without the foreground service: ${e.message}", DebugLogger.Category.PLAYER)
+            DebugLogger.log("Playing without the foreground service: ${e.javaClass.simpleName}", DebugLogger.Category.PLAYER)
         }
     }
 
@@ -1352,7 +1352,7 @@ class VLCPlayerWrapper(
         if (_currentChannel.value?.isSameStation(channel) == true && !castManager.isCasting.value &&
             (hasSavedAudio || state is PlaybackState.Buffering || PlaybackContract.countsListening(state))
         ) {
-            DebugLogger.log("play(): channel id=${channel.id} is already on ($state)", DebugLogger.Category.PLAYER)
+            DebugLogger.log("play(): channel id=${channel.id} is already on (${state::class.simpleName})", DebugLogger.Category.PLAYER)
             // Next and previous go from where it was chosen, which may list it under another id.
             _currentChannel.value = channel
             lastChannel = channel
@@ -2039,7 +2039,7 @@ internal fun registerReconnectOnNetwork(
     try {
         connectivityManager.registerDefaultNetworkCallback(callback)
     } catch (e: Exception) {
-        DebugLogger.log("Failed to register network callback — ${e.message}", DebugLogger.Category.PLAYER)
+        DebugLogger.log("Failed to register network callback — ${e.javaClass.simpleName}", DebugLogger.Category.PLAYER)
     }
     return callback
 }
@@ -2093,7 +2093,7 @@ internal class VlcPlayerThread(private val toMain: (() -> Unit) -> Unit) {
                 block()
             } catch (t: Throwable) {
                 t.addSuppressed(caller)
-                DebugLogger.log("vlc-player $what failed: ${DebugLogger.crashStack(t)}", DebugLogger.Category.PLAYER)
+                DebugLogger.log("vlc-player $what failed: ${DebugLogger.stackForLog(t)}", DebugLogger.Category.PLAYER)
                 if (rethrow) throw t
             }
         }

@@ -215,7 +215,7 @@ class ESPNScoreService(private val client: OkHttpClient) {
                 DebugLogger.log(scoreLogLine, DebugLogger.Category.ESPN)
             }
         } catch (e: Exception) {
-            DebugLogger.log("ESPN fetch failed: ${e.message}", DebugLogger.Category.ESPN)
+            DebugLogger.log("ESPN fetch failed: ${e.javaClass.simpleName}", DebugLogger.Category.ESPN)
         }
     }
 
