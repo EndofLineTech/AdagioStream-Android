@@ -30,6 +30,7 @@ import com.adagiostream.android.service.persistence.AccountStorageException
 import com.adagiostream.android.service.persistence.StoredDataUnreadableException
 import com.adagiostream.android.service.persistence.favoriteId
 import com.adagiostream.android.service.player.VLCPlayerWrapper
+import com.adagiostream.android.service.playlist.CustomPlaylistManager
 import com.adagiostream.android.util.DebugLogger
 import com.adagiostream.android.util.UrlSanitizer
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -440,7 +441,8 @@ class SettingsViewModel @Inject constructor(
                         ?: if ('\n' in entry) "(channel from a disabled account)" else exportedFavorite(entry)
                 }
                 val lovedTracks = stored.lovedTracks
-                val playlists = stored.playlists
+                // Read from the file, so not renamed by CustomPlaylistManager's read yet (t1vs).
+                val playlists = CustomPlaylistManager.withoutLoginNames(stored.playlists)
                 // Without AccountManager's own entries, which start with a NUL and are not group names.
                 val settings = stored.settings.let { saved ->
                     saved.copy(enabledGroups = saved.enabledGroups?.filterNot { it.startsWith('\u0000') }?.toSet())

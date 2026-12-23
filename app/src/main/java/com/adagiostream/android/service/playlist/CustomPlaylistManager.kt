@@ -1,5 +1,6 @@
 package com.adagiostream.android.service.playlist
 
+import com.adagiostream.android.defaultStreamName
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.model.CustomPlaylistEntry
@@ -7,6 +8,7 @@ import com.adagiostream.android.model.CustomPlaylistGroup
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.unreadableMessage
 import com.adagiostream.android.util.DebugLogger
+import com.adagiostream.android.util.UrlSanitizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -18,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.net.URLDecoder
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -62,10 +65,19 @@ class CustomPlaylistManager @Inject constructor(
     /** Call with [mutex] held. */
     private suspend fun read() {
         persistenceService.loadCustomPlaylistsResult()
-            .onSuccess {
-                _playlists.value = it
+            .onSuccess { stored ->
+                val renamed = withoutLoginNames(stored)
+                _playlists.value = renamed
                 unread = false
                 _loadError.value = null
+                if (renamed == stored) return@onSuccess
+                // Stored in one step or not at all: on a failure the file stays as it was, and the next read renames again.
+                try {
+                    persistenceService.saveCustomPlaylists(renamed)
+                } catch (_: Exception) {
+                    DebugLogger.log("Could not save renamed playlists", DebugLogger.Category.GENERAL)
+                    _saveError.value = SAVE_ERROR
+                }
             }
             .onFailure {
                 // Broken for good: go on without them. The next save keeps a copy of the file.
@@ -255,5 +267,39 @@ class CustomPlaylistManager @Inject constructor(
 
     companion object {
         const val SAVE_ERROR = "Could not save your playlists."
+
+        /**
+         * Builds before tkxx could name a shared stream `user:pass@host` (beads_adagio-t1vs, iOS j43s). Such a name
+         * gets the one a share gets now; only the name changes, and a second run changes nothing. For every reader of
+         * the stored playlists: the manager's read, and Export My Data's.
+         */
+        fun withoutLoginNames(playlists: List<CustomPlaylist>): List<CustomPlaylist> = playlists.map { p ->
+            p.copy(groups = p.groups.map { g ->
+                g.copy(entries = g.entries.map { e ->
+                    val name = defaultStreamName(e.streamURL)
+                    if (e.name != name && holdsLogin(e.name, e.streamURL)) e.copy(name = name) else e
+                })
+            })
+        }
+
+        /**
+         * Whether [name] holds, ignoring case, [url] whole, its `user:password`, its `user@host`, or its password
+         * (raw or decoded) of at least [MIN_PASSWORD] characters. A user name alone, `@`, path or query don't count.
+         * ponytail: the login ends at the first `/ ? #`, so a password with an unencoded `/` is matched only whole.
+         */
+        internal fun holdsLogin(name: String, url: String): Boolean {
+            val authority = url.substringAfter("://", "").substringBefore('/').substringBefore('?').substringBefore('#')
+            val login = authority.substringBeforeLast('@', "")
+            val user = login.substringBefore(':')
+            val password = login.substringAfter(':', "")
+            val decoded = runCatching { URLDecoder.decode(password.replace("+", "%2B"), "UTF-8") }.getOrDefault(password)
+            val host = UrlSanitizer.host(url) ?: authority.substringAfterLast('@')
+            val always = listOf(url, if (':' in login) login else "", if (user.isNotEmpty()) "$user@$host" else "")
+            val passwords = listOf(password, decoded).filter { it.length >= MIN_PASSWORD }
+            return (always + passwords).any { it.isNotEmpty() && name.contains(it, ignoreCase = true) }
+        }
+
+        /** Shorter passwords (`1`) are too likely in a name the user chose (`BBC 1`). */
+        private const val MIN_PASSWORD = 4
     }
 }
