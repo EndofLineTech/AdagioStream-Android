@@ -20,6 +20,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import java.io.IOException
 
 /** beads_adagio-deuc.2: the Add to Playlist sheet closes only once the channel is stored. */
@@ -40,7 +41,7 @@ class AddToPlaylistSheetTest {
                 if (full) throw IOException("full")
                 onDisk = firstArg()
             }
-        },
+        }, RuntimeEnvironment.getApplication(),
     )
 
     private fun show() = compose.setContent {

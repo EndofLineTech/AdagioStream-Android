@@ -31,8 +31,8 @@ import javax.inject.Singleton
 @Singleton
 class CustomPlaylistManager @Inject constructor(
     private val persistenceService: PersistenceService,
-    /** For the widget's copy of an entry name (uhoy). ponytail: null only in tests that don't look at the widget. */
-    @ApplicationContext private val context: Context? = null,
+    /** For the widget's copy of an entry name (uhoy). */
+    @ApplicationContext private val context: Context,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -78,7 +78,7 @@ class CustomPlaylistManager @Inject constructor(
                 _loadError.value = null
                 if (renamed == stored) return@onSuccess
                 // Before the store forgets the old names: a failed save renames again at the next read (uhoy).
-                context?.let { NowPlayingWidgetProvider.renameChannel(it, renamedNames(stored, renamed)) }
+                NowPlayingWidgetProvider.renameChannel(context, renamedNames(stored, renamed))
                 // Stored in one step or not at all: on a failure the file stays as it was, and the next read renames again.
                 try {
                     persistenceService.saveCustomPlaylists(renamed)
@@ -304,7 +304,15 @@ class CustomPlaylistManager @Inject constructor(
             return names(before).zip(names(after)).filter { (old, new) -> old != new }.toMap()
         }
 
-        internal fun holdsLogin(name: String, url: String): Boolean {
+        internal fun holdsLogin(name: String, url: String): Boolean =
+            loginPieces(url, withPassword = true).any { name.contains(it, ignoreCase = true) }
+
+        /**
+         * What of [url] counts as its login in a name, for [holdsLogin]: [url] whole, `user:password`, `user@host`,
+         * and only [withPassword], the password alone. Without it for names of other things (saved songs, uhoy), which
+         * a short word as a password ("radio") would rename.
+         */
+        internal fun loginPieces(url: String, withPassword: Boolean): List<String> {
             val authority = url.substringAfter("://", "").substringBefore('/').substringBefore('?').substringBefore('#')
             val login = authority.substringBeforeLast('@', "")
             val user = login.substringBefore(':')
@@ -312,11 +320,11 @@ class CustomPlaylistManager @Inject constructor(
             val host = UrlSanitizer.host(url) ?: authority.substringAfterLast('@')
             val pieces = mutableListOf(url)
             for ((u, p) in listOf(user to password, decoded(user) to decoded(password))) {
-                if (p.length >= MIN_PASSWORD) pieces += p
+                if (withPassword && p.length >= MIN_PASSWORD) pieces += p
                 if (u.isNotEmpty() && p.isNotEmpty()) pieces += "$u:$p"
                 if (u.isNotEmpty()) pieces += "$u@$host"
             }
-            return pieces.any { it.isNotEmpty() && name.contains(it, ignoreCase = true) }
+            return pieces.filter { it.isNotEmpty() }
         }
 
         /** `+` stays a `+`: these are addresses, not form bodies. A bad escape leaves [text] as it is. */

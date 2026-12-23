@@ -117,7 +117,7 @@ class SxmGroupSelectionPersistenceTest {
             ),
         )
         val service = PersistenceService(context, json, isUpgradeInstall = { true }, ioDispatcher = kotlinx.coroutines.Dispatchers.Unconfined)
-        val customManager = CustomPlaylistManager(service)
+        val customManager = CustomPlaylistManager(service, RuntimeEnvironment.getApplication())
         val metadata = mockk<SXMMetadataService>(relaxed = true)
         val espn = mockk<ESPNScoreService>(relaxed = true) {
             every { gamesByChannel } returns MutableStateFlow(emptyMap())

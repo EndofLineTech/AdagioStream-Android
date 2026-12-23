@@ -16,6 +16,9 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Rule
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import java.io.IOException
 
 /**
@@ -23,6 +26,7 @@ import java.io.IOException
  * entries whose name holds their own login, and only their name.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
 class CustomPlaylistLoginNameTest {
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
@@ -116,7 +120,7 @@ class CustomPlaylistLoginNameTest {
     fun `load shows and saves the renamed playlists once`() = runTest {
         val input = stored()
         val saved = mutableListOf<List<CustomPlaylist>>()
-        val manager = CustomPlaylistManager(persistence(input) { saved += it })
+        val manager = CustomPlaylistManager(persistence(input) { saved += it }, RuntimeEnvironment.getApplication())
 
         assertNotEquals(input, expected(input))
         assertEquals(expected(input), manager.playlists.value)
@@ -127,7 +131,7 @@ class CustomPlaylistLoginNameTest {
     fun `load saves nothing when no name holds a login`() = runTest {
         val clean = expected(stored())
         val persistence = persistence(clean)
-        val manager = CustomPlaylistManager(persistence)
+        val manager = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
 
         assertEquals(clean, manager.playlists.value)
         coVerify(exactly = 0) { persistence.saveCustomPlaylists(any()) }
@@ -142,7 +146,7 @@ class CustomPlaylistLoginNameTest {
             if (full) throw IOException("https://user:pass@example.com")
             onDisk = it
         }
-        val manager = CustomPlaylistManager(persistence)
+        val manager = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
 
         assertEquals(input, onDisk)
         assertEquals(expected(input), manager.playlists.value)
@@ -153,7 +157,7 @@ class CustomPlaylistLoginNameTest {
         assertEquals(expected(input), onDisk.dropLast(1))
 
         onDisk = input
-        val next = CustomPlaylistManager(persistence)
+        val next = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
         assertEquals(expected(input), next.playlists.value)
         assertEquals(expected(input), onDisk)
     }
