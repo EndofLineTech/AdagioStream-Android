@@ -84,6 +84,7 @@ class VLCPlayerWrapper(
             set(v) {
                 flow.value = v
                 sleepRunner.onSource(v)
+                if (v != null && v !is PlaybackSource.Radio) lastChannel = null // next after it stops: nothing, as on iOS
             }
     }
     val playbackSource: kotlinx.coroutines.flow.StateFlow<PlaybackSource?> = _playbackSource.flow

@@ -78,11 +78,13 @@ object ResumptionPolicy {
     }
 }
 
-/** iOS's `carPlayResumeDecision`: what the setting wants plays only if nothing at all speaks against it. */
+/**
+ * iOS's `carPlayResumeDecision`: what the setting wants plays only if nothing at all speaks against it. Without its
+ * one-attempt input: [CarConnection.tryResume] makes the one attempt, before any of this is known.
+ */
 internal fun shouldResumeInCar(
     setting: CarResume,
     targetExists: Boolean,
     somethingLoaded: Boolean,
     isInCall: Boolean,
-    alreadyTried: Boolean,
-): Boolean = setting != CarResume.OFF && targetExists && !somethingLoaded && !isInCall && !alreadyTried
+): Boolean = setting != CarResume.OFF && targetExists && !somethingLoaded && !isInCall
