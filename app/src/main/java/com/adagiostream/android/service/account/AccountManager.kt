@@ -170,8 +170,9 @@ class AccountManager @Inject constructor(
 
         /**
          * [ids] with each [OLD_FAVORITE] entry, which stands for entry N of [old], replaced in its place by the
-         * [channels] with that `name|stream address` ([oldKeys]), when they are of one account; copies in the user's
-         * playlists go with them, as they were favourites too (as their channel, when they are a copy of one). Else
+         * [channels] with that `name|stream address` ([oldKeys], or one of [copyKeys]: a channel ID to the keys of its
+         * copies), when they are of one account; copies in the user's playlists go with them, as they were favourites
+         * too (as their channel, when they are a copy of one). Else
          * it stays, hidden, to be matched at a later load: never guess between accounts (PR #119). The address holds
          * the login, so it does tell accounts with other logins apart.
          */
@@ -180,9 +181,12 @@ class AccountManager @Inject constructor(
             old: List<String>,
             channels: List<Channel>,
             finderOf: (Channel) -> String? = { null },
+            copyKeys: Map<String, Set<String>> = emptyMap(),
         ): List<String> {
             val byKey = HashMap<String, MutableSet<Channel>>()
-            channels.forEach { channel -> oldKeys(channel).forEach { byKey.getOrPut(it) { LinkedHashSet() } += channel } }
+            channels.forEach { channel ->
+                (oldKeys(channel) + copyKeys[channel.id].orEmpty()).forEach { byKey.getOrPut(it) { LinkedHashSet() } += channel }
+            }
             val matched = mutableListOf<String>()
             for (id in ids) {
                 val found = oldFavoriteIndex(id)?.let(old::getOrNull)?.let(byKey::get)
@@ -1039,19 +1043,21 @@ class AccountManager @Inject constructor(
         if (!customPlaylistManager.isLoaded.value || customPlaylistManager.loadError.value != null) return@withLock
         // A copy of a channel is that channel's favourite, as before beads_adagio-bxtw (see favoriteKey).
         val byId = providerChannels.associateBy { it.id }
+        // kk7y: the old app keyed a copy by its own name and address (entry.asChannel), which its channel's can differ from.
+        val copyKeys = HashMap<String, MutableSet<String>>()
         val channels = providerChannels + customChannels().map { copy ->
-            sourceKey(copy)?.let { byId[it] ?: copy.copy(id = it) } ?: copy
+            sourceKey(copy)?.let { id -> byId[id]?.also { copyKeys.getOrPut(id) { HashSet() } += oldKeys(copy) } ?: copy.copy(id = id) } ?: copy
         }
         try {
             if (favoritesByAddress) {
-                val ids = matchOldFavorites(favoriteIds.indices.map { "$OLD_FAVORITE$it" }, favoriteIds, channels, channelFinders())
+                val ids = matchOldFavorites(favoriteIds.indices.map { "$OLD_FAVORITE$it" }, favoriteIds, channels, channelFinders(), copyKeys)
                 persistenceService.convertFavorites(ids)
                 favoritesByAddress = false
                 setFavorites(ids)
             } else {
                 var ids: List<String> = favoriteIds
                 if (ids.any { oldFavoriteIndex(it) != null }) {
-                    ids = matchOldFavorites(ids, persistenceService.loadOldFavorites(), channels, channelFinders())
+                    ids = matchOldFavorites(ids, persistenceService.loadOldFavorites(), channels, channelFinders(), copyKeys)
                 }
                 ids = rematchFavorites(ids, _accounts.value.mapTo(HashSet()) { it.id }, providerChannels, channelFinders())
                 if (ids != favoriteIds) {
