@@ -12,13 +12,16 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.security.MessageDigest
 import java.util.Base64
+import java.util.UUID
 
 /**
  * Offline progress queue semantics (beads_adagio-59p.1.5): last-writer-wins
@@ -43,15 +46,15 @@ class ABSProgressSyncQueueTest {
     private var sent = emptyList<AbsProgressUpdate>()
     private val batches = mutableListOf<List<AbsProgressUpdate>>()
 
-    private fun queue() = ABSProgressSyncQueue(queueFile(), copies) { accounts }
+    /** The queue's clock: only places older than [ABSProgressSyncQueue.EXPIRES_AFTER] expire. */
+    private var clock = 0L
+
+    private fun queue() = ABSProgressSyncQueue(queueFile(), copies, now = { clock }) { accounts }
     private val copies by lazy { tmp.newFolder("copies") }
 
     /** Answers 200 to every batch, as Audiobookshelf does, and 404 for an item that is not in [items]. */
     private fun server(vararg items: String = arrayOf("book1", "book2", "pod1")) = mockk<AudiobookshelfApi> {
-        coEvery { getItem(any()) } answers {
-            if (firstArg<String>() !in items) throw AudiobookshelfApiException.ServerError(404)
-            AbsLibraryItem(id = firstArg())
-        }
+        coEvery { hasItem(any()) } answers { firstArg<String>() in items }
         coEvery { batchUpdateProgress(any()) } answers {
             sent = firstArg()
             batches += sent
@@ -246,9 +249,9 @@ class ABSProgressSyncQueueTest {
     fun `a server that can't be reached is asked once, not for every item`() = runTest {
         val queue = queue()
         for (id in listOf("book1", "book2", "pod1")) queue.enqueue(update(id, 10.0, 1_000), ann)
-        val api = mockk<AudiobookshelfApi> { coEvery { getItem(any()) } throws AudiobookshelfApiException.TimedOut }
+        val api = mockk<AudiobookshelfApi> { coEvery { hasItem(any()) } throws AudiobookshelfApiException.TimedOut }
         assertFalse(queue.flush(api, ann))
-        coVerify(exactly = 1) { api.getItem(any()) }
+        coVerify(exactly = 1) { api.hasItem(any()) }
         assertEquals(3, queue.snapshot().size)
     }
 
@@ -839,6 +842,7 @@ class ABSProgressSyncQueueTest {
         val queue = queue()
         assertFalse(queue.flush(server("elsewhere"), ann)) // a proxy's 404 while the server restarts
         assertEquals(50.0, queue.pendingPosition(ann, "book1")!!, 0.0)
+        clock += ABSProgressSyncQueue.ASK_AGAIN_AFTER // asked again only after a while (beads_adagio-nvm4)
         assertTrue(queue.flush(server(), ann))
         assertEquals(50.0, sent.single().currentTime, 0.0)
     }
@@ -1176,5 +1180,178 @@ class ABSProgressSyncQueueTest {
         val old = File(tmp.root, "abs_progress_queue.json.tmp").apply { writeText("[]") }
         queue().deleteAll()
         assertFalse(old.exists())
+    }
+
+    // ---- leftovers (beads_adagio-nvm4) -------------------------------------
+
+    private val key get() = File(copies, "abs_progress_queue.json.key")
+
+    /** The owner hash before beads_adagio-nvm4: MD5, with no salt. */
+    private fun oldHash(item: String, user: String) = UUID.nameUUIDFromBytes("$item one.example $user".toByteArray()).toString()
+
+    private fun writeOwnedFile(vararg places: Triple<String, String, String>) = queueFile().writeText(
+        places.joinToString(",", "[", "]") { (item, accountId, user) ->
+            """{"libraryItemId":"$item","currentTime":50.0,"duration":1000.0,"progress":0.05,"isFinished":false,""" +
+                """"lastUpdate":1000,"owner":{"accountId":"$accountId","user":"$user"}}"""
+        },
+    )
+
+    private fun storedUsers() = Json { ignoreUnknownKeys = true }
+        .decodeFromString<List<AbsProgressUpdate>>(queueFile().readText()).associate { it.libraryItemId to it.owner?.user }
+
+    @Test
+    fun `the user hash is keyed with a random salt kept out of backup`() {
+        queue().enqueue(update("book1", 10.0, 1_000), ann)
+        val user = storedUsers().getValue("book1")!!
+        val plain = "book1 one.example name ann"
+        assertNotEquals(oldHash("book1", "name ann"), user)
+        assertNotEquals(MessageDigest.getInstance("SHA-256").digest(plain.toByteArray()).joinToString("") { "%02x".format(it) }, user)
+        assertEquals(32, key.readBytes().size)
+        assertEquals("not beside the backed-up file", listOf("abs_progress_queue.json"), tmp.root.list()!!.filter { it != "copies" })
+        queue().enqueue(update("book1", 20.0, 2_000), ann)
+        assertEquals("the same salt after a restart", user, storedUsers().getValue("book1"))
+    }
+
+    @Test
+    fun `places with the old hash are re-keyed for the user's account here, another user's are not`() = runTest {
+        writeOwnedFile(
+            Triple("book1", "a", oldHash("book1", "name ann")),
+            Triple("book2", "gone", oldHash("book2", "name ann")), // ann's from an account deleted before
+            Triple("pod1", "a", oldHash("pod1", "name carl")), // account a was carl's then
+        )
+        val queue = queue()
+        assertEquals(50.0, queue.pendingPosition(ann, "book1")!!, 0.0)
+        assertEquals(50.0, queue.pendingPosition(ann, "book2")!!, 0.0)
+        assertNull(queue.pendingPosition(ann, "pod1"))
+        val users = storedUsers()
+        assertEquals(64, users.getValue("book1")!!.length)
+        assertEquals(users.getValue("book1")!!.length, users.getValue("book2")!!.length)
+        assertEquals("left as it was", oldHash("pod1", "name carl"), users.getValue("pod1"))
+
+        assertTrue(queue.flush(server(), ann))
+        assertEquals(listOf("book1", "book2"), sent.map { it.libraryItemId }.sorted())
+        assertEquals(listOf("pod1"), queue().snapshot().map { it.libraryItemId })
+    }
+
+    @Test
+    fun `while the salt can't be read, places are held for their account only`() = runTest {
+        assertTrue(key.mkdir())
+        val twin = account("t", "https://one.example", "ann")
+        accounts = listOf(ann, twin)
+        val queue = queue()
+        queue.enqueue(update("book1", 10.0, 1_000), ann)
+        assertTrue(queue.flush(server(), twin))
+        assertEquals(emptyList<Any>(), sent)
+        assertTrue(queue.flush(server(), ann))
+        assertEquals(10.0, sent.single().currentTime, 0.0)
+    }
+
+    @Test
+    fun `a deleted account's places go, unless the same user's other account here can send them`() = runTest {
+        val twin = account("t", "https://one.example", "ann")
+        accounts = listOf(ann, bob, twin)
+        val queue = queue()
+        queue.enqueue(update("book1", 10.0, 1_000), ann)
+        queue.enqueue(update("book2", 20.0, 1_000), bob)
+
+        accounts = listOf(ann, twin)
+        queue.accountDeleted("b")
+        assertEquals(listOf("book1"), queue().snapshot().map { it.libraryItemId })
+
+        accounts = listOf(twin)
+        queue.accountDeleted("a")
+        assertTrue(queue.flush(server(), twin))
+        assertEquals(10.0, sent.single().currentTime, 0.0)
+        assertFalse(queueFile().exists())
+    }
+
+    @Test
+    fun `a place no account here can take expires, one that can is kept however old`() = runTest {
+        val queue = queue()
+        queue.enqueue(update("book1", 10.0, 1_000), ann)
+        queue.enqueue(update("pod1", 30.0, 1_000), other)
+        clock = 1_000 + ABSProgressSyncQueue.EXPIRES_AFTER + 1
+
+        accounts = emptyList() // not read yet
+        assertTrue(queue().flush(server(), bob))
+        assertEquals(2, queue().snapshot().size)
+
+        accounts = listOf(bob, other) // ann's account is gone, without a delete: a restore on a new phone
+        clock = 1_000 + ABSProgressSyncQueue.EXPIRES_AFTER
+        assertTrue(queue().flush(server(), bob))
+        assertEquals(2, queue().snapshot().size)
+        clock += 1
+        assertTrue(queue().flush(server(), bob))
+        assertEquals(listOf("pod1"), queue().snapshot().map { it.libraryItemId })
+    }
+
+    @Test
+    fun `a place for an item its server no longer has expires, unless another account here may take it`() = runTest {
+        accounts = listOf(ann, other)
+        writeOldFile("book1" to 50.0) // whose is not known: it may be the other server's
+        val queue = queue()
+        queue.enqueue(update("gone", 10.0, 1_000), ann)
+        clock = 1_000 + ABSProgressSyncQueue.EXPIRES_AFTER + 1
+        assertFalse(queue.flush(server("book2"), ann))
+        assertEquals(listOf("book1"), queue().snapshot().map { it.libraryItemId })
+    }
+
+    @Test
+    fun `a server is asked about an item once per session`() = runTest {
+        val api = server()
+        val queue = queue()
+        queue.enqueue(update("book1", 10.0, 1_000), ann)
+        assertTrue(queue.flush(api, ann))
+        queue.enqueue(update("book1", 20.0, 2_000, readOrder = 1), ann)
+        assertTrue(queue.flush(api, ann))
+        coVerify(exactly = 1) { api.hasItem("book1") }
+        assertEquals(20.0, sent.single().currentTime, 0.0)
+    }
+
+    @Test
+    fun `an item a server does not have is asked about again only after a while`() = runTest {
+        val api = server()
+        val queue = queue()
+        queue.enqueue(update("gone", 10.0, 1_000), ann)
+        repeat(3) { assertFalse(queue.flush(api, ann)) }
+        coVerify(exactly = 1) { api.hasItem("gone") }
+        clock += ABSProgressSyncQueue.ASK_AGAIN_AFTER
+        assertFalse(queue.flush(api, ann))
+        coVerify(exactly = 2) { api.hasItem("gone") }
+    }
+
+    @Test
+    fun `a server error stops the flush at the first item, and the items are asked about again`() = runTest {
+        val queue = queue()
+        for (id in listOf("book1", "book2", "pod1")) queue.enqueue(update(id, 10.0, 1_000), ann)
+        val api = server()
+        coEvery { api.hasItem(any()) } throws AudiobookshelfApiException.ServerError(503)
+        assertFalse(queue.flush(api, ann))
+        coVerify(exactly = 1) { api.hasItem(any()) }
+        coVerify(exactly = 0) { api.batchUpdateProgress(any()) }
+        assertEquals(3, queue().snapshot().size)
+
+        coEvery { api.hasItem(any()) } returns true
+        assertTrue(queue.flush(api, ann))
+        assertEquals(3, sent.size)
+    }
+
+    @Test
+    fun `a file that stays unreadable is set aside after a while, and the places read since are sent`() = runTest {
+        queue().enqueue(update("book1", 50.0, 1_000), ann)
+        makeUnreadable()
+        val queue = queue()
+        queue.enqueue(update("book2", 70.0, 2_000, readOrder = 1), ann)
+        assertFalse(queue.flush(server(), ann))
+        clock += ABSProgressSyncQueue.SET_ASIDE_AFTER - 1
+        assertFalse(queue.flush(server(), ann))
+        assertEquals(emptyList<Any>(), sent)
+
+        clock += 1
+        assertTrue(queue.flush(server(), ann))
+        assertEquals(listOf("book2"), sent.map { it.libraryItemId })
+        assertEquals("set aside, not wiped", 1, keptCopies().size)
+        assertFalse(queueFile().exists())
+        assertFalse(File(tmp.root, "abs_progress_queue.json.meanwhile").exists())
     }
 }
