@@ -18,6 +18,17 @@ internal const val CUSTOM_GROUP_PREFIX = "custom_group_"
 internal const val FAVORITE_ITEM_PREFIX = "favorites/"
 
 /**
+ * [id] for the debug log: our own browse ids as they are, anything else (an IPTV group name, a message row's
+ * title) as a hash, so the same name still reads the same across lines (rko5).
+ * ponytail: String.hashCode, enough to tell rows apart, not a secret; a group named like our ids shows as it is.
+ */
+internal fun browseIdForLog(id: String): String =
+    if (id == ROOT_ID || id == FAVORITES_ID || id.startsWith(CUSTOM_PLAYLIST_PREFIX) || id.startsWith(CUSTOM_GROUP_PREFIX) ||
+        id.startsWith(FAVORITE_ITEM_PREFIX) || MusicAutoMediaMapper.isMusicId(id) || AudiobookAutoMediaMapper.isAudiobookId(id) ||
+        PodcastAutoMediaMapper.isPodcastId(id)
+    ) id else "#%08x".format(id.hashCode())
+
+/**
  * The list next and previous step through once [channel] is chosen: favorites when tapped there, else the
  * one it is shown in, whatever the grouping (parity-t68.39).
  */

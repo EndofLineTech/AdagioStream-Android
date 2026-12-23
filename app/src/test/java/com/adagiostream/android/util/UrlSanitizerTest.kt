@@ -865,6 +865,21 @@ class UrlSanitizerTest {
         assertEquals(hits.joinToString("\n"), 0, hits.size)
     }
 
+    /**
+     * rko5: search text, Cast device names (often a person's) and browse parent ids (an IPTV group name) are
+     * logged as a length, not at all, or through browseIdForLog. ponytail: same name-only, one-line scan.
+     */
+    @Test
+    fun `no log call writes search text, a Cast device name or a raw parent id (rko5)`() {
+        val typed = Regex("""\$(query|parentId)\b|\$\{(query|parentId)}|friendlyName""")
+        for (t in listOf("query='\$query'", "\${query}", "parentId=\$parentId", "\${parentId}", "\${session.castDevice?.friendlyName}")) {
+            assertTrue(t, typed.containsMatchIn(t))
+        }
+        for (t in listOf("\${query.length}", "\${browseIdForLog(parentId)}", "\$queryCount")) assertFalse(t, typed.containsMatchIn(t))
+        val hits = logLines().filter { (_, line) -> typed.containsMatchIn(line) }
+        assertEquals(hits.joinToString("\n"), 0, hits.size)
+    }
+
     /** Every line of src/main that calls a logger, as "File.kt: line". */
     private fun logLines(): List<Pair<String, String>> {
         val files = java.io.File("src/main").walkTopDown().filter { it.extension == "kt" }.toList()

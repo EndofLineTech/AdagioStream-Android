@@ -1127,7 +1127,7 @@ class AudioPlaybackService : MediaLibraryService() {
             pageSize: Int,
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
-            DebugLogger.log("onGetChildren() - parentId=$parentId, page=$page, pageSize=$pageSize, browser=${browser.packageName}", AUTO)
+            DebugLogger.log("onGetChildren() - parentId=${browseIdForLog(parentId)}, page=$page, pageSize=$pageSize, browser=${browser.packageName}", AUTO)
 
             val future = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
             serviceScope.launch {
@@ -1285,7 +1285,7 @@ class AudioPlaybackService : MediaLibraryService() {
                     }
                 }
 
-                DebugLogger.log("onGetChildren() - returning ${items.size} items for parentId=$parentId", AUTO)
+                DebugLogger.log("onGetChildren() - returning ${items.size} items for parentId=${browseIdForLog(parentId)}", AUTO)
                 future.set(LibraryResult.ofItemList(ImmutableList.copyOf(items), params))
             }
             return future
@@ -1308,7 +1308,7 @@ class AudioPlaybackService : MediaLibraryService() {
             query: String,
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<Void>> {
-            DebugLogger.log("onSearch() - query='$query' from ${browser.packageName}", AUTO)
+            DebugLogger.log("onSearch() - query length=${query.length} from ${browser.packageName}", AUTO)
             val customChannels = customPlaylistManager.playlists.value
                 .flatMap { playlist ->
                     playlist.groups.flatMap { group -> group.entries.map { it.asChannel(group.name) } }
@@ -1332,7 +1332,7 @@ class AudioPlaybackService : MediaLibraryService() {
             pageSize: Int,
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
-            DebugLogger.log("onGetSearchResult() - query='$query', page=$page, pageSize=$pageSize from ${browser.packageName}", AUTO)
+            DebugLogger.log("onGetSearchResult() - query length=${query.length}, page=$page, pageSize=$pageSize from ${browser.packageName}", AUTO)
             val customChannels = customPlaylistManager.playlists.value
                 .flatMap { playlist ->
                     playlist.groups.flatMap { group -> group.entries.map { it.asChannel(group.name) } }
@@ -1362,7 +1362,7 @@ class AudioPlaybackService : MediaLibraryService() {
      * they call [MediaLibrarySession.notifyChildrenChanged] to trigger a refresh.
      */
     private suspend fun handleMusicChildren(parentId: String): List<MediaItem> {
-        DebugLogger.log("handleMusicChildren() parentId=$parentId", AUTO)
+        DebugLogger.log("handleMusicChildren() parentId=${browseIdForLog(parentId)}", AUTO)
         return when {
             parentId == MusicAutoMediaMapper.MUSIC_ROOT_ID ->
                 MusicAutoMediaMapper.musicRootChildren()
@@ -1527,7 +1527,7 @@ class AudioPlaybackService : MediaLibraryService() {
                     )
                     .build()
             } else {
-                DebugLogger.log("  WARN: No channel found for mediaId=${item.mediaId}", AUTO)
+                DebugLogger.log("  WARN: No channel found for mediaId=${browseIdForLog(item.mediaId)}", AUTO)
                 item
             }
         }
@@ -1649,7 +1649,7 @@ class AudioPlaybackService : MediaLibraryService() {
      * failures are logged (never the tokened URLs) and leave the node empty.
      */
     private fun handleAudiobookChildren(parentId: String): List<MediaItem> {
-        DebugLogger.log("handleAudiobookChildren() parentId=$parentId", AUTO)
+        DebugLogger.log("handleAudiobookChildren() parentId=${browseIdForLog(parentId)}", AUTO)
         return when {
             parentId == AudiobookAutoMediaMapper.AUDIOBOOKS_ROOT_ID -> {
                 val libraries = cachedAbsLibraries
@@ -1725,7 +1725,7 @@ class AudioPlaybackService : MediaLibraryService() {
      * failures are logged (never the tokened URLs) and leave the node empty.
      */
     private fun handlePodcastChildren(parentId: String): List<MediaItem> {
-        DebugLogger.log("handlePodcastChildren() parentId=$parentId", AUTO)
+        DebugLogger.log("handlePodcastChildren() parentId=${browseIdForLog(parentId)}", AUTO)
         return when {
             parentId == PodcastAutoMediaMapper.PODCASTS_ROOT_ID -> {
                 val libraries = cachedPodcastLibraries

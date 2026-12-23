@@ -68,7 +68,7 @@ class CastManager(private val context: Context) {
         }
 
         override fun onSessionStarted(session: CastSession, sessionId: String) {
-            DebugLogger.log("Cast session started: ${session.castDevice?.friendlyName}", DebugLogger.Category.PLAYER)
+            DebugLogger.log("Cast session started", DebugLogger.Category.PLAYER)
             remoteMediaClient = session.remoteMediaClient?.also {
                 it.registerCallback(remoteMediaClientCallback)
             }
@@ -79,7 +79,7 @@ class CastManager(private val context: Context) {
 
         override fun onSessionResuming(session: CastSession, sessionId: String) {}
         override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {
-            DebugLogger.log("Cast session resumed: ${session.castDevice?.friendlyName}", DebugLogger.Category.PLAYER)
+            DebugLogger.log("Cast session resumed", DebugLogger.Category.PLAYER)
             remoteMediaClient = session.remoteMediaClient?.also {
                 it.registerCallback(remoteMediaClientCallback)
             }
