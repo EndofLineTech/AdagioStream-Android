@@ -421,13 +421,29 @@ class SettingsViewModelTest {
 
         assertNull(vm.exportJson.value)
         assertFalse(vm.isExporting.value)
-        assertEquals(
-            "Your loved songs can't be read right now. Try again later. " +
-                "If this keeps happening, start over with Settings → Advanced → Delete All My Data.",
-            vm.exportError.value,
-        )
+        assertEquals("Your loved songs can't be read right now. Unlock the device and try again.", vm.exportError.value)
         vm.clearExportError()
         assertNull(vm.exportError.value)
+    }
+
+    /** deuc.6: a part this version can't understand says so, with the way out (as iOS's .undecodable). */
+    @Test
+    fun `an export with a part this version can't understand says so, and makes no file`() = runTest {
+        coEvery { persistenceService.loadForExport() } throws StoredDataUnreadableException("playlists", forGood = true)
+        every { accountManager.accounts } returns MutableStateFlow(emptyList())
+        every { accountManager.channels } returns MutableStateFlow(emptyList())
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        vm.exportMyData()
+        advanceUntilIdle()
+
+        assertNull(vm.exportJson.value)
+        assertEquals(
+            "Your playlists can't be read by this version of the app. Update the app, " +
+                "or start over with Settings → Advanced → Delete All My Data.",
+            vm.exportError.value,
+        )
     }
 
     @Test

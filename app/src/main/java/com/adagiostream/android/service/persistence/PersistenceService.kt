@@ -58,15 +58,15 @@ class SettingsLoadException(cause: Throwable) : IllegalStateException("Settings 
 open class AccountStorageException(message: String) : Exception(message)
 
 /**
- * Why stored [what] (a plural, such as "playlists") can't be read, for the user; iOS's StoredDataProblem. [forGood]:
- * read, but this version doesn't understand it. Else it can't be read for the moment, which can also last.
+ * Why stored [what] (a plural, such as "playlists") can't be read, for the user; iOS's StoredDataProblem, word for
+ * word. [forGood]: read, but this version doesn't understand it. Else it can't be read for the moment: never
+ * Delete All My Data then, as the data may be readable again (deuc.1, iOS's .locked).
  */
 fun unreadableMessage(what: String, forGood: Boolean): String = if (forGood) {
     "Your $what can't be read by this version of the app. Update the app, " +
         "or start over with Settings → Advanced → Delete All My Data."
 } else {
-    "Your $what can't be read right now. Try again later. " +
-        "If this keeps happening, start over with Settings → Advanced → Delete All My Data."
+    "Your $what can't be read right now. Unlock the device and try again."
 }
 
 /** [message] is [unreadableMessage]. No cause, as for [AccountStorageException]. */
@@ -372,7 +372,10 @@ class PersistenceService(
      * read: an export without it would look complete (as on iOS). [UnknownAccountsException] while an account is
      * stored that this version can't decode; [AccountsUnreadableException] when the accounts can't be read.
      */
-    suspend fun loadForExport(): StoredForExport = mutex.withLock {
+    suspend fun loadForExport(): StoredForExport = mutex.withLock { withContext(ioDispatcher) { exportSync() } }
+
+    /** Call with [mutex] held, off Main (deuc.7). */
+    private fun exportSync(): StoredForExport {
         if (readStoredAccounts().any { decodeAccount(it) == null }) throw UnknownAccountsException()
         val favorites = if (favoritesNeedConversionNow()) {
             readForExport<List<String>>(favoritesFile, "favorites").orEmpty()
@@ -383,8 +386,16 @@ class PersistenceService(
         }
         val lovedTracks = readForExport<List<LovedTrack>>(lovedTracksFile, "loved songs").orEmpty()
         val playlists = readForExport<List<CustomPlaylist>>(customPlaylistsFile, "playlists").orEmpty()
-        readForExport<AppSettings>(settingsFile, "settings")
-        StoredForExport(lovedTracks, playlists, loadSettingsSync(), favorites)
+        // One read, so a second one can't quietly give the defaults instead (deuc.4).
+        val existed = settingsFile.exists()
+        val settings = when (val result = loadSettingsResultSync()) {
+            is SettingsLoadResult.Failure -> throw StoredDataUnreadableException("settings", forGood = false)
+            // A file that is there and gives the stand-in was read, but is broken.
+            is SettingsLoadResult.ExistingInstallWithoutSettings ->
+                if (existed) throw StoredDataUnreadableException("settings", forGood = true) else result.settings
+            else -> result.settingsOrThrow()
+        }
+        return StoredForExport(lovedTracks, playlists, settings, favorites)
     }
 
     private fun favoritesNeedConversionNow() = favoritesFile.exists() && !favoriteChannelsFile.exists()

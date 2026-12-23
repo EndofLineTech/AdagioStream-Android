@@ -498,14 +498,12 @@ class AccountManagerAccountSafetyTest {
         manager.clearAllFavorites()
         // beads_adagio-g9c: with the way out, as for accounts.
         assertEquals(
-            "Your favorites can't be read right now. Try again later. " +
-                "If this keeps happening, start over with Settings → Advanced → Delete All My Data.",
+            "Your favorites can't be read right now. Unlock the device and try again.",
             manager.error.value,
         )
         manager.toggleLovedTrack(song, "C")
         assertEquals(
-            "Your saved songs can't be read right now. Try again later. " +
-                "If this keeps happening, start over with Settings → Advanced → Delete All My Data.",
+            "Your saved songs can't be read right now. Unlock the device and try again.",
             manager.error.value,
         )
         assertEquals(listOf("old"), favorites)

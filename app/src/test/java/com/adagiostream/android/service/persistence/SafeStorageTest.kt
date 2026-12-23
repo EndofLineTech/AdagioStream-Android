@@ -3,6 +3,7 @@ package com.adagiostream.android.service.persistence
 import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
@@ -379,7 +380,7 @@ class SafeStorageTest {
         File(context.noBackupFilesDir, "settings.json.tmp/x").writeText("x")
         assertTrue(runCatching { service.deleteAllData() }.isFailure)
         assertFalse(accountsFile.exists())
-        assertFalse(settingsFile.exists())
+        settingsFile.delete() // the app may have made one at its start
     }
 
     /** beads_adagio-g9c: an export without a part the user has would look complete, so there is none (as on iOS). */
@@ -406,7 +407,7 @@ class SafeStorageTest {
             val good = File(context.filesDir, "good")
             assertTrue(file.renameTo(good) && file.mkdir()) // exists, but reading it fails
             assertEquals(
-                "Your $what can't be read right now. Try again later. If this keeps happening, $way",
+                "Your $what can't be read right now. Unlock the device and try again.",
                 runCatching { service.loadForExport() }.exceptionOrNull()?.message,
             )
             assertTrue(file.delete())
@@ -418,6 +419,38 @@ class SafeStorageTest {
             assertTrue(file.delete() && good.renameTo(file))
         }
         assertEquals(songs, service.loadForExport().lovedTracks)
+    }
+
+    /** deuc.6: the export's read of a broken file doesn't count as a good read, so the next save keeps a copy. */
+    @Test
+    fun `a broken file still gets its copy after a failed export read`() = runTest {
+        File(context.filesDir, "custom_playlists.json").writeText("[{broken")
+        assertTrue(runCatching { service.loadForExport() }.isFailure)
+        service.saveCustomPlaylists(listOf(CustomPlaylist(name = "P")))
+
+        settingsFile.writeText("{broken")
+        assertTrue(runCatching { service.loadForExport() }.isFailure)
+        service.saveSettings(AppSettings())
+
+        assertEquals(setOf("[{broken", "{broken"), keptCopies().map { it.readText() }.toSet())
+    }
+
+    /** deuc.7: Export My Data is started on Main, so its reads go to the IO dispatcher, as the writes do. */
+    @Test
+    fun `the export reads off the calling thread`() = runTest {
+        var readOn: String? = null
+        val io = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "export-io") }
+        val onIo = PersistenceService(
+            context, json, isUpgradeInstall = { readOn = Thread.currentThread().name; false },
+            ioDispatcher = io.asCoroutineDispatcher(),
+        )
+        settingsFile.delete() // the app may have made one at its start
+        try {
+            onIo.loadForExport() // no settings file yet: classifying the install is one of its reads
+        } finally {
+            io.shutdown()
+        }
+        assertEquals("export-io", readOn)
     }
 
     /** beads_adagio-lqf4: as on iOS, an export without the accounts this version can't read would look complete. */

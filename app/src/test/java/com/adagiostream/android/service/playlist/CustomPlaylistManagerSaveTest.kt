@@ -143,12 +143,9 @@ class CustomPlaylistManagerSaveTest {
 
         manager.createPlaylist("Refused")
         assertEquals(listOf(old), onDisk)
-        // beads_adagio-lqf4: says why, and the way out (iOS: StoredDataProblem.locked's message for "playlists").
-        assertEquals(
-            "Your playlists can't be read right now. Try again later. " +
-                "If this keeps happening, start over with Settings → Advanced → Delete All My Data.",
-            manager.saveError.value,
-        )
+        // beads_adagio-lqf4, deuc.1: says why, and not Delete All My Data, as they can be read again (iOS:
+        // StoredDataProblem.locked's message for "playlists").
+        assertEquals("Your playlists can't be read right now. Unlock the device and try again.", manager.saveError.value)
 
         readable = true
         manager.createPlaylist("New")
@@ -263,5 +260,26 @@ class CustomPlaylistManagerSaveTest {
         manager.deletePlaylist("gone")
         assertEquals(0, saves)
         assertEquals("Could not save your playlists.", manager.saveError.value)
+    }
+
+    /** deuc.6: a group for a playlist whose creation was not saved fails too, so the error stays. */
+    @Test
+    fun `a group added alone to a playlist that was not saved keeps the error`() = runTest {
+        var full = true
+        val persistence = mockk<PersistenceService> {
+            coEvery { loadCustomPlaylistsResult() } answers { Result.success(onDisk) }
+            coEvery { pendingOldFavorites() } returns emptyList()
+            coEvery { saveCustomPlaylists(any()) } answers {
+                if (full) throw IOException("full")
+                onDisk = firstArg()
+            }
+        }
+        val manager = CustomPlaylistManager(persistence, RuntimeEnvironment.getApplication())
+        val playlist = manager.createPlaylist("Lost")
+        full = false
+
+        manager.addGroup("Group", playlist.id)
+        assertEquals("Could not save your playlists.", manager.saveError.value)
+        assertEquals(listOf(old), onDisk)
     }
 }

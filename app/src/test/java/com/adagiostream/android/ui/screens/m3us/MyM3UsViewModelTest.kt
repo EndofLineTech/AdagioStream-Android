@@ -37,15 +37,17 @@ class MyM3UsViewModelTest {
 
     private val accountsFlow = MutableStateFlow<List<Account>>(emptyList())
     private val playlistsFlow = MutableStateFlow<List<CustomPlaylist>>(emptyList())
+    private val accountsErrorFlow = MutableStateFlow<String?>(null)
+    private val saveErrorFlow = MutableStateFlow<String?>(null)
 
     private val accountManager = mockk<AccountManager> {
         every { accounts } returns accountsFlow
-        every { accountsError } returns MutableStateFlow(null)
+        every { accountsError } returns accountsErrorFlow
         coEvery { deleteAccount(any()) } returns Unit
     }
     private val playlistManager = mockk<CustomPlaylistManager> {
         every { playlists } returns playlistsFlow
-        every { saveError } returns MutableStateFlow(null)
+        every { saveError } returns saveErrorFlow
     }
 
     private lateinit var viewModel: MyM3UsViewModel
@@ -147,5 +149,22 @@ class MyM3UsViewModelTest {
     fun `deleteAccount delegates to AccountManager`() = runTest {
         viewModel.deleteAccount("m3u-1")
         coVerify { accountManager.deleteAccount("m3u-1") }
+    }
+
+    // --- errors (deuc.2, deuc.6) ---
+
+    @Test
+    fun `a playlist save error shows beside an accounts error and stays when that one clears`() = runTest {
+        viewModel.errorMessage.test {
+            assertEquals(null, awaitItem())
+            saveErrorFlow.value = "Could not save your playlists."
+            assertEquals("Could not save your playlists.", awaitItem())
+            accountsErrorFlow.value = "Could not save your accounts."
+            assertEquals("Could not save your accounts.\nCould not save your playlists.", awaitItem())
+
+            // A later account change that works clears only its own error.
+            accountsErrorFlow.value = null
+            assertEquals("Could not save your playlists.", awaitItem())
+        }
     }
 }

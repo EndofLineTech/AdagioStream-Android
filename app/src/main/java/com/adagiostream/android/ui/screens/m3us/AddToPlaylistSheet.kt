@@ -65,7 +65,8 @@ fun AddToPlaylistSheet(
         busy = true
         error = null
         scope.launch {
-            if (save.await()) then() else error = CustomPlaylistManager.SAVE_ERROR
+            // The manager's reason: also why, when the stored playlists can't be read (deuc.1).
+            if (save.await()) then() else error = playlistManager.saveError.value ?: CustomPlaylistManager.SAVE_ERROR
             busy = false
         }
     }

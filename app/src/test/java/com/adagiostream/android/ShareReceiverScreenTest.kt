@@ -36,10 +36,13 @@ class ShareReceiverScreenTest {
     private val playlist = CustomPlaylist(name = "Mine", groups = listOf(CustomPlaylistGroup(name = "Radio")))
     private var onDisk = listOf(playlist)
     private var full = false
+    private var readable = true
     private var closed = 0
     private val manager = CustomPlaylistManager(
         mockk<PersistenceService> {
-            coEvery { loadCustomPlaylistsResult() } answers { Result.success(onDisk) }
+            coEvery { loadCustomPlaylistsResult() } answers {
+                if (readable) Result.success(onDisk) else Result.failure(IOException("busy"))
+            }
             coEvery { pendingOldFavorites() } returns emptyList()
             coEvery { saveCustomPlaylists(any()) } answers {
                 if (full) throw IOException("full")
@@ -172,5 +175,20 @@ class ShareReceiverScreenTest {
         compose.onNodeWithText("Couldn't find a link in what you shared.").assertExists()
         compose.onNodeWithText("OK").performClick()
         assertEquals(1, closed)
+    }
+
+    /** deuc.1/2: while the stored playlists can't be read, the screen says that, not only that the save failed. */
+    @Test
+    fun `a playlist that can't be saved because the stored ones can't be read says why`() {
+        readable = false
+        manager.retryLoad() // the read at launch may be done already
+        show()
+        compose.onNodeWithText("New Playlist").performClick()
+        compose.onNodeWithText("Playlist name").performTextReplacement("Lost")
+        compose.onNodeWithText("Create").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Your playlists can't be read right now. Unlock the device and try again.").assertExists()
+        assertEquals(0, closed)
     }
 }

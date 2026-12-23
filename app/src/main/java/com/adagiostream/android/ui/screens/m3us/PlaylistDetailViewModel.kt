@@ -31,6 +31,9 @@ class PlaylistDetailViewModel @Inject constructor(
             initialValue = playlistManager.playlists.value.find { it.id == playlistId },
         )
 
+    /** A change made here that could not be saved, shown here (deuc.2). */
+    val saveError: StateFlow<String?> = playlistManager.saveError
+
     fun addGroup(name: String) = playlistManager.addGroup(name, playlistId)
     fun renameGroup(groupId: String, name: String) = playlistManager.renameGroup(groupId, name, playlistId)
     fun deleteGroup(groupId: String) = playlistManager.deleteGroup(groupId, playlistId)
