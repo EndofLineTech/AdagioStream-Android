@@ -38,7 +38,9 @@ class CustomPlaylistLoginNameTest {
         entry("Radio pass", "http://user:pass@example.com/3.ts") to "example.com",
         entry("p@ss radio", "http://user:p%40ss@example.com/4.ts") to "example.com",
         entry("user@example.com", "http://user:pass@example.com/5.ts") to "example.com",
-        entry("user:@example.com", "http://user:@example.com/6.ts") to "example.com",
+        // user:password and user@host count decoded too.
+        entry("me@x.com:abc@h", "http://me%40x.com:abc@h") to "h",
+        entry("me@x.com@h", "http://me%40x.com:abc@h/1.ts") to "h",
         entry("user:pass@example.com", "http://user:pass@example.com/a@b") to "Shared Stream",
         // The password is in the host: renamed to the host once, and the host is then kept (see the second run).
         entry("admin:example@example.com", "http://admin:example@example.com") to "example.com",
@@ -51,6 +53,9 @@ class CustomPlaylistLoginNameTest {
     private val keeps = listOf(
         entry("ESPN @ Night", "http://e:secret@example.com/live/1.ts"),
         entry("Kitchen Radio", "http://k:secret@example.com/2.ts"),
+        // user:password counts only when both are there: an empty password leaves "BBC: News" alone.
+        entry("BBC: News", "http://bbc:@example.com/1.ts"),
+        entry("user:@example.com", "http://user:@example.com/6.ts"),
         // A password alone counts only from 4 characters.
         entry("BBC 1", "http://u:1@example.com/1.ts"),
         entry("Radio abc", "http://user:abc@example.com/1.ts"),
@@ -95,7 +100,7 @@ class CustomPlaylistLoginNameTest {
     @Test
     fun `no renamed name holds its login`() {
         for (e in CustomPlaylistManager.withoutLoginNames(stored())[0].groups[0].entries) {
-            for (piece in listOf("user:", "pass", "p@ss", "user@", "admin", "u:1", "u@")) {
+            for (piece in listOf("user:", "pass", "p@ss", "user@", "admin", "u:1", "u@", "me@x", "me%40x")) {
                 assertFalse(e.name.contains(piece, ignoreCase = true))
             }
         }

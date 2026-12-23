@@ -9,6 +9,7 @@ import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.unreadableMessage
 import com.adagiostream.android.util.DebugLogger
 import com.adagiostream.android.util.UrlSanitizer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -74,6 +75,8 @@ class CustomPlaylistManager @Inject constructor(
                 // Stored in one step or not at all: on a failure the file stays as it was, and the next read renames again.
                 try {
                     persistenceService.saveCustomPlaylists(renamed)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                     DebugLogger.log("Could not save renamed playlists", DebugLogger.Category.GENERAL)
                     _saveError.value = SAVE_ERROR
@@ -283,8 +286,9 @@ class CustomPlaylistManager @Inject constructor(
         }
 
         /**
-         * Whether [name] holds, ignoring case, [url] whole, its `user:password`, its `user@host`, or its password
-         * (raw or decoded) of at least [MIN_PASSWORD] characters. A user name alone, `@`, path or query don't count.
+         * Whether [name] holds, ignoring case, [url] whole, or, raw or percent-decoded, its `user:password` (both
+         * non-empty), its `user@host`, or its password of at least [MIN_PASSWORD] characters. A user name alone, `@`,
+         * path or query don't count. As iOS ShareURLValidation.nameHoldsLogin.
          * ponytail: the login ends at the first `/ ? #`, so a password with an unencoded `/` is matched only whole.
          */
         internal fun holdsLogin(name: String, url: String): Boolean {
@@ -292,12 +296,19 @@ class CustomPlaylistManager @Inject constructor(
             val login = authority.substringBeforeLast('@', "")
             val user = login.substringBefore(':')
             val password = login.substringAfter(':', "")
-            val decoded = runCatching { URLDecoder.decode(password.replace("+", "%2B"), "UTF-8") }.getOrDefault(password)
             val host = UrlSanitizer.host(url) ?: authority.substringAfterLast('@')
-            val always = listOf(url, if (':' in login) login else "", if (user.isNotEmpty()) "$user@$host" else "")
-            val passwords = listOf(password, decoded).filter { it.length >= MIN_PASSWORD }
-            return (always + passwords).any { it.isNotEmpty() && name.contains(it, ignoreCase = true) }
+            val pieces = mutableListOf(url)
+            for ((u, p) in listOf(user to password, decoded(user) to decoded(password))) {
+                if (p.length >= MIN_PASSWORD) pieces += p
+                if (u.isNotEmpty() && p.isNotEmpty()) pieces += "$u:$p"
+                if (u.isNotEmpty()) pieces += "$u@$host"
+            }
+            return pieces.any { it.isNotEmpty() && name.contains(it, ignoreCase = true) }
         }
+
+        /** `+` stays a `+`: these are addresses, not form bodies. A bad escape leaves [text] as it is. */
+        private fun decoded(text: String): String =
+            runCatching { URLDecoder.decode(text.replace("+", "%2B"), "UTF-8") }.getOrDefault(text)
 
         /** Shorter passwords (`1`) are too likely in a name the user chose (`BBC 1`). */
         private const val MIN_PASSWORD = 4
