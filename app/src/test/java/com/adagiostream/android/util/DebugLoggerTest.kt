@@ -235,7 +235,7 @@ class DebugLoggerTest {
     }
 
     @Test
-    fun `every file with log text is kept out of backup and device transfer like the log (PR 149)`() {
+    fun `every file with log text is kept out of backup, and the cleaning copies out of device transfer too (PR 149)`() {
         val logs = listOf("adagiostream-debug.log", "adagiostream-debug-prev.log", "adagiostream-debug-share.log")
         val backup = File("src/main/res/xml/backup_rules.xml").readText()
         val extraction = File("src/main/res/xml/data_extraction_rules.xml").readText()
@@ -247,5 +247,9 @@ class DebugLoggerTest {
             }
         }
         for (name in cleaningCopies) assertTrue(name, transfer.contains("<exclude domain=\"file\" path=\"$name\" />"))
+        for ((what, rules) in listOf("backup" to backup, "cloud" to cloud, "transfer" to transfer)) {
+            val excludes = Regex("path=\"([^\"]+)\"").findAll(rules).map { it.groupValues[1] }.toList()
+            assertEquals("each once in $what", excludes.distinct(), excludes)
+        }
     }
 }

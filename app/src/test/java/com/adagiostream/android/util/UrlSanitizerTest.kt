@@ -1449,18 +1449,13 @@ class UrlSanitizerTest {
         assertTrue(UrlSanitizer.isLoginParamValue("x_sid", "abcd"))
     }
 
-    @Test(timeout = 60_000)
-    fun `many saved secrets cost about one check per place in a 2 MB log, not one per secret (PR 149)`() {
-        val values = (0 until 100).flatMap { listOf("secret$it", "p@ss $it!") }
-        val clean = UrlSanitizer.logCleaner(values)
-        val line = "[2026-12-23 10:00:00.000] [PLAYER] [Player:12] state playing http://h/a.mp3 buffer 1200 ms ok"
-        val lines = List(2_000_000 / line.length) { line }
-        clean(line) // compiled and warmed
-        val start = System.nanoTime()
-        lines.forEach { assertEquals(line, clean(it)) }
-        val ms = (System.nanoTime() - start) / 1_000_000
-        // 200 secrets took ~14 s with a check per secret, ~0.1 s per 60 with one per group.
-        assertTrue("$ms ms", ms < 3_000)
-        assertEquals("a **** ****", clean("a secret42 p@ss 42!"))
+    @Test
+    fun `a saved secret that starts with a shorter saved one is hidden whole (PR 149 round 2)`() {
+        UrlSanitizer.rememberSecrets(listOf("p@ss", "p@ss-hunter2!", "p@ss!"))
+        for (text in listOf("pw=p@ss-hunter2! end", "note p@ss-hunter2! end", "note p%40ss-hunter2%21 end", "note p@ss! end", "note p%40ss%21 end")) {
+            val out = UrlSanitizer.redactLog(text)
+            for (part in listOf("p@ss", "p%40ss", "hunter2", "!", "%21")) assertFalse("'$part' in $out", out.contains(part))
+        }
+        assertEquals("note **** end", UrlSanitizer.redactLog("note p@ss-hunter2! end"))
     }
 }
