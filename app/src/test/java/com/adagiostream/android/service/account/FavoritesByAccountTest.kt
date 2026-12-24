@@ -106,6 +106,10 @@ class FavoritesByAccountTest {
             }
             // An account whose server is down.
             if (request.url.encodedPath.startsWith("/down/")) return MockResponse.Builder().code(500).build()
+            // An account whose server answers no channels (an outage that reads as none).
+            if (request.url.encodedPath.startsWith("/empty/") && request.url.queryParameter("action") != null) {
+                return MockResponse.Builder().code(200).body("[]").build()
+            }
             return when (request.url.queryParameter("action")) {
                 "get_live_streams" -> MockResponse.Builder().code(200).body(
                     """[{"stream_id":1,"name":"One","category_id":"1"},{"stream_id":2,"name":"Two","category_id":"1"}]""",
@@ -311,8 +315,8 @@ class FavoritesByAccountTest {
     }
 
     /**
-     * 9f2j: once every account has loaded, an old key no channel has is dropped. Not one two accounts share, which
-     * matches once one is left, nor one whose old entry is not there to tell.
+     * 9f2j: an old key no channel has is dropped when it may be. Not one two accounts share, which matches once one
+     * is left, nor one whose old entry is not there to tell.
      */
     @Test
     fun `an old key no channel has is dropped once settled`() {
@@ -326,7 +330,7 @@ class FavoritesByAccountTest {
         assertEquals(listOf("old:0", "old:1", "a:1", "old:3", "old:4"), AccountManager.matchOldFavorites(ids, old, channels).map(::favoriteId))
         assertEquals(
             listOf("old:1", "a:1", "old:3", "old:4"),
-            AccountManager.matchOldFavorites(ids, old, channels, dropUnmatched = true).map(::favoriteId),
+            AccountManager.matchOldFavorites(ids, old, channels, mayDrop = { true }).map(::favoriteId),
         )
     }
 
@@ -726,35 +730,39 @@ class FavoritesByAccountTest {
         }
     }
 
-    /**
-     * 9f2j: an old favourite that names an entry but can never match it (here an address with a broken escape, which
-     * the rename's check decodes and the match can't) is dropped once every account has loaded, and the entry renamed.
-     * While an account fails to load, both wait.
-     */
+    /** 9f2j: a channel the provider renamed since: its old favourite goes once its account has loaded channels. */
     @Test
-    fun `an old favourite that can never match is dropped once settled, and its entry renamed`() = runTest {
-        val url = "http://user:pass@example.com/live/%41%zz.ts"
-        val oldKey = "user:pass@example.com|http://user:pass@example.com/live/A%zz.ts"
-        val down = Account("d", "D", AccountType.XtreamCodes("${host()}/down", "other", "other-made-up-pw"))
-        for (converted in listOf(false, true)) for (failing in listOf(true, false)) {
-            val case = "converted=$converted failing=$failing"
-            needsConversion = !converted
-            stored = if (converted) listOf("old:0") else listOf(oldKey)
-            keptCopy = if (converted) listOf(oldKey) else emptyList()
+    fun `an old favourite of a channel renamed by its provider is dropped once its account loaded`() = runTest {
+        for (failing in listOf(true, false)) {
+            needsConversion = true
+            stored = listOf(oldKey("Old Name", 1))
+            keptCopy = emptyList()
+            val down = Account("d", "D", AccountType.XtreamCodes("${host()}/down", "other", "other-made-up-pw"))
             accounts = if (failing) listOf(xtream("a"), down) else listOf(xtream("a"))
-            val onDisk = mutableListOf(inPlaylist(CustomPlaylistEntry(id = "s1", name = "user:pass@example.com", streamURL = url)))
-            val playlists = realPlaylists(onDisk)
-            managerWith(playlists).awaitInitialLoad()
+            manager().awaitInitialLoad()
 
-            val name = playlists.playlists.value.single().groups.single().entries.single().name
-            if (failing) {
-                assertEquals(case, listOf("old:0"), stored)
-                assertEquals(case, "user:pass@example.com", name)
-            } else {
-                assertEquals(case, emptyList<String>(), stored)
-                assertEquals(case, "example.com", name)
-                assertEquals(case, "example.com", onDisk.last().single().groups.single().entries.single().name)
-            }
+            // While any account fails to load, nothing goes.
+            assertEquals("failing=$failing", if (failing) listOf("old:0") else emptyList(), stored)
         }
+    }
+
+    /** 9f2j: an account that loads no channels (an outage can read as none) keeps its old favourites. */
+    @Test
+    fun `an Xtream account loading no channels keeps its old favourite`() = runTest {
+        accounts = listOf(Account("e", "E", AccountType.XtreamCodes("${host()}/empty", user, password)))
+        stored = listOf("One|${host()}/empty/live/$user/$password/1.ts")
+        manager().awaitInitialLoad()
+
+        assertEquals(listOf("old:0"), stored)
+    }
+
+    /** 9f2j with 1wr: a deleted account's old favourite stays for when it is added again, also on a shared server. */
+    @Test
+    fun `a deleted account's old favourite is kept`() = runTest {
+        accounts = listOf(xtream("a"))
+        stored = listOf("One|http://gone.example/live/$user/$password/1.ts", "One|${host()}/live/other/other-made-up-pw/1.ts")
+        manager().awaitInitialLoad()
+
+        assertEquals(listOf("old:0", "old:1"), stored)
     }
 }
