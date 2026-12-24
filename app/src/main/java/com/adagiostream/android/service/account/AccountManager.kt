@@ -1480,7 +1480,7 @@ class AccountManager @Inject constructor(
     }
 
     private suspend fun changeLovedTracks(change: (List<LovedTrack>) -> List<LovedTrack>) =
-        changeSaved("saved songs", ::lovedTracksUnread) {
+        changeSaved("loved songs", ::lovedTracksUnread) {
             val updated = change(_lovedTracks.value)
             persistenceService.saveLovedTracks(updated)
             _lovedTracks.value = updated

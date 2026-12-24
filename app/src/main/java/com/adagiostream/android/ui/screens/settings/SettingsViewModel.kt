@@ -500,7 +500,7 @@ class SettingsViewModel @Inject constructor(
 
                     put("favorites", JsonArray(favorites))
 
-                    // "saved songs", as on screen and on iOS (parity-omx); no artwork address (63ba).
+                    // iOS's key names (savedSongs, savedAt); on screen they are loved songs. No artwork address (63ba).
                     put("savedSongs", buildJsonArray {
                         lovedTracks.forEach { song ->
                             add(buildJsonObject {

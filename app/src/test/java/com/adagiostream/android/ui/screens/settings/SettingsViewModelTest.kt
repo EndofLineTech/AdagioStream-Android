@@ -410,7 +410,7 @@ class SettingsViewModelTest {
     /** beads_adagio-g9c: an export that leaves out what can't be read would look complete, so there is none. */
     @Test
     fun `an export that can't read a part says which, and makes no file`() = runTest {
-        coEvery { persistenceService.loadForExport() } throws StoredDataUnreadableException("saved songs", forGood = false)
+        coEvery { persistenceService.loadForExport() } throws StoredDataUnreadableException("loved songs", forGood = false)
         every { accountManager.accounts } returns MutableStateFlow(emptyList())
         every { accountManager.channels } returns MutableStateFlow(emptyList())
         val vm = createViewModel()
@@ -421,7 +421,7 @@ class SettingsViewModelTest {
 
         assertNull(vm.exportJson.value)
         assertFalse(vm.isExporting.value)
-        assertEquals("Your saved songs can't be read right now. Unlock the device and try again.", vm.exportError.value)
+        assertEquals("Your loved songs can't be read right now. Unlock the device and try again.", vm.exportError.value)
         vm.clearExportError()
         assertNull(vm.exportError.value)
     }

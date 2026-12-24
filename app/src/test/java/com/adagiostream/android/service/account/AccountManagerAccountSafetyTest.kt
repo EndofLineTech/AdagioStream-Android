@@ -260,7 +260,7 @@ class AccountManagerAccountSafetyTest {
         manager.removeLovedTrack(0)
         manager.reorderLovedTracks(0, 1)
         assertEquals(songs, manager.lovedTracks.value)
-        assertEquals("Could not save your saved songs.", manager.error.value)
+        assertEquals("Could not save your loved songs.", manager.error.value)
     }
 
     // beads_adagio-uhoy: a song saved while a shared stream had its login as its name keeps no copy of that name.
@@ -567,7 +567,7 @@ class AccountManagerAccountSafetyTest {
         )
         manager.toggleLovedTrack(song, "C")
         assertEquals(
-            "Your saved songs can't be read right now. Unlock the device and try again.",
+            "Your loved songs can't be read right now. Unlock the device and try again.",
             manager.error.value,
         )
         assertEquals(listOf("old"), favorites)

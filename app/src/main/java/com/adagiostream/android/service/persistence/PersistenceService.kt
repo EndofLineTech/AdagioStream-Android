@@ -455,7 +455,7 @@ class PersistenceService(
         val old = if (ids.any { oldFavoriteIndex(it) != null }) readForExport<List<String>>(oldFavoritesCopy, "favorites") else null
         val favorites = ids.map { id -> oldFavoriteIndex(id)?.let { old?.getOrNull(it) } ?: id } +
             readForExport<List<String>>(favoritesFile, "favorites").orEmpty()
-        val lovedTracks = readForExport<List<LovedTrack>>(lovedTracksFile, "saved songs").orEmpty()
+        val lovedTracks = readForExport<List<LovedTrack>>(lovedTracksFile, "loved songs").orEmpty()
         val playlists = readForExport<List<CustomPlaylist>>(customPlaylistsFile, "playlists").orEmpty()
         // One read, so a second one can't quietly give the defaults instead (deuc.4).
         val existed = settingsFile.exists()
