@@ -310,6 +310,26 @@ class FavoritesByAccountTest {
         )
     }
 
+    /**
+     * 9f2j: once every account has loaded, an old key no channel has is dropped. Not one two accounts share, which
+     * matches once one is left, nor one whose old entry is not there to tell.
+     */
+    @Test
+    fun `an old key no channel has is dropped once settled`() {
+        val old = listOf("Gone|http://h/x", "Twice|http://h/t", "One|http://h/1", "")
+        val channels = listOf(
+            channel("a:1", "One", "http://h/1", "a"),
+            channel("a:t", "Twice", "http://h/t", "a"),
+            channel("b:t", "Twice", "http://h/t", "b"),
+        )
+        val ids = listOf("old:0", "old:1", "old:2", "old:3", "old:4")
+        assertEquals(listOf("old:0", "old:1", "a:1", "old:3", "old:4"), AccountManager.matchOldFavorites(ids, old, channels).map(::favoriteId))
+        assertEquals(
+            listOf("old:1", "a:1", "old:3", "old:4"),
+            AccountManager.matchOldFavorites(ids, old, channels, dropUnmatched = true).map(::favoriteId),
+        )
+    }
+
     /** kk7y: a copy's own key goes to its channel only, and never when another account's channel has it too. */
     @Test
     fun `matching a copy's own old key`() {
@@ -683,5 +703,58 @@ class FavoritesByAccountTest {
 
         assertEquals(listOf("s1"), stored.map(::favoriteId))
         assertEquals(setOf("s1"), manager.starred(playlists))
+    }
+
+    /** c5nz: the launch that matches an old favourite also renames the entry it kept its login name for. */
+    @Test
+    fun `an entry kept for its old favourite is renamed in the launch that matches it`() = runTest {
+        for (converted in listOf(false, true)) {
+            needsConversion = !converted
+            stored = if (converted) listOf("old:0") else listOf(sharedOldKey)
+            keptCopy = if (converted) listOf(sharedOldKey) else emptyList()
+            accounts = listOf(xtream("a"))
+            val onDisk = mutableListOf(inPlaylist(shared("s1")))
+            val playlists = realPlaylists(onDisk)
+            val manager = managerWith(playlists)
+            manager.awaitInitialLoad()
+
+            assertEquals("converted=$converted", listOf("s1"), stored.map(::favoriteId))
+            assertEquals("example.com", onDisk.last().single().groups.single().entries.single().name)
+            assertEquals("example.com", playlists.playlists.value.single().groups.single().entries.single().name)
+            assertEquals(setOf("s1"), manager.starred(playlists))
+            assertNoLogin(stored)
+        }
+    }
+
+    /**
+     * 9f2j: an old favourite that names an entry but can never match it (here an address with a broken escape, which
+     * the rename's check decodes and the match can't) is dropped once every account has loaded, and the entry renamed.
+     * While an account fails to load, both wait.
+     */
+    @Test
+    fun `an old favourite that can never match is dropped once settled, and its entry renamed`() = runTest {
+        val url = "http://user:pass@example.com/live/%41%zz.ts"
+        val oldKey = "user:pass@example.com|http://user:pass@example.com/live/A%zz.ts"
+        val down = Account("d", "D", AccountType.XtreamCodes("${host()}/down", "other", "other-made-up-pw"))
+        for (converted in listOf(false, true)) for (failing in listOf(true, false)) {
+            val case = "converted=$converted failing=$failing"
+            needsConversion = !converted
+            stored = if (converted) listOf("old:0") else listOf(oldKey)
+            keptCopy = if (converted) listOf(oldKey) else emptyList()
+            accounts = if (failing) listOf(xtream("a"), down) else listOf(xtream("a"))
+            val onDisk = mutableListOf(inPlaylist(CustomPlaylistEntry(id = "s1", name = "user:pass@example.com", streamURL = url)))
+            val playlists = realPlaylists(onDisk)
+            managerWith(playlists).awaitInitialLoad()
+
+            val name = playlists.playlists.value.single().groups.single().entries.single().name
+            if (failing) {
+                assertEquals(case, listOf("old:0"), stored)
+                assertEquals(case, "user:pass@example.com", name)
+            } else {
+                assertEquals(case, emptyList<String>(), stored)
+                assertEquals(case, "example.com", name)
+                assertEquals(case, "example.com", onDisk.last().single().groups.single().entries.single().name)
+            }
+        }
     }
 }

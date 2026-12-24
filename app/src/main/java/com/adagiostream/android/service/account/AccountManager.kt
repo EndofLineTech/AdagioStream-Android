@@ -177,7 +177,8 @@ class AccountManager @Inject constructor(
          * too (as their channel, when they are a copy of one). Else
          * it stays, hidden, to be matched at a later load: never guess between accounts (PR #119). The address holds
          * the login, so it does tell accounts with other logins apart. Nor when one could be of an account that failed
-         * to load ([unsure]). [old] entries are matched by [oldFavoriteHash].
+         * to load ([unsure]). [old] entries are matched by [oldFavoriteHash]. With [dropUnmatched], once every account
+         * has loaded, one no channel has goes, so its entry's login name does too (9f2j); not one of several accounts.
          */
         internal fun matchOldFavorites(
             ids: List<String>,
@@ -186,6 +187,7 @@ class AccountManager @Inject constructor(
             finderOf: (Channel) -> String? = { null },
             copyKeys: Map<String, Set<String>> = emptyMap(),
             unsure: (Channel) -> Boolean = { false },
+            dropUnmatched: Boolean = false,
         ): List<String> {
             if (ids.none { oldFavoriteIndex(it) != null }) return ids
             val byKey = HashMap<String, MutableSet<Channel>>()
@@ -194,7 +196,10 @@ class AccountManager @Inject constructor(
             }
             val matched = mutableListOf<String>()
             for (id in ids) {
-                val found = oldFavoriteIndex(id)?.let(old::getOrNull)?.ifEmpty { null }?.let { byKey[oldFavoriteHash(it)] }
+                val key = oldFavoriteIndex(id)?.let(old::getOrNull)?.ifEmpty { null }
+                val found = key?.let { byKey[oldFavoriteHash(it)] }
+                // Without its old entry it can't be told, so it stays.
+                if (found == null && key != null && dropUnmatched) continue
                 if (found == null || found.mapNotNullTo(HashSet()) { it.accountId }.size > 1 || found.any(unsure)) matched += id
                 else found.mapTo(matched) { favoriteEntry(it.id, finderOf(it)) }
             }
@@ -1111,10 +1116,13 @@ class AccountManager @Inject constructor(
             sourceKey(copy)?.let { id -> byId[id]?.also { copyKeys.getOrPut(id) { HashSet() } += oldKeys(copy) } ?: copy.copy(id = id) } ?: copy
         }
         val unsure = mayBeOf(failed)
+        // 9f2j: every account loaded, so an old favourite no channel has can never match.
+        val settled = failed.isEmpty()
+        val hadOld = favoritesByAddress || favoriteIds.any { oldFavoriteIndex(it) != null }
         try {
             if (favoritesByAddress) {
                 val ids = withContext(Dispatchers.Default) {
-                    matchOldFavorites(favoriteIds.indices.map { "$OLD_FAVORITE$it" }, favoriteIds, channels, channelFinders(), copyKeys, unsure)
+                    matchOldFavorites(favoriteIds.indices.map { "$OLD_FAVORITE$it" }, favoriteIds, channels, channelFinders(), copyKeys, unsure, settled)
                 }
                 val stored = persistenceService.convertFavorites(ids)
                 favoritesByAddress = false
@@ -1123,7 +1131,7 @@ class AccountManager @Inject constructor(
                 var ids: List<String> = favoriteIds
                 if (ids.any { oldFavoriteIndex(it) != null }) {
                     val old = persistenceService.loadOldFavorites()
-                    ids = withContext(Dispatchers.Default) { matchOldFavorites(ids, old, channels, channelFinders(), copyKeys, unsure) }
+                    ids = withContext(Dispatchers.Default) { matchOldFavorites(ids, old, channels, channelFinders(), copyKeys, unsure, settled) }
                 }
                 ids = rematchFavorites(ids, _accounts.value.mapTo(HashSet()) { it.id }, providerChannels, channelFinders(), unsure)
                 if (ids != favoriteIds) {
@@ -1131,6 +1139,8 @@ class AccountManager @Inject constructor(
                     setFavorites(ids)
                 }
             }
+            // c5nz: the entries kept for the old favourites matched now get their new names, not at the next launch.
+            if (hadOld) customPlaylistManager.renameLoginNames()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
