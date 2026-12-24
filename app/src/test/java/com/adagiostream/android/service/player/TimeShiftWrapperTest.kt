@@ -822,39 +822,19 @@ class TimeShiftWrapperTest : FakeVlcTest() {
     // ---- the buffer setting (parity-t68.50) ------------------------------------
 
     @Test
-    fun `changing the buffer while the station plays, connects or waits for a retry restarts it`() {
+    fun `changing the buffer never restarts a station, it applies from the next start (parity-t68 62)`() {
         startConnecting()
-        for (connection in 2..4) {
-            wrapper.updateBufferDuration(3 + connection)
-            advance(2_000)
-            await("restarted") { live.sockets.size == connection }
-            opens { live.send(mp3Frames(10)) }
-            vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
-            assertEquals(PlaybackState.Playing, state)
-            played = 1
-            if (connection == 3) vlc(MediaPlayer.Event.EncounteredError).also { assertEquals(PlaybackState.Buffering, state) }
-        }
-    }
-
-    @Test
-    fun `changing the buffer after a pause too short to count restarts the station, behind live it doesn't`() {
-        playLive()
-        wrapper.pause()
-        advance(600)
-        wrapper.resume()
-        assertEquals(PlaybackState.Playing, state)
-        wrapper.updateBufferDuration(6)
-        advance(2_000)
-        await("restarted") { live.sockets.size == 2 }
+        assertNotRestarted { wrapper.updateBufferDuration(2) }
+        assertEquals(2, wrapper.bufferDurationSeconds)
         opens { live.send(mp3Frames(10)) }
         vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
         played = 1
-        pauseAndCapture(5)
-        resumeBehind()
-        wrapper.updateBufferDuration(7)
-        advance(2_000)
-        assertEquals(PlaybackState.CatchingUp, state)
-        assertEquals(2, live.sockets.size)
+        assertNotRestarted { wrapper.updateBufferDuration(15) }
+        assertEquals(15, wrapper.bufferDurationSeconds)
+        wrapper.updateBufferDuration(1)
+        assertEquals(2, wrapper.bufferDurationSeconds)
+        wrapper.updateBufferDuration(16)
+        assertEquals(15, wrapper.bufferDurationSeconds)
     }
 
     @Test

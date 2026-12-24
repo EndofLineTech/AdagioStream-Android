@@ -27,6 +27,18 @@ class PersistenceServiceTest {
     private val service = PersistenceService(RuntimeEnvironment.getApplication(), json)
 
     @Test
+    fun `a saved buffer outside 2-15 s loads clamped, and the next save stores it so (parity-t68 62)`() = runTest {
+        val file = java.io.File(RuntimeEnvironment.getApplication().filesDir, "settings.json")
+        for ((saved, loaded) in listOf(1 to 2, 0 to 2, 99 to 15, 2 to 2, 15 to 15)) {
+            file.writeText("""{"setupCompleted":true,"bufferDurationSeconds":$saved,"sxmChannelGroups":[]}""")
+            assertEquals(loaded, service.loadSettings().bufferDurationSeconds)
+            assertEquals(loaded, service.loadSettingsSync().bufferDurationSeconds)
+            service.updateSettings { it }
+            assertTrue(file.readText(), file.readText().contains("\"bufferDurationSeconds\":$loaded,"))
+        }
+    }
+
+    @Test
     fun `no last played before anything is saved`() = runTest {
         assertNull(service.loadLastPlayed())
     }
