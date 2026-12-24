@@ -95,6 +95,7 @@ fun MainScreen(
 ) {
     val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
     val playbackState by nowPlayingViewModel.playbackState.collectAsStateWithLifecycle()
+    val pausedMessage by nowPlayingViewModel.pausedMessage.collectAsStateWithLifecycle()
     val currentChannel by nowPlayingViewModel.currentChannel.collectAsStateWithLifecycle()
     val playbackSource by nowPlayingViewModel.playbackSource.collectAsStateWithLifecycle()
     val libraryArtworkUrl by nowPlayingViewModel.libraryArtworkUrl.collectAsStateWithLifecycle()
@@ -164,6 +165,7 @@ fun MainScreen(
                             MiniPlayerBar(
                                 source = source,
                                 playbackState = playbackState,
+                                pausedMessage = pausedMessage,
                                 libraryArtworkUrl = libraryArtworkUrl,
                                 libraryDurationMs = libraryDurationMs,
                                 positionMs = nowPlayingViewModel::currentPositionMs,

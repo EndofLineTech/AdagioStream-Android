@@ -267,6 +267,27 @@ class VLCSessionPlayerTest {
         assertEquals(true, player.playWhenReady)
     }
 
+    /** parity-gyw: a book cut off is paused, not failed; the car and lock screen say why in the subtitle. */
+    @Test
+    fun `a paused book's reason is the session subtitle, with no player error`() {
+        val book = PlaybackSource.Audiobook("b", "Book", null, "Ch 1", 3600.0, null)
+        val message = MutableStateFlow<String?>(null)
+        val wrapper = TestFixtures.vlcWrapper(
+            playbackSource = MutableStateFlow(book),
+            playbackState = MutableStateFlow(PlaybackState.Paused),
+            pausedMessage = message,
+        )
+        val player = VLCSessionPlayer(wrapper)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("Ch 1", player.mediaMetadata.artist.toString())
+        message.value = "Lost"
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("Lost", player.mediaMetadata.artist.toString())
+        assertNull(player.playerError)
+        assertEquals(Player.STATE_READY, player.playbackState)
+        assertEquals(false, player.playWhenReady)
+    }
+
     /** beads_adagio-uwh: the stream id stands in for a missing guide id, as in Live and the Guide. */
     @Test
     fun `the session title is the programme of a channel without a guide id`() {

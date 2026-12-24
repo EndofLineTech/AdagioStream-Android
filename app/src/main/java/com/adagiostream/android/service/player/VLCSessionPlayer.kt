@@ -121,6 +121,9 @@ class VLCSessionPlayer(
         scope.launch {
             vlcWrapper.channelList.collect { invalidateState() }
         }
+        scope.launch {
+            vlcWrapper.pausedMessage.collect { invalidateState() }
+        }
         // Observe VLC state changes + metadata updates and invalidate SimpleBasePlayer state
         scope.launch {
             combine(
@@ -331,7 +334,8 @@ class VLCSessionPlayer(
         val artworkUri = source.coverUrl?.let(CoverProvider::uriFor)
         val metadata = MediaMetadata.Builder()
             .setTitle(source.bookTitle)
-            .setArtist(source.chapterTitle ?: source.author)
+            // The car / lock-screen subtitle: why it is paused takes it over, as an error does in the app (parity-gyw).
+            .setArtist(vlcWrapper.pausedMessage.value ?: source.chapterTitle ?: source.author)
             .setSubtitle(source.chapterTitle)
             .setAlbumTitle(source.bookTitle)
             .setMediaType(MediaMetadata.MEDIA_TYPE_AUDIO_BOOK_CHAPTER)

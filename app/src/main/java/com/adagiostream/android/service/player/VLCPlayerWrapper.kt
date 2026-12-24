@@ -56,6 +56,10 @@ class VLCPlayerWrapper(
 ) : LibraryTrackPlayer, AudiobookFilePlayer {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
+    private val _pausedMessage = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    /** Why it is paused, shown where an error would be: a book or episode cut off (parity-gyw). Any new state clears it. */
+    val pausedMessage: kotlinx.coroutines.flow.StateFlow<String?> = _pausedMessage
+
     // Every write goes through the setter, so any transition out of a playing state
     // (error, retry pending, pause, stop) folds the listening segment in one place (beads_adagio-5p5).
     private val _playbackState = object {
@@ -64,6 +68,7 @@ class VLCPlayerWrapper(
             get() = flow.value
             set(v) {
                 if (!PlaybackContract.countsListening(v)) listeningTimer.fold()
+                _pausedMessage.value = null
                 flow.value = v
                 sleepRunner.onState(v)
                 keepAwakeForCastTimer()
@@ -308,6 +313,7 @@ class VLCPlayerWrapper(
         /** How near an earlier cut an end counts as the same place. */
         private const val SAME_PLACE_MS = 2_000L
         private const val CUT_OFF_MESSAGE = "The connection was lost"
+        private const val BOOK_CUT_OFF_MESSAGE = "The connection was lost. Press Play to go on from here."
         /** More than a late tick at triple speed can pass a chapter end by. */
         const val FAR_PAST_MS = 10_000L
         const val DEBOUNCE_WINDOW_MS = 10_000L
@@ -395,7 +401,7 @@ class VLCPlayerWrapper(
 
     private fun handleNetworkAvailable() {
         lastCut?.networkChangedSince = true
-        if (_playbackState.value is PlaybackState.Error && _playbackSource.value is PlaybackSource.Audiobook &&
+        if (isFailedOrCut() && _playbackSource.value is PlaybackSource.Audiobook &&
             SystemClock.elapsedRealtime() < (lastCut?.reopenUntilMs ?: 0)
         ) {
             listenerPause = 0 // one from before the listener chose it again
@@ -621,7 +627,7 @@ class VLCPlayerWrapper(
         val media = mediaPlayer.media // getMedia() retains; released below
         when (PlaybackContract.terminalGuard(
             retryPending = retryJob?.isActive == true,
-            isError = _playbackState.value is PlaybackState.Error,
+            isError = isFailedOrCut(),
             // baw.8/xp98: past the stop boundary (gens) an error is the new track's or book file's own,
             // even before its Opening; ignored it left the item in Buffering. Live keeps its retry path.
             switching = isSwitchingChannels && !(event == TerminalEvent.Error && isOnDemand(_playbackSource.value)),
@@ -709,8 +715,8 @@ class VLCPlayerWrapper(
         media.addOption(":no-video")
     }
 
-    /** On-demand failure: halt, tell the user, never auto-advance. */
-    private fun fail(message: String) {
+    /** On-demand failure: halt, tell the user, never auto-advance. [paused]: shown as a pause that says why (a cut). */
+    private fun fail(message: String, paused: Boolean = false) {
         if (reopenAfterSeek()) return
         stopBitratePolling()
         // Mid-track error: Retry re-opens at onDemandStartPositionMs, so keep our place.
@@ -718,8 +724,13 @@ class VLCPlayerWrapper(
         // S-A: un-played again, so currentPositionMs() reports the failure point
         // (not the dead player's -1 -> 0) to library save / audiobook sync.
         hasReceivedPlayingEvent = false
-        _playbackState.value = PlaybackState.Error(message)
+        if (!paused) return run { _playbackState.value = PlaybackState.Error(message) }
+        _playbackState.value = PlaybackState.Paused // not the listener's: no listenerPause, no onHalt
+        _pausedMessage.value = message
     }
+
+    /** Failed, or paused by a cut: what an Error was before parity-gyw. */
+    private fun isFailedOrCut() = _playbackState.value is PlaybackState.Error || _pausedMessage.value != null
 
     private fun isStreamed() = onDemandStreamUrl?.startsWith("http", ignoreCase = true) == true
 
@@ -752,8 +763,8 @@ class VLCPlayerWrapper(
     private fun cutOff() {
         if (reopenAfterSeek()) return
         DebugLogger.log("Stream cut off at ${currentPositionMs()}ms", DebugLogger.Category.PLAYER)
-        fail(CUT_OFF_MESSAGE)
-        if (_playbackSource.value !is PlaybackSource.Audiobook) return
+        if (_playbackSource.value !is PlaybackSource.Audiobook) return fail(CUT_OFF_MESSAGE)
+        fail(BOOK_CUT_OFF_MESSAGE, paused = true)
         val cut = Cut(onDemandStartPositionMs).also { lastCut = it }
         if (isChoiceOpening()) return // that comes next, or nothing until the listener's play
         val now = SystemClock.elapsedRealtime()

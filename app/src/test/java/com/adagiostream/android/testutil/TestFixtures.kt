@@ -170,6 +170,7 @@ object TestFixtures {
         channelList: StateFlow<List<Channel>> = MutableStateFlow(emptyList()),
         playbackSource: StateFlow<PlaybackSource?> = MutableStateFlow(null),
         timeShiftStatus: StateFlow<TimeShiftStatus?> = MutableStateFlow(null),
+        pausedMessage: StateFlow<String?> = MutableStateFlow(null),
         block: VLCPlayerWrapper.() -> Unit = {},
     ): VLCPlayerWrapper = mockk(relaxed = true) {
         every { this@mockk.playbackState } returns playbackState
@@ -177,6 +178,7 @@ object TestFixtures {
         every { this@mockk.channelList } returns channelList
         every { this@mockk.playbackSource } returns playbackSource
         every { this@mockk.timeShiftStatus } returns timeShiftStatus
+        every { this@mockk.pausedMessage } returns pausedMessage
         block()
     }
 }

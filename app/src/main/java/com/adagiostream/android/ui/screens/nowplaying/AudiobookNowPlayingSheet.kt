@@ -78,6 +78,7 @@ internal fun AudiobookNowPlayingSheet(
     viewModel: NowPlayingViewModel,
 ) {
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+    val pausedMessage by viewModel.pausedMessage.collectAsStateWithLifecycle()
     val listeningTimeMs by viewModel.listeningTimeMs.collectAsStateWithLifecycle()
     val listeningSegmentStartMs by viewModel.listeningSegmentStartMs.collectAsStateWithLifecycle()
     val speed by viewModel.audiobookSpeed.collectAsStateWithLifecycle()
@@ -144,11 +145,11 @@ internal fun AudiobookNowPlayingSheet(
                 BufferingBar()
             }
 
-            // The play button below re-opens the book after an error (ToggleAction.ReopenOnDemand).
-            (playbackState as? PlaybackState.Error)?.let {
+            // The play button below re-opens the book after an error (ToggleAction.ReopenOnDemand) or a cut.
+            ((playbackState as? PlaybackState.Error)?.message ?: pausedMessage)?.let {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = it.message,
+                    text = it,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                     textAlign = TextAlign.Center,

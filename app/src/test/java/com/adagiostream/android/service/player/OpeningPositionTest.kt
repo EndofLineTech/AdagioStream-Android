@@ -417,14 +417,20 @@ class OpeningPositionTest : FakeVlcTest() {
             vlc(MediaPlayer.Event.EndReached)
         }
         fun assertCut() {
-            assertTrue("$state", state is PlaybackState.Error)
+            // parity-gyw: paused, as on iOS, and not by the listener.
+            assertEquals(PlaybackState.Paused, state)
+            assertEquals("The connection was lost. Press Play to go on from here.", wrapper.pausedMessage.value)
+            assertEquals(0, wrapper.listenerPause)
             assertEquals(200_000, wrapper.currentPositionMs())
             assertEquals("not ended", 0, ended)
         }
         cutAt(200_000)
         assertCut()
+        vlc(MediaPlayer.Event.EncounteredError) // late: the pause stays
+        assertCut()
         opens { wrapper.togglePlayPause() }
         assertEquals("play", 200_000, wrapper.currentPositionMs())
+        assertEquals(null, wrapper.pausedMessage.value)
 
         cutAt(200_000)
         opens { networkIsBack() }
@@ -468,7 +474,7 @@ class OpeningPositionTest : FakeVlcTest() {
         played = 100
         time = 230_000
         vlc(MediaPlayer.Event.EndReached)
-        assertTrue("only once", state is PlaybackState.Error)
+        assertEquals("only once", PlaybackState.Paused, state)
     }
 
     @Test
@@ -523,7 +529,7 @@ class OpeningPositionTest : FakeVlcTest() {
 
         playTo(1_790_000)
         vlc(MediaPlayer.Event.EndReached)
-        assertTrue("$state", state is PlaybackState.Error)
+        assertEquals(PlaybackState.Paused, state)
         assertEquals("could be a cut", 2, ended)
         opens { wrapper.resume() }
         heardTo(1_790_400)
@@ -572,7 +578,7 @@ class OpeningPositionTest : FakeVlcTest() {
         time = 18_100_000
         advance(2_000)
         vlc(MediaPlayer.Event.EndReached)
-        assertTrue("$state", state is PlaybackState.Error)
+        assertEquals(PlaybackState.Paused, state)
         audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
         networkIsBack()
         assertTrue("$state", state is PlaybackState.Paused || state is PlaybackState.Error)
@@ -678,7 +684,7 @@ class OpeningPositionTest : FakeVlcTest() {
             assertEquals(900_000, wrapper.currentPositionMs()) // the ticks read it
             time = says
             vlc(MediaPlayer.Event.EndReached)
-            assertTrue("$state", state is PlaybackState.Error)
+            assertEquals(PlaybackState.Paused, state)
             assertEquals("player says $says", 900_000, wrapper.currentPositionMs())
         }
     }
@@ -752,7 +758,7 @@ class OpeningPositionTest : FakeVlcTest() {
                 length = playerLengthMs
                 vlc(MediaPlayer.Event.EndReached)
                 assertEquals("$ms of $playerLengthMs, time ${it + 1}", 0, ended)
-                assertTrue("$state", state is PlaybackState.Error)
+                assertEquals(PlaybackState.Paused, state)
                 assertEquals(ms, wrapper.currentPositionMs())
                 opens { wrapper.resume() }
             }
@@ -774,7 +780,7 @@ class OpeningPositionTest : FakeVlcTest() {
         read = 5_000
         vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.EndReached) // data, but not a sound
         assertEquals(0, ended)
-        assertTrue("$state", state is PlaybackState.Error)
+        assertEquals(PlaybackState.Paused, state)
         assertEquals(18_000_000, wrapper.currentPositionMs())
     }
 

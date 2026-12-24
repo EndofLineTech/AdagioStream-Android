@@ -111,6 +111,15 @@ class MiniPlayerContentTest {
         )
     }
 
+    /** parity-gyw: a book cut off is paused, and says why as an error does. */
+    @Test
+    fun `the reason for a pause replaces the subtitle like an error`() {
+        assertEquals(
+            MiniPlayerLines("Chapter 3", "Lost", isError = true),
+            onDemandMiniPlayerLines(book, PlaybackState.Paused, pausedMessage = "Lost"),
+        )
+    }
+
     // --- library progress hairline ---
 
     @Test

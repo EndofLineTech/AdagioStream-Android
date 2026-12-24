@@ -62,6 +62,7 @@ import kotlinx.coroutines.delay
 fun MiniPlayerBar(
     source: PlaybackSource,
     playbackState: PlaybackState,
+    pausedMessage: String? = null,
     libraryArtworkUrl: String? = null,
     libraryDurationMs: Long? = null,
     positionMs: () -> Long = { 0L },
@@ -96,7 +97,7 @@ fun MiniPlayerBar(
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val lines = onDemandMiniPlayerLines(source, playbackState)
+                val lines = onDemandMiniPlayerLines(source, playbackState, pausedMessage)
                 if (lines != null) {
                     OnDemandInfo(
                         lines = lines,
@@ -353,16 +354,17 @@ internal data class MiniPlayerLines(val title: String, val subtitle: String?, va
 
 /**
  * Title/subtitle for on-demand sources; null for radio, which keeps its own
- * branch. An error replaces the subtitle, as it does for radio (iOS j41/evf).
+ * branch. An error replaces the subtitle, as it does for radio (iOS j41/evf); so does [pausedMessage] (parity-gyw).
  */
-internal fun onDemandMiniPlayerLines(source: PlaybackSource, state: PlaybackState): MiniPlayerLines? {
+internal fun onDemandMiniPlayerLines(source: PlaybackSource, state: PlaybackState, pausedMessage: String? = null): MiniPlayerLines? {
     val (title, subtitle) = when (source) {
         is PlaybackSource.Radio -> return null
         is PlaybackSource.Library -> source.currentTrack.title to source.currentTrack.artist
         // iOS yu8.4: chapter primary, book secondary.
         is PlaybackSource.Audiobook -> (source.chapterTitle ?: source.bookTitle) to source.bookTitle
     }
-    return if (state is PlaybackState.Error) MiniPlayerLines(title, state.message, isError = true)
+    val error = (state as? PlaybackState.Error)?.message ?: pausedMessage
+    return if (error != null) MiniPlayerLines(title, error, isError = true)
     else MiniPlayerLines(title, subtitle, isError = false)
 }
 
