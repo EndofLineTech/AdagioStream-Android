@@ -12,6 +12,7 @@ import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.player.LibraryTrackPlayer
 import com.adagiostream.android.service.player.MusicPlaybackCoordinator
 import com.adagiostream.android.service.player.MusicQueueManager
+import com.adagiostream.android.service.navidrome.NavidromePlaylist
 import com.adagiostream.android.service.navidrome.Track
 import com.adagiostream.android.service.player.PlaybackSource
 import androidx.lifecycle.viewModelScope
@@ -24,9 +25,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -449,6 +448,13 @@ class NavidromePlaylistViewModelTest {
         )
         server.enqueue(mockOk(PLAYLIST_DETAIL_FIXTURE)) // reload: the server still holds both songs
 
+        // Reads inline at the moment the error is set: the reload must already have put the rows back.
+        var rowsWhenErrorShown: List<String>? = null
+        val reader = backgroundScope.launch(Dispatchers.Unconfined) {
+            viewModel.playlistEditError.first { it != null }
+            rowsWhenErrorShown = viewModel.playlistTracks.value.map { it.id }
+        }
+
         viewModel.removeTrackAt(fakePlaylist, index = 0, songId = "s1")
 
         // Wait for the revert.
@@ -463,6 +469,48 @@ class NavidromePlaylistViewModelTest {
 
         // By id: a Track's updatedAt is the second it was fetched, and the reload can fall in the next one (beads_adagio-42my).
         assertEquals(originalTracks.map { it.id }, viewModel.playlistTracks.value.map { it.id })
+        viewModel.editJob.children.forEach { it.join() }
+        reader.join()
+        assertEquals("the reload is done before the error shows", originalTracks.map { it.id }, rowsWhenErrorShown)
+    }
+
+    @Test
+    fun `a failed remove whose reload lands after an account switch shows no error under the new account`() = runTest {
+        val fake = PlaylistServer(mutableListOf("A", "B"), lostAnswers = 1) // the remove's answer is lost: an error
+        val held = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val gets = java.util.concurrent.atomic.AtomicInteger()
+        server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
+                val path = request.url.encodedPath
+                // The 3rd getPlaylist (open, the check before sending, then the reload after the error) stalls.
+                if (path.contains("getPlaylist") && !path.contains("getPlaylists") && gets.incrementAndGet() == 3) {
+                    held.countDown()
+                    release.await(10, TimeUnit.SECONDS)
+                }
+                return fake.dispatch(request)
+            }
+        }
+        setSubsonicAccount() // alice
+        val vm = noRetryViewModel()
+        openOnFake(vm)
+
+        try {
+            vm.removeTrackAt(vm.selectedPlaylist.value!!, 0, "A")
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { held.await(5, TimeUnit.SECONDS) }
+            fakeAccountsFlow.value = listOf(
+                Account(
+                    id = "other",
+                    name = "Other",
+                    type = AccountType.Subsonic(host = server.url("/").toString().trimEnd('/'), username = "bob", password = "hunter2"),
+                ),
+            )
+        } finally {
+            release.countDown()
+        }
+        vm.editJob.children.forEach { it.join() }
+
+        assertEquals("alice's error never reaches bob's screen", null, vm.playlistEditError.value)
     }
 
     @Test
@@ -854,18 +902,28 @@ class NavidromePlaylistViewModelTest {
         val original = viewModel.playlists.value.first()
         server.enqueue(MockResponse.Builder().code(500).build())
 
-        // A reader on its own thread (the screen's) sees the error the moment it is set; the revert
-        // must already be done by then, or the error shows beside the wrong name.
-        val seen = CompletableDeferred<String>()
-        backgroundScope.launch(Dispatchers.Default) {
+        // Two inline readers log what they see change, in the order the changes were made: the revert must
+        // come first, or the screen shows the error beside the wrong name.
+        val events = mutableListOf<String>()
+        val errorReader = backgroundScope.launch(Dispatchers.Unconfined) {
             viewModel.playlistEditError.first { it != null }
-            seen.complete(viewModel.playlists.value.first { it.id == original.id }.name)
+            events += "error"
         }
 
-        assertEquals(false, viewModel.renamePlaylist(original, "Should Revert").await())
+        // Waits for the optimistic name, then for the revert, so it cannot miss a revert that lands early.
+        val revertReader = backgroundScope.launch(Dispatchers.Unconfined) {
+            fun nameShown(list: List<NavidromePlaylist>) = list.first { it.id == original.id }.name
+            viewModel.playlists.first { nameShown(it) == "Should Revert" }
+            viewModel.playlists.first { nameShown(it) == original.name }
+            events += "revert"
+        }
 
+        val rename = viewModel.renamePlaylist(original, "Should Revert")
+        assertEquals(false, rename.await())
+        errorReader.join()
+        revertReader.join()
         assertEquals("Server error (HTTP 500). Try again later.", viewModel.playlistEditError.value)
-        assertEquals(original.name, withContext(Dispatchers.Default) { seen.await() })
+        assertEquals(listOf("revert", "error"), events)
         assertEquals(original.name, viewModel.playlists.value.first { it.id == original.id }.name)
     }
 

@@ -374,8 +374,8 @@ class NavidromePlaylistViewModel @Inject constructor(
     /**
      * Runs one playlist edit in [editScope], so it outlives the sheet or screen that
      * asked for it. [optimistic] runs first, only when a request will be sent.
-     * Completes with true on success; on failure shows iOS's [fallback] (unless the
-     * error says more) and runs [onError], which undoes only this edit.
+     * Completes with true on success; on failure runs [onError], which undoes only this edit,
+     * then shows iOS's [fallback] (unless the error says more), both only while the account is still current.
      * Offline Mode or no enabled account: no request, a message, and false.
      */
     private fun edit(
@@ -400,8 +400,9 @@ class NavidromePlaylistViewModel @Inject constructor(
                 // Undo and report only while it is still this account's screen (PR #123 review).
                 if (currentApi.isCurrent()) {
                     // Undo first: the screen reacts to the message, and must not see it beside the optimistic state.
+                    // onError may suspend (a reload), so check again: the user may have switched accounts meanwhile.
                     onError(currentApi)
-                    showEditError(playlistEditMessage(e, fallback, currentApi))
+                    if (currentApi.isCurrent()) showEditError(playlistEditMessage(e, fallback, currentApi))
                 }
                 false
             }
