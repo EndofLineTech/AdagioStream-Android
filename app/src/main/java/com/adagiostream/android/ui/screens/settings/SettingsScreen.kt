@@ -505,14 +505,14 @@ fun SettingsScreen(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            // Applied on release: it restarts the station.
+            // Saved on release; used from the next start.
             var seconds by remember(settings.bufferDurationSeconds) { mutableIntStateOf(settings.bufferDurationSeconds) }
             Slider(
                 value = seconds.toFloat(),
                 onValueChange = { seconds = it.roundToInt() },
                 onValueChangeFinished = { viewModel.updateBufferDuration(seconds) },
-                valueRange = 5f..15f,
-                steps = 9,
+                valueRange = AppSettings.BUFFER_SECONDS.first.toFloat()..AppSettings.BUFFER_SECONDS.last.toFloat(),
+                steps = AppSettings.BUFFER_SECONDS.last - AppSettings.BUFFER_SECONDS.first - 1,
                 modifier = Modifier.weight(1f).semantics {
                     contentDescription = "Buffer Duration"
                     stateDescription = "$seconds seconds"
@@ -807,7 +807,7 @@ fun SettingsScreen(
                 }
             }
             // Copy mirrors iOS DownloadsView footer.
-            FooterText("When enabled, the Music tab shows only your downloaded tracks and won't make any network requests.")
+            FooterText("Downloads only. Streaming a track that isn't downloaded still uses the network.")
         }
 
         Spacer(modifier = Modifier.height(24.dp))

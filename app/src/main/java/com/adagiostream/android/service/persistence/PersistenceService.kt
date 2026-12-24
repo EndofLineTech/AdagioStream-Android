@@ -637,6 +637,7 @@ class PersistenceService(
                 val raw = tracked(settingsFile) { settingsFile.readText() }
                 val decoded = try {
                     tracked(settingsFile) { json.decodeFromString<AppSettings>(raw) }
+                        .let { it.copy(bufferDurationSeconds = it.bufferDurationSeconds.coerceIn(AppSettings.BUFFER_SECONDS)) }
                 } catch (_: IllegalArgumentException) {
                     // Read, but broken for good: go on with defaults. The next save keeps a copy of the file.
                     return SettingsLoadResult.ExistingInstallWithoutSettings(standIn())

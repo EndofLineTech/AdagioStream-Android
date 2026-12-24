@@ -33,7 +33,7 @@ class AppSettingsTest {
     @Test
     fun `AppSettings defaults are sensible`() {
         val defaults = AppSettings()
-        assertEquals(10, defaults.bufferDurationSeconds)
+        assertEquals(5, defaults.bufferDurationSeconds) // iOS parity (parity-t68.62)
         assertEquals(true, defaults.saveAudioWhenPaused)
         assertEquals(AppearanceMode.SYSTEM, defaults.appearanceMode)
         assertEquals(TextSizeMode.M, defaults.textSizeMode)

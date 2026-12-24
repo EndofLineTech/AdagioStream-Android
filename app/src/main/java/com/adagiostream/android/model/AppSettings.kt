@@ -15,7 +15,7 @@ import kotlinx.serialization.encoding.Encoder
 @Serializable
 data class AppSettings(
     val setupCompleted: Boolean = false,
-    val bufferDurationSeconds: Int = 10,
+    val bufferDurationSeconds: Int = 5,
     /**
      * Live radio plays through our own capture, so a pause keeps up to 2 minutes (beads_adagio-6ir).
      * Off = libVLC opens stations itself, for a provider our requests don't work with.
@@ -139,6 +139,9 @@ data class AppSettings(
     val autoDeleteEpisodeAfterPlayed: Boolean = false,
 ) {
     companion object {
+        /** Buffer Duration choices in seconds, iOS parity (parity-t68.62). */
+        val BUFFER_SECONDS = 2..15
+
         /** Poll interval choices surfaced in Settings (beads_adagio-59p.3.2). */
         val SXM_POLL_INTERVAL_OPTIONS = listOf(10, 15, 20, 25, 30, 35, 40, 45)
         const val SXM_POLL_INTERVAL_DEFAULT = 30

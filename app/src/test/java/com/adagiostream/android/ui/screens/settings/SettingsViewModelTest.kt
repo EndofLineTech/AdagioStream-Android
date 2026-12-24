@@ -95,8 +95,10 @@ class SettingsViewModelTest {
     fun `updateBufferDuration clamps below minimum`() = runTest {
         val vm = createViewModel()
         advanceUntilIdle()
+        vm.updateBufferDuration(1)
+        assertEquals(2, vm.settings.value.bufferDurationSeconds)
         vm.updateBufferDuration(2)
-        assertEquals(5, vm.settings.value.bufferDurationSeconds)
+        assertEquals(2, vm.settings.value.bufferDurationSeconds)
     }
 
     @Test

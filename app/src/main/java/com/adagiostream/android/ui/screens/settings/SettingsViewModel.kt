@@ -74,9 +74,7 @@ class SettingsViewModel @Inject constructor(
     private val imageLoader: coil3.ImageLoader,
 ) : ViewModel() {
 
-    private val _settings = MutableStateFlow(persistenceService.loadSettingsSync().let {
-        it.copy(bufferDurationSeconds = it.bufferDurationSeconds.coerceIn(5, 15))
-    })
+    private val _settings = MutableStateFlow(persistenceService.loadSettingsSync())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
     /** [_settings] as last loaded or handed to [save]: what differs from it is what the user changed. */
@@ -127,9 +125,7 @@ class SettingsViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             val loaded = persistenceService.loadSettings()
-            _settings.value = loaded.copy(
-                bufferDurationSeconds = loaded.bufferDurationSeconds.coerceIn(5, 15),
-            )
+            _settings.value = loaded // the buffer comes clamped from PersistenceService
             unchanged = _settings.value
             DebugLogger.isEnabled = loaded.debugLoggingEnabled
             if (loaded.espnPollingIntervalSeconds == 0) {
@@ -156,7 +152,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun updateBufferDuration(seconds: Int) {
-        val clamped = seconds.coerceIn(5, 15)
+        val clamped = seconds.coerceIn(AppSettings.BUFFER_SECONDS)
         _settings.value = _settings.value.copy(bufferDurationSeconds = clamped)
         vlcPlayerWrapper.updateBufferDuration(clamped)
         save()

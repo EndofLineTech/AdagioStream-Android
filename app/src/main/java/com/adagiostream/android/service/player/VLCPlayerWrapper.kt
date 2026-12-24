@@ -18,6 +18,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import androidx.annotation.VisibleForTesting
 import androidx.core.content.ContextCompat
+import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.network.loadErrorMessage
@@ -974,15 +975,8 @@ class VLCPlayerWrapper(
     }
 
     fun updateBufferDuration(seconds: Int) {
-        val clamped = seconds.coerceIn(5, 15)
-        if (clamped == bufferDurationSeconds) return
-        bufferDurationSeconds = clamped
-        // Applies at the next start: restarting would lose the saved audio, and a receiver has its own buffer.
-        if (isBehind || castOwnsTransport) return
-
-        // The caching options belong to each opened stream ([applyLiveOptions]); on-demand content has none.
-        val state = _playbackState.value
-        if (state is PlaybackState.Playing || state is PlaybackState.Buffering) _currentChannel.value?.let(::playFromLive)
+        // Applies from the next start, never restarting what plays (parity-t68.62): the caching options belong to each opened stream ([applyLiveOptions]).
+        bufferDurationSeconds = seconds.coerceIn(AppSettings.BUFFER_SECONDS)
     }
 
     fun setChannelList(channels: List<Channel>) {

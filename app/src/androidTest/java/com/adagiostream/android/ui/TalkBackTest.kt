@@ -477,7 +477,7 @@ class TalkBackTest {
         rule.onNodeWithText("Favorites").assert(hasText("0"))
         val seconds = settings.settings.value.bufferDurationSeconds
         named("Buffer Duration").assertState("$seconds seconds")
-            .assert(SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo(seconds.toFloat(), 5f..15f, 9)))
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo(seconds.toFloat(), 2f..15f, 12)))
         named("Go to Accounts").assertDoesNotExist()
         named("Text Size").assert(hasText(settings.settings.value.textSizeMode.displayName)) // read with the label
         named("Startup Stream").assert(hasText("None")).performScrollTo()

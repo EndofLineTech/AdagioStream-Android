@@ -78,7 +78,7 @@ object AppModule {
         accountManager: AccountManager,
     ): VLCPlayerWrapper {
         val settings = persistenceService.loadSettingsSync()
-        return VLCPlayerWrapper(context, settings.bufferDurationSeconds.coerceIn(5, 15), castManager)
+        return VLCPlayerWrapper(context, settings.bufferDurationSeconds, castManager)
             .apply {
                 saveAudioWhenPaused = settings.saveAudioWhenPaused
                 accountManager.onChannelsGone = ::forgetChannels
