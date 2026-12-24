@@ -1,5 +1,7 @@
 package com.adagiostream.android.service.player
 
+import com.adagiostream.android.model.CustomPlaylistGroup
+import com.adagiostream.android.model.CustomPlaylist
 import android.app.Notification
 import android.app.NotificationManager
 import android.graphics.Bitmap
@@ -102,8 +104,8 @@ class PausedForegroundTest : FakeVlcTest() {
     @Test
     fun `choosing the paused station in the car resumes from its saved audio`() {
         val playlists = service.get().customPlaylistManager
-        val playlist = playlists.createPlaylist("p")
-        val group = playlists.addGroup("g", playlist.id)!!
+        val playlist = CustomPlaylist(name = "p").also { playlists.addPlaylist(it) }
+        val group = CustomPlaylistGroup(name = "g").also { playlists.addGroup(it, playlist.id) }
         val inCar = CustomPlaylistEntry(id = "car", name = "a", streamURL = live.url)
         playlists.addEntry(inCar, group.id, playlist.id)
         val connecting = MediaController.Builder(context, session.token).buildAsync()

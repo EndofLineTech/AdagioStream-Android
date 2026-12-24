@@ -3,6 +3,7 @@ package com.adagiostream.android.service.persistence
 import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
@@ -91,7 +92,7 @@ class SafeStorageTest {
         )
         val secrets = listOf("zedd", "Pw0rd!", "m3uUser", "m3u Pass", "epgTok9", "xtUser7", "xtPass 7", "subPass9", "accTok1", "refTok1")
         val text = { secrets.joinToString(" | ") { "/$it/" } }
-        val sanitize = { s: String -> com.adagiostream.android.util.UrlSanitizer.redact(s) }
+        val sanitize = { s: String -> com.adagiostream.android.util.UrlSanitizer.redactLog(s) }
 
         service.saveAccounts(accounts)
         secrets.forEach { assertFalse(it, sanitize(text()).contains(it)) }
@@ -110,14 +111,65 @@ class SafeStorageTest {
             Account("a", "A", AccountType.Audiobookshelf("https://absHost3:absHostPw3@abs.example", null, "accTok1", null)),
             Account("m", "M", AccountType.M3U("http://tv.example/get.php?apikey=apiKey55&mac=00ab11cd")),
         )
-        val sanitize = { t: String -> com.adagiostream.android.util.UrlSanitizer.redact(t) }
-        val secrets = listOf("hostUsr1", "hostPw1", "subHost2", "subHostPw2", "absHost3", "absHostPw3", "xtPass77", "apiKey55", "00ab11cd")
+        val sanitize = { t: String -> com.adagiostream.android.util.UrlSanitizer.redactLog(t) }
+        val secrets = listOf("hostUsr1", "hostPw1", "subHost2", "subHostPw2", "absHost3", "absHostPw3", "xtUser7", "xtPass77", "apiKey55", "00ab11cd")
         service.saveAccounts(accounts)
         secrets.forEach { assertFalse(it, sanitize("/$it/").contains(it)) }
 
         blockWritesOf("accounts_v2.enc")
-        assertNotNull(storageError { service.saveAccounts(listOf(m3u)) })
-        secrets.forEach { assertFalse(it, sanitize("/$it/").contains(it)) }
+        val tried = Account("t", "T", AccountType.XtreamCodes("http://t.example", "triedUsr", "triedPw1"))
+        assertNotNull(storageError { service.saveAccounts(listOf(m3u, tried)) })
+        (secrets + "triedUsr" + "triedPw1").forEach { assertFalse(it, sanitize("/$it/").contains(it)) }
+    }
+
+    private val sanitizer = com.adagiostream.android.util.UrlSanitizer
+    private val logFile get() = File(context.filesDir, "adagiostream-debug.log")
+
+    @Test
+    fun `a save that drops an account's secrets cleans them out of the log first (i950)`() = runTest {
+        com.adagiostream.android.util.DebugLogger.init(context)
+        val kept = Account("k", "K", AccountType.XtreamCodes("http://k.example", "keptUsr1", "keptPw11"))
+        val gone = Account("g", "G", AccountType.XtreamCodes("http://g.example", "goneUsr1", "gonePw11"))
+        service.saveAccounts(listOf(kept, gone))
+        logFile.writeText("[t] test goneUsr1 gonePw11 keptPw11\n")
+
+        service.saveAccounts(listOf(kept.copy(type = AccountType.XtreamCodes("http://k.example", "keptUsr1", "newPw111"))))
+
+        assertEquals("[t] test **** **** ****\n", com.adagiostream.android.util.DebugLogger.shareableLogFile()!!.readText())
+        assertEquals("goneUsr1 keptPw11 **** ****", sanitizer.redactLog("goneUsr1 keptPw11 keptUsr1 newPw111"))
+        logFile.delete()
+    }
+
+    @Test
+    fun `a save cancelled while it writes still hides the new secrets and drops the old (i950)`() = runTest {
+        val io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)
+        val service = PersistenceService(context, json, isUpgradeInstall = { false }, ioDispatcher = io)
+        service.saveAccounts(listOf(Account("o", "O", AccountType.Subsonic("https://s.example", "u", "oldPw111"))))
+        val saving = launch(UnconfinedTestDispatcher(testScheduler)) {
+            service.saveAccounts(listOf(Account("n", "N", AccountType.Subsonic("https://s.example", "u", "newPw111"))))
+        }
+        saving.cancel() // the write is waiting for its thread
+        saving.join()
+        assertEquals("oldPw111 ****", sanitizer.redactLog("oldPw111 newPw111"))
+    }
+
+    @Test
+    fun `a login with a raw slash, hash or question mark in a host is remembered (i950)`() = runTest {
+        service.saveAccounts(listOf(Account("x", "X", AccountType.XtreamCodes("http://hostUsr9:pa/ss#9?@xt.example", "u", "xtPass77"))))
+        assertEquals("a **** ****", sanitizer.redactLog("a hostUsr9 pa/ss#9?"))
+    }
+
+    @Test
+    fun `a parameter that only ends in a login name keeps a short value out of the secrets (i950)`() = runTest {
+        service.saveAccounts(listOf(Account("m", "M", AccountType.M3U("http://tv.example/get.php?bypass=true&sortkey=name&apikey=apiKey55&x_sid=sid9"))))
+        assertEquals("true name **** ****", sanitizer.redactLog("true name apiKey55 sid9"))
+    }
+
+    @Test
+    fun `the stored accounts' secrets are known before the first load (i950)`() {
+        writeAccountsFile(json.encodeToString(listOf(Account("x", "X", AccountType.XtreamCodes("http://x.example", "earlyUsr", "earlyPw1")))))
+        service.rememberStoredSecrets()
+        assertEquals("**** ****", sanitizer.redactLog("earlyUsr earlyPw1"))
     }
 
     @Test
@@ -379,7 +431,7 @@ class SafeStorageTest {
         File(context.noBackupFilesDir, "settings.json.tmp/x").writeText("x")
         assertTrue(runCatching { service.deleteAllData() }.isFailure)
         assertFalse(accountsFile.exists())
-        assertFalse(settingsFile.exists())
+        settingsFile.delete() // the app may have made one at its start
     }
 
     /** beads_adagio-g9c: an export without a part the user has would look complete, so there is none (as on iOS). */
@@ -406,7 +458,7 @@ class SafeStorageTest {
             val good = File(context.filesDir, "good")
             assertTrue(file.renameTo(good) && file.mkdir()) // exists, but reading it fails
             assertEquals(
-                "Your $what can't be read right now. Try again later. If this keeps happening, $way",
+                "Your $what can't be read right now. Unlock the device and try again.",
                 runCatching { service.loadForExport() }.exceptionOrNull()?.message,
             )
             assertTrue(file.delete())
@@ -418,6 +470,38 @@ class SafeStorageTest {
             assertTrue(file.delete() && good.renameTo(file))
         }
         assertEquals(songs, service.loadForExport().lovedTracks)
+    }
+
+    /** deuc.6: the export's read of a broken file doesn't count as a good read, so the next save keeps a copy. */
+    @Test
+    fun `a broken file still gets its copy after a failed export read`() = runTest {
+        File(context.filesDir, "custom_playlists.json").writeText("[{broken")
+        assertTrue(runCatching { service.loadForExport() }.isFailure)
+        service.saveCustomPlaylists(listOf(CustomPlaylist(name = "P")))
+
+        settingsFile.writeText("{broken")
+        assertTrue(runCatching { service.loadForExport() }.isFailure)
+        service.saveSettings(AppSettings())
+
+        assertEquals(setOf("[{broken", "{broken"), keptCopies().map { it.readText() }.toSet())
+    }
+
+    /** deuc.7: Export My Data is started on Main, so its reads go to the IO dispatcher, as the writes do. */
+    @Test
+    fun `the export reads off the calling thread`() = runTest {
+        var readOn: String? = null
+        val io = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "export-io") }
+        val onIo = PersistenceService(
+            context, json, isUpgradeInstall = { readOn = Thread.currentThread().name; false },
+            ioDispatcher = io.asCoroutineDispatcher(),
+        )
+        settingsFile.delete() // the app may have made one at its start
+        try {
+            onIo.loadForExport() // no settings file yet: classifying the install is one of its reads
+        } finally {
+            io.shutdown()
+        }
+        assertEquals("export-io", readOn)
     }
 
     /** beads_adagio-lqf4: as on iOS, an export without the accounts this version can't read would look complete. */

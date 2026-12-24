@@ -7,6 +7,7 @@ import com.adagiostream.android.service.library.db.AudiobookDownloadDao
 import com.adagiostream.android.service.library.db.AudiobookDownloadEntity
 import com.adagiostream.android.service.library.db.DownloadStatus
 import com.adagiostream.android.service.library.db.NavidromeCacheDatabase
+import com.adagiostream.android.service.library.db.upsert
 import java.io.IOException
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred

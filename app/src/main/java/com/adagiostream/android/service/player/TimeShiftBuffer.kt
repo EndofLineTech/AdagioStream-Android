@@ -180,8 +180,8 @@ class TimeShiftBuffer(
     // ---- capture -----------------------------------------------------------
 
     /** Retrying won't help: storage is full, or the broadcast is over. */
-    private class GiveUp(message: String) : Exception(message)
-    private class NotBufferable(message: String) : Exception(message)
+    private class GiveUp(val reason: String) : Exception(reason)
+    private class NotBufferable(val reason: String) : Exception(reason)
     private class EmptyBody : IOException("empty body")
 
     private fun run() {
@@ -196,9 +196,9 @@ class TimeShiftBuffer(
                     log("stream ended")
                 } catch (e: IOException) {
                     if (closed) break
-                    log("capture error: ${e.message}")
+                    log("capture error: ${e.javaClass.simpleName}") // OkHttp messages can quote the address
                     // libVLC may still cope with this server.
-                    if (demux == null && !moved && (e is SSLHandshakeException || e is SSLPeerUnverifiedException || e is ProtocolException)) throw NotBufferable("${e.message}")
+                    if (demux == null && !moved && (e is SSLHandshakeException || e is SSLPeerUnverifiedException || e is ProtocolException)) throw NotBufferable(e.javaClass.simpleName)
                     icecastFull = isIcecast && e is EmptyBody
                 }
                 receiving = false
@@ -218,9 +218,9 @@ class TimeShiftBuffer(
                 if (!onPurpose && (behind || clock() - startedMs < retryDelayMs)) sleep(retryDelayMs)
             }
         } catch (e: NotBufferable) {
-            event = Event.Direct("${e.message}")
+            event = Event.Direct(e.reason)
         } catch (e: GiveUp) {
-            log("giving up: ${e.message}")
+            log("giving up: ${e.reason}")
         } catch (e: Exception) { // e.g. a URL OkHttp can't parse; never a crash
             log("giving up: ${e.javaClass.simpleName}") // the message can quote a piece of the URL
             if (demux == null) event = Event.Direct("unexpected ${e.javaClass.simpleName}")
@@ -389,7 +389,7 @@ class TimeShiftBuffer(
             }
             out!!.write(chunk.bytes)
         } catch (e: IOException) {
-            throw GiveUp("storage error, keeping what was captured: ${e.message}")
+            throw GiveUp("storage error, keeping what was captured: ${e.javaClass.simpleName}")
         }
     }
 
@@ -547,7 +547,7 @@ class TimeShiftBuffer(
                 it.read(into, at, minOf((into.size - at).toLong(), segmentEnd - position).toInt())
             }
         } catch (e: IOException) {
-            log("read error: ${e.message}")
+            log("read error: ${e.javaClass.simpleName}")
             -1
         }
     }

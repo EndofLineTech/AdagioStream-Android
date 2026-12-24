@@ -24,8 +24,10 @@ class MyM3UsViewModel @Inject constructor(
 
     val playlists: StateFlow<List<CustomPlaylist>> = playlistManager.playlists
 
-    /** An account or playlist change that could not be saved, or accounts that can't be read. */
-    val errorMessage: StateFlow<String?> = combine(accountManager.accountsError, playlistManager.saveError) { a, p -> a ?: p }
+    /** An account or playlist change that could not be saved, or accounts that can't be read: both, as each has its own fix (deuc.2). */
+    val errorMessage: StateFlow<String?> = combine(accountManager.accountsError, playlistManager.saveError) { a, p ->
+        listOfNotNull(a, p).joinToString("\n").ifEmpty { null }
+    }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     /** M3U provider accounts shown on this tab (matches iOS's consolidated Custom M3Us view). */
@@ -38,8 +40,10 @@ class MyM3UsViewModel @Inject constructor(
         p.isEmpty() && a.isEmpty()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
-    fun createPlaylist(name: String) = playlistManager.createPlaylist(name)
-    fun renamePlaylist(playlistId: String, name: String) = playlistManager.renamePlaylist(playlistId, name)
+    /** These answer null once stored, else why not (p624). */
+    suspend fun createPlaylist(name: String): String? = playlistManager.addPlaylist(CustomPlaylist(name = name)).await()
+    suspend fun renamePlaylist(playlistId: String, name: String): String? =
+        playlistManager.renamePlaylist(playlistId, name).await()
     fun deletePlaylist(playlistId: String) = playlistManager.deletePlaylist(playlistId)
     fun movePlaylists(from: Int, to: Int) = playlistManager.movePlaylists(from, to)
 

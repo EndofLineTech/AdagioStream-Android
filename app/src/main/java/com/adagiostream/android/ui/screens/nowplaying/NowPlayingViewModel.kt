@@ -24,6 +24,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -214,13 +215,15 @@ class NowPlayingViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     init {
+        // Latest only, as iOS ShortEPGLoader: a new channel cancels the old guide request, and
+        // track info starts first, so neither waits on a slow guide (beads_adagio-b4ud).
         viewModelScope.launch {
-            vlcPlayer.currentChannel.collect { channel ->
+            vlcPlayer.currentChannel.collectLatest { channel ->
                 if (channel != null) {
+                    accountManager.startTrackMetadataPolling(channel)
                     if (channel.xtreamStreamId != null) {
                         accountManager.loadXtreamEPGForChannel(channel)
                     }
-                    accountManager.startTrackMetadataPolling(channel)
                 } else {
                     accountManager.stopTrackMetadataPolling()
                 }

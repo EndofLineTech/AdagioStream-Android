@@ -193,8 +193,11 @@ class CarResumeTest {
 
     private fun getIn() { connect(AUTO_PACKAGE); car(true) }
 
-    private fun resumption(pkg: String = "com.android.systemui", from: MediaSession.ControllerInfo = controller(pkg)) =
-        callback.onPlaybackResumption(session(pkg), from).also { settle() }
+    private fun resumption(
+        pkg: String = "com.android.systemui",
+        from: MediaSession.ControllerInfo = controller(pkg),
+        isForPlayback: Boolean = true,
+    ) = callback.onPlaybackResumption(session(pkg), from, isForPlayback).also { settle() }
 
     private fun refuseForeground() = shadowOf(service).setThrowInStartForeground(IllegalStateException("not allowed"))
 
@@ -211,13 +214,15 @@ class CarResumeTest {
     @Test
     fun `only an unblocked attempt with a setting and a target plays`() {
         val bools = listOf(false, true)
-        for (setting in CarResume.entries) for (target in bools) for (loaded in bools) for (call in bools) for (tried in bools) {
-            val expected = setting != CarResume.OFF && target && !loaded && !call && !tried
-            assertEquals(
-                "$setting target=$target loaded=$loaded call=$call tried=$tried",
-                expected,
-                shouldResumeInCar(setting, target, loaded, call, tried),
-            )
+        for (setting in CarResume.entries) for (target in bools) for (loaded in bools) for (call in bools) {
+            for (startup in bools) {
+                val expected = (setting != CarResume.OFF || startup) && target && !loaded && !call
+                assertEquals(
+                    "$setting startup=$startup target=$target loaded=$loaded call=$call",
+                    expected,
+                    shouldResumeInCar(setting, startup, target, loaded, call),
+                )
+            }
         }
     }
 
@@ -306,6 +311,64 @@ class CarResumeTest {
         verify { wrapper.playStartupStation(jazz, any()) }
     }
 
+    // ---- the startup station: the car's only, once, cancellable, never a crash (beads_adagio-4he5) ----
+
+    @Test
+    fun `the startup station plays in the car with the setting off`() {
+        settings = AppSettings(startupStreamID = "x:1")
+        load(); getIn()
+        verify(exactly = 1) { wrapper.playStartupStation(jazz, any()) }
+    }
+
+    @Test
+    fun `only the car starts the startup station, once per connection`() {
+        settings = AppSettings(startupStreamID = "x:1")
+        val others = listOf(
+            "com.adagiostream.android", "com.android.systemui", "com.google.android.wearable.app",
+            "com.google.android.apps.maps", "com.waze",
+        )
+        load()
+        others.forEach(::connect)
+        assertNothingPlayed("no car")
+        car(true) // the phone is in a car, but there another app is on
+        others.forEach(::connect)
+        assertNothingPlayed("not opened in the car")
+        connect(AUTO_PACKAGE)
+        verify(exactly = 1) { wrapper.playStartupStation(jazz, any()) }
+
+        source.value = null // the user stops it
+        others.forEach(::connect)
+        connect(AUTO_PACKAGE)
+        verify(exactly = 1) { wrapper.playStartupStation(any(), any()) }
+    }
+
+    @Test
+    fun `a pause or stop ends the startup station's wait`() {
+        settings = AppSettings(startupStreamID = "x:1")
+        getIn()
+        service.onPlayerHalted(outputGone = false)
+        load()
+        assertNothingPlayed()
+    }
+
+    @Test
+    fun `a startup station that fails to start doesn't crash the app`() {
+        settings = AppSettings(startupStreamID = "x:1")
+        every { wrapper.playStartupStation(any(), any()) } throws IllegalStateException("no player")
+        // Where a coroutine's uncaught exception goes: on a phone, that ends the app.
+        val crashes = mutableListOf<Throwable>()
+        val thread = Thread.currentThread()
+        val before = thread.uncaughtExceptionHandler
+        thread.setUncaughtExceptionHandler { _, e -> crashes += e }
+        try {
+            load(); getIn()
+        } finally {
+            thread.uncaughtExceptionHandler = before
+        }
+        assertEquals(emptyList<Throwable>(), crashes)
+        assertEquals(null, source.value)
+    }
+
     @Test
     fun `a startup station that is gone leaves the setting to act`() {
         settings = AppSettings(startupStreamID = "gone", carResume = CarResume.LAST_PLAYED)
@@ -379,30 +442,86 @@ class CarResumeTest {
 
     @Test
     fun `nothing starts during a call`() {
-        settings = AppSettings(carResume = CarResume.LAST_PLAYED)
         last = LastPlayed.Channel("x:1")
         val audio = RuntimeEnvironment.getApplication().getSystemService(AudioManager::class.java)
         load()
-        for (mode in listOf(AudioManager.MODE_RINGTONE, AudioManager.MODE_IN_CALL, AudioManager.MODE_IN_COMMUNICATION)) {
-            audio.mode = mode
-            getIn(); car(false)
-            assertNothingPlayed("mode $mode")
+        for (s in listOf(AppSettings(carResume = CarResume.LAST_PLAYED), AppSettings(startupStreamID = "x:2"))) {
+            settings = s
+            for (mode in listOf(AudioManager.MODE_RINGTONE, AudioManager.MODE_IN_CALL, AudioManager.MODE_IN_COMMUNICATION)) {
+                audio.mode = mode
+                getIn(); car(false)
+                assertNothingPlayed("$s mode $mode")
+            }
         }
     }
 
     @Test
-    fun `what the user starts while the channels load stays`() {
+    fun `what the user starts while the record's accounts load stays`() {
         settings = AppSettings(carResume = CarResume.LAST_PLAYED)
         last = LastPlayed.Audiobook("book")
-        loadedAccounts.value = listOf(abs)
         getIn()
-        assertNothingPlayed("before the channels are there")
+        assertNothingPlayed("before the accounts are there")
         source.value = PlaybackSource.Radio(news)
         load()
         coVerify(exactly = 0) { books.resumeUnasked(any(), any(), any()) }
     }
 
-    // ---- AC5, AC6: only a car, once -----------------------------------------
+    // ---- bounded: start soon or not at all (beads_adagio-wkco) ---------------
+
+    @Test
+    fun `a book or music does not wait for the channels`() {
+        settings = AppSettings(carResume = CarResume.LAST_PLAYED)
+        loadedAccounts.value = listOf(navidrome, abs) // the IPTV provider never answers
+        last = LastPlayed.Audiobook("book")
+        getIn()
+        coVerify(exactly = 1) { books.resumeUnasked(abs, "book", null) }
+
+        car(false)
+        source.value = null
+        last = LastPlayed.LibraryTrack(songs, 1, 42_000, "Album")
+        getIn()
+        verify(exactly = 1) { music.playAlbum(songs, 1, any(), "Album", 42_000) }
+    }
+
+    @Test
+    fun `a car resume that can't find its target in 20 seconds plays nothing later`() {
+        for ((name, setting) in listOf(
+            "last played" to AppSettings(carResume = CarResume.LAST_PLAYED),
+            "specific" to AppSettings(carResume = CarResume.SPECIFIC_STATION, carResumeStation = CarResumeStation("x:2", "News")),
+            "startup, setting off" to AppSettings(startupStreamID = "x:1"),
+            "startup over a book" to AppSettings(startupStreamID = "x:1", carResume = CarResume.LAST_PLAYED),
+        )) {
+            settings = setting
+            last = if (name == "startup over a book") LastPlayed.Audiobook("book") else LastPlayed.Channel("x:1")
+            loadedChannels.value = emptyList()
+            firstLoad = CompletableDeferred()
+            getIn()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(19))
+            assertNothingPlayed(name)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+            load()
+            assertNothingPlayed(name)
+            car(false)
+        }
+    }
+
+    @Test
+    fun `a hidden startup station is no startup station`() {
+        settings = AppSettings(startupStreamID = hidden.id)
+        last = LastPlayed.Channel("x:2")
+        load(); getIn(); car(false)
+        assertNothingPlayed("setting off")
+
+        settings = AppSettings(startupStreamID = hidden.id, carResume = CarResume.LAST_PLAYED)
+        getIn()
+        verify(exactly = 1) { wrapper.play(news) }
+        verify(exactly = 0) { wrapper.playStartupStation(any(), any()) }
+        car(false)
+        source.value = null
+        assertEquals("the car's play", "x:2", resumption(AUTO_PACKAGE).now().mediaItems.single().mediaId)
+    }
+
+        // ---- AC5, AC6: only a car, once -----------------------------------------
 
     @Test
     fun `the app, a watch or a headset never triggers it`() {
@@ -558,7 +677,35 @@ class CarResumeTest {
         assertEquals(PlaybackSource.Radio(news), source.value)
     }
 
-    // ---- a play request that is no longer wanted ----------------------------
+    // ---- the phone never starts by itself (beads_adagio-wkco) ---------------
+
+    /** After a reboot System UI asks only what to show, with a media button receiver. */
+    @Test
+    fun `a resumption that is only for the metadata starts nothing`() {
+        load()
+        for (entry in listOf(LastPlayed.Channel("x:1"), LastPlayed.Audiobook("book"), LastPlayed.LibraryTrack(songs, 0))) {
+            last = entry
+            assertTrue("$entry", resumption(isForPlayback = false).now().mediaItems.isEmpty())
+            settings = AppSettings(carResume = CarResume.LAST_PLAYED, startupStreamID = "x:1")
+            car(true)
+            assertTrue("$entry", resumption(AUTO_PACKAGE, isForPlayback = false).now().mediaItems.isEmpty())
+            car(false)
+            settings = AppSettings()
+        }
+        assertNothingPlayed()
+        verify(exactly = 0) { wrapper.resume() }
+    }
+
+    @Test
+    fun `the notification put up for a play goes when nothing is found to play`() {
+        service.onStartCommand(null, 0, 1)
+        assertTrue(shadowOf(service).lastForegroundNotification != null)
+        load()
+        assertTrue(resumption().now().mediaItems.isEmpty())
+        assertTrue(shadowOf(service).isForegroundStopped)
+    }
+
+        // ---- a play request that is no longer wanted ----------------------------
 
     @Test
     fun `a waiting play request gives up when the listener does, or after 20 seconds`() {

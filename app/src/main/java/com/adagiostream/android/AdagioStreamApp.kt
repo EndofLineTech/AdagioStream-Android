@@ -36,6 +36,8 @@ class AdagioStreamApp : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         DebugLogger.init(this)
+        // Before anything logs, also to logcat or in a crash (i950).
+        persistenceService.rememberStoredSecrets()
         // Enable logging from process start — SettingsViewModel re-applies this
         // later, but anything logged before the UI spins up (startup download
         // kick, service starts) was previously lost (beads_adagio-0wj).

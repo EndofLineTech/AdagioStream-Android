@@ -13,14 +13,29 @@ object UrlSanitizer {
     /** Too short or common to look for inside longer names (`host=`, `latest=`). */
     private val shortLoginParams = listOf("mac", "pw", "login", "usr", "user_name", "sid", "session", "hash", "st", "jwt")
 
-    private val queryParamPattern = Regex(
-        """((?:${loginParams.joinToString("|")}|(?<![A-Za-z0-9])(?:${shortLoginParams.joinToString("|")}))=)[^&\s]+""",
-        RegexOption.IGNORE_CASE,
-    )
+    /** The end of a login parameter's name: any of [loginParams], or one of [shortLoginParams] not after a letter or digit. */
+    private val loginName =
+        """(?:${loginParams.joinToString("|", transform = Regex::escape)}|(?<![A-Za-z0-9])(?:${shortLoginParams.joinToString("|", transform = Regex::escape)}))"""
 
-    /** Whether a query parameter [name] holds a login, as the cleaner reads it. */
-    fun isLoginParam(name: String): Boolean =
-        name.lowercase().let { n -> loginParams.any { n.endsWith(it) } || n in shortLoginParams }
+    private val queryParamPattern = Regex("""($loginName=)[^&\s]+""", RegexOption.IGNORE_CASE)
+
+    private val loginParamName = Regex(""".*$loginName""", RegexOption.IGNORE_CASE)
+
+    /** A login name itself, also after a symbol (`x_sid`, `access_token`); not one that only ends in one (`apikey`, `bypass`). */
+    private val exactLoginParamName = Regex("""(?:.*[^A-Za-z0-9])?$loginName""", RegexOption.IGNORE_CASE)
+
+    /** Whether a query parameter [name] holds a login: the same rule as the pattern that hides its value. */
+    fun isLoginParam(name: String): Boolean = loginParamName.matches(name)
+
+    /**
+     * Whether [value] of query parameter [name] is a secret to hide by value: that of a login name however short, but
+     * of a name that only ends in one at least [MIN_KEY] long, as `bypass=true` or `sortkey=name` hold no secret.
+     * ponytail: a long value of such a name (`sortkey=title_asc`) is still hidden; a deny-list if one turns up.
+     */
+    fun isLoginParamValue(name: String, value: String): Boolean =
+        isLoginParam(name) && (value.length >= MIN_KEY || exactLoginParamName.matches(name))
+
+    private const val MIN_KEY = 8
     /**
      * Xtream `/<kind>/<user>/<pass>`, with or without the stream id after it.
      * ponytail: any /live/a/b is blanked, so a CDN path like /live/jazz/x.mp3 loses its two segments; accepted.
@@ -102,8 +117,8 @@ object UrlSanitizer {
     /** JSON's `\/`, escaped any number of times. The lookbehind keeps long backslash runs linear. */
     private val escapedSlashPattern = Regex("""(?<!\\)\\++/""")
 
-    /** JSON's `\u0026` and the like for the characters the patterns here look for: `# % & / : = ? @`. */
-    private val escapedDelimiterPattern = Regex("""(?<!\\)\\++u00(2[356f]|3[adf]|40)""", RegexOption.IGNORE_CASE)
+    /** JSON's `\u0026` and the like for the characters the patterns here look for, `# % & / : = ? @`, and Gson's `' < >`. */
+    private val escapedDelimiterPattern = Regex("""(?<!\\)\\++u00(2[3567f]|3[acdef]|40)""", RegexOption.IGNORE_CASE)
 
     private val lineBreakPattern = Regex("""[ \t]*+(?:\r\n|\r|\n)[ \t]*+""")
 
@@ -130,9 +145,23 @@ object UrlSanitizer {
      * JSON's escaped slashes and delimiters are always written plainly.
      * [cutOff]: the text was cut short (a limited read), so its last line group is hidden like a long run's.
      */
-    fun redact(text: String, cutOff: Boolean = false): String = hideOnFailure {
+    fun redact(text: String, cutOff: Boolean = false): String = clean(text, cutOff, null)
+
+    /** As [redact], and the saved secrets hidden by value too: for a log only, never for what a screen or export shows. */
+    fun redactLog(text: String, cutOff: Boolean = false): String = clean(text, cutOff, secrets)
+
+    /**
+     * A log line cleaner for [values] alone, which leaves what [redactLog] hides as it is: a line with none of them is
+     * kept as it is, any other is cleaned whole.
+     */
+    fun logCleaner(values: Collection<String>): (String) -> String {
+        val given = Secrets.of(values) ?: return { it }
+        return { line -> if (given.foundIn(line)) clean(line, false, given) else line }
+    }
+
+    private fun clean(text: String, cutOff: Boolean, secrets: Secrets?): String = hideOnFailure {
         val cut = text.length > MAX_TEXT
-        redact(hideLongRuns(if (cut) text.take(MAX_TEXT) else text, cutOff || cut), 0)
+        redact(hideLongRuns(if (cut) text.take(MAX_TEXT) else text, cutOff || cut), 0, secrets)
     }
 
     /**
@@ -153,22 +182,63 @@ object UrlSanitizer {
 
     private const val HIDDEN = "(hidden)"
 
-    /** The saved accounts' secrets, as one alternation; null if none. Set by the account store, read by every clean. */
+    /** The saved accounts' secrets; null if none. Set by the account store, read by every log clean. */
     @Volatile
-    private var secretPattern: Regex? = null
+    private var secrets: Secrets? = null
 
     /**
-     * Cleaning by value, ahead of the patterns: every one of [values] is hidden wherever it stands as a whole word, as
-     * written, URL-encoded or JSON-escaped. Replaces the previous set. Shorter than [MIN_SECRET] is left to the
-     * patterns: hiding every `ab` would garble the log for a secret that guards nothing.
+     * Cleaning by value, for the log: every one of [values] is hidden wherever it stands as a whole word, as written,
+     * URL-encoded or JSON-escaped. Replaces the previous set. Shorter than [MIN_SECRET] is left to the patterns:
+     * hiding every `ab` would garble the log for a secret that guards nothing.
      */
     fun rememberSecrets(values: Collection<String>) {
-        val forms = values.filter { it.length >= MIN_SECRET }.flatMap { s ->
-            val encoded = URLEncoder.encode(s, "UTF-8")
-            listOf(s, encoded, encoded.replace("+", "%20"), s.replace("\\", "\\\\").replace("\"", "\\\""))
-        }.distinct().sortedByDescending { it.length }
-        secretPattern = if (forms.isEmpty()) null else Regex(forms.joinToString("|", "(?<![A-Za-z0-9])(?:", ")(?![A-Za-z0-9])") { Regex.escape(it) })
+        secrets = Secrets.of(values)
     }
+
+    /**
+     * [beforePatterns]: the forms with a symbol or space in them, hidden first, as a pattern could hide only part of
+     * one. [afterPatterns]: the words (`live`, `token`, `hunter2`), hidden last, so that a key word still gives the
+     * patterns their context, and a pattern hides a word whole or not at all.
+     */
+    private class Secrets(val beforePatterns: Regex?, val afterPatterns: Regex?) {
+        fun foundIn(text: String) = beforePatterns?.containsMatchIn(text) == true || afterPatterns?.containsMatchIn(text) == true
+
+        companion object {
+            fun of(values: Collection<String>): Secrets? {
+                val forms = values.filter { it.length >= MIN_SECRET }.flatMap { s ->
+                    val encoded = URLEncoder.encode(s, "UTF-8")
+                    listOf(s, encoded, encoded.replace("+", "%20"), s.replace("\\", "\\\\").replace("\"", "\\\""))
+                }.distinct().sortedByDescending { it.length }
+                if (forms.isEmpty()) return null
+                val (words, others) = forms.partition { form -> form.all { it.isLetterOrDigit() || it == '_' } }
+                return Secrets(secretAlternation(others), secretAlternation(words))
+            }
+        }
+    }
+
+    /**
+     * A whole word where it starts or ends with a letter or digit: not after one, unless that is a JSON escape's
+     * (`\nhunter2`), and not before one. [forms] longest first, so a longer secret wins over a shorter one it starts
+     * with (alternation takes the first that matches, not the longest).
+     * One [WORD_START] for all forms that start with a letter or digit, not one per form: checked at every char, it
+     * made 200 forms over 2 MB take 14 s. Each form keeps its own end check, in the same order, and the two groups never
+     * match at the same place (one starts with a letter or digit, the other not), so the same text is hidden.
+     */
+    internal fun secretAlternation(forms: List<String>): Regex? {
+        if (forms.isEmpty()) return null
+        fun alternatives(group: List<String>) = group.joinToString("|") { form ->
+            Regex.escape(form) + if (form.last().isLetterOrDigit()) "(?![A-Za-z0-9])" else ""
+        }
+        val (words, symbols) = forms.partition { it.first().isLetterOrDigit() }
+        return Regex(
+            listOfNotNull(
+                words.takeIf { it.isNotEmpty() }?.let { "$WORD_START(?:${alternatives(it)})" },
+                symbols.takeIf { it.isNotEmpty() }?.let { alternatives(it) },
+            ).joinToString("|"),
+        )
+    }
+
+    private const val WORD_START = """(?:(?<![A-Za-z0-9])|(?<=\\[nrtbf])|(?<=\\u[0-9A-Fa-f]{4}))"""
 
     private const val MIN_SECRET = 4
 
@@ -213,19 +283,20 @@ object UrlSanitizer {
 
     private const val MAX_DECODE_DEPTH = 3
 
-    private fun redact(text: String, depth: Int): String {
-        val plain = redactPlain(hideSplitLogins(hideSecrets(unescapeJson(text)), depth))
+    private fun redact(text: String, depth: Int, secrets: Secrets?): String {
+        val beforePatterns = hide(secrets?.beforePatterns, unescapeJson(text))
+        val plain = hide(secrets?.afterPatterns, redactPlain(hideSplitLogins(beforePatterns, depth, secrets)))
         if (depth >= MAX_DECODE_DEPTH || '%' !in plain) return plain
         return tokenPattern.replace(plain) { m ->
             val token = m.value
             val decoded = if ('%' in token) percentDecode(token) else token
             if (decoded == token) return@replace token
-            val redacted = redact(decoded, depth + 1)
+            val redacted = redact(decoded, depth + 1, secrets)
             if (redacted == decoded) token else redacted
         }
     }
 
-    private fun hideSecrets(text: String): String = secretPattern?.replace(text, "****") ?: text
+    private fun hide(secret: Regex?, text: String): String = secret?.replace(text, "****") ?: text
 
     private fun unescapeJson(text: String): String {
         if ('\\' !in text) return text
@@ -234,11 +305,11 @@ object UrlSanitizer {
     }
 
     /** Lines are redacted first, so joining them can only hide more. Joined only if that did. */
-    private fun hideSplitLogins(text: String, depth: Int): String {
+    private fun hideSplitLogins(text: String, depth: Int, secrets: Secrets?): String {
         if ('\n' !in text && '\r' !in text) return text
         return splitTextPattern.replace(text) { m ->
-            val joined = m.value.split(lineBreakPattern).joinToString("") { redact(it, depth) }
-            val redacted = redact(joined, depth)
+            val joined = m.value.split(lineBreakPattern).joinToString("") { redact(it, depth, secrets) }
+            val redacted = redact(joined, depth, secrets)
             if (redacted == joined) m.value else redacted
         }
     }

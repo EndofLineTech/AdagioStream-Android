@@ -29,7 +29,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -64,13 +68,17 @@ class PodcastEpisodeListViewModel @Inject constructor(
      * Only the ABS account's own rows (beads_adagio-aqd3): another account's copy
      * is not this one's to play or delete.
      */
+    @OptIn(ExperimentalCoroutinesApi::class)
     val downloadStates: StateFlow<Map<String, DownloadUiState>> =
-        combine(accountRepository.accounts, downloadActions.observeAll()) { accounts, rows ->
-            val accountId = accounts.firstOrNull { it.isEnabled && it.type is AccountType.Audiobookshelf }?.id
-            val prefix = AudiobookDownloadManager.episodeRecordId(itemId, "")
-            rows.filter { it.accountId == accountId && it.id.startsWith(prefix) }
-                .associate { it.id.removePrefix(prefix) to it.status.toUiState() }
-        }
+        accountRepository.accounts
+            .map { accounts -> accounts.firstOrNull { it.isEnabled && it.type is AccountType.Audiobookshelf }?.id }
+            .distinctUntilChanged()
+            // This show's rows only, not the whole table on every write (beads_adagio-grgw).
+            .flatMapLatest { accountId -> accountId?.let { downloadActions.observeShowEpisodes(it, itemId) } ?: flowOf(emptyList()) }
+            .map { rows ->
+                val prefix = AudiobookDownloadManager.episodeRecordId(itemId, "")
+                rows.associate { it.id.removePrefix(prefix) to it.status.toUiState() }
+            }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     private val _api = MutableStateFlow<AudiobookshelfApi?>(null)

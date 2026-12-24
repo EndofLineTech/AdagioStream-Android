@@ -51,6 +51,7 @@ import com.adagiostream.android.service.navidrome.Track
 import com.adagiostream.android.service.persistence.LastPlayed
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.account.AccountManager
+import com.adagiostream.android.service.download.AudiobookDownloadManager
 import com.adagiostream.android.service.audiobookshelf.AbsEpisode
 import com.adagiostream.android.service.audiobookshelf.AbsLibrary
 import com.adagiostream.android.service.audiobookshelf.AbsLibraryItem
@@ -92,6 +93,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.TimeoutCancellationException
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -110,6 +112,7 @@ class AudioPlaybackService : MediaLibraryService() {
     @Inject lateinit var audiobookPlaybackLauncher: AudiobookPlaybackLauncher
     @Inject lateinit var podcastPlaybackLauncher: PodcastPlaybackLauncher
     @Inject lateinit var carConnection: CarConnection
+    @Inject lateinit var audiobookDownloadManager: AudiobookDownloadManager
 
     @VisibleForTesting internal var mediaLibrarySession: MediaLibrarySession? = null
     @VisibleForTesting internal var sessionPlayer: VLCSessionPlayer? = null
@@ -229,7 +232,7 @@ class AudioPlaybackService : MediaLibraryService() {
         // multi-file book ends, the coordinator loads the next file on the timeline.
         vlcPlayerWrapper.onAudiobookFileEnded = { audiobookPlaybackCoordinator.onFileEnded() }
         buildSession()
-        DebugLogger.log("MediaLibrarySession built, session=$mediaLibrarySession", AUTO)
+        DebugLogger.log("MediaLibrarySession built: ${mediaLibrarySession != null}", AUTO)
 
         // Refresh the lists in the car whose content changed (debounced to batch rapid changes during init).
         // Media3 only passes it on to a controller that has that list open.
@@ -257,6 +260,7 @@ class AudioPlaybackService : MediaLibraryService() {
         }
 
         refreshRootWhenAccountsProblemChanges()
+        watchDownloadCovers()
 
         // Reactive browse tree updates for dynamic subtitle data (ESPN scores, SXM tracks, EPG)
         serviceScope.launch {
@@ -469,26 +473,35 @@ class AudioPlaybackService : MediaLibraryService() {
      */
     private fun resumeInCar() {
         if (!isOpenInCar || !carConnection.tryResume()) return
+        val askedAtMs = SystemClock.elapsedRealtime()
         carResumeJob = serviceScope.launch {
             try {
-                val settings = persistenceService.loadSettings()
-                if (settings.carResume == CarResume.OFF) return@launch
-                accountManager.channels.awaitLoaded()
-                val target = carTarget(settings)
-                val isInCall = getSystemService(AudioManager::class.java).mode != AudioManager.MODE_NORMAL
-                val plays = shouldResumeInCar(
-                    settings.carResume,
-                    targetExists = target.plan != ResumptionPolicy.Plan.NothingToResume,
-                    somethingLoaded = isSomethingLoaded(),
-                    isInCall = isInCall,
-                    alreadyTried = false, // checked above: this is the one attempt
-                )
-                DebugLogger.log("Car resume (${settings.carResume}): plays=$plays, ${target.plan::class.simpleName}, inCall=$isInCall", AUTO)
-                if (plays) start(target)
+                // Soon or not at all: not minutes into the drive, with a provider that doesn't answer (wkco).
+                withTimeout(PLAY_REQUEST_LIMIT_MS) { resumeInCarNow(askedAtMs) }
             } catch (e: Exception) {
+                if (e is CancellationException && e !is TimeoutCancellationException) throw e // a pause, or the car left
                 DebugLogger.log("Car resume failed: ${e::class.simpleName}", AUTO)
             }
         }
+    }
+
+    /** Waits only for what the target needs: a book or music doesn't wait for the channels. */
+    private suspend fun resumeInCarNow(askedAtMs: Long) {
+        val settings = persistenceService.loadSettings()
+        if (settings.carResume == CarResume.OFF && settings.startupStreamID == null) return
+        val target = carTarget(settings)
+        // The timeout's clock stops in deep sleep.
+        if (SystemClock.elapsedRealtime() - askedAtMs >= PLAY_REQUEST_LIMIT_MS) return
+        val isInCall = getSystemService(AudioManager::class.java).mode != AudioManager.MODE_NORMAL
+        val plays = shouldResumeInCar(
+            settings.carResume,
+            isStartup = target.isStartup,
+            targetExists = target.plan != ResumptionPolicy.Plan.NothingToResume,
+            somethingLoaded = isSomethingLoaded(),
+            isInCall = isInCall,
+        )
+        DebugLogger.log("Car resume (${settings.carResume}): plays=$plays, ${target.plan::class.simpleName}, inCall=$isInCall", AUTO)
+        if (plays) start(target)
     }
 
     /** What to start, and how: see [start]. */
@@ -501,7 +514,7 @@ class AudioPlaybackService : MediaLibraryService() {
     private suspend fun carTarget(settings: AppSettings): Target {
         settings.startupStreamID?.let { id ->
             accountManager.channels.awaitLoaded()
-            accountManager.channels.value.find { it.id == id }?.let {
+            accountManager.visibleChannels.find { it.id == id }?.let {
                 return Target(ResumptionPolicy.Plan.ResumeChannel(it), isStartup = true)
             }
         }
@@ -652,7 +665,7 @@ class AudioPlaybackService : MediaLibraryService() {
         mediaLibrarySession?.release()
         mediaLibrarySession = MediaLibrarySession.Builder(this, sessionPlayer, LibraryCallback())
             .build()
-        DebugLogger.log("buildSession() - session created: token=${mediaLibrarySession?.token}", AUTO)
+        DebugLogger.log("buildSession() - session created", AUTO)
 
         // Use our pre-created "playback" channel + ID so Media3's MediaStyle notification
         // replaces the placeholder posted in onStartCommand (instead of racing on a different channel).
@@ -797,6 +810,11 @@ class AudioPlaybackService : MediaLibraryService() {
         return START_STICKY
     }
 
+    /** The notification [onStartCommand] put up for a play that found nothing: it would stay, idle (wkco). */
+    private fun dropIdleNotification() {
+        if (!isSomethingLoaded()) ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+    }
+
     /** Puts up the notification. Returns false if Android refuses, from the background. */
     private fun startInForeground(): Boolean {
         val notificationBuilder = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
@@ -816,7 +834,7 @@ class AudioPlaybackService : MediaLibraryService() {
             DebugLogger.log("Foreground service started", AUTO)
             true
         } catch (e: IllegalStateException) {
-            DebugLogger.log("Foreground refused: ${e.message}", AUTO)
+            DebugLogger.log("Foreground refused: ${e.javaClass.simpleName}", AUTO)
             false
         }
     }
@@ -835,6 +853,7 @@ class AudioPlaybackService : MediaLibraryService() {
     override fun onDestroy() {
         DebugLogger.log("onDestroy() - releasing session and cancelling scope", AUTO)
         carConnection.detach()
+        vlcPlayerWrapper.onHalt = {} // the player outlives this service
         serviceScope.cancel()
         sessionPlayer?.stopWatching()
         mediaLibrarySession?.run {
@@ -913,23 +932,7 @@ class AudioPlaybackService : MediaLibraryService() {
 
             if (session.isAutoCompanionController(controller)) {
                 isOpenInCar = true
-                resumeInCar()
-            }
-
-            // Auto-play startup stream on Android Auto connect if nothing is playing
-            if (vlcPlayerWrapper.playbackSource.value == null) {
-                serviceScope.launch {
-                    accountManager.awaitInitialLoad()
-                    val settings = persistenceService.loadSettings()
-                    val startupId = settings.startupStreamID
-                    if (startupId != null) {
-                        val channel = accountManager.channels.value.find { it.id == startupId }
-                        if (channel != null && !isSomethingLoaded()) {
-                            DebugLogger.log("onConnect() - auto-playing startup channel: id=${channel.id}", AUTO)
-                            start(Target(ResumptionPolicy.Plan.ResumeChannel(channel), isStartup = true))
-                        }
-                    }
-                }
+                resumeInCar() // the startup station too: only the car's, once per connection (beads_adagio-4he5)
             }
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
                 .buildUpon()
@@ -1039,7 +1042,7 @@ class AudioPlaybackService : MediaLibraryService() {
             mediaItems: List<MediaItem>,
         ): ListenableFuture<List<MediaItem>> {
             DebugLogger.log("onAddMediaItems() - ${mediaItems.size} item(s) from ${controller.packageName}", AUTO)
-            mediaItems.forEach { DebugLogger.log("  mediaId=${it.mediaId}, uri=${UrlSanitizer.address(it.localConfiguration?.uri?.toString())}", AUTO) }
+            mediaItems.forEach { DebugLogger.log("  mediaId=${browseIdForLog(it.mediaId)}, uri=${UrlSanitizer.address(it.localConfiguration?.uri?.toString())}", AUTO) }
 
             val future = SettableFuture.create<List<MediaItem>>()
             var answer = mediaItems // until something is found
@@ -1066,12 +1069,18 @@ class AudioPlaybackService : MediaLibraryService() {
             return future
         }
 
-        @Deprecated("Deprecated in Media3", ReplaceWith("onPlaybackResumption(mediaSession, controller)"))
         override fun onPlaybackResumption(
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
+            isForPlayback: Boolean,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
-            DebugLogger.log("onPlaybackResumption() - from ${controller.packageName}", AUTO)
+            DebugLogger.log("onPlaybackResumption() - from ${controller.packageName}, forPlayback=$isForPlayback", AUTO)
+            // Only what to show, such as after a reboot: the phone never starts by itself (wkco).
+            // ponytail: shows no item; build the last played's item without starting it if System UI should show one.
+            if (!isForPlayback) {
+                dropIdleNotification()
+                return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0L))
+            }
             val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
             val askedAtMs = SystemClock.elapsedRealtime()
             var answer = MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0L)
@@ -1101,6 +1110,7 @@ class AudioPlaybackService : MediaLibraryService() {
             // (lock screen / BT / Auto) forever — however this ends, it is answered.
             job.invokeOnCompletion {
                 playRequests -= job
+                if (answer.mediaItems.isEmpty()) dropIdleNotification()
                 sessionPlayer?.ignoresPlay = answer.mediaItems.isEmpty()
                 try {
                     future.set(answer) // Media3 plays inside this call
@@ -1116,7 +1126,7 @@ class AudioPlaybackService : MediaLibraryService() {
             browser: MediaSession.ControllerInfo,
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<MediaItem>> {
-            DebugLogger.log("onGetLibraryRoot() - browser: pkg=${browser.packageName}, uid=${browser.uid}, params=$params", AUTO)
+            DebugLogger.log("onGetLibraryRoot() - browser: pkg=${browser.packageName}, uid=${browser.uid}, recent=${params?.isRecent}, offline=${params?.isOffline}, suggested=${params?.isSuggested}", AUTO)
             val root = MediaItem.Builder()
                 .setMediaId(ROOT_ID)
                 .setMediaMetadata(
@@ -1436,7 +1446,7 @@ class AudioPlaybackService : MediaLibraryService() {
                                     )
                                 }
                             } catch (e: Exception) {
-                                DebugLogger.log("Music playlist track fetch failed [$playlistId]: ${e.message}", AUTO)
+                                DebugLogger.log("Music playlist track fetch failed [$playlistId]: ${e.javaClass.simpleName}", AUTO)
                             }
                         }
                     }
@@ -1645,7 +1655,7 @@ class AudioPlaybackService : MediaLibraryService() {
                     mediaLibrarySession?.notifyChildrenChanged(controller, mediaId, items.size, null)
                 }
             } catch (e: Exception) {
-                DebugLogger.log("Music $label pre-fetch failed: ${e.message}", AUTO)
+                DebugLogger.log("Music $label pre-fetch failed: ${e.javaClass.simpleName}", AUTO)
             }
         }
     }
@@ -1864,6 +1874,22 @@ class AudioPlaybackService : MediaLibraryService() {
         }
     }
 
+    /** Downloads' saved covers, by account and book or show; see [absCoverArtUri] (beads_adagio-7jhi). */
+    @Volatile private var downloadCovers = emptyMap<Pair<String, String>, String>()
+
+    /**
+     * Keeps [downloadCovers] up to date, and ends the cover addresses of downloads that are gone, also with their
+     * account. ponytail: while this service runs; one started later ends them on its first list.
+     */
+    @VisibleForTesting internal fun watchDownloadCovers() {
+        serviceScope.launch {
+            audiobookDownloadManager.observeCovers().collect { covers ->
+                downloadCovers = covers
+                CoverProvider.keepDownloadCovers(covers.values)
+            }
+        }
+    }
+
     private fun notifyChildrenChangedAll(parentId: String, itemCount: Int) {
         val controllers = mediaLibrarySession?.connectedControllers ?: emptyList()
         controllers.forEach { controller ->
@@ -1892,9 +1918,13 @@ class AudioPlaybackService : MediaLibraryService() {
         mediaLibrarySession?.sendError(SessionError(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, message))
     }
 
-    /** Cover [Uri] for an ABS library item, without the access token; see [CoverProvider]. */
+    /**
+     * Cover [Uri] for an ABS book or show, without the access token; see [CoverProvider]. A download's saved cover
+     * when the listing account has one, so it shows offline too; the server's otherwise (beads_adagio-7jhi).
+     */
     private fun absCoverArtUri(itemId: String): Uri? =
-        absApi?.coverUrl(itemId)?.let { CoverProvider.uriFor(it.toString()) }
+        (absAccountId()?.let { downloadCovers[it to itemId] } ?: absApi?.coverUrl(itemId)?.toString())
+            ?.let(CoverProvider::uriFor)
 
     /**
      * Persists [source]'s queue/index/current position as the last-played

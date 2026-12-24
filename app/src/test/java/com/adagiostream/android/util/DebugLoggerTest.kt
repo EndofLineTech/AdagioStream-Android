@@ -8,6 +8,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.shadows.ShadowLog
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
@@ -93,6 +94,33 @@ class DebugLoggerTest {
         }
     }
 
+    /**
+     * beads_adagio-p1bk: no log line names a channel today (ids only), but every line goes through redactLog, so a
+     * channel name an older build gave a shared stream, its address with the login, is logged without the login.
+     */
+    @Test
+    fun `a channel name holding a stream's login is logged without it (p1bk)`() {
+        val context = RuntimeEnvironment.getApplication()
+        DebugLogger.init(context)
+        val file = File(context.filesDir, "adagiostream-debug.log").apply { delete() }
+        DebugLogger.isEnabled = true
+        try {
+            val names = listOf(
+                "http://dave:pw7secret@tv.example/live/1.ts", "dave:pw7secret@tv.example",
+                "http://tv.example/get.php?username=dave&password=pw7secret",
+            )
+            names.forEach { DebugLogger.log("channel name=$it") }
+            DebugLogger.log("done")
+            val until = System.currentTimeMillis() + 5_000
+            while (!(file.exists() && file.readText().contains("done")) && System.currentTimeMillis() < until) Thread.sleep(20)
+            val text = file.readText()
+            assertEquals(text, 3, Regex("channel name=").findAll(text).count())
+            for (secret in listOf("dave", "pw7secret")) assertFalse(text, text.contains(secret))
+        } finally {
+            DebugLogger.isEnabled = false
+        }
+    }
+
     @Test
     fun `the previous crash handler is called even when the crash can't be cleaned or logged, and is wrapped once (ywu3)`() {
         val original = Thread.getDefaultUncaughtExceptionHandler()
@@ -138,10 +166,117 @@ class DebugLoggerTest {
         var level: Throwable = IllegalStateException("bottom")
         repeat(10) { val up = IllegalStateException("level $it"); repeat(10) { up.addSuppressed(level) }; level = up }
         val top = RuntimeException("token=tok999").apply { addSuppressed(level) }
-        DebugLogger.withoutLogins(top)
+        assertEquals("java.lang.RuntimeException: token=****", DebugLogger.withoutLogins(top).toString())
 
         // Many distinct ones: kept within a budget.
         val wide = RuntimeException("token=tok999").apply { repeat(500) { addSuppressed(IllegalStateException("s$it")) } }
         assertTrue(DebugLogger.withoutLogins(wide).suppressed.size <= 50)
+    }
+
+    @Test
+    fun `a stack for the log has classes and frames but no message, also of causes and suppressed ones (5x0g)`() {
+        val cause = IllegalStateException("http://h/live/alice/s3cret/1.ts")
+        val t = RuntimeException("open My Channel", cause).apply { addSuppressed(Throwable("submitted for Bob's list")) }
+
+        val text = DebugLogger.stackForLog(t)
+
+        for (secret in listOf("alice", "s3cret", "My Channel", "Bob")) assertFalse(text, text.contains(secret))
+        assertTrue(text, text.startsWith("java.lang.RuntimeException\n\tat "))
+        assertTrue(text, text.contains("Caused by: java.lang.IllegalStateException\n"))
+        assertTrue(text, text.contains("Suppressed: java.lang.Throwable\n"))
+        assertTrue(text, text.contains("DebugLoggerTest"))
+        val loop = RuntimeException("a").also { val b = IllegalStateException("b", it); it.initCause(b) }
+        assertTrue(DebugLogger.stackForLog(loop).lines().size < 1_000) // a cause cycle ends
+    }
+
+    @Test
+    fun `logging and clearing never throw into the caller, and say the file was not written (5x0g)`() {
+        val context = RuntimeEnvironment.getApplication()
+        DebugLogger.init(context)
+        val writer = DebugLogger.executor
+        DebugLogger.isEnabled = true
+        try {
+            DebugLogger.executor = java.util.concurrent.Executors.newSingleThreadExecutor().apply { shutdown() }
+            ShadowLog.clear()
+            DebugLogger.log("first")
+            DebugLogger.log("second")
+            DebugLogger.clearLogs()
+            val said = ShadowLog.getLogsForTag("DebugLogger").map { it.msg }
+            assertEquals(said.toString(), 3, said.count { it.contains("not written") })
+            assertTrue(ShadowLog.getLogsForTag("Adagio/GENERAL").any { it.msg == "second" })
+        } finally {
+            DebugLogger.executor = writer
+            DebugLogger.isEnabled = false
+        }
+    }
+
+    @org.junit.After
+    fun forgetSecrets() = UrlSanitizer.rememberSecrets(emptyList())
+
+    @Test
+    fun `the log files are cleaned of secrets about to be forgotten, before a share reads them (i950)`() {
+        val context = RuntimeEnvironment.getApplication()
+        DebugLogger.init(context)
+        val log = File(context.filesDir, "adagiostream-debug.log").apply { writeText("[t] test gone1234 ok\n[t] /live/alice/s3cret/1.ts\n") }
+        val prev = File(context.filesDir, "adagiostream-debug-prev.log").apply { writeText("[t] older gone1234\n") }
+
+        DebugLogger.cleanFiles(UrlSanitizer.logCleaner(listOf("gone1234")))
+        val shared = DebugLogger.shareableLogFile()!!.readText()
+
+        assertEquals("[t] test **** ok\n[t] /live/****/****/1.ts\n", shared)
+        assertEquals("[t] test **** ok\n[t] /live/alice/s3cret/1.ts\n", log.readText())
+        assertEquals("[t] older ****\n", prev.readText())
+        prev.delete()
+    }
+
+    @Test
+    fun `a crash's thread name and long messages are cleaned, the messages within a budget (i950)`() {
+        val context = RuntimeEnvironment.getApplication()
+        DebugLogger.init(context)
+        val log = File(context.filesDir, "adagiostream-debug.log").apply { delete() }
+        UrlSanitizer.rememberSecrets(listOf("thrd5ecret"))
+        DebugLogger.logCrash(Thread("load thrd5ecret ?token=tok999"), RuntimeException("x"))
+        val text = log.readText()
+        assertFalse(text, text.contains("thrd5ecret") || text.contains("tok999"))
+
+        val long = RuntimeException("token=tok999 " + "word ".repeat(3_000))
+        val safe = DebugLogger.withoutLogins(long)
+        assertFalse(safe.toString().contains("tok999"))
+        assertTrue(safe.toString().length < 10_000)
+    }
+
+    private val cleaningCopies = listOf("adagiostream-debug.log.tmp", "adagiostream-debug-prev.log.tmp")
+
+    @Test
+    fun `a log file's copy left by a cut-short clean is deleted at start and by clearing the logs (PR 149)`() {
+        val context = RuntimeEnvironment.getApplication()
+        val copies = cleaningCopies.map { File(context.filesDir, it) }
+        copies.forEach { it.writeText("[t] gone1234") }
+        DebugLogger.init(context)
+        copies.forEach { assertFalse(it.name, it.exists()) }
+
+        copies.forEach { it.writeText("[t] gone1234") }
+        DebugLogger.clearLogs() // also what Delete All My Data calls
+        DebugLogger.shareableLogFile() // after the queued writes
+        copies.forEach { assertFalse(it.name, it.exists()) }
+    }
+
+    @Test
+    fun `every file with log text is kept out of backup, and the cleaning copies out of device transfer too (PR 149)`() {
+        val logs = listOf("adagiostream-debug.log", "adagiostream-debug-prev.log", "adagiostream-debug-share.log")
+        val backup = File("src/main/res/xml/backup_rules.xml").readText()
+        val extraction = File("src/main/res/xml/data_extraction_rules.xml").readText()
+        val cloud = extraction.substringAfter("<cloud-backup>").substringBefore("</cloud-backup>")
+        val transfer = extraction.substringAfter("<device-transfer>").substringBefore("</device-transfer>")
+        for (name in logs + cleaningCopies) {
+            for ((what, rules) in listOf("backup" to backup, "cloud" to cloud)) {
+                assertTrue("$name in $what", rules.contains("<exclude domain=\"file\" path=\"$name\" />"))
+            }
+        }
+        for (name in cleaningCopies) assertTrue(name, transfer.contains("<exclude domain=\"file\" path=\"$name\" />"))
+        for ((what, rules) in listOf("backup" to backup, "cloud" to cloud, "transfer" to transfer)) {
+            val excludes = Regex("path=\"([^\"]+)\"").findAll(rules).map { it.groupValues[1] }.toList()
+            assertEquals("each once in $what", excludes.distinct(), excludes)
+        }
     }
 }

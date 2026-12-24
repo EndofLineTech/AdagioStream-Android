@@ -30,6 +30,7 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.Dispatcher
@@ -80,6 +81,11 @@ class PodcastEpisodeListViewModelTest {
     private val downloadRows = MutableStateFlow<List<AudiobookDownloadEntity>>(emptyList())
     private val downloadActions = mockk<AudiobookDownloadActions>(relaxed = true) {
         every { observeAll() } returns downloadRows
+        every { observeShowEpisodes(any(), any()) } answers {
+            val (accountId, showId) = firstArg<String>() to secondArg<String>()
+            val prefix = AudiobookDownloadManager.episodeRecordId(showId, "")
+            downloadRows.map { rows -> rows.filter { it.accountId == accountId && it.id.startsWith(prefix) } }
+        }
     }
 
     private fun episodeRow(episodeId: String, accountId: String, status: String) = AudiobookDownloadEntity(

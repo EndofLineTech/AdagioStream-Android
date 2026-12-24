@@ -53,7 +53,7 @@ fun CastButton(modifier: Modifier = Modifier) {
                     CastButtonFactory.setUpMediaRouteButton(activityContext, this)
                 }
             } catch (e: Exception) {
-                DebugLogger.log("CastButton: setup failed — ${e.message}", DebugLogger.Category.PLAYER)
+                DebugLogger.log("CastButton: setup failed — ${e.javaClass.simpleName}", DebugLogger.Category.PLAYER)
                 View(activityContext).apply { visibility = View.GONE }
             }
         },

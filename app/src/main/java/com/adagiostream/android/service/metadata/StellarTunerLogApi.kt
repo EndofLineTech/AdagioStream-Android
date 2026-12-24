@@ -53,7 +53,7 @@ class StellarTunerLogApi(
             // word-boundary matching always picks the same station.
             decoded.sortedBy { it.id }.map { MatchableStation(it.name, it.id, it.isNonMusic) }
         } catch (e: Exception) {
-            DebugLogger.log("Failed to fetch STL channels: ${e.message}", DebugLogger.Category.SXM)
+            DebugLogger.log("Failed to fetch STL channels: ${e.javaClass.simpleName}", DebugLogger.Category.SXM)
             null
         }
     }
@@ -83,7 +83,7 @@ class StellarTunerLogApi(
                     .toMap(),
             )
         } catch (e: Exception) {
-            DebugLogger.log("Failed to fetch STL feed: ${e.message}", DebugLogger.Category.SXM)
+            DebugLogger.log("Failed to fetch STL feed: ${e.javaClass.simpleName}", DebugLogger.Category.SXM)
             Result.failure(e)
         }
     }
@@ -127,7 +127,7 @@ class StellarTunerLogApi(
             if (track != null) mergeIntoHistory(stationId, track)
             Result.success(track)
         } catch (e: Exception) {
-            DebugLogger.log("Failed to fetch STL track for $stationId: ${e.message}", DebugLogger.Category.SXM)
+            DebugLogger.log("Failed to fetch STL track for $stationId: ${e.javaClass.simpleName}", DebugLogger.Category.SXM)
             Result.failure(e)
         }
     }

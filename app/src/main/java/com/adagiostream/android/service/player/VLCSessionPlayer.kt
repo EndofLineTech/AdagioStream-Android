@@ -159,7 +159,7 @@ class VLCSessionPlayer(
                 }
 
                 if (prevState != currentPlaybackState) {
-                    DebugLogger.log("VLCSessionPlayer state: $state → media3State=$currentPlaybackState, playWhenReady=$currentPlayWhenReady", AUTO)
+                    DebugLogger.log("VLCSessionPlayer state: ${state::class.simpleName} → media3State=$currentPlaybackState, playWhenReady=$currentPlayWhenReady", AUTO)
                 }
 
                 if (channel != null) {
@@ -424,7 +424,7 @@ class VLCSessionPlayer(
             // If currentMediaItem is stale (e.g. combine flow hasn't caught up), use the
             // actual current channel for the active slot so AA never shows wrong metadata.
             val activeItem = if (item.mediaId == currentChannel.id) item else {
-                DebugLogger.log("getState() - STALE currentMediaItem: item.mediaId=${item.mediaId} vs currentChannel.id=${currentChannel.id}, rebuilding", AUTO)
+                DebugLogger.log("getState() - STALE currentMediaItem: item.mediaId=${browseIdForLog(item.mediaId)} vs currentChannel.id=${currentChannel.id}, rebuilding", AUTO)
                 MediaItem.Builder()
                     .setMediaId(currentChannel.id)
                     .setUri(currentChannel.streamURL)
@@ -441,7 +441,7 @@ class VLCSessionPlayer(
                     .build()
             }
             val meta = activeItem.mediaMetadata
-            DebugLogger.log("getState() - mediaId=${activeItem.mediaId}, artwork=${UrlSanitizer.address(meta.artworkUri?.toString())}", AUTO)
+            DebugLogger.log("getState() - mediaId=${browseIdForLog(activeItem.mediaId)}, artwork=${UrlSanitizer.address(meta.artworkUri?.toString())}", AUTO)
 
             // Build playlist from channel list so Media3 exposes skip next/previous actions
             val channels = vlcWrapper.channelList.value
@@ -504,7 +504,7 @@ class VLCSessionPlayer(
         positionMs: Long,
         seekCommand: Int,
     ): ListenableFuture<*> {
-        DebugLogger.log("handleSeek() - index=$mediaItemIndex, pos=$positionMs, command=$seekCommand, source=${vlcWrapper.playbackSource.value}", AUTO)
+        DebugLogger.log("handleSeek() - index=$mediaItemIndex, pos=$positionMs, command=$seekCommand, source=${vlcWrapper.playbackSource.value?.javaClass?.simpleName}", AUTO)
         ignoresNextPlay = false
 
         // Audiobook (beads_adagio-59p.1.5): next/prev = chapter skip (with the

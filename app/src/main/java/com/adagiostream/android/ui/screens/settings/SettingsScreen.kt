@@ -1252,7 +1252,7 @@ internal fun DebugLogsSection(viewModel: SettingsViewModel) {
                                 }
                                 context.startActivity(Intent.createChooser(shareIntent, "Share Debug Log"))
                             } catch (e: Exception) {
-                                Log.e("SettingsScreen", "Failed to share log", e)
+                                Log.e("SettingsScreen", "Failed to share log: ${e.javaClass.simpleName}")
                                 Toast.makeText(context, "Unable to share log file", Toast.LENGTH_SHORT).show()
                             }
                         }

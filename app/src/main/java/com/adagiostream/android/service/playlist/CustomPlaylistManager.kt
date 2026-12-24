@@ -6,6 +6,7 @@ import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.model.CustomPlaylistEntry
 import com.adagiostream.android.model.CustomPlaylistGroup
+import com.adagiostream.android.service.persistence.oldFavoriteHash
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.unreadableMessage
 import com.adagiostream.android.util.DebugLogger
@@ -86,8 +87,9 @@ class CustomPlaylistManager @Inject constructor(
                 unread = false
                 _loadError.value = null
                 if (renamed == stored) return@onSuccess
-                // Before the store forgets the old names: a failed save renames again at the next read (uhoy).
-                NowPlayingWidgetProvider.renameChannel(context, renamedNames(stored, renamed))
+                // Before the store forgets the old names: a failed save renames again at the next read (uhoy). So
+                // does a widget that could not store its new name, as the file then keeps the old names (zxbu).
+                if (!NowPlayingWidgetProvider.renameChannel(context, renamedNames(stored, renamed))) return@onSuccess
                 // Stored in one step or not at all: on a failure the file stays as it was, and the next read renames again.
                 try {
                     persistenceService.saveCustomPlaylists(renamed)
@@ -112,10 +114,10 @@ class CustomPlaylistManager @Inject constructor(
 
     /**
      * The only way to change the playlists: one change at a time, after the read at launch, on the list as it is
-     * by then, and in memory only once stored. A failure changes nothing; see [saveError]. Answers whether it was
-     * stored, so a screen can close only then (b9s8, deuc.2).
+     * by then, and in memory only once stored. A failure changes nothing; see [saveError]. Answers null once stored,
+     * else why not: this change's reason, which [saveError] may no longer hold by then (b9s8, deuc.2, z1na).
      */
-    private fun mutate(block: MutableList<CustomPlaylist>.() -> Unit): Deferred<Boolean> = scope.async {
+    private fun mutate(block: MutableList<CustomPlaylist>.() -> Unit): Deferred<String?> = scope.async {
         mutex.withLock {
             try {
                 if (unread) read()
@@ -124,33 +126,32 @@ class CustomPlaylistManager @Inject constructor(
                 val updated = current.toMutableList().apply(block)
                 // Nothing changed (a stale screen's change): nothing to store, and an earlier error stays.
                 if (updated.size == current.size && updated.indices.all { updated[it] === current[it] }) {
-                    return@withLock true
+                    return@withLock null
                 }
                 persistenceService.saveCustomPlaylists(updated)
                 _playlists.value = updated
                 _saveError.value = null
-                true
-            } catch (_: Exception) {
+                null
+            } catch (e: Exception) {
                 // Without the cause, which can quote an address.
                 DebugLogger.log("Could not save playlists", DebugLogger.Category.GENERAL)
-                // Still unread: say why, and the way out (iOS: refusedMessage).
-                _saveError.value = if (unread) unreadableMessage("playlists", forGood = false) else SAVE_ERROR
-                false
+                when {
+                    e is Gone -> GONE_ERROR
+                    // Still unread: say why, and the way out (iOS: refusedMessage).
+                    unread -> unreadableMessage("playlists", forGood = false)
+                    else -> SAVE_ERROR
+                }.also { _saveError.value = it }
             }
         }
     }
 
     // Playlist operations
 
-    fun createPlaylist(name: String): CustomPlaylist = CustomPlaylist(name = name).also { addPlaylist(it) }
+    fun addPlaylist(playlist: CustomPlaylist): Deferred<String?> = mutate { add(playlist) }
 
-    fun addPlaylist(playlist: CustomPlaylist): Deferred<Boolean> = mutate { add(playlist) }
-
-    fun renamePlaylist(playlistId: String, name: String) {
-        mutate {
-            val i = indexOfFirst { it.id == playlistId }
-            if (i >= 0) this[i] = this[i].copy(name = name, updatedAt = System.currentTimeMillis())
-        }
+    fun renamePlaylist(playlistId: String, name: String): Deferred<String?> = mutate {
+        val i = indexOfFirst { it.id == playlistId }
+        if (i >= 0) this[i] = this[i].copy(name = name, updatedAt = System.currentTimeMillis())
     }
 
     fun deletePlaylist(playlistId: String) {
@@ -175,19 +176,15 @@ class CustomPlaylistManager @Inject constructor(
 
     // Group operations
 
-    fun addGroup(name: String, playlistId: String): CustomPlaylistGroup? {
-        val group = CustomPlaylistGroup(name = name)
+    fun addGroup(group: CustomPlaylistGroup, playlistId: String): Deferred<String?> =
         mutatePlaylist(playlistId, adds = true) { it.copy(groups = it.groups + group) }
-        return group
-    }
 
-    fun renameGroup(groupId: String, name: String, playlistId: String) {
+    fun renameGroup(groupId: String, name: String, playlistId: String): Deferred<String?> =
         mutatePlaylist(playlistId) { playlist ->
             playlist.copy(groups = playlist.groups.map {
                 if (it.id == groupId) it.copy(name = name) else it
             })
         }
-    }
 
     fun deleteGroup(groupId: String, playlistId: String) {
         mutatePlaylist(playlistId) { playlist ->
@@ -207,9 +204,9 @@ class CustomPlaylistManager @Inject constructor(
 
     // Entry operations
 
-    fun addEntry(entry: CustomPlaylistEntry, groupId: String, playlistId: String): Deferred<Boolean> =
+    fun addEntry(entry: CustomPlaylistEntry, groupId: String, playlistId: String): Deferred<String?> =
         mutatePlaylist(playlistId, adds = true) { playlist ->
-            check(playlist.groups.any { it.id == groupId }) // not added, so not saved either: see [mutatePlaylist]
+            if (playlist.groups.none { it.id == groupId }) throw Gone() // not added, so not saved either: see [mutatePlaylist]
             playlist.copy(groups = playlist.groups.map { group ->
                 if (group.id == groupId) group.copy(entries = group.entries + entry) else group
             })
@@ -239,7 +236,7 @@ class CustomPlaylistManager @Inject constructor(
 
     // Convenience
 
-    fun addChannel(channel: Channel, groupId: String, playlistId: String): Deferred<Boolean> =
+    fun addChannel(channel: Channel, groupId: String, playlistId: String): Deferred<String?> =
         addEntry(CustomPlaylistEntry(channel), groupId, playlistId)
 
     // M3U Export
@@ -266,8 +263,8 @@ class CustomPlaylistManager @Inject constructor(
     // Internal helper
 
     /**
-     * When the playlist is not there, a change that [adds] fails, as a save does (as after the playlist's creation
-     * could not be saved): saving nothing would clear [saveError], and what was to be added would be gone without a
+     * When the playlist is not there, a change that [adds] fails with [GONE_ERROR] (as after the playlist's creation
+     * could not be saved, or its delete): saving nothing would clear [saveError], and what was to be added would be gone without a
      * word. Any other change has nothing left to change, as on a screen left open after a delete (deuc.3), and so
      * stores nothing.
      */
@@ -275,17 +272,22 @@ class CustomPlaylistManager @Inject constructor(
         playlistId: String,
         adds: Boolean = false,
         transform: (CustomPlaylist) -> CustomPlaylist,
-    ): Deferred<Boolean> = mutate {
+    ): Deferred<String?> = mutate {
         val i = indexOfFirst { it.id == playlistId }
         if (i < 0) {
-            check(!adds)
+            if (adds) throw Gone()
             return@mutate
         }
         this[i] = transform(this[i]).copy(updatedAt = System.currentTimeMillis())
     }
 
+    /** What a change adds to is not there: [GONE_ERROR] (70sd). */
+    private class Gone : Exception()
+
     companion object {
         const val SAVE_ERROR = "Could not save your playlists."
+        /** An add to a playlist or group that is not there (deleted, or never stored): 70sd. */
+        const val GONE_ERROR = "That playlist or group no longer exists."
 
         /**
          * Builds before tkxx could name a shared stream `user:pass@host` (beads_adagio-t1vs, iOS j43s). Such a name
@@ -293,15 +295,20 @@ class CustomPlaylistManager @Inject constructor(
          * the stored playlists: the manager's read, and Export My Data's. Not an entry that is one of the old
          * favourites [keep] (`name|stream address`), which match by that name (ey3n).
          */
-        fun withoutLoginNames(playlists: List<CustomPlaylist>, keep: List<String> = emptyList()): List<CustomPlaylist> = playlists.map { p ->
-            p.copy(groups = p.groups.map { g ->
-                g.copy(entries = g.entries.map { e ->
-                    val name = defaultStreamName(e.streamURL)
-                    // As AccountManager.oldKeys: the address as it is, or decoded.
-                    val named = "${e.name}|${e.streamURL}" in keep || "${e.name}|${decoded(e.streamURL)}" in keep
-                    if (e.name != name && !named && holdsLogin(e.name, e.streamURL)) e.copy(name = name) else e
+        fun withoutLoginNames(playlists: List<CustomPlaylist>, keep: List<String> = emptyList()): List<CustomPlaylist> {
+            // By hash, as the kept copy holds them (cahj).
+            val kept = keep.mapTo(HashSet(), ::oldFavoriteHash)
+            return playlists.map { p ->
+                p.copy(groups = p.groups.map { g ->
+                    g.copy(entries = g.entries.map { e ->
+                        val name = defaultStreamName(e.streamURL)
+                        // As AccountManager.oldKeys: the address as it is, or decoded.
+                        val named = kept.isNotEmpty() && listOf(e.streamURL, decoded(e.streamURL))
+                            .any { oldFavoriteHash("${e.name}|$it") in kept }
+                        if (e.name != name && !named && holdsLogin(e.name, e.streamURL)) e.copy(name = name) else e
+                    })
                 })
-            })
+            }
         }
 
         /** Old name to new name of each entry [withoutLoginNames] renamed, from [before] and its result [after]. */

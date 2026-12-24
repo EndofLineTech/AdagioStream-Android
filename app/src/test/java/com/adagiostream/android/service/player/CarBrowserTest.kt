@@ -267,4 +267,52 @@ class CarBrowserTest {
             }
         }
     }
+
+    /**
+     * beads_adagio-7jhi: a downloaded book's or show's cover comes from its download, online or not; another
+     * account's download of the same item is never used.
+     */
+    @Test
+    fun `a downloaded book or show shows its saved cover online and offline, from its own account only`() {
+        every { service.accountManager.accounts } returns
+            MutableStateFlow(listOf(Account(id = "abs", name = "Books", type = AccountType.Audiobookshelf("http://abs"))))
+        var online = false // offline, Audiobookshelf gives no cover address: there is no sign-in
+        val abs = mockk<AudiobookshelfApi>(relaxed = true) {
+            every { coverUrl(any(), any(), any()) } answers {
+                if (online) "http://abs/api/items/${firstArg<String>()}/cover?token=t".toHttpUrl() else null
+            }
+            coEvery { getLibraries() } returns listOf(AbsLibrary("bl", "Books", "book"), AbsLibrary("pl", "Podcasts", "podcast"))
+            coEvery { getLibraryItems("bl") } returns listOf("saved", "elsewhere").map { AbsLibraryItem(it, media = AbsMedia(metadata = AbsMetadata(title = it))) }
+            coEvery { getLibraryItems("pl") } returns listOf(AbsLibraryItem("show", media = AbsMedia(metadata = AbsMetadata(title = "Show"))))
+            coEvery { getItem(any()) } returns AbsLibraryItem("show", media = AbsMedia(episodes = listOf(AbsEpisode("ep", "Episode"))))
+        }
+        service.audiobookshelfApiProvider = mockk { every { apiFrom(any()) } returns abs }
+        fun saved(account: String, id: String) = "file:/dl/" + com.adagiostream.android.service.download.DownloadPaths.audiobookCoverFileName(account, id)
+        service.audiobookDownloadManager = mockk {
+            every { observeCovers() } returns kotlinx.coroutines.flow.flowOf(
+                mapOf(
+                    ("abs" to "saved") to saved("abs", "saved"),
+                    ("abs" to "show") to saved("abs", "show"),
+                    ("other" to "elsewhere") to saved("other", "elsewhere"),
+                ),
+            )
+        }
+        service.watchDownloadCovers()
+        settle()
+
+        val car = browser()
+        fun covers(id: String): Map<String, android.net.Uri?> {
+            car.open(id)
+            settle()
+            return car.getChildren(id, 0, 1000, null).await().value!!.associate { it.mediaMetadata.title.toString() to it.mediaMetadata.artworkUri }
+        }
+        for (isOnline in listOf(false, true)) {
+            online = isOnline
+            val books = covers("audiobooks_library_bl")
+            assertEquals("online $online", CoverProvider.uriFor(saved("abs", "saved")), books["saved"])
+            assertEquals("online $online", if (online) CoverProvider.uriFor("http://abs/api/items/elsewhere/cover?token=t") else null, books["elsewhere"])
+            assertEquals("online $online", CoverProvider.uriFor(saved("abs", "show")), covers("podcasts_library_pl")["Show"])
+            assertEquals("online $online", CoverProvider.uriFor(saved("abs", "show")), covers("podcasts_show_show")["Episode"])
+        }
+    }
 }

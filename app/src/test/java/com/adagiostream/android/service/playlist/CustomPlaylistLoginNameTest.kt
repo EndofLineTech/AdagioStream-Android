@@ -190,7 +190,7 @@ class CustomPlaylistLoginNameTest {
         assertNotNull(manager.saveError.value)
 
         full = false
-        manager.createPlaylist("New")
+        manager.addPlaylist(CustomPlaylist(name = "New"))
         assertEquals(expected(input), onDisk.dropLast(1))
 
         onDisk = input
@@ -208,6 +208,12 @@ class CustomPlaylistLoginNameTest {
         val keptName = kept.playlists.value[0].groups[0].entries
         assertEquals(favourite.name, keptName[0].name)
         assertEquals(expected(input)[0].groups[0].entries.drop(1), keptName.drop(1))
+
+        // cahj: the kept copy holds a hash of it, not the login.
+        val hashed = com.adagiostream.android.service.persistence.keptOldFavorite("${favourite.name}|${favourite.streamURL}")
+        assertFalse(hashed.contains(favourite.streamURL))
+        val keptByHash = CustomPlaylistManager(persistence(input, pending = { listOf(hashed) }), RuntimeEnvironment.getApplication())
+        assertEquals(kept.playlists.value, keptByHash.playlists.value)
 
         val unreadable = CustomPlaylistManager(persistence(input, pending = { throw IOException("unreadable") }), RuntimeEnvironment.getApplication())
         assertEquals(input, unreadable.playlists.value)

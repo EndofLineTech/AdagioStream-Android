@@ -200,7 +200,7 @@ class DownloadWorker(
                         completed++
                     }
                     is DownloadOutcome.Failed -> {
-                        DebugLogger.log("Failed: ${track.title} — ${outcome.cause.message}", DebugLogger.Category.DOWNLOAD)
+                        DebugLogger.log("Failed: ${track.title} — ${outcome.cause.javaClass.simpleName}", DebugLogger.Category.DOWNLOAD)
                         anyFailed = true
                     }
                 }
@@ -256,7 +256,7 @@ class DownloadWorker(
             // Distinguishes "Subsonic error 70: not found" (ABS row) from a
             // network failure in the exported log — this ticket was diagnosed
             // entirely from these lines.
-            DebugLogger.log("getSong failed for $trackId: ${e.message}", DebugLogger.Category.DOWNLOAD)
+            DebugLogger.log("getSong failed for $trackId: ${e.javaClass.simpleName}", DebugLogger.Category.DOWNLOAD)
             null
         }
     }

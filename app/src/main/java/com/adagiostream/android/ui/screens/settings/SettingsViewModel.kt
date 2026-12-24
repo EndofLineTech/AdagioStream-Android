@@ -3,6 +3,7 @@ package com.adagiostream.android.ui.screens.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.BuildConfig
+import com.adagiostream.android.defaultStreamName
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.AppearanceMode
@@ -28,6 +29,7 @@ import com.adagiostream.android.service.metadata.ESPNScoreService
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.AccountStorageException
 import com.adagiostream.android.service.persistence.StoredDataUnreadableException
+import com.adagiostream.android.service.persistence.exportedFavorite
 import com.adagiostream.android.service.persistence.favoriteId
 import com.adagiostream.android.service.player.VLCPlayerWrapper
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
@@ -409,16 +411,12 @@ class SettingsViewModel @Inject constructor(
     }
 
     /**
-     * A stored favourite, `name|stream address` (as before beads_adagio-bxtw), with only what [UrlSanitizer.address]
-     * keeps of the address, as for the playlist entries: a stream address often holds a login. The address starts
-     * at the first `|` before `scheme://`, as a name can hold a `|` too, and a `:` (`UK|BBC: One`).
+     * A saved song's or the car station's channel name, for the export: the name its channel had, and before tkxx a
+     * shared stream could be named with its address, login included (p1bk, iOS 879a exportableChannelName). Any address
+     * shape (`://`, `@`) gets the name a share gets now: its host, else "Shared Stream". The saved name is not changed.
+     * ponytail: a login typed into a name with no address shape can't be told apart; needs the stream address saved with it.
      */
-    private fun exportedFavorite(key: String): String {
-        val split = favoriteAddressStart.find(key)?.range?.first ?: return UrlSanitizer.redact(key)
-        return UrlSanitizer.redact(key.substring(0, split)) + "|" + UrlSanitizer.address(key.substring(split + 1))
-    }
-
-    private val favoriteAddressStart = Regex("""\|(?=[a-zA-Z][a-zA-Z0-9+.-]*://)""")
+    private fun exportedChannelName(name: String): String = if ("://" in name || '@' in name) defaultStreamName(name) else name
 
     fun exportMyData() {
         _isExporting.value = true
@@ -438,14 +436,17 @@ class SettingsViewModel @Inject constructor(
                 val byId = accountManager.channelsOfEveryAccount.associateBy { it.id }
                 val favorites = stored.favorites.map { entry ->
                     byId[favoriteId(entry)]?.let { exportedFavorite("${it.name}|${it.streamURL}") }
-                        ?: if ('\n' in entry) "(channel from a disabled account)" else exportedFavorite(entry)
+                        ?: if ('\n' in entry && !entry.startsWith('\u0000')) "(channel from a disabled account)" else exportedFavorite(entry)
                 }
                 val lovedTracks = stored.lovedTracks
                 // Read from the file, so not renamed by CustomPlaylistManager's read yet (t1vs).
                 val playlists = CustomPlaylistManager.withoutLoginNames(stored.playlists)
                 // Without AccountManager's own entries, which start with a NUL and are not group names.
                 val settings = stored.settings.let { saved ->
-                    saved.copy(enabledGroups = saved.enabledGroups?.filterNot { it.startsWith('\u0000') }?.toSet())
+                    saved.copy(
+                        enabledGroups = saved.enabledGroups?.filterNot { it.startsWith('\u0000') }?.toSet(),
+                        carResumeStation = saved.carResumeStation?.let { it.copy(name = exportedChannelName(it.name)) },
+                    )
                 }
 
                 val export = buildJsonObject {
@@ -496,7 +497,9 @@ class SettingsViewModel @Inject constructor(
                     })
 
                     put("lovedTracks", prettyJson.encodeToJsonElement(
-                        lovedTracks.map { it.copy(albumArtURL = it.albumArtURL?.let(UrlSanitizer::redact)) },
+                        lovedTracks.map {
+                            it.copy(albumArtURL = it.albumArtURL?.let(UrlSanitizer::redact), channelName = exportedChannelName(it.channelName))
+                        },
                     ))
                     // Same reason as the M3U url. CustomPlaylistManager.exportAsM3U stays raw on purpose:
                     // it is a working playlist the user chooses to share.

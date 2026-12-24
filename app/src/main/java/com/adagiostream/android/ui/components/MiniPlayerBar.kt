@@ -319,8 +319,9 @@ internal fun LiveButton(onClick: () -> Unit, style: TextStyle) {
 }
 
 /**
- * Reads the status line as words, in 5 s steps while it counts up. Deliberately no live region:
- * it would speak every step, and resuming is already announced once (MainScreen).
+ * Reads the status line as words, in 30 s steps while it counts up ([TimeShiftStatus.spokenCoarse]).
+ * No live region, but TalkBack still re-reads this when it has focus and the description changes,
+ * hence the coarse steps (spec §9: don't announce buffer growth). Resuming is announced once (MainScreen).
  */
 internal fun Modifier.timeShiftSemantics(status: TimeShiftStatus?): Modifier =
     if (status == null) this else semantics { contentDescription = status.spokenCoarse }

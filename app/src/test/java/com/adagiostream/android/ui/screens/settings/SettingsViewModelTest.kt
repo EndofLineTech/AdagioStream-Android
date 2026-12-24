@@ -421,13 +421,29 @@ class SettingsViewModelTest {
 
         assertNull(vm.exportJson.value)
         assertFalse(vm.isExporting.value)
-        assertEquals(
-            "Your loved songs can't be read right now. Try again later. " +
-                "If this keeps happening, start over with Settings → Advanced → Delete All My Data.",
-            vm.exportError.value,
-        )
+        assertEquals("Your loved songs can't be read right now. Unlock the device and try again.", vm.exportError.value)
         vm.clearExportError()
         assertNull(vm.exportError.value)
+    }
+
+    /** deuc.6: a part this version can't understand says so, with the way out (as iOS's .undecodable). */
+    @Test
+    fun `an export with a part this version can't understand says so, and makes no file`() = runTest {
+        coEvery { persistenceService.loadForExport() } throws StoredDataUnreadableException("playlists", forGood = true)
+        every { accountManager.accounts } returns MutableStateFlow(emptyList())
+        every { accountManager.channels } returns MutableStateFlow(emptyList())
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        vm.exportMyData()
+        advanceUntilIdle()
+
+        assertNull(vm.exportJson.value)
+        assertEquals(
+            "Your playlists can't be read by this version of the app. Update the app, " +
+                "or start over with Settings → Advanced → Delete All My Data.",
+            vm.exportError.value,
+        )
     }
 
     @Test
@@ -547,6 +563,45 @@ class SettingsViewModelTest {
             favorites,
         )
         for (secret in listOf("bob", "sesame", "alice", "hunter2", "carol", "pw3", "dave", "pw4")) assertFalse(secret, json.contains(secret))
+    }
+
+    /**
+     * beads_adagio-p1bk (iOS 879a): a saved song and the car's station keep the name their channel had, and a shared
+     * stream saved before tkxx could be named with its address, login included. The export names such a channel as a
+     * share is named now (its host, else "Shared Stream"), and writes nothing back.
+     */
+    @Test
+    fun `the export holds no login in a saved song's or the car station's channel name, and saves nothing`() = runTest {
+        val names = listOf(
+            "http://dave:pw7secret@tv.example/live/1.ts", "dave:pw7secret@tv.example",
+            "http://tv.example/get.php?username=dave&password=pw7secret", "Hits 1",
+        )
+        val songs = names.map { com.adagiostream.android.model.LovedTrack(artist = "A", title = "Song", channelName = it) }
+        val settings = AppSettings(carResumeStation = CarResumeStation("c1", names[0]))
+        every { persistenceService.loadSettingsSync() } returns AppSettings()
+        coEvery { persistenceService.loadForExport() } returns StoredForExport(songs, emptyList(), settings)
+        every { accountManager.accounts } returns MutableStateFlow(emptyList())
+        val vm = createViewModel()
+        advanceUntilIdle()
+        io.mockk.clearMocks(persistenceService, answers = false)
+
+        vm.exportMyData()
+        advanceUntilIdle()
+
+        val json = requireNotNull(vm.exportJson.value)
+        for (secret in listOf("dave", "pw7secret")) assertFalse(json, json.contains(secret))
+        val export = Json.parseToJsonElement(json).jsonObject
+        assertEquals(
+            listOf("tv.example", "Shared Stream", "tv.example", "Hits 1"),
+            export.getValue("lovedTracks").jsonArray.map { it.jsonObject.getValue("channelName").jsonPrimitive.content },
+        )
+        val station = export.getValue("settings").jsonObject.getValue("carResumeStation").jsonObject
+        assertEquals("tv.example", station.getValue("name").jsonPrimitive.content)
+        assertEquals("c1", station.getValue("id").jsonPrimitive.content)
+        coVerify(exactly = 0) { persistenceService.saveLovedTracks(any()) }
+        coVerify(exactly = 0) { persistenceService.saveSettings(any()) }
+        coVerify(exactly = 0) { persistenceService.updateSettings(any()) }
+        coVerify(exactly = 0) { persistenceService.saveCustomPlaylists(any()) }
     }
 
     @Test
