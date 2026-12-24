@@ -326,6 +326,9 @@ class ABSProgressSyncQueue(
         listOfNotNull(abs.accessToken, abs.refreshToken).firstNotNullOfOrNull(::userIdIn)?.let { "id $it" }
             ?: abs.username?.let { "name ${it.lowercase()}" }
 
+    /** [userOf] for any account: null for one that isn't Audiobookshelf, or whose user is not known. */
+    internal fun userOf(account: Account): String? = (account.type as? AccountType.Audiobookshelf)?.let { userOf(it) }
+
     /** The `userId` in a sign-in token's payload; its signature is not checked: the token is the app's own. */
     private fun userIdIn(token: String): String? = runCatching {
         val payload = String(Base64.getUrlDecoder().decode(token.split('.')[1].trimEnd('=')))

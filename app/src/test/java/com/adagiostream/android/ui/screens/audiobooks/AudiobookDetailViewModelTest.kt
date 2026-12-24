@@ -22,6 +22,8 @@ import com.adagiostream.android.ui.screens.music.DownloadUiState
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
@@ -63,6 +65,9 @@ class AudiobookDetailViewModelTest {
     private val deleteCalls = mutableListOf<Pair<String, String>>() // (accountId, itemId)
     private val fakeDownloadActions = object : AudiobookDownloadActions {
         override fun observeAll(): StateFlow<List<AudiobookDownloadEntity>> = downloadRows
+        override fun observeBook(accountId: String, libraryItemId: String) =
+            downloadRows.map { rows -> rows.firstOrNull { it.id == libraryItemId && it.accountId == accountId } }
+        override fun observeShowEpisodes(accountId: String, showLibraryItemId: String) = flowOf(emptyList<AudiobookDownloadEntity>())
         override suspend fun download(account: Account, libraryItemId: String, title: String?, author: String?) {
             downloadCalls += account.id to libraryItemId
         }
@@ -79,6 +84,7 @@ class AudiobookDetailViewModelTest {
         override suspend fun deleteEpisode(accountId: String, showLibraryItemId: String, episodeId: String) = Unit
         override suspend fun deleteAllForAccount(accountId: String) = Unit
         override suspend fun giveOwnerlessTo(accountId: String) = Unit
+        override suspend fun keepPlacesWith(accountId: String, user: String?) = Unit
     }
 
     @Before

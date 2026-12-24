@@ -6,6 +6,7 @@ import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.model.CustomPlaylistEntry
 import com.adagiostream.android.model.CustomPlaylistGroup
+import com.adagiostream.android.service.persistence.oldFavoriteHash
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.unreadableMessage
 import com.adagiostream.android.util.DebugLogger
@@ -294,15 +295,20 @@ class CustomPlaylistManager @Inject constructor(
          * the stored playlists: the manager's read, and Export My Data's. Not an entry that is one of the old
          * favourites [keep] (`name|stream address`), which match by that name (ey3n).
          */
-        fun withoutLoginNames(playlists: List<CustomPlaylist>, keep: List<String> = emptyList()): List<CustomPlaylist> = playlists.map { p ->
-            p.copy(groups = p.groups.map { g ->
-                g.copy(entries = g.entries.map { e ->
-                    val name = defaultStreamName(e.streamURL)
-                    // As AccountManager.oldKeys: the address as it is, or decoded.
-                    val named = "${e.name}|${e.streamURL}" in keep || "${e.name}|${decoded(e.streamURL)}" in keep
-                    if (e.name != name && !named && holdsLogin(e.name, e.streamURL)) e.copy(name = name) else e
+        fun withoutLoginNames(playlists: List<CustomPlaylist>, keep: List<String> = emptyList()): List<CustomPlaylist> {
+            // By hash, as the kept copy holds them (cahj).
+            val kept = keep.mapTo(HashSet(), ::oldFavoriteHash)
+            return playlists.map { p ->
+                p.copy(groups = p.groups.map { g ->
+                    g.copy(entries = g.entries.map { e ->
+                        val name = defaultStreamName(e.streamURL)
+                        // As AccountManager.oldKeys: the address as it is, or decoded.
+                        val named = kept.isNotEmpty() && listOf(e.streamURL, decoded(e.streamURL))
+                            .any { oldFavoriteHash("${e.name}|$it") in kept }
+                        if (e.name != name && !named && holdsLogin(e.name, e.streamURL)) e.copy(name = name) else e
+                    })
                 })
-            })
+            }
         }
 
         /**

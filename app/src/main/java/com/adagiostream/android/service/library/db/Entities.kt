@@ -187,4 +187,10 @@ data class AudiobookDownloadEntity(
     val error: String? = null,
     val createdAt: Long,
     val updatedAt: Long,
+    /**
+     * Whose place [currentTime] is (beads_adagio-y99u): an edit to another user keeps the account. A SHA-256 of the
+     * user ([com.adagiostream.android.service.audiobookshelf.placeUserOf]), never the user. Null on a place saved
+     * before v4: the account's current user's, until the account is edited to another user.
+     */
+    val placeUser: String? = null,
 )

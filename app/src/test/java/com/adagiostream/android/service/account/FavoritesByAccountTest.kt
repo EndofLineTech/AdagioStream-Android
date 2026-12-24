@@ -78,13 +78,16 @@ class FavoritesByAccountTest {
             keptCopy = stored
             stored = firstArg()
             needsConversion = false
+            stored
         }
     }
     private val playlists = MutableStateFlow<List<CustomPlaylist>>(emptyList())
+    /** Playlists that could not load hold the conversion back, as it matches their entries too. */
+    private val playlistsError = MutableStateFlow<String?>(null)
     private val custom = mockk<CustomPlaylistManager>(relaxed = true) {
         every { playlists } returns this@FavoritesByAccountTest.playlists
         every { isLoaded } returns MutableStateFlow(true)
-        every { loadError } returns MutableStateFlow(null)
+        every { loadError } returns playlistsError
     }
 
     private lateinit var server: MockWebServer
@@ -101,6 +104,8 @@ class FavoritesByAccountTest {
                 slowGate.await(10, TimeUnit.SECONDS)
                 if (slowFails) return MockResponse.Builder().code(500).build()
             }
+            // An account whose server is down.
+            if (request.url.encodedPath.startsWith("/down/")) return MockResponse.Builder().code(500).build()
             return when (request.url.queryParameter("action")) {
                 "get_live_streams" -> MockResponse.Builder().code(200).body(
                     """[{"stream_id":1,"name":"One","category_id":"1"},{"stream_id":2,"name":"Two","category_id":"1"}]""",
@@ -166,31 +171,61 @@ class FavoritesByAccountTest {
     }
 
     @Test
-    fun `nothing is converted while an account is loading or fails, and the old favourites still show`() = runTest {
+    fun `nothing is converted while an account is loading or the accounts can't be read`() = runTest {
         accounts = listOf(xtream("a"), xtream("b", on = slowServer))
         stored = listOf(oldKey("One", 1))
         val manager = manager()
         assertTrue(slowAsked.await(10, TimeUnit.SECONDS))
         coVerify(exactly = 0) { persistence.convertFavorites(any()) }
-
-        slowFails = true
         slowGate.countDown()
         manager.awaitInitialLoad()
-        coVerify(exactly = 0) { persistence.convertFavorites(any()) }
-        assertTrue(needsConversion)
-        assertEquals(setOf("a:1"), manager.favoriteIds())
+        assertEquals(listOf("a:1"), stored.map(::favoriteId))
 
         // Stored accounts that can't be read at launch: not either.
-        slowFails = false
+        needsConversion = true
+        stored = listOf(oldKey("One", 1))
         accountsReadable = false
         val later = manager()
         later.awaitInitialLoad()
-        coVerify(exactly = 0) { persistence.convertFavorites(any()) }
+        assertTrue(needsConversion)
         assertEquals(listOf(oldKey("One", 1)), stored)
 
         // Once they can, every account loads and the favourites are converted.
         accountsReadable = true
         later.loadAllChannels()
+        assertEquals(listOf("a:1"), stored.map(::favoriteId))
+    }
+
+    /** cahj item 3: an account that keeps failing, even one that is off, no longer keeps logins in the favourites. */
+    @Test
+    fun `an account that keeps failing does not stop the conversion`() = runTest {
+        slowFails = true
+        slowGate.countDown()
+        val down = Account("d", "D", AccountType.XtreamCodes("${host()}/down", "other", "other-made-up-pw"), isEnabled = false)
+        accounts = listOf(xtream("a"), xtream("b", on = slowServer), down)
+        stored = listOf(oldKey("One", 1), "Gone|http://elsewhere.example/live/$user/$password/7.ts")
+        val manager = manager()
+        manager.awaitInitialLoad()
+
+        assertFalse(needsConversion)
+        assertEquals(listOf("a:1", "old:1"), stored.map(::favoriteId))
+        assertNoLogin(stored)
+        assertEquals(setOf("a:1"), manager.favoriteIds())
+    }
+
+    /** cahj item 3: never a guess between accounts, also when one of them could not load. */
+    @Test
+    fun `a favourite a failing account with the same login may have stays hidden until it loads`() = runTest {
+        val twin = Account("t", "T", AccountType.XtreamCodes("${host()}/down", user, password))
+        accounts = listOf(xtream("a"), twin)
+        stored = listOf(oldKey("One", 1))
+        val manager = manager()
+        manager.awaitInitialLoad()
+
+        assertEquals(listOf("old:0"), stored)
+        assertNoLogin(stored)
+
+        manager.deleteAccount("t")
         assertEquals(listOf("a:1"), stored.map(::favoriteId))
     }
 
@@ -407,9 +442,8 @@ class FavoritesByAccountTest {
     /** B2: before the conversion, the old keys hold the login as typed; the addresses now encode it. */
     @Test
     fun `old favourites show before the conversion, also with a login the address encodes`() = runTest {
-        accounts = listOf(xtream("a", pass = "made up@pw"), xtream("b", on = slowServer))
-        slowFails = true
-        slowGate.countDown()
+        accounts = listOf(xtream("a", pass = "made up@pw"))
+        playlistsError.value = "not loaded"
         stored = listOf("One|${host()}/live/$user/made up@pw/1.ts")
         val manager = manager()
         manager.awaitInitialLoad()
@@ -448,10 +482,9 @@ class FavoritesByAccountTest {
     @Test
     fun `a removed favourite does not come back from a hidden one`() = runTest {
         favouriteOnOldPhone(xtream("a"), "a:1")
-        // The same account added again, while another one fails: nothing is matched again yet.
-        accounts = listOf(xtream("z"), xtream("b", on = slowServer))
-        slowFails = true
-        slowGate.countDown()
+        // The same account added again, while the playlists could not load: nothing is matched again yet.
+        accounts = listOf(xtream("z"))
+        playlistsError.value = "not loaded"
         val manager = manager()
         manager.awaitInitialLoad()
         assertEquals(emptySet<String>(), manager.favoriteIds())
@@ -459,7 +492,7 @@ class FavoritesByAccountTest {
         val channel = manager.channels.value.single { it.id == "z:1" }
         manager.toggleFavorite(channel)
         manager.toggleFavorite(channel)
-        slowFails = false
+        playlistsError.value = null
         manager.loadAllChannels()
 
         assertEquals(emptySet<String>(), manager.favoriteIds())
@@ -508,9 +541,8 @@ class FavoritesByAccountTest {
     /** (d): an old key holds the login as typed, which can look like an escape ("a%41"). */
     @Test
     fun `old favourites of a login with a percent sign show, and toggle, before the conversion`() = runTest {
-        accounts = listOf(xtream("a", pass = "a%41"), xtream("b", on = slowServer))
-        slowFails = true
-        slowGate.countDown()
+        accounts = listOf(xtream("a", pass = "a%41"))
+        playlistsError.value = "not loaded"
         val typed = "One|${host()}/live/$user/a%41/1.ts"
         stored = listOf(typed)
         val manager = manager()
@@ -539,13 +571,23 @@ class FavoritesByAccountTest {
         )
     }
 
+    /** cahj item 3: an account that is gone is not matched again to a channel a failing account may have too. */
+    @Test
+    fun `matching again waits for an account that failed and may have the channel`() {
+        val entry = "gone:1\nh\nhash\n1\nOne"
+        val channels = listOf(channel("z:1", "One", "http://h/1", "z"))
+        val finder: (Channel) -> String? = { "h\nhash\n1\nOne" }
+        assertEquals(listOf("z:1"), AccountManager.rematchFavorites(listOf(entry), setOf("z"), channels, finder).map(::favoriteId))
+        assertEquals(listOf(entry), AccountManager.rematchFavorites(listOf(entry), setOf("z"), channels, finder) { true })
+    }
+
     /** F1: on Main and under the favourites lock, so nothing is worked out while every account is still there. */
     @Test
     fun `matching again does nothing while every favourite's account is there`() {
         var finders = 0
         val entries = listOf("a:1\nh\nhash\n1\nOne", "c1", "old:0")
         val channels = listOf(channel("a:1", "One", "http://h/1", "a"), channel("a:2", "Two", "http://h/2", "a"))
-        val result = AccountManager.rematchFavorites(entries, setOf("a"), channels) { finders++; null }
+        val result = AccountManager.rematchFavorites(entries, setOf("a"), channels, finderOf = { finders++; null })
         assertEquals(entries, result)
         assertEquals(0, finders)
     }

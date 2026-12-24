@@ -84,6 +84,7 @@ class VLCPlayerWrapper(
             set(v) {
                 flow.value = v
                 sleepRunner.onSource(v)
+                if (v != null && v !is PlaybackSource.Radio) lastChannel = null // next after it stops: nothing, as on iOS
             }
     }
     val playbackSource: kotlinx.coroutines.flow.StateFlow<PlaybackSource?> = _playbackSource.flow
@@ -620,7 +621,9 @@ class VLCPlayerWrapper(
         when (PlaybackContract.terminalGuard(
             retryPending = retryJob?.isActive == true,
             isError = _playbackState.value is PlaybackState.Error,
-            switching = isSwitchingChannels,
+            // baw.8/xp98: past the stop boundary (gens) an error is the new track's or book file's own,
+            // even before its Opening; ignored it left the item in Buffering. Live keeps its retry path.
+            switching = isSwitchingChannels && !(event == TerminalEvent.Error && isOnDemand(_playbackSource.value)),
             captured = focus.capture != null,
             bufferedFile = capture != null,
             hasMedia = media != null,

@@ -1,6 +1,7 @@
 package com.adagiostream.android.service.library.db
 
 import androidx.room.Room
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -56,27 +57,34 @@ class AudiobookDownloadDaoTest {
     }
 
     @Test
-    fun `upsert replaces on the same id`() = runTest {
-        dao.upsert(row())
-        dao.upsert(row().copy(status = DownloadStatus.COMPLETED, updatedAt = 2_000L))
-        assertEquals(DownloadStatus.COMPLETED, dao.getById("book1", "acct1")!!.status)
-        assertEquals(1, dao.getAll().size)
-    }
-
-    @Test
     fun `updateCurrentTime persists the offline resume cache`() = runTest {
         dao.upsert(row())
-        dao.updateCurrentTime("book1", row().accountId, 250.0, 3_000L)
+        dao.updateCurrentTime("book1", row().accountId, "hash-a", 250.0, 3_000L)
         val read = dao.getById("book1", "acct1")!!
         assertEquals(250.0, read.currentTime, 1e-9)
+        assertEquals("hash-a", read.placeUser)
         assertEquals(3_000L, read.updatedAt)
     }
 
     @Test
     fun `updateCurrentTime leaves a book downloaded by another account alone`() = runTest {
         dao.upsert(row())
-        dao.updateCurrentTime("book1", "acct2", 250.0, 3_000L)
+        dao.updateCurrentTime("book1", "acct2", "hash-b", 250.0, 3_000L)
         assertEquals(row(), dao.getById("book1", "acct1"))
+    }
+
+    /** beads_adagio-y99u */
+    @Test
+    fun `keepPlacesWith gives only the account's places with no user, and keeps every place`() = runTest {
+        dao.upsert(row())
+        dao.upsert(row("book2").copy(placeUser = "hash-b"))
+        dao.upsert(row("book3").copy(accountId = "acct2"))
+        assertEquals(1, dao.keepPlacesWith("acct1", "hash-a"))
+        assertEquals(0, dao.keepPlacesWith("acct1", "hash-c")) // again: nothing more
+        assertEquals(
+            listOf(row().copy(placeUser = "hash-a"), row("book2").copy(placeUser = "hash-b"), row("book3").copy(accountId = "acct2")),
+            dao.getAll().sortedBy { it.id },
+        )
     }
 
     @Test
@@ -161,4 +169,37 @@ class AudiobookDownloadDaoTest {
         assertEquals(after, dao.getAll().toSet())
         assertEquals(3, after.size)
     }
+
+    // beads_adagio-grgw: the detail and episode screens read only their own rows.
+    @Test
+    fun `observeDownload is the one account's copy of one record`() = runTest {
+        dao.upsert(row())
+        dao.upsert(row().copy(accountId = "acct2", status = DownloadStatus.QUEUED))
+        dao.upsert(row("book2"))
+        assertEquals(row(), dao.observeDownload("book1", "acct1").first())
+        assertEquals(DownloadStatus.QUEUED, dao.observeDownload("book1", "acct2").first()?.status)
+        assertNull(dao.observeDownload("book3", "acct1").first())
+    }
+
+    @Test
+    fun `observeRecordsStartingWith is the one account's records under the prefix, wildcards taken literally`() = runTest {
+        dao.upsert(row("episode:s_1:ep1"))
+        dao.upsert(row("episode:s_1:ep2").copy(accountId = "acct2"))
+        dao.upsert(row("episode:sX1:ep3")) // `_` is a LIKE wildcard: must not match
+        dao.upsert(row("episode:s%1:ep4"))
+        dao.upsert(row("s_1")) // the show's own id as a book
+        assertEquals(
+            listOf("episode:s_1:ep1"),
+            dao.observeRecordsStartingWith("episode:s_1:", "acct1").first().map { it.id },
+        )
+    }
+}
+
+/**
+ * Test seeding with REPLACE: deletes [record]'s (id, account) row, then inserts it. The app never replaces a whole row
+ * (beads_adagio-cmk6), so the DAO has no such call (beads_adagio-grgw).
+ */
+internal suspend fun AudiobookDownloadDao.upsert(record: AudiobookDownloadEntity) {
+    deleteById(record.id, record.accountId)
+    insertIfAbsent(record)
 }

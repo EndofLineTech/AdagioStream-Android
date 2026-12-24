@@ -12,10 +12,13 @@ import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.service.player.VLCPlayerWrapper
 import com.adagiostream.android.testutil.MainDispatcherRule
 import com.adagiostream.android.testutil.TestFixtures
+import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -261,5 +264,25 @@ class NowPlayingViewModelTest {
         keys.value = emptySet()
         advanceUntilIdle()
         assertFalse(vm.isFavorite.value)
+    }
+
+    // beads_adagio-b4ud: cancel-and-replace on a channel change, as iOS ShortEPGLoader.channelChanged.
+    @Test
+    fun `a slow guide request for the old channel is cancelled and never delays the new one`() = runTest {
+        val old = TestFixtures.makeChannel(id = "old", name = "Old", xtreamStreamId = 1)
+        val new = TestFixtures.makeChannel(id = "new", name = "New", xtreamStreamId = 2)
+        var oldCancelled = false
+        coEvery { accountManager.loadXtreamEPGForChannel(old) } coAnswers {
+            try { awaitCancellation() } finally { oldCancelled = true }
+        }
+        createViewModel()
+
+        currentChannelFlow.value = old
+        verify { accountManager.startTrackMetadataPolling(old) } // track info doesn't wait for the guide either
+        currentChannelFlow.value = new
+
+        assertTrue(oldCancelled)
+        coVerify { accountManager.loadXtreamEPGForChannel(new) }
+        verify { accountManager.startTrackMetadataPolling(new) }
     }
 }

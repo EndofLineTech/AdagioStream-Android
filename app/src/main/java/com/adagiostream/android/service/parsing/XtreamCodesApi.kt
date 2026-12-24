@@ -15,6 +15,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromStream
 import okhttp3.OkHttpClient
@@ -43,8 +47,21 @@ private const val MAX_TITLE_LENGTH = 200
 private const val MAX_DESCRIPTION_LENGTH = 2_000
 private const val MAX_PROGRAMME_SECONDS = 48 * 3_600L
 
-/** Unix seconds between 2000 and 2100; milliseconds or junk are rejected. */
-private fun unixSeconds(value: Long?): Long? = value?.takeIf { it in 946_684_801L..4_102_444_799L }
+/** Unix seconds as a number or text, between 2000 and 2100; milliseconds or junk are rejected (iOS unixSeconds). */
+private fun unixSeconds(value: JsonElement?): Double? =
+    (value as? JsonPrimitive)?.content?.trim()?.toDoubleOrNull()?.takeIf { it > 946_684_800.0 && it < 4_102_444_800.0 }
+
+/** The first [max] characters as the user sees them, so an emoji or accent is never cut in half (Swift prefix). */
+private fun String.takeCharacters(max: Int): String {
+    val breaks = java.text.BreakIterator.getCharacterInstance().also { it.setText(this) }
+    var end = 0
+    repeat(max) { end = breaks.next().takeIf { it != java.text.BreakIterator.DONE } ?: return this }
+    return substring(0, end)
+}
+
+/** Text with base64 undone and trimmed, as iOS decodeBase64Text. */
+private fun JsonElement?.text(decode: (String) -> String): String? =
+    (this as? JsonPrimitive)?.takeIf { it.isString }?.content?.let { decode(it).trim() }
 
 class XtreamCodesApi(private val client: OkHttpClient) {
 
@@ -104,7 +121,7 @@ class XtreamCodesApi(private val client: OkHttpClient) {
     suspend fun getShortEPG(
         streamId: Long,
         config: AccountType.XtreamCodes,
-        nowMs: Long = System.currentTimeMillis(),
+        nowMs: Long,
     ): List<EPGEntry> = withContext(Dispatchers.IO) {
         try {
             val baseUrl = config.host.trimEnd('/')
@@ -113,29 +130,35 @@ class XtreamCodesApi(private val client: OkHttpClient) {
             val request = Request.Builder().url(url).build()
             val epgResponse = client.fetch(request) { response ->
                 val body = response.body.source()
-                // Over 1 MB is no guide at all; request() reads at most that much.
-                if (!response.isSuccessful || body.request(MAX_SHORT_EPG_BYTES + 1)) null
-                else json.decodeFromStream<XtreamEPGResponse>(body.inputStream())
+                // Over 1 MB is no guide at all: refused by its stated length, else request() reads at most that much.
+                if (!response.isSuccessful || response.body.contentLength() > MAX_SHORT_EPG_BYTES ||
+                    body.request(MAX_SHORT_EPG_BYTES + 1)
+                ) null
+                else json.decodeFromStream<JsonElement>(body.inputStream())
             } ?: return@withContext emptyList()
 
-            // As iOS parseShortEPG: ended programmes, future ones over 48 hours and repeats of a start
-            // time are dropped (the first one stays), then the rest is sorted by start and capped.
-            val starts = HashSet<Long>()
-            epgResponse.epgListings.mapNotNull { listing ->
-                val start = unixSeconds(listing.startTimestamp) ?: return@mapNotNull null
-                val end = unixSeconds(listing.stopTimestamp) ?: return@mapNotNull null
-                if (end <= start || end * 1000L <= nowMs) return@mapNotNull null
-                if (end - start > MAX_PROGRAMME_SECONDS && start * 1000L > nowMs) return@mapNotNull null
-                if (!starts.add(start)) return@mapNotNull null
-                val title = decodeIfBase64(listing.title).take(MAX_TITLE_LENGTH)
-                val description = listing.description?.let { decodeIfBase64(it).take(MAX_DESCRIPTION_LENGTH) }
+            // As iOS parseShortEPG: an unusable entry is skipped, never the whole reply. Ended programmes,
+            // future ones over 48 hours, empty titles and repeats of a start time are dropped (the first
+            // one stays), then the rest is sorted by start and capped.
+            val now = nowMs / 1000.0
+            val listings = ((epgResponse as? JsonObject)?.get("epg_listings") as? JsonArray).orEmpty()
+            val starts = HashSet<Double>()
+            listings.mapNotNull { item ->
+                val listing = item as? JsonObject ?: return@mapNotNull null
+                val start = unixSeconds(listing["start_timestamp"]) ?: return@mapNotNull null
+                val end = unixSeconds(listing["stop_timestamp"]) ?: return@mapNotNull null
+                if (end <= start || end <= now) return@mapNotNull null
+                if (end - start > MAX_PROGRAMME_SECONDS && start > now) return@mapNotNull null
+                val title = listing["title"].text(::decodeIfBase64)?.takeCharacters(MAX_TITLE_LENGTH)
+                if (title.isNullOrEmpty() || !starts.add(start)) return@mapNotNull null
+                val description = listing["description"].text(::decodeIfBase64)?.takeCharacters(MAX_DESCRIPTION_LENGTH)
 
                 EPGEntry(
-                    channelID = guideId(listing.epgId) ?: "stream:$streamId", // see Channel.epgKey
+                    channelID = guideId((listing["epg_id"] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content) ?: "stream:$streamId", // see Channel.epgKey
                     title = title,
-                    description = description?.ifBlank { null },
-                    start = start * 1000L, // API returns seconds, EPGEntry uses millis
-                    end = end * 1000L,
+                    description = description?.ifEmpty { null },
+                    start = (start * 1000).toLong(), // API returns seconds, EPGEntry uses millis
+                    end = (end * 1000).toLong(),
                 )
             }.sortedBy { it.start }.take(MAX_SHORT_EPG_ENTRIES)
         } catch (e: CancellationException) {
@@ -256,19 +279,5 @@ class XtreamCodesApi(private val client: OkHttpClient) {
         @SerialName("epg_channel_id") val epgChannelId: String? = null,
         @SerialName("category_id") val categoryId: String? = null,
         @SerialName("container_extension") val containerExtension: String? = null,
-    )
-
-    @Serializable
-    private data class XtreamEPGResponse(
-        @SerialName("epg_listings") val epgListings: List<XtreamEPGListing> = emptyList(),
-    )
-
-    @Serializable
-    private data class XtreamEPGListing(
-        @SerialName("title") val title: String,
-        @SerialName("description") val description: String? = null,
-        @SerialName("epg_id") val epgId: String? = null,
-        @SerialName("start_timestamp") val startTimestamp: Long? = null,
-        @SerialName("stop_timestamp") val stopTimestamp: Long? = null,
     )
 }

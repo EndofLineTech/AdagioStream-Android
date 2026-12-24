@@ -70,7 +70,26 @@ class ChannelSkipTest : FakeVlcTest() {
         assertEquals("a", current)
     }
 
-    /** parity-t68.58: their addresses hold the account's login. */
+    /** As on iOS: next and previous after a stopped book or album play no station. */
+    @Test
+    fun `after a book or music is stopped, next and previous do nothing`() {
+        val track = PlaybackSource.Library(com.adagiostream.android.testutil.TestFixtures.makeTracks(1), 0)
+        val book = PlaybackSource.Audiobook("b", "B", null, null, 400.0, null)
+        for (other in listOf<() -> Unit>(
+            { wrapper.playLibraryTrack("http://127.0.0.1/t", track, 0) },
+            { wrapper.playAudiobookFile("http://127.0.0.1/b", book, 0, 1f) },
+        )) {
+            wrapper.setChannelList(listOf(station, channel("b", live.url + "/b")))
+            playLive()
+            other()
+            wrapper.stop()
+            wrapper.playNext()
+            wrapper.playPrevious()
+            assertEquals(null, current)
+        }
+    }
+
+        /** parity-t68.58: their addresses hold the account's login. */
     @Test
     fun `the stations of a deleted account, or all, are forgotten`() {
         val other = channel("b", live.url + "/b").copy(accountId = "keep")

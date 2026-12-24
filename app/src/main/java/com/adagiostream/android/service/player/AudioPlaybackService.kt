@@ -93,6 +93,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.TimeoutCancellationException
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -472,26 +473,35 @@ class AudioPlaybackService : MediaLibraryService() {
      */
     private fun resumeInCar() {
         if (!isOpenInCar || !carConnection.tryResume()) return
+        val askedAtMs = SystemClock.elapsedRealtime()
         carResumeJob = serviceScope.launch {
             try {
-                val settings = persistenceService.loadSettings()
-                if (settings.carResume == CarResume.OFF) return@launch
-                accountManager.channels.awaitLoaded()
-                val target = carTarget(settings)
-                val isInCall = getSystemService(AudioManager::class.java).mode != AudioManager.MODE_NORMAL
-                val plays = shouldResumeInCar(
-                    settings.carResume,
-                    targetExists = target.plan != ResumptionPolicy.Plan.NothingToResume,
-                    somethingLoaded = isSomethingLoaded(),
-                    isInCall = isInCall,
-                    alreadyTried = false, // checked above: this is the one attempt
-                )
-                DebugLogger.log("Car resume (${settings.carResume}): plays=$plays, ${target.plan::class.simpleName}, inCall=$isInCall", AUTO)
-                if (plays) start(target)
+                // Soon or not at all: not minutes into the drive, with a provider that doesn't answer (wkco).
+                withTimeout(PLAY_REQUEST_LIMIT_MS) { resumeInCarNow(askedAtMs) }
             } catch (e: Exception) {
+                if (e is CancellationException && e !is TimeoutCancellationException) throw e // a pause, or the car left
                 DebugLogger.log("Car resume failed: ${e::class.simpleName}", AUTO)
             }
         }
+    }
+
+    /** Waits only for what the target needs: a book or music doesn't wait for the channels. */
+    private suspend fun resumeInCarNow(askedAtMs: Long) {
+        val settings = persistenceService.loadSettings()
+        if (settings.carResume == CarResume.OFF && settings.startupStreamID == null) return
+        val target = carTarget(settings)
+        // The timeout's clock stops in deep sleep.
+        if (SystemClock.elapsedRealtime() - askedAtMs >= PLAY_REQUEST_LIMIT_MS) return
+        val isInCall = getSystemService(AudioManager::class.java).mode != AudioManager.MODE_NORMAL
+        val plays = shouldResumeInCar(
+            settings.carResume,
+            isStartup = target.isStartup,
+            targetExists = target.plan != ResumptionPolicy.Plan.NothingToResume,
+            somethingLoaded = isSomethingLoaded(),
+            isInCall = isInCall,
+        )
+        DebugLogger.log("Car resume (${settings.carResume}): plays=$plays, ${target.plan::class.simpleName}, inCall=$isInCall", AUTO)
+        if (plays) start(target)
     }
 
     /** What to start, and how: see [start]. */
@@ -504,7 +514,7 @@ class AudioPlaybackService : MediaLibraryService() {
     private suspend fun carTarget(settings: AppSettings): Target {
         settings.startupStreamID?.let { id ->
             accountManager.channels.awaitLoaded()
-            accountManager.channels.value.find { it.id == id }?.let {
+            accountManager.visibleChannels.find { it.id == id }?.let {
                 return Target(ResumptionPolicy.Plan.ResumeChannel(it), isStartup = true)
             }
         }
@@ -800,6 +810,11 @@ class AudioPlaybackService : MediaLibraryService() {
         return START_STICKY
     }
 
+    /** The notification [onStartCommand] put up for a play that found nothing: it would stay, idle (wkco). */
+    private fun dropIdleNotification() {
+        if (!isSomethingLoaded()) ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+    }
+
     /** Puts up the notification. Returns false if Android refuses, from the background. */
     private fun startInForeground(): Boolean {
         val notificationBuilder = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
@@ -838,6 +853,7 @@ class AudioPlaybackService : MediaLibraryService() {
     override fun onDestroy() {
         DebugLogger.log("onDestroy() - releasing session and cancelling scope", AUTO)
         carConnection.detach()
+        vlcPlayerWrapper.onHalt = {} // the player outlives this service
         serviceScope.cancel()
         sessionPlayer?.stopWatching()
         mediaLibrarySession?.run {
@@ -916,23 +932,7 @@ class AudioPlaybackService : MediaLibraryService() {
 
             if (session.isAutoCompanionController(controller)) {
                 isOpenInCar = true
-                resumeInCar()
-            }
-
-            // Auto-play startup stream on Android Auto connect if nothing is playing
-            if (vlcPlayerWrapper.playbackSource.value == null) {
-                serviceScope.launch {
-                    accountManager.awaitInitialLoad()
-                    val settings = persistenceService.loadSettings()
-                    val startupId = settings.startupStreamID
-                    if (startupId != null) {
-                        val channel = accountManager.channels.value.find { it.id == startupId }
-                        if (channel != null && !isSomethingLoaded()) {
-                            DebugLogger.log("onConnect() - auto-playing startup channel: id=${channel.id}", AUTO)
-                            start(Target(ResumptionPolicy.Plan.ResumeChannel(channel), isStartup = true))
-                        }
-                    }
-                }
+                resumeInCar() // the startup station too: only the car's, once per connection (beads_adagio-4he5)
             }
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
                 .buildUpon()
@@ -1069,12 +1069,18 @@ class AudioPlaybackService : MediaLibraryService() {
             return future
         }
 
-        @Deprecated("Deprecated in Media3", ReplaceWith("onPlaybackResumption(mediaSession, controller)"))
         override fun onPlaybackResumption(
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
+            isForPlayback: Boolean,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
-            DebugLogger.log("onPlaybackResumption() - from ${controller.packageName}", AUTO)
+            DebugLogger.log("onPlaybackResumption() - from ${controller.packageName}, forPlayback=$isForPlayback", AUTO)
+            // Only what to show, such as after a reboot: the phone never starts by itself (wkco).
+            // ponytail: shows no item; build the last played's item without starting it if System UI should show one.
+            if (!isForPlayback) {
+                dropIdleNotification()
+                return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0L))
+            }
             val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
             val askedAtMs = SystemClock.elapsedRealtime()
             var answer = MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0L)
@@ -1104,6 +1110,7 @@ class AudioPlaybackService : MediaLibraryService() {
             // (lock screen / BT / Auto) forever — however this ends, it is answered.
             job.invokeOnCompletion {
                 playRequests -= job
+                if (answer.mediaItems.isEmpty()) dropIdleNotification()
                 sessionPlayer?.ignoresPlay = answer.mediaItems.isEmpty()
                 try {
                     future.set(answer) // Media3 plays inside this call

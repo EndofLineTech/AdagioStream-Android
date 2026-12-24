@@ -1,5 +1,6 @@
 package com.adagiostream.android.service.download
 
+import com.adagiostream.android.service.audiobookshelf.placeUserOf
 import android.content.Context
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
@@ -8,6 +9,7 @@ import com.adagiostream.android.service.library.db.AudiobookDownloadDao
 import com.adagiostream.android.service.library.db.AudiobookDownloadEntity
 import com.adagiostream.android.service.library.db.DownloadStatus
 import com.adagiostream.android.service.library.db.NavidromeCacheDatabase
+import com.adagiostream.android.service.library.db.upsert
 import io.mockk.mockk
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -162,8 +164,8 @@ class AudiobookEpisodeDownloadTest {
             ),
         )
 
-        manager.savePosition("acct", "show1", "ep1", 450.0)
-        manager.savePosition("acct", "book1", null, 90.0)
+        manager.savePosition("acct", "show1", "ep1", "id A", 450.0)
+        manager.savePosition("acct", "book1", null, "id A", 90.0)
 
         val epRow = dao.getById(AudiobookDownloadManager.episodeRecordId("show1", "ep1"), "acct")!!
         assertEquals(450.0, epRow.currentTime, 1e-9)
@@ -173,13 +175,52 @@ class AudiobookEpisodeDownloadTest {
     @Test
     fun `a download's place is saved for, and read as, the account it belongs to only`() = runTest {
         seedEpisode("show1", "ep1", currentTime = 120.0)
-        manager.savePosition("other", "show1", "ep1", 450.0)
+        manager.savePosition("other", "show1", "ep1", "id A", 450.0)
         val episode = manager.completeEpisode("acct", "show1", "ep1")!!
         assertEquals(120.0, episode.currentTime, 1e-9)
         assertEquals("acct", episode.accountId)
         assertNull("another account has no copy to play", manager.completeEpisode("other", "show1", "ep1"))
-        manager.savePosition("acct", "show1", "ep1", 450.0)
+        manager.savePosition("acct", "show1", "ep1", "id A", 450.0)
         assertEquals(450.0, manager.completeEpisode("acct", "show1", "ep1")!!.currentTime, 1e-9)
+    }
+
+    /** beads_adagio-y99u */
+    @Test
+    fun `a download's place is kept as its user's, hashed, and is no other user's`() = runTest {
+        seedEpisode("show1", "ep1", currentTime = 120.0)
+        assertEquals("no user yet: the account's current user's", 120.0, manager.completeEpisode("acct", "show1", "ep1")!!.placeOf("id B"))
+        manager.savePosition("acct", "show1", "ep1", "id A", 450.0)
+        val row = dao.getById(AudiobookDownloadManager.episodeRecordId("show1", "ep1"), "acct")!!
+        assertEquals(placeUserOf("id A"), row.placeUser)
+        assertTrue("never the user itself", row.placeUser!!.matches(Regex("[0-9a-f]{64}")))
+        val episode = manager.completeEpisode("acct", "show1", "ep1")!!
+        assertEquals(450.0, episode.placeOf("id A")!!, 1e-9)
+        assertNull(episode.placeOf("id B"))
+        assertNull(episode.placeOf(null))
+    }
+
+    /** beads_adagio-y99u: no user known is nobody's, never a later user's. */
+    @Test
+    fun `a place saved with no user known is no known user's`() = runTest {
+        seedEpisode("show1", "ep1")
+        manager.savePosition("acct", "show1", "ep1", null, 450.0)
+        val episode = manager.completeEpisode("acct", "show1", "ep1")!!
+        assertNull(episode.placeOf("id A"))
+        assertEquals(450.0, episode.placeOf(null)!!, 1e-9)
+    }
+
+    /** beads_adagio-y99u: before an edit to another user, its places with no user stay the previous user's. */
+    @Test
+    fun `places kept with the previous user are not the next user's, and unknown is nobody's`() = runTest {
+        seedEpisode("show1", "ep1", currentTime = 120.0)
+        seedEpisode("show1", "ep2", currentTime = 60.0, owner = "acct-2")
+        manager.keepPlacesWith("acct", "id A")
+        manager.keepPlacesWith("acct-2", null)
+        val ep1 = manager.completeEpisode("acct", "show1", "ep1")!!
+        assertEquals(120.0, ep1.placeOf("id A")!!, 1e-9)
+        assertNull(ep1.placeOf("id B"))
+        assertNull(manager.completeEpisode("acct-2", "show1", "ep2")!!.placeOf("id B"))
+        assertEquals("files and rows kept", 2, dao.getAll().size)
     }
 
     // beads_adagio-aqd3: offline playback for each account uses its own copy.
@@ -304,7 +345,7 @@ class AudiobookEpisodeDownloadTest {
         seedEpisode("show1", "ep1", owner = "acct-b")
         val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
 
-        manager.deleteEpisodeOwnedBy("acct-a", "show1", "ep1")
+        manager.deleteEpisode("acct-a", "show1", "ep1")
 
         assertEquals("acct-b", dao.getById(recordId, "acct-b")?.accountId)
         assertTrue(files.exists("/dl/$recordId.m4b"))
@@ -315,7 +356,7 @@ class AudiobookEpisodeDownloadTest {
         seedEpisode("show1", "ep1", owner = "acct-a")
         val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
 
-        manager.deleteEpisodeOwnedBy("acct-a", "show1", "ep1")
+        manager.deleteEpisode("acct-a", "show1", "ep1")
 
         assertNull(dao.getById(recordId, "acct-a"))
         assertTrue(!files.exists("/dl/$recordId.m4b"))
@@ -327,7 +368,7 @@ class AudiobookEpisodeDownloadTest {
         seedEpisode("show1", "ep1", owner = "")
         val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
 
-        manager.deleteEpisodeOwnedBy("acct-a", "show1", "ep1")
+        manager.deleteEpisode("acct-a", "show1", "ep1")
 
         assertEquals("", dao.getById(recordId, "")?.accountId)
         assertTrue(files.exists("/dl/$recordId.m4b"))
@@ -389,7 +430,7 @@ class AudiobookEpisodeDownloadTest {
         val (t, drain) = startTransfer()
         t.started.await()
 
-        manager.deleteEpisodeOwnedBy("acct-a", "show1", "ep1")
+        manager.deleteEpisode("acct-a", "show1", "ep1")
 
         assertTrue("B's transfer kept going", !t.cancelled)
         assertEquals("acct-b", dao.getById(recordId, "acct-b")?.accountId)
@@ -408,7 +449,7 @@ class AudiobookEpisodeDownloadTest {
         t.onCancel = { manager.downloadEpisode(account("acct-b"), "show1", "ep1") }
         t.started.await()
 
-        manager.deleteEpisodeOwnedBy("acct-a", "show1", "ep1")
+        manager.deleteEpisode("acct-a", "show1", "ep1")
         t.release.complete(Unit)
         drain.join()
 
@@ -420,6 +461,36 @@ class AudiobookEpisodeDownloadTest {
         val drained = mutableListOf<String>()
         queue.drain(notify = {}) { r, _ -> drained += r.accountId; AudiobookDownloader.Outcome.Complete }
         assertEquals(listOf("acct-b"), drained)
+    }
+
+    // beads_adagio-grgw: the same account asks again while its delete runs, after the files went and before the row
+    // does. The request must not be lost with the row: it waits for the delete, then queues a fresh copy.
+    @Test
+    fun `grgw - a re-request between the file delete and the row delete stays queued`() = runTest {
+        useInPlaceQueries()
+        seedEpisode("show1", "ep1", owner = "acct")
+        val recordId = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
+        val scope = this
+        lateinit var m: AudiobookDownloadManager
+        var request: kotlinx.coroutines.Job? = null
+        val requestMidDelete = object : AudiobookDownloadDao by dao {
+            override suspend fun deleteById(id: String, accountId: String) {
+                if (request == null) {
+                    request = scope.launch { m.downloadEpisode(account("acct"), "show1", "ep1") }
+                    kotlinx.coroutines.yield() // the request runs now, if nothing holds it back
+                }
+                dao.deleteById(id, accountId)
+            }
+        }
+        m = AudiobookDownloadManager(mockk<Context>(), requestMidDelete, files, queue).also { it.kick = {} }
+
+        m.deleteEpisode("acct", "show1", "ep1")
+        request!!.join()
+
+        assertTrue(!files.exists("/dl/$recordId.m4b"))
+        val row = dao.getById(recordId, "acct")
+        assertEquals(DownloadStatus.QUEUED, row?.status)
+        assertEquals("[]", row?.filesJson) // a fresh copy, not the deleted files
     }
 
     // beads_adagio-aqd3: each account has its own copy. Another account asking for the same episode gets its own row

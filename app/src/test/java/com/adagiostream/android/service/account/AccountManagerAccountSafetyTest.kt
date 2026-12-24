@@ -16,6 +16,7 @@ import com.adagiostream.android.testutil.MainDispatcherRule
 import com.adagiostream.android.testutil.testHttpClient
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.coVerifyOrder
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
@@ -379,6 +380,69 @@ class AccountManagerAccountSafetyTest {
         writable = true
         manager.updateAccount(edited)
         coVerify(exactly = 1) { places.accountEdited(abs, edited) }
+    }
+
+    /** beads_adagio-y99u: the account edited to another user on the same server. */
+    private val otherUser = abs.copy(type = signIn.copy(username = "u2", accessToken = "acc-9", refreshToken = "ref-9"))
+
+    private fun usersOf() {
+        every { places.userOf(any()) } answers { if (firstArg<Account>().type == otherUser.type) "name u2" else "name u" }
+    }
+
+    /** beads_adagio-y99u */
+    @Test
+    fun `an edit to another user keeps the downloads' places with the previous user before it is saved`() = runTest {
+        firstRead.complete(Unit)
+        stored = listOf(a, abs)
+        usersOf()
+        val manager = manager()
+        manager.awaitInitialLoad()
+        manager.updateAccount(otherUser)
+        coVerifyOrder {
+            downloads.keepPlacesWith("abs", "name u")
+            persistence.saveAccounts(listOf(a, otherUser))
+        }
+    }
+
+    /** beads_adagio-y99u: a save that fails, or a kill before it, leaves the places kept with the user still signed in. */
+    @Test
+    fun `an edit to another user that is not saved still leaves the places with the previous user`() = runTest {
+        firstRead.complete(Unit)
+        stored = listOf(a, abs)
+        usersOf()
+        val manager = manager()
+        manager.awaitInitialLoad()
+        writable = false
+        assertEquals("Not saved", storageError { manager.updateAccount(otherUser) }?.message)
+        coVerify(exactly = 1) { downloads.keepPlacesWith("abs", "name u") }
+        assertEquals(listOf(a, abs), stored)
+    }
+
+    /** beads_adagio-y99u */
+    @Test
+    fun `an edit whose places can't be kept is not saved`() = runTest {
+        firstRead.complete(Unit)
+        stored = listOf(a, abs)
+        usersOf()
+        coEvery { downloads.keepPlacesWith(any(), any()) } throws IllegalStateException("disk")
+        val manager = manager()
+        manager.awaitInitialLoad()
+        assertTrue(storageError { manager.updateAccount(otherUser) } != null)
+        coVerify(exactly = 0) { persistence.saveAccounts(any()) }
+        assertEquals(listOf(a, abs), manager.accounts.value)
+    }
+
+    /** beads_adagio-y99u */
+    @Test
+    fun `an address-only edit by the same user leaves the downloads' places as they are`() = runTest {
+        firstRead.complete(Unit)
+        stored = listOf(a, abs)
+        usersOf()
+        val manager = manager()
+        manager.awaitInitialLoad()
+        manager.updateAccount(abs.copy(type = signIn.copy(host = "https://abs.example:8443")))
+        manager.updateAccount(a.copy(name = "A2"))
+        coVerify(exactly = 0) { downloads.keepPlacesWith(any(), any()) }
     }
 
     /** beads_adagio-h0fp */

@@ -150,6 +150,8 @@ abstract class FakeVlcTest {
 
     /** Runs [action] and waits until it has made the player open a medium. */
     protected fun opens(action: () -> Unit) {
+        // An open queued before may still be playing on the player thread, superseded since: it must not count.
+        settlePlayer()
         val before = plays.get()
         action()
         await("media opened") { plays.get() > before }

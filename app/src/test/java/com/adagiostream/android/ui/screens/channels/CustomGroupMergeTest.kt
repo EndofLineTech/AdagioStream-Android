@@ -80,6 +80,7 @@ class CustomGroupMergeTest {
         // Saved by an older version, by `name|stream address` (beads_adagio-bxtw).
         coEvery { persistence.favoritesNeedConversion() } returns true
         coEvery { persistence.loadFavoriteIds() } returns listOf("Beta|https://c.example/Beta")
+        coEvery { persistence.convertFavorites(any()) } answers { firstArg() }
         coEvery { persistence.loadLovedTracks() } returns emptyList()
         coEvery { persistence.loadSettings() } returns AppSettings()
         coEvery { persistence.loadSettingsResult() } returns SettingsLoadResult.MigrationUninitialized(AppSettings())

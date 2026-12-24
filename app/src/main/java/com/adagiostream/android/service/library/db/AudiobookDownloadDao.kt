@@ -16,9 +16,6 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface AudiobookDownloadDao {
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsert(record: AudiobookDownloadEntity)
-
     /** [accountId]'s copy of [id]: every account has its own (beads_adagio-aqd3). */
     @Query("SELECT * FROM audiobook_downloads WHERE id = :id AND accountId = :accountId")
     suspend fun getById(id: String, accountId: String): AudiobookDownloadEntity?
@@ -26,12 +23,36 @@ interface AudiobookDownloadDao {
     @Query("SELECT * FROM audiobook_downloads ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<AudiobookDownloadEntity>>
 
+    /** [accountId]'s copy of [id], live: the detail screen's button (beads_adagio-grgw). */
+    @Query("SELECT * FROM audiobook_downloads WHERE id = :id AND accountId = :accountId")
+    fun observeDownload(id: String, accountId: String): Flow<AudiobookDownloadEntity?>
+
+    /**
+     * [accountId]'s rows whose id starts with [prefix], live: one show's episodes (beads_adagio-grgw). substr, not
+     * LIKE: ids may hold `_` and `%`, which LIKE reads as wildcards.
+     */
+    @Query("SELECT * FROM audiobook_downloads WHERE accountId = :accountId AND substr(id, 1, length(:prefix)) = :prefix")
+    fun observeRecordsStartingWith(prefix: String, accountId: String): Flow<List<AudiobookDownloadEntity>>
+
     @Query("SELECT * FROM audiobook_downloads")
     suspend fun getAll(): List<AudiobookDownloadEntity>
 
-    /** Only when the download is [accountId]'s: its place is that account's (beads_adagio-7ro9). */
-    @Query("UPDATE audiobook_downloads SET currentTime = :seconds, updatedAt = :updatedAt WHERE id = :id AND accountId = :accountId")
-    suspend fun updateCurrentTime(id: String, accountId: String, seconds: Double, updatedAt: Long)
+    /**
+     * Only when the download is [accountId]'s: its place is that account's (beads_adagio-7ro9), and [placeUser]'s, the
+     * user who heard it (beads_adagio-y99u).
+     */
+    @Query(
+        "UPDATE audiobook_downloads SET currentTime = :seconds, placeUser = :placeUser, updatedAt = :updatedAt " +
+            "WHERE id = :id AND accountId = :accountId",
+    )
+    suspend fun updateCurrentTime(id: String, accountId: String, placeUser: String, seconds: Double, updatedAt: Long)
+
+    /**
+     * [accountId]'s places with no user (saved before v4) become [placeUser]'s, the account's user before an edit to
+     * another one (beads_adagio-y99u). Places, rows and files are kept. Safe to repeat.
+     */
+    @Query("UPDATE audiobook_downloads SET placeUser = :placeUser WHERE accountId = :accountId AND placeUser IS NULL")
+    suspend fun keepPlacesWith(accountId: String, placeUser: String): Int
 
     /** "Delete All My Data": every place goes, the downloads stay (beads_adagio-6qq5). */
     @Query("UPDATE audiobook_downloads SET currentTime = 0")
