@@ -4,6 +4,7 @@ import com.adagiostream.android.di.AudiobookshelfModule
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AppSettings
+import kotlinx.coroutines.awaitCancellation
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.player.AudiobookFilePlayer
@@ -2922,6 +2923,36 @@ class AudiobookPlaybackCoordinatorTest {
         // What Android does today (item 7 of beads_adagio-6qq5): the last place is sent and the session closed.
         coVerify { api.syncSession("sess1", currentTime = 42.0, timeListened = any(), duration = 400.0) }
         coVerify { api.closeSession("sess1") }
+    }
+
+    @Test
+    fun `delete all first sends the queued places once, and stores no tokens`() = runTest {
+        queue.enqueue(AbsProgressUpdate.of("book1", currentTime = 200.0, duration = 400.0, lastUpdate = 1L), account)
+        val c = coordinator()
+        c.sendQueuedPlaces(listOf(account))
+        coVerify(exactly = 1) { api.batchUpdateProgress(match { it.single().libraryItemId == "book1" }) }
+        assertEquals(emptyList<Any>(), queue.snapshot())
+        // A refresh during it is not stored: the accounts are deleted next.
+        opens.single().second(AudiobookshelfAuth.Tokens("new", "new"))
+        assertEquals(emptyList<Any>(), stored)
+    }
+
+    @Test
+    fun `delete all waits for a send that hangs only so long, and sends nothing with an empty queue or offline`() = runTest {
+        val c = coordinator(persistenceService = fakePersistence(AppSettings(offlineMode = true)))
+        queue.enqueue(AbsProgressUpdate.of("book1", currentTime = 200.0, duration = 400.0, lastUpdate = 1L), account)
+        c.sendQueuedPlaces(listOf(account))
+        assertTrue("offline", opens.isEmpty())
+
+        val online = coordinator()
+        coEvery { api.batchUpdateProgress(any()) } coAnswers { awaitCancellation() }
+        online.sendQueuedPlaces(listOf(account)) // runTest's clock: returns after the wait, not never
+        assertEquals(1, queue.snapshot().size)
+
+        queue.deleteAll()
+        opens.clear()
+        online.sendQueuedPlaces(listOf(account))
+        assertTrue("empty queue", opens.isEmpty())
     }
 
     @Test

@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -101,6 +102,9 @@ class AudiobookPlaybackCoordinator(
         /** Hard clamp for any requested rate (iOS parity). */
         const val MIN_SPEED = 0.5f
         const val MAX_SPEED = 3.0f
+
+        /** How long Delete All My Data waits for the queued places to be sent. */
+        const val SEND_BEFORE_DELETE_MS = 5_000L
 
         /** Throttle between periodic session syncs while playing. */
         const val SYNC_INTERVAL_MS = 20_000L
@@ -894,6 +898,24 @@ class AudiobookPlaybackCoordinator(
             lastKnownPositions.clear()
         }
         offlineBooks?.forgetPlaces()
+    }
+
+    /**
+     * "Delete All My Data" (beads_adagio-awjr): one try to send the queued places of [accounts] before they are
+     * deleted, waited for at most [waitMs]. A send still on its way then goes on; the queue's deletion keeps it from
+     * putting anything back. Refreshed tokens are not stored: the accounts go next.
+     */
+    suspend fun sendQueuedPlaces(accounts: List<Account>, waitMs: Long = SEND_BEFORE_DELETE_MS) {
+        if (offlineMode()) return
+        val sending = scope.launch {
+            if (queue.isEmpty) return@launch
+            accounts.filter { it.isEnabled }.forEach { account ->
+                val abs = account.type as? AccountType.Audiobookshelf ?: return@forEach
+                val api = apiFactory.create(abs.host, abs.username, null, tokens(abs)) {}
+                launch { runCatching { queue.flush(api, account) } }
+            }
+        }
+        withTimeoutOrNull(waitMs) { sending.join() }
     }
 
     /** Stops audiobook playback: final sync + best-effort session close. */
