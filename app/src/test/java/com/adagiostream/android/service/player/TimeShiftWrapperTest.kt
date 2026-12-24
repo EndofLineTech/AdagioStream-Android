@@ -599,6 +599,138 @@ class TimeShiftWrapperTest : FakeVlcTest() {
         assertEquals(PlaybackState.Paused, state)
     }
 
+    // ---- a choice during a call (beads_adagio-461t) ------------------------------
+
+    private val audio get() = context.getSystemService(AudioManager::class.java)
+    private val other = channel("b", live.url + "/b")
+
+    /**
+     * Playing, then [seconds] into a call. Only the mode says so: focus is granted all along, as a VoIP app
+     * may leave it, so nothing here may rely on a refusal.
+     */
+    private fun callFor(seconds: Int) {
+        playLive()
+        audio.mode = AudioManager.MODE_IN_CALL
+        focusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        assertEquals(PlaybackState.Paused, state)
+        air(seconds)
+    }
+
+    private fun endCall() {
+        audio.mode = AudioManager.MODE_NORMAL
+        focusChange(AudioManager.AUDIOFOCUS_GAIN)
+        advance(2_000)
+    }
+
+    /** Chooses [channel] during the call, past the debounce. */
+    private fun chooseInCall(channel: Channel) {
+        wrapper.play(channel)
+        advance(2_000)
+        assertEquals(channel, wrapper.currentChannel.value)
+        assertEquals(PlaybackState.Paused, state)
+    }
+
+    private fun assertNothingNewOpened() {
+        advance(10_000)
+        Thread.sleep(100)
+        assertEquals(1, plays.get())
+        assertEquals(1, live.sockets.size)
+    }
+
+    @Test
+    fun `another station chosen during a call is selected at once and starts after it, its saved audio kept until then`() {
+        callFor(5)
+        chooseInCall(other)
+        air(3)
+        assertNothingNewOpened()
+        assertEquals("the saved audio stays", 1, bufferDirs)
+        endCall()
+        await("the new station") { live.sockets.size == 2 }
+        opens { live.send(mp3Frames(10)) }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        assertEquals(PlaybackState.Playing, state)
+        assertEquals(other, wrapper.currentChannel.value)
+        await("the saved audio goes once it starts") { bufferDirs == 0 }
+    }
+
+    @Test
+    fun `of several choices during a call only the last starts, once`() {
+        callFor(2)
+        chooseInCall(other)
+        wrapper.playLibraryTrack("http://127.0.0.1/t", PlaybackSource.Library(TestFixtures.makeTracks(1), 0), 0)
+        val last = channel("c", live.url + "/c")
+        chooseInCall(last)
+        assertNothingNewOpened()
+        endCall()
+        await("the last") { live.sockets.size == 2 }
+        advance(10_000)
+        Thread.sleep(100)
+        assertEquals("once", 2, live.sockets.size)
+        assertEquals(last, wrapper.currentChannel.value)
+    }
+
+    private fun assertNothingStartsAfter(action: () -> Unit) {
+        callFor(2)
+        chooseInCall(other)
+        action()
+        endCall()
+        assertNothingNewOpened()
+        await("saved audio gone") { bufferDirs == 0 }
+    }
+
+    @Test fun `stop during a call after a choice - nothing starts after it`() = assertNothingStartsAfter { wrapper.stop() }
+
+    @Test fun `pause during a call after a choice - nothing starts after it`() = assertNothingStartsAfter { wrapper.pause() }
+
+    @Test
+    fun `the interrupted station chosen again during a call resumes from its saved audio after it`() {
+        callFor(5)
+        chooseInCall(other)
+        chooseInCall(station)
+        endCall()
+        assertResumedFromSavedAudio()
+    }
+
+    @Test
+    fun `tapping the same stream during a call waits for its end, then resumes from the saved audio once`() {
+        callFor(5)
+        wrapper.play(sameStream)
+        assertEquals(PlaybackState.Paused, state)
+        air(2)
+        assertEquals(1, plays.get())
+        endCall()
+        assertResumedFromSavedAudio()
+    }
+
+    @Test
+    fun `a song chosen during a call opens at its place only after it`() {
+        callFor(2)
+        wrapper.playLibraryTrack("http://127.0.0.1/t", PlaybackSource.Library(TestFixtures.makeTracks(1), 0), 30_000)
+        advance(2_000)
+        assertTrue(wrapper.playbackSource.value is PlaybackSource.Library)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals(30_000, wrapper.currentPositionMs())
+        assertEquals("silent during the call", 1, plays.get())
+        assertEquals("the saved audio stays", 1, bufferDirs)
+        opens { endCall() }
+        assertEquals(PlaybackState.Buffering, state)
+        assertEquals(30_000, wrapper.currentPositionMs())
+        await("the saved audio goes once it starts") { bufferDirs == 0 }
+    }
+
+    @Test
+    fun `play during a call starts nothing, then or after it (u3ey)`() {
+        playLive()
+        pauseAndCapture(2)
+        audio.mode = AudioManager.MODE_IN_COMMUNICATION
+        wrapper.resume() // a headset that has just connected
+        assertEquals(PlaybackState.Paused, state)
+        endCall()
+        advance(10_000)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals(1, plays.get())
+    }
+
     /** From Buffering. */
     private fun assertTapIgnored(connections: Int) {
         assertEquals(PlaybackState.Buffering, state)
