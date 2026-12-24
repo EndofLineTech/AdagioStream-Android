@@ -280,7 +280,7 @@ object PlaybackContract {
     fun showsBuffering(percent: Float, state: PlaybackState): Boolean =
         percent < 100f && !countsListening(state) && state !is PlaybackState.Paused
 
-    /** Permanent focus loss pauses loaded radio, keeping any buffer (time-shift spec E11); anything else stops. */
+    /** Permanent focus loss pauses loaded radio, keeping any buffer (time-shift spec E11). On-demand pauses in place (parity-t68.59), the wrapper does that. */
     fun pausesOnFocusLoss(source: PlaybackSource?, state: PlaybackState): Boolean =
         source is PlaybackSource.Radio && (countsListening(state) || state is PlaybackState.Paused || state is PlaybackState.Buffering)
 

@@ -997,6 +997,11 @@ class VLCPlayerWrapper(
                 if (PlaybackContract.pausesOnFocusLoss(_playbackSource.value, _playbackState.value)) {
                     pauseRadio()
                     resetFocus() // after the pause: it restores a ducked volume
+                } else if (isOnDemand(_playbackSource.value)) {
+                    // Paused in place, timer frozen, only the listener's play resumes, as on iOS (parity-t68.59).
+                    // A pause of theirs: it cancels any capture, and a book still opening stays held.
+                    pause()
+                    if (focus.endDuck()) applyVolume() // after the pause; a sleep hold stays
                 } else {
                     stop()
                 }
