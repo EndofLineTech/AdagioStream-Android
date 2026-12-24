@@ -16,12 +16,21 @@
         <exclude domain="file" path="adagiostream-debug-share.log" />
         <exclude domain="file" path="adagiostream-debug.log.tmp" />
         <exclude domain="file" path="adagiostream-debug-prev.log.tmp" />
+        <exclude domain="file" path="abs_progress_queue.json" />
+        <exclude domain="file" path="abs_progress_queue.json.meanwhile" />
+        <exclude domain="file" path="abs_progress_queue.json.tmp" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="accounts_v2.enc" />
         <exclude domain="file" path="accounts_encrypted.json" />
         <exclude domain="file" path="accounts.json" />
+        <exclude domain="file" path="adagiostream-debug.log" />
+        <exclude domain="file" path="adagiostream-debug-prev.log" />
+        <exclude domain="file" path="adagiostream-debug-share.log" />
         <exclude domain="file" path="adagiostream-debug.log.tmp" />
         <exclude domain="file" path="adagiostream-debug-prev.log.tmp" />
+        <exclude domain="file" path="abs_progress_queue.json" />
+        <exclude domain="file" path="abs_progress_queue.json.meanwhile" />
+        <exclude domain="file" path="abs_progress_queue.json.tmp" />
     </device-transfer>
 </data-extraction-rules>

@@ -240,7 +240,7 @@ class UrlSanitizerTest {
                 "http://tv.example.com/movie/dave/pw2/5.mkv?password=pw3",
             cause,
         )
-        val stack = DebugLogger.crashStack(ex)
+        val stack = UrlSanitizer.redactLog(ex.stackTraceToString())
         assertTrue(stack.contains("java.io.IOException"))
         assertTrue(stack.contains("tv.example.com:8080"))
         assertTrue(stack.contains("123.ts"))
@@ -1095,7 +1095,7 @@ class UrlSanitizerTest {
     private val safeLogValues = mapOf(
         "DebugLogger.kt: category.label" to "a Category enum label",
         "DebugLogger.kt: redacted" to "the message after UrlSanitizer.redact, as written to the file",
-        "DebugLogger.kt: stack" to "crashStack: the crash, through UrlSanitizer.redact; PO may want messages dropped here too",
+        "DebugLogger.kt: stack" to "crashStack: stackForLog (classes and frames, no message, airg), through UrlSanitizer.redact",
         "TimeShiftBuffer.kt: message" to "the log(message) helper; its callers are scanned as log calls",
         "TimeShiftBuffer.kt: e.reason" to "GiveUp/NotBufferable: only our own texts, or an exception class name",
         "VLCPlayerWrapper.kt: event.reason" to "TimeShiftBuffer.Event.Direct: our own texts or an exception class name",
