@@ -314,26 +314,6 @@ class FavoritesByAccountTest {
         )
     }
 
-    /**
-     * 9f2j: an old key no channel has is dropped when it may be. Not one two accounts share, which matches once one
-     * is left, nor one whose old entry is not there to tell.
-     */
-    @Test
-    fun `an old key no channel has is dropped once settled`() {
-        val old = listOf("Gone|http://h/x", "Twice|http://h/t", "One|http://h/1", "")
-        val channels = listOf(
-            channel("a:1", "One", "http://h/1", "a"),
-            channel("a:t", "Twice", "http://h/t", "a"),
-            channel("b:t", "Twice", "http://h/t", "b"),
-        )
-        val ids = listOf("old:0", "old:1", "old:2", "old:3", "old:4")
-        assertEquals(listOf("old:0", "old:1", "a:1", "old:3", "old:4"), AccountManager.matchOldFavorites(ids, old, channels).map(::favoriteId))
-        assertEquals(
-            listOf("old:1", "a:1", "old:3", "old:4"),
-            AccountManager.matchOldFavorites(ids, old, channels, mayDrop = { true }).map(::favoriteId),
-        )
-    }
-
     /** kk7y: a copy's own key goes to its channel only, and never when another account's channel has it too. */
     @Test
     fun `matching a copy's own old key`() {
@@ -730,23 +710,24 @@ class FavoritesByAccountTest {
         }
     }
 
-    /** 9f2j: a channel the provider renamed since: its old favourite goes once its account has loaded channels. */
+    /**
+     * 9f2j by design: an old favourite that matches no channel is never dropped, also when its account loaded and
+     * when another account shares its server.
+     */
     @Test
-    fun `an old favourite of a channel renamed by its provider is dropped once its account loaded`() = runTest {
-        for (failing in listOf(true, false)) {
+    fun `an old favourite no channel has is kept, also with two accounts on one server`() = runTest {
+        for (accountsHere in listOf(listOf(xtream("a")), listOf(xtream("a"), xtream("b", login = "u2")))) {
             needsConversion = true
             stored = listOf(oldKey("Old Name", 1))
             keptCopy = emptyList()
-            val down = Account("d", "D", AccountType.XtreamCodes("${host()}/down", "other", "other-made-up-pw"))
-            accounts = if (failing) listOf(xtream("a"), down) else listOf(xtream("a"))
+            accounts = accountsHere
             manager().awaitInitialLoad()
 
-            // While any account fails to load, nothing goes.
-            assertEquals("failing=$failing", if (failing) listOf("old:0") else emptyList(), stored)
+            assertEquals("accounts=${accountsHere.map { it.id }}", listOf("old:0"), stored)
         }
     }
 
-    /** 9f2j: an account that loads no channels (an outage can read as none) keeps its old favourites. */
+    /** 9f2j by design: an account that loads no channels (an outage can read as none) keeps its old favourites. */
     @Test
     fun `an Xtream account loading no channels keeps its old favourite`() = runTest {
         accounts = listOf(Account("e", "E", AccountType.XtreamCodes("${host()}/empty", user, password)))
@@ -756,7 +737,7 @@ class FavoritesByAccountTest {
         assertEquals(listOf("old:0"), stored)
     }
 
-    /** 9f2j with 1wr: a deleted account's old favourite stays for when it is added again, also on a shared server. */
+    /** 9f2j by design, with 1wr: a deleted account's old favourite stays for when it is added again, also on a shared server. */
     @Test
     fun `a deleted account's old favourite is kept`() = runTest {
         accounts = listOf(xtream("a"))

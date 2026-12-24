@@ -31,7 +31,6 @@ import com.adagiostream.android.service.persistence.AccountsUnreadableException
 import com.adagiostream.android.service.persistence.OLD_FAVORITE
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.SettingsLoadResult
-import com.adagiostream.android.service.persistence.exportedFavorite
 import com.adagiostream.android.service.persistence.favoriteId
 import com.adagiostream.android.service.persistence.oldFavoriteHash
 import com.adagiostream.android.service.persistence.oldFavoriteIndex
@@ -178,8 +177,7 @@ class AccountManager @Inject constructor(
          * too (as their channel, when they are a copy of one). Else
          * it stays, hidden, to be matched at a later load: never guess between accounts (PR #119). The address holds
          * the login, so it does tell accounts with other logins apart. Nor when one could be of an account that failed
-         * to load ([unsure]). [old] entries are matched by [oldFavoriteHash]. One no channel has goes when [mayDrop]
-         * its key, so the entry it named loses its login name (9f2j); one several accounts have stays.
+         * to load ([unsure]). [old] entries are matched by [oldFavoriteHash].
          */
         internal fun matchOldFavorites(
             ids: List<String>,
@@ -188,7 +186,6 @@ class AccountManager @Inject constructor(
             finderOf: (Channel) -> String? = { null },
             copyKeys: Map<String, Set<String>> = emptyMap(),
             unsure: (Channel) -> Boolean = { false },
-            mayDrop: (String) -> Boolean = { false },
         ): List<String> {
             if (ids.none { oldFavoriteIndex(it) != null }) return ids
             val byKey = HashMap<String, MutableSet<Channel>>()
@@ -197,10 +194,7 @@ class AccountManager @Inject constructor(
             }
             val matched = mutableListOf<String>()
             for (id in ids) {
-                val key = oldFavoriteIndex(id)?.let(old::getOrNull)?.ifEmpty { null }
-                val found = key?.let { byKey[oldFavoriteHash(it)] }
-                // Without its old entry it can't be told, so it stays.
-                if (found == null && key != null && mayDrop(key)) continue
+                val found = oldFavoriteIndex(id)?.let(old::getOrNull)?.ifEmpty { null }?.let { byKey[oldFavoriteHash(it)] }
                 if (found == null || found.mapNotNullTo(HashSet()) { it.accountId }.size > 1 || found.any(unsure)) matched += id
                 else found.mapTo(matched) { favoriteEntry(it.id, finderOf(it)) }
             }
@@ -1103,8 +1097,9 @@ class AccountManager @Inject constructor(
      * beads_adagio-bxtw: favourites saved by `name|stream address` are stored by channel ID instead, and old ones
      * not matched yet ([matchOldFavorites]) are matched again, once every account's channels ([providerChannels],
      * also of those that are off) and the playlists have loaded. An account that [failed] to load doesn't hold that
-     * up (beads_adagio-cahj): only what could be its channel waits for it. A failure is only logged: tried at the next
-     * load.
+     * up (beads_adagio-cahj): only what could be its channel waits for it. An old one never goes: not matched, it
+     * stays hidden (9f2j by design). When the favourites changed, the playlists are renamed again (c5nz). A failure is
+     * only logged: tried at the next load.
      */
     private suspend fun convertFavorites(generation: Long, providerChannels: List<Channel>, failed: List<Account>) = savedListsMutex.withLock {
         if (generation != channelLoadGeneration.get() || favoritesUnread || accountsUnreadable != null) return@withLock
@@ -1118,13 +1113,10 @@ class AccountManager @Inject constructor(
         }
         val unsure = mayBeOf(failed)
         var idsChanged = false
-        // 9f2j: only once every account loaded, and only a key of an account that loaded channels, none of them its.
-        val loaded = providerChannels.mapNotNullTo(HashSet()) { it.accountId }
-        val mayDrop = if (failed.isNotEmpty()) { _: String -> false } else ownedBy(_accounts.value.filter { it.id in loaded })
         try {
             if (favoritesByAddress) {
                 val ids = withContext(Dispatchers.Default) {
-                    matchOldFavorites(favoriteIds.indices.map { "$OLD_FAVORITE$it" }, favoriteIds, channels, channelFinders(), copyKeys, unsure, mayDrop)
+                    matchOldFavorites(favoriteIds.indices.map { "$OLD_FAVORITE$it" }, favoriteIds, channels, channelFinders(), copyKeys, unsure)
                 }
                 val stored = persistenceService.convertFavorites(ids)
                 favoritesByAddress = false
@@ -1134,7 +1126,7 @@ class AccountManager @Inject constructor(
                 var ids: List<String> = favoriteIds
                 if (ids.any { oldFavoriteIndex(it) != null }) {
                     val old = persistenceService.loadOldFavorites()
-                    ids = withContext(Dispatchers.Default) { matchOldFavorites(ids, old, channels, channelFinders(), copyKeys, unsure, mayDrop) }
+                    ids = withContext(Dispatchers.Default) { matchOldFavorites(ids, old, channels, channelFinders(), copyKeys, unsure) }
                 }
                 ids = rematchFavorites(ids, _accounts.value.mapTo(HashSet()) { it.id }, providerChannels, channelFinders(), unsure)
                 if (ids != favoriteIds) {
@@ -1143,7 +1135,7 @@ class AccountManager @Inject constructor(
                     idsChanged = true
                 }
             }
-            // c5nz: the entries kept for old favourites matched or dropped now get their new names, not at the next launch.
+            // c5nz: entries kept for old favourites matched now get their new names, not at the next launch.
             if (idsChanged) customPlaylistManager.renameLoginNames()
         } catch (e: CancellationException) {
             throw e
@@ -1158,7 +1150,14 @@ class AccountManager @Inject constructor(
      * servers is not seen; a guess between it and another account is then possible.
      */
     private fun mayBeOf(failed: List<Account>): (Channel) -> Boolean {
-        val signs = serverSigns(failed)
+        fun authority(url: String) = url.toHttpUrlOrNull()?.let { "${it.host}:${it.port}" }
+        val signs = failed.mapNotNull { account ->
+            when (val type = account.type) {
+                is AccountType.XtreamCodes -> authority(type.host)?.let { it to "/${type.username}/${type.password}/" }
+                is AccountType.M3U -> authority(type.url)?.let { it to null }
+                else -> null
+            }
+        }
         if (signs.isEmpty()) return { false }
         return { channel ->
             val here = authority(channel.streamURL)
@@ -1166,34 +1165,6 @@ class AccountManager @Inject constructor(
                 listOfNotNull(channel.streamURL, runCatching { java.net.URLDecoder.decode(channel.streamURL.replace("+", "%2B"), "UTF-8") }.getOrNull())
             }
             signs.any { (server, login) -> server == here && (login == null || addresses.any { login in it }) }
-        }
-    }
-
-    private fun authority(url: String) = url.toHttpUrlOrNull()?.let { "${it.host}:${it.port}" }
-
-    /** Of each of [accounts]: its server, and for Xtream the `/user/password/` its stream addresses hold. */
-    private fun serverSigns(accounts: List<Account>): List<Pair<String, String?>> = accounts.mapNotNull { account ->
-        when (val type = account.type) {
-            is AccountType.XtreamCodes -> authority(type.host)?.let { it to "/${type.username}/${type.password}/" }
-            is AccountType.M3U -> authority(type.url)?.let { it to null }
-            else -> null
-        }
-    }
-
-    /**
-     * Whether an old favourite's key (`name|stream address`, or its kept hashed form) is one of [accounts]': on
-     * its server, and for Xtream with its login in the address. A kept one holds no login, so never an Xtream one's.
-     * As [mayBeOf], the other way.
-     */
-    private fun ownedBy(accounts: List<Account>): (String) -> Boolean {
-        val signs = serverSigns(accounts)
-        if (signs.isEmpty()) return { false }
-        return { key ->
-            // What an export shows of it: `name|scheme://host:port (ts)`, without the login.
-            val server = authority(exportedFavorite(key).substringAfterLast('|').substringBefore(' '))
-            val raw = !key.startsWith('\u0000')
-            val addresses by lazy { listOfNotNull(key, runCatching { java.net.URLDecoder.decode(key.replace("+", "%2B"), "UTF-8") }.getOrNull()) }
-            server != null && signs.any { (here, login) -> here == server && (login == null || raw && addresses.any { login in it }) }
         }
     }
 
