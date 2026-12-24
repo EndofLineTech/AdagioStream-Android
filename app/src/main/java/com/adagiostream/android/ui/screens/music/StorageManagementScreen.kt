@@ -125,8 +125,9 @@ fun StorageManagementScreen(
                     items(audiobooks, key = { "abs:${it.accountId}:${it.libraryItemId}" }) { book ->
                         DownloadedRow(
                             title = book.title,
-                            subtitle = book.author,
+                            subtitle = storageSubtitle(book.author, book.accountLabel),
                             sizeText = viewModel.formatSize(book.sizeBytes),
+                            deleteLabel = listOfNotNull(book.title, book.accountLabel).joinToString(", "),
                             onDelete = { viewModel.deleteAudiobook(book.accountId, book.libraryItemId) },
                         )
                     }
@@ -164,6 +165,8 @@ private fun DownloadedRow(
     subtitle: String,
     sizeText: String,
     onDelete: () -> Unit,
+    // Which copy TalkBack deletes: two accounts' copies of one book share a title (beads_adagio-0q85).
+    deleteLabel: String = title,
 ) {
     Row(
         modifier = Modifier
@@ -197,7 +200,7 @@ private fun DownloadedRow(
         IconButton(onClick = onDelete) {
             Icon(
                 Icons.Filled.Delete,
-                contentDescription = "Delete $title",
+                contentDescription = "Delete $deleteLabel",
                 tint = MaterialTheme.colorScheme.error,
             )
         }

@@ -262,6 +262,9 @@ class AccountManager @Inject constructor(
 
     private val _accounts = MutableStateFlow<List<Account>>(emptyList())
     override val accounts: StateFlow<List<Account>> = _accounts.asStateFlow()
+    private val _knownAccounts = MutableStateFlow<List<Account>?>(null)
+    /** [accounts] once read, or null while they are unread or can't be read; only a list can say an account is gone (0q85). */
+    val knownAccounts: StateFlow<List<Account>?> = _knownAccounts.asStateFlow()
 
     private val _accountsError = MutableStateFlow<String?>(null)
     /** Why the stored accounts could not be read, or the last toggle or delete not saved; shown with the account lists. */
@@ -459,6 +462,7 @@ class AccountManager @Inject constructor(
         _isLoading.value = false
         onChannelsGone(null)
         _accounts.value = emptyList()
+        _knownAccounts.value = emptyList()
         accountsUnreadable = null
         _accountsError.value = null
         _channels.value = emptyList()
@@ -565,11 +569,13 @@ class AccountManager @Inject constructor(
     private suspend fun readAccounts() {
         try {
             _accounts.value = persistenceService.loadAccounts()
+            _knownAccounts.value = _accounts.value
             accountsUnreadable = null
             _accountsError.value = null
             giveOwnerlessDownloads()
         } catch (e: AccountsUnreadableException) {
             accountsUnreadable = e
+            _knownAccounts.value = null
             _accountsError.value = e.message
         }
     }
@@ -616,6 +622,7 @@ class AccountManager @Inject constructor(
                 }
                 onSaved()
                 _accounts.value = updated
+                _knownAccounts.value = updated
                 _accountsError.value = null
                 giveOwnerlessDownloads() // the first ABS account may just have come
                 andThen()
