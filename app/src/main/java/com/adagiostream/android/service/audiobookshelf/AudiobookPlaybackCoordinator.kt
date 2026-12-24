@@ -408,6 +408,7 @@ class AudiobookPlaybackCoordinator(
      * this when they pause; a pause by itself can also be Bluetooth giving way to the car.
      */
     suspend fun resumeUnasked(account: Account, libraryItemId: String, episodeId: String?): Boolean {
+        if (isInCall()) return false // before the fetch: no session to open and close (beads_adagio-u3ey)
         val request = withContext(mainDispatcher) { Request(isUnasked = true) }
         return startPlayback(account, libraryItemId, episodeId, context = null, resumeOverride = null, request)
     }

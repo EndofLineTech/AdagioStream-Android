@@ -1939,6 +1939,17 @@ class AudiobookPlaybackCoordinatorTest {
         assertEquals(1, player.played.size)
     }
 
+    /** beads_adagio-u3ey: in a call, a Play nobody tapped (headset, lock screen, car) asks the server nothing. */
+    @Test
+    fun `a book started by itself in a call does not open a session`() = runTest {
+        inCall = true
+        val c = coordinator(FakeOfflineSource(offlineBook()))
+        assertEquals(false, c.resumeUnasked(account, "book1", null))
+        coVerify(exactly = 0) { api.openPlaybackSession(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { api.getItem(any()) }
+        assertEquals(0, player.played.size)
+    }
+
     /** beads_adagio-noqh: the in-call check before the start can't see a call that rings during the fetch. */
     @Test
     fun `a book started by itself does not start in a call that began while it was opening`() = runTest {
