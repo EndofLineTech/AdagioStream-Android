@@ -16,6 +16,7 @@ import com.adagiostream.android.model.CustomPlaylistGroup
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.player.AudioPlaybackService
+import com.adagiostream.android.service.player.PlaybackContract
 import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
 import com.adagiostream.android.testutil.MainDispatcherRule
@@ -84,6 +85,25 @@ class NowPlayingWidgetProviderTest {
         assertEquals("Pause", button().contentDescription)
         NowPlayingWidgetProvider.updateWidget(context, "Jazz FM", "Paused", isPlaying = false)
         assertEquals("Play", button().contentDescription)
+    }
+
+    // beads_adagio-sb7a: a tap while a station connects pauses, so the widget shows and says Pause, as the app does.
+    @Test
+    fun `the widget button matches the app's in every state`() {
+        val context = RuntimeEnvironment.getApplication()
+        val manager = AppWidgetManager.getInstance(context)
+        val id = shadowOf(manager).createWidget(NowPlayingWidgetProvider::class.java, R.layout.widget_now_playing)
+        fun said() = shadowOf(manager).getViewFor(id).findViewById<View>(R.id.widget_play_pause).contentDescription
+        val states = listOf(
+            PlaybackState.Buffering, PlaybackState.Playing, PlaybackState.CatchingUp,
+            PlaybackState.Paused, PlaybackState.Idle, PlaybackState.Error("e"),
+        )
+        for (state in states) {
+            NowPlayingWidgetProvider.updateWidget(context, "Jazz FM", "", state)
+            assertEquals("$state", if (PlaybackContract.buttonPauses(state)) "Pause" else "Play", said())
+        }
+        NowPlayingWidgetProvider.updateWidget(context, "Jazz FM", "Buffering...", PlaybackState.Buffering)
+        assertEquals("Pause", said())
     }
 
     // parity-t68.33; iOS widget spec section 2: track, chapter or episode title in place of the channel name.

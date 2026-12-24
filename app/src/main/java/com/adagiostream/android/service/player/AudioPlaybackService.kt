@@ -407,7 +407,7 @@ class AudioPlaybackService : MediaLibraryService() {
                     this@AudioPlaybackService,
                     title,
                     statusText,
-                    state is PlaybackState.Playing || state is PlaybackState.CatchingUp,
+                    state,
                 )
             }
         }

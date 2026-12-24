@@ -334,4 +334,32 @@ class VLCSessionPlayerTest {
             assertEquals(art, cover(PlaybackSource.Radio(channel), channel), cover(PlaybackSource.Radio(channel), channel, noArt))
         }
     }
+
+    /** beads_adagio-sb7a: the notification and lock screen show Pause while a station connects, as a tap pauses. */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test
+    fun `the notification button matches the app's in every state`() {
+        val channel = Channel(id = "a", name = "Jazz FM", streamURL = "http://a", group = "Jazz")
+        val state = MutableStateFlow<PlaybackState>(PlaybackState.Idle)
+        val player = VLCSessionPlayer(
+            TestFixtures.vlcWrapper(
+                playbackSource = MutableStateFlow(PlaybackSource.Radio(channel)),
+                playbackState = state,
+                currentChannel = MutableStateFlow<Channel?>(channel),
+                channelList = MutableStateFlow(listOf(channel)),
+            ),
+        )
+        val states = listOf(
+            PlaybackState.Buffering, PlaybackState.Playing, PlaybackState.CatchingUp,
+            PlaybackState.Paused, PlaybackState.Idle, PlaybackState.Error("e"),
+        )
+        for (s in states) {
+            state.value = s
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("$s", PlaybackContract.buttonPauses(s), !androidx.media3.common.util.Util.shouldShowPlayButton(player))
+        }
+        state.value = PlaybackState.Buffering
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(false, androidx.media3.common.util.Util.shouldShowPlayButton(player))
+    }
 }

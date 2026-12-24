@@ -147,7 +147,8 @@ class VLCSessionPlayer(
                     // Must stay IDLE: SimpleBasePlayer throws if playerError is set in any non-IDLE state.
                     is PlaybackState.Error -> STATE_IDLE
                 }
-                currentPlayWhenReady = state is PlaybackState.Playing || state is PlaybackState.Buffering || state is PlaybackState.CatchingUp
+                // Media3 shows Pause in the notification while playWhenReady: the same button as the app's (sb7a).
+                currentPlayWhenReady = PlaybackContract.buttonPauses(state)
                 currentPlayerError = sessionPlayerError(currentPlayerError, state)
                 if (state is PlaybackState.Playing) ignoresNextPlay = false
 

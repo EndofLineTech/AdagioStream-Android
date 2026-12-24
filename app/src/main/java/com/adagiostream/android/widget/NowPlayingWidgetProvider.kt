@@ -15,6 +15,7 @@ import com.adagiostream.android.R
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.service.player.AudioPlaybackService
+import com.adagiostream.android.service.player.PlaybackContract
 import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.ui.components.onDemandMiniPlayerLines
 import com.adagiostream.android.util.DebugLogger
@@ -27,6 +28,10 @@ class NowPlayingWidgetProvider : AppWidgetProvider() {
         private const val KEY_CHANNEL = "channel_name"
         private const val KEY_STATUS = "status"
         private const val KEY_IS_PLAYING = "is_playing"
+
+        /** The button shows and says what a tap does, as the app's does: Pause while connecting too (sb7a). */
+        fun updateWidget(context: Context, channelName: String?, status: String?, state: PlaybackState) =
+            updateWidget(context, channelName, status, PlaybackContract.buttonPauses(state))
 
         fun updateWidget(
             context: Context,
