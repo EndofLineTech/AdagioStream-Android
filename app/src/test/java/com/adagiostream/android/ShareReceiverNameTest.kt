@@ -69,4 +69,43 @@ class ShareReceiverNameTest {
         assertEquals("radio.example", sharedEntryName("bob's radio", "http://bob@radio.example/"))
         assertEquals("Shared Stream", sharedEntryName("http://a", "rtsp://alice:s3cret@/stream"))
     }
+
+    @Test
+    fun `a typed name holding a login with a raw slash, query or hash in the password counts as no name (4ug1)`() {
+        // A URL parser reads bob as the host and 12 as the port: the login may still be bob / 12?ss.
+        for (url in listOf("http://bob:12/ss@h.example/x", "http://bob:12?ss@h.example/x", "http://bob:12#ss@h.example/x")) {
+            for (typed in listOf("bob", "Bob radio", url.substring(11, 16), "bob:" + url.substring(11, 16))) {
+                assertEquals("$url $typed", "Shared Stream", sharedEntryName(typed, url))
+            }
+        }
+    }
+
+    @Test
+    fun `a login with nothing after the host, or a percent-encoded host, counts as no name (iOS x1mr)`() {
+        for (url in listOf("http://bob:12/ss@h.example", "http://bob:12/ss@h%2Dx.example/x", "http://bob:12/ss@m%C3%BCnchen.de")) {
+            for (typed in listOf(null, "bob", "Bob radio", "12/ss", "bob:12/ss")) {
+                assertEquals("$url $typed", "Shared Stream", sharedEntryName(typed, url))
+            }
+            assertEquals(url, "Kitchen Radio", sharedEntryName("Kitchen Radio", url))
+        }
+    }
+
+    @Test
+    fun `a password with a bad escape still counts decoded (4ug1)`() {
+        val url = "http://alice:s3cret%zz%2Fx@h.example/1.ts"
+        for (typed in listOf("s3cret%zz/x", "s3cret%zz%2Fx")) assertEquals(typed, "h.example", sharedEntryName(typed, url))
+    }
+
+    @Test
+    fun `ordinary addresses keep a typed name as before (4ug1)`() {
+        for ((typed, url) in listOf(
+            "Jazz" to "http://h.example/x",
+            "Jazz" to "http://alice:s3cret@h.example/x",
+            "Jazz" to "http://h.example/x?mail=a@b.c",
+            "h.example" to "http://h.example:8080/p?mail=a@b.c",
+            "h.example" to "http://h.example:8080?mail=a@b.c",
+            "Jazz" to "http://[2001:db8::1]:8000/x?m=a@b.c",
+            "2001:db8::1" to "http://[2001:db8::1]:8000/x",
+        )) assertEquals(url, typed, sharedEntryName(typed, url))
+    }
 }

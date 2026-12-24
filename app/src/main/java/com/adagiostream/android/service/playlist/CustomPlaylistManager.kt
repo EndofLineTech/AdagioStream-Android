@@ -311,44 +311,83 @@ class CustomPlaylistManager @Inject constructor(
             }
         }
 
-        /**
-         * Whether [name] holds, ignoring case, [url] whole, or, raw or percent-decoded, its `user:password` (both
-         * non-empty), its `user@host`, or its password of at least [MIN_PASSWORD] characters. A user name alone, `@`,
-         * path or query don't count. As iOS ShareURLValidation.nameHoldsLogin.
-         * ponytail: the login ends at the first `/ ? #`, so a password with an unencoded `/` is matched only whole.
-         */
         /** Old name to new name of each entry [withoutLoginNames] renamed, from [before] and its result [after]. */
         private fun renamedNames(before: List<CustomPlaylist>, after: List<CustomPlaylist>): Map<String, String> {
             fun names(p: List<CustomPlaylist>) = p.flatMap { it.groups }.flatMap { it.entries }.map { it.name }
             return names(before).zip(names(after)).filter { (old, new) -> old != new }.toMap()
         }
 
+        /**
+         * Whether [name] holds, ignoring case, [url] whole, or, raw or percent-decoded, a `user:password` of it (both
+         * non-empty), its `user@host`, or its password of at least [MIN_PASSWORD] characters. A user name alone, `@`,
+         * path or query don't count. As iOS ShareURLValidation.nameHoldsLogin.
+         */
         internal fun holdsLogin(name: String, url: String): Boolean =
             loginPieces(url, withPassword = true).any { name.contains(it, ignoreCase = true) }
 
         /**
-         * What of [url] counts as its login in a name, for [holdsLogin]: [url] whole, `user:password`, `user@host`,
-         * and only [withPassword], the password alone. Without it for names of other things (saved songs, uhoy), which
-         * a short word as a password ("radio") would rename.
+         * What of [url] counts as its login in a name, for [holdsLogin]: [url] whole, and for each of [logins]
+         * `user:password`, `user@host`, and only [withPassword], the password alone. Without it for names of other
+         * things (saved songs, uhoy), which a short word as a password ("radio") would rename.
          */
         internal fun loginPieces(url: String, withPassword: Boolean): List<String> {
-            val authority = url.substringAfter("://", "").substringBefore('/').substringBefore('?').substringBefore('#')
-            val login = authority.substringBeforeLast('@', "")
-            val user = login.substringBefore(':')
-            val password = login.substringAfter(':', "")
-            val host = UrlSanitizer.host(url) ?: authority.substringAfterLast('@')
+            val rest = url.substringAfter("://", "")
+            // At most MAX_LOOSE characters (a host name is at most 253), so no address makes this one copy, or one
+            // scan of the address, per `@`. A cut host matches more names: the safe side.
+            val parsedHost = UrlSanitizer.host(url)?.take(MAX_LOOSE)
             val pieces = mutableListOf(url)
-            for ((u, p) in listOf(user to password, decoded(user) to decoded(password))) {
-                if (withPassword && p.length >= MIN_PASSWORD) pieces += p
-                if (u.isNotEmpty() && p.isNotEmpty()) pieces += "$u:$p"
-                if (u.isNotEmpty()) pieces += "$u@$host"
+            for (login in logins(url)) {
+                val user = login.substringBefore(':')
+                val password = login.substringAfter(':', "")
+                val start = minOf(login.length + 1, rest.length)
+                val host = parsedHost ?: rest.substring(start, minOf(start + MAX_LOOSE, rest.length)).takeWhile { it !in "/?#" }
+                for ((u, p) in listOf(user to password, decoded(user) to decoded(password))) {
+                    if (withPassword && p.length >= MIN_PASSWORD) pieces += p
+                    if (u.isNotEmpty() && p.isNotEmpty()) pieces += "$u:$p"
+                    if (u.isNotEmpty()) pieces += "$u@$host"
+                }
             }
             return pieces.filter { it.isNotEmpty() }
         }
 
-        /** `+` stays a `+`: these are addresses, not form bodies. A bad escape leaves [text] as it is. */
-        internal fun decoded(text: String): String =
-            runCatching { URLDecoder.decode(text.replace("+", "%2B"), "UTF-8") }.getOrDefault(text)
+        /**
+         * Each `user:password` (or `user`) [url] may start with, "" for none. As a URL parser reads it: up to the last
+         * `@` before the first `/ ? #`. And, for a raw `/ ? # @` in the password (4ug1): a user name without
+         * `/ ? # @ [`, then up to each later `@`. Not where the password is a port and path (`h:8080/x?m=a@b.c`),
+         * unless a host (`%` too: an encoded non-ASCII name) and `/ ? # :` follow the `@`, or, with no `?` in the
+         * password, the host ends the address (`bob:12/ss@h.example`), as iOS x1mr. A loose user name and
+         * password are at most [MAX_LOOSE] characters each, as in its `\S{0,256}@`: so any address, of any length or
+         * number of `@`, gives at most that many short candidates (PR #136).
+         * ponytail: `bob:12?ss@h.example` with nothing after the host reads as a port, so its login is missed; as in logs.
+         */
+        internal fun logins(url: String): List<String> {
+            val rest = url.substringAfter("://", "")
+            val strict = rest.substringBefore('/').substringBefore('?').substringBefore('#').substringBeforeLast('@', "")
+            val colon = rest.indexOf(':')
+            if (colon !in 1..MAX_LOOSE || rest.substring(0, colon).any { it in "/?#@[" }) return listOf(strict)
+            val loose = (colon + 1..minOf(colon + 1 + MAX_LOOSE, rest.length - 1)).filter { rest[it] == '@' }.map { rest.substring(0, it) }.filter { login ->
+                val password = login.substring(colon + 1)
+                !portAndPath.matches(password) || hostAndDelimiter.matchesAt(rest, login.length + 1) ||
+                    ('?' !in password && hostAtEnd.matchesAt(rest, login.length + 1))
+            }
+            return (listOf(strict) + loose).distinct()
+        }
+
+        private const val MAX_LOOSE = 256
+        private val portAndPath = Regex("""\d{1,5}[/?].*""", RegexOption.DOT_MATCHES_ALL)
+        // ponytail: an IPv6 `[...]` or raw non-ASCII host after a raw `/` in the password is missed; no provider has one.
+        private val hostAndDelimiter = Regex("""[\w.%-]{1,256}[/?#:]""")
+        private val hostAtEnd = Regex("""[\w.%-]{1,256}\z""")
+
+        /**
+         * `+` stays a `+`: these are addresses, not form bodies. Each run of `%XX` escapes is decoded on its own, so a
+         * bad escape (`%zz`, a stray `%`) stays as it is and leaves the rest decoded (4ug1).
+         */
+        internal fun decoded(text: String): String = escapeRun.replace(text) { m ->
+            runCatching { URLDecoder.decode(m.value, "UTF-8") }.getOrDefault(m.value)
+        }
+
+        private val escapeRun = Regex("""(?:%[0-9A-Fa-f]{2})+""")
 
         /** Shorter passwords (`1`) are too likely in a name the user chose (`BBC 1`). */
         private const val MIN_PASSWORD = 4
