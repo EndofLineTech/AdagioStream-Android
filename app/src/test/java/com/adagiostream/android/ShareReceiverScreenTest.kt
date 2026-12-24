@@ -4,6 +4,7 @@ import android.content.Intent
 import android.text.SpannableString
 import android.text.style.StyleSpan
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.hasText
@@ -24,7 +25,6 @@ import kotlinx.coroutines.CompletableDeferred
 import com.adagiostream.android.ui.screens.m3us.SAVE_TIMEOUT_MS
 import androidx.compose.ui.test.onNodeWithContentDescription
 import org.robolectric.shadows.ShadowDialog
-import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -170,21 +170,43 @@ class ShareReceiverScreenTest {
     }
 
     @Test
-    fun `rich text shares are read, and words around the one URL are dropped (b9s8_4_5)`() {
+    fun `rich text shares are read (b9s8_4_5)`() {
         val rich = SpannableString("Listen: $url").apply { setSpan(StyleSpan(1), 0, 6, 0) }
-        assertEquals(url, sharedUrl(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, rich)))
-        assertEquals(url, sharedUrl(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "$url\n")))
-        assertNull(sharedUrl(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "$url http://other.example/x")))
-        assertNull(sharedUrl(Intent(Intent.ACTION_VIEW).putExtra(Intent.EXTRA_TEXT, url)))
-        assertNull(sharedUrl(null))
+        assertEquals("Listen: $url", sharedText(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, rich)))
+        assertEquals("", sharedText(Intent(Intent.ACTION_VIEW).putExtra(Intent.EXTRA_TEXT, url)))
+        assertEquals("", sharedText(Intent(Intent.ACTION_SEND)))
+        assertEquals("", sharedText(null))
     }
 
     @Test
-    fun `a share with no single link says so, as on iOS (b9s8_4)`() {
+    fun `a share with several links says so, as on iOS (b9s8_4)`() {
         compose.setContent { NothingToSaveDialog(onDismiss = { closed++ }) }
         compose.onNodeWithText("Nothing to Save").assertExists()
         compose.onNodeWithText("Couldn't find a link in what you shared.").assertExists()
         compose.onNodeWithText("OK").performClick()
+        assertEquals(1, closed)
+    }
+
+    @Test
+    fun `the words around the link start as the name (4uvu)`() {
+        compose.setContent { ShareReceiverScreen(url, manager, onDone = { closed++ }, name = "Jazz FM") }
+        compose.onNodeWithText("Jazz FM").assertExists()
+        compose.onNodeWithText("Mine").performClick()
+        compose.onNodeWithText("Radio").performClick()
+        compose.waitForIdle()
+        assertEquals("Jazz FM", onDisk.single().groups.single().entries.single().name)
+    }
+
+    @Test
+    fun `a share with no link shows a hint and saves nothing (4uvu)`() {
+        compose.setContent { ShareReceiverScreen(null, manager, onDone = { closed++ }) }
+        compose.onNodeWithText(NO_LINK_HINT).assertExists()
+        compose.onNodeWithText("Mine").assertIsNotEnabled().performClick()
+        compose.onNodeWithText("New Playlist").assertIsNotEnabled()
+        compose.onAllNodesWithText("Select group in", substring = true).assertCountEquals(0)
+        compose.onNodeWithText("Cancel").performClick()
+        compose.waitForIdle()
+        assertEquals(0, saves)
         assertEquals(1, closed)
     }
 
