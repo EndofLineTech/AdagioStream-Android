@@ -606,14 +606,18 @@ class TimeShiftWrapperTest : FakeVlcTest() {
 
     /**
      * Playing, then [seconds] into a call. Only the mode says so: focus is granted all along, as a VoIP app
-     * may leave it, so nothing here may rely on a refusal.
+     * may leave it, so nothing here may rely on a refusal. Returns once the saved audio is in its files: the
+     * hold keeps it from [TimeShiftPolicy.MIN_MS] on, and the capture thread writes it with the next audio to
+     * arrive, so at least one second must air after that.
      */
     private fun callFor(seconds: Int) {
+        require(seconds * 1_000L > TimeShiftPolicy.MIN_MS) { "nothing would be saved in files" }
         playLive()
         audio.mode = AudioManager.MODE_IN_CALL
         focusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
         assertEquals(PlaybackState.Paused, state)
         air(seconds)
+        await("saved audio in its files") { bufferDirs == 1 }
     }
 
     private fun endCall() {
@@ -662,7 +666,7 @@ class TimeShiftWrapperTest : FakeVlcTest() {
 
     @Test
     fun `of several choices during a call only the last starts, once`() {
-        callFor(2)
+        callFor(3)
         chooseInCall(other)
         wrapper.playLibraryTrack("http://127.0.0.1/t", PlaybackSource.Library(TestFixtures.makeTracks(1), 0), 0)
         val last = channel("c", live.url + "/c")
@@ -677,7 +681,7 @@ class TimeShiftWrapperTest : FakeVlcTest() {
     }
 
     private fun assertNothingStartsAfter(action: () -> Unit) {
-        callFor(2)
+        callFor(3)
         chooseInCall(other)
         action()
         endCall()
@@ -712,7 +716,7 @@ class TimeShiftWrapperTest : FakeVlcTest() {
 
     @Test
     fun `a song chosen during a call opens at its place only after it`() {
-        callFor(2)
+        callFor(3)
         wrapper.playLibraryTrack("http://127.0.0.1/t", PlaybackSource.Library(TestFixtures.makeTracks(1), 0), 30_000)
         advance(2_000)
         assertTrue(wrapper.playbackSource.value is PlaybackSource.Library)
@@ -744,7 +748,7 @@ class TimeShiftWrapperTest : FakeVlcTest() {
 
     @Test
     fun `headset play on a held choice starts it after the call, once, not during it`() {
-        callFor(2)
+        callFor(3)
         chooseInCall(other)
         wrapper.resume()
         assertNothingNewOpened()
@@ -758,7 +762,7 @@ class TimeShiftWrapperTest : FakeVlcTest() {
 
     @Test
     fun `play in the app on a held choice starts it during the call, and not again after it`() {
-        callFor(2)
+        callFor(3)
         chooseInCall(other)
         wrapper.togglePlayPause(fromApp = true)
         await("the choice, now") { live.sockets.size == 2 }
@@ -784,7 +788,7 @@ class TimeShiftWrapperTest : FakeVlcTest() {
 
     @Test
     fun `another app taking over a held station during the call - nothing starts after it`() {
-        callFor(2)
+        callFor(3)
         chooseInCall(other)
         focusChange(AudioManager.AUDIOFOCUS_LOSS)
         assertNull(wrapper.pausedMessage.value)
@@ -814,7 +818,7 @@ class TimeShiftWrapperTest : FakeVlcTest() {
 
     @Test
     fun `another app taking over ends the in-app override - the next choice waits for the call`() {
-        callFor(2)
+        callFor(3)
         wrapper.togglePlayPause(fromApp = true)
         await("un-paused") { plays.get() == 2 }
         focusChange(AudioManager.AUDIOFOCUS_LOSS)
@@ -824,7 +828,7 @@ class TimeShiftWrapperTest : FakeVlcTest() {
 
     @Test
     fun `a song nobody chose, held at once during a call, says nothing of after it`() {
-        callFor(2)
+        callFor(3)
         wrapper.notChosen { wrapper.playLibraryTrack("http://127.0.0.1/t", PlaybackSource.Library(TestFixtures.makeTracks(1), 0), 0) }
         assertEquals(PlaybackState.Paused, state)
         assertNull(wrapper.pausedMessage.value)
@@ -835,7 +839,7 @@ class TimeShiftWrapperTest : FakeVlcTest() {
 
     @Test
     fun `what nobody chose during a call never waits for its end`() {
-        callFor(2)
+        callFor(3)
         wrapper.notChosen { wrapper.play(other) } // a resumption from the lock screen
         advance(2_000)
         assertNull(wrapper.pausedMessage.value)
