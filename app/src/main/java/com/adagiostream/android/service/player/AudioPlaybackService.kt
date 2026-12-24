@@ -629,18 +629,20 @@ class AudioPlaybackService : MediaLibraryService() {
         }
     }
 
-    /** Leaving the car while radio is buffered or behind live stops it, so reconnecting plays live (spec E14). */
+    /**
+     * Leaving the car stops everything, paused or not, as on iOS (parity-t68.25). A book or episode keeps its place:
+     * its coordinator saves it before it stops. Radio then plays live when the car is back (spec E14).
+     */
     internal fun onCarChecked(left: Boolean) {
         if (left) {
             isOpenInCar = false // until Android Auto opens it again: another app may play there next time
             carResumeJob?.cancel()
             giveUpPlayRequests()
-        }
-        resumeInCar()
-        if (left && (vlcPlayerWrapper.timeShiftStatus.value != null || vlcPlayerWrapper.needsForegroundWhilePaused)) {
-            DebugLogger.log("Android Auto disconnected while time-shifted, stopping", AUTO)
+            DebugLogger.log("Android Auto disconnected, stopping", AUTO)
+            audiobookPlaybackCoordinator.stop() // the place first; nothing if no book is open
             vlcPlayerWrapper.stop()
         }
+        resumeInCar()
     }
 
     /** Paused or stopped: the listener doesn't want what still waits to start. */
