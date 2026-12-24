@@ -1291,6 +1291,22 @@ class ABSProgressSyncQueueTest {
     }
 
     @Test
+    fun `an item back after a 404 for every item is sent, and its expired place is not dropped`() = runTest {
+        accounts = listOf(ann)
+        val queue = queue()
+        queue.enqueue(update("book1", 10.0, 1_000), ann)
+        clock = 1_000 + ABSProgressSyncQueue.EXPIRES_AFTER + 1
+        val blip = server("none")
+        coEvery { blip.getMe() } throws AudiobookshelfApiException.ServerError(404) // a proxy reloading
+        assertFalse(queue.flush(blip, ann))
+
+        clock += 1 // back well within ABSProgressSyncQueue.ASK_AGAIN_AFTER
+        assertTrue(queue.flush(server("book1"), ann))
+        assertEquals(10.0, sent.single().currentTime, 0.0)
+        assertEquals(emptyList<Any>(), queue().snapshot())
+    }
+
+    @Test
     fun `a 404 next to a found item drops the expired place without asking who is signed in`() = runTest {
         accounts = listOf(ann)
         val queue = queue()

@@ -549,14 +549,18 @@ class ABSProgressSyncQueue(
             pending.filter { it.isFor(owner(account, it.libraryItemId)) }
         }
         if (own.isEmpty()) return true
+        // Items this flush was told are missing; a miss from an earlier flush drops nothing.
+        val missing = mutableSetOf<String>()
+        var shown = false
         return try {
             // The batch request is answered with 200 also for an item the server doesn't have.
-            val known = own.map { it.libraryItemId }.distinct().filter { hasItem(api, account, it) }
+            val known = own.map { it.libraryItemId }.distinct().filter { hasItem(api, account, it, missing) }
             val done = own.filter { it.libraryItemId in known }
+            // A wrong path or a proxy reloading answers 404 for all: then the misses are not believed, now or later.
+            shown = known.isNotEmpty() || missing.isNotEmpty() && runCatching { api.getMe() }.isSuccess
             // An old place for an item its server no longer has can never be sent, unless it may be another's.
-            // Only when the server is shown to be there: a wrong path or a proxy reloading answers 404 for all.
-            val gone = own.filter { it.libraryItemId !in known && it.expired() }
-            if (gone.isNotEmpty() && (known.isNotEmpty() || runCatching { api.getMe() }.isSuccess)) synchronized(lock) {
+            val gone = own.filter { it.libraryItemId in missing && it.expired() }
+            if (gone.isNotEmpty() && shown) synchronized(lock) {
                 val dropped = gone.filterNot { it.takenByAnother(but = account) }.toSet()
                 if (pending.any { it in dropped }) {
                     pending = pending.filterNot { it in dropped }
@@ -580,23 +584,28 @@ class ABSProgressSyncQueue(
             done.size == own.size
         } catch (_: Exception) {
             false
+        } finally {
+            if (!shown) missing.forEach { itemsMissing -= account.asked(it) }
         }
     }
 
     /**
      * Whether [account]'s server has item [id], asked once this run, and when it was missing again only after
      * [ASK_AGAIN_AFTER] (beads_adagio-nvm4). Throws when the server can't be reached or answers with a 5xx, so
-     * that the flush stops and not every item waits for it in vain.
+     * that the flush stops and not every item waits for it in vain. An item it answers missing for is added to [missing].
      */
-    private suspend fun hasItem(api: AudiobookshelfApi, account: Account, id: String): Boolean {
-        val asked = "${account.id} ${account.server()} $id"
+    private suspend fun hasItem(api: AudiobookshelfApi, account: Account, id: String, missing: MutableSet<String>): Boolean {
+        val asked = account.asked(id)
         if (asked in itemsThere) return true
         itemsMissing[asked]?.let { if (now() - it < ASK_AGAIN_AFTER) return false }
         return api.hasItem(id).also { there ->
             if (there) itemsThere += asked
             if (there) itemsMissing -= asked else itemsMissing[asked] = now()
+            if (!there) missing += id
         }
     }
+
+    private fun Account.asked(id: String) = "${this.id} ${server()} $id"
 
     private fun AbsProgressUpdate.sameItemAs(other: AbsProgressUpdate): Boolean =
         libraryItemId == other.libraryItemId && episodeId == other.episodeId
