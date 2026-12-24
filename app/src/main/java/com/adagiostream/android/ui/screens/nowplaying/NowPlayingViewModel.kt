@@ -157,6 +157,7 @@ class NowPlayingViewModel @Inject constructor(
     val castDeviceName: StateFlow<String?> = castManager.castDeviceName
 
     val playbackState: StateFlow<PlaybackState> = vlcPlayer.playbackState
+    val pausedMessage: StateFlow<String?> = vlcPlayer.pausedMessage
     val currentChannel: StateFlow<Channel?> = vlcPlayer.currentChannel
     val bitrateKbps: StateFlow<Float> = vlcPlayer.bitrateKbps
     val streamStartedAt: StateFlow<Long?> = vlcPlayer.streamStartedAt

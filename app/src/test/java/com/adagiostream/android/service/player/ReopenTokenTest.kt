@@ -216,7 +216,7 @@ class ReopenTokenTest : FakeVlcTest() {
 
     private fun cut() {
         vlc(MediaPlayer.Event.EndReached)
-        assertTrue("$state", state is PlaybackState.Error)
+        assertEquals(PlaybackState.Paused, state) // parity-gyw
     }
 
     /** The sleep timer pauses, and the night passes. */
@@ -486,7 +486,7 @@ class ReopenTokenTest : FakeVlcTest() {
             await("failed") { server.answered.any { "/bad/play" in it } && !coordinator.isChoiceOpening() }
             networkIsBack()
             assertNothingOpens(cutWhen)
-            assertTrue("$state", state is PlaybackState.Error)
+            assertEquals("$cutWhen", PlaybackState.Paused, state) // still the cut book's pause
             opens { wrapper.resume() }
             assertOpened("$cutWhen, play", "/b/f0", 200_000)
         }
