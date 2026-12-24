@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
 /**
@@ -45,6 +46,9 @@ class DownloadManager @Inject constructor(
 
     private val now: () -> Long = { System.currentTimeMillis() }
     private val workManager: WorkManager get() = WorkManager.getInstance(context)
+
+    /** Stops the drainer — a seam so tests run without WorkManager. */
+    internal var cancelQueue: () -> Unit = { workManager.cancelUniqueWork(QUEUE_WORK_NAME) }
 
     companion object {
         /** Single unique work name for the queue-draining worker (beads_adagio-acq). */
@@ -151,13 +155,17 @@ class DownloadManager @Inject constructor(
     /**
      * Deletes every download (storage screen "Delete All", Delete All My Data). The cancel is not waited for: a
      * transfer still unwinding finds its row gone and deletes what it wrote since ([TrackDownloader]).
+     *
+     * The files go twice (beads_adagio-gmq0): an append landing between the first delete and the row delete re-creates
+     * the file, and that transfer's cancel still saw its row and kept it. NonCancellable (ho3i): a caller's scope
+     * closing mid-wipe must not leave rows or files behind.
      */
-    suspend fun deleteAll() = withContext(Dispatchers.IO) {
-        workManager.cancelUniqueWork(QUEUE_WORK_NAME)
-        downloadDao.getAll().forEach { row ->
-            row.localPath?.let { fileStore.delete(it) }
-        }
+    suspend fun deleteAll() = withContext(Dispatchers.IO + NonCancellable) {
+        cancelQueue()
+        val paths = downloadDao.getAll().mapNotNull { it.localPath }
+        paths.forEach { fileStore.delete(it) }
         downloadDao.deleteAll()
+        paths.forEach { fileStore.delete(it) }
     }
 
     private fun buildRequest() =

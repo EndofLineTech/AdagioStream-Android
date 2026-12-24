@@ -5,6 +5,9 @@ import org.robolectric.RuntimeEnvironment
 import com.adagiostream.android.service.library.db.DownloadDao
 import com.adagiostream.android.service.library.db.DownloadStatus
 import com.adagiostream.android.service.library.db.NavidromeCacheDatabase
+import com.adagiostream.android.service.library.MusicLibraryRepository
+import com.adagiostream.android.service.library.db.DownloadEntity
+import io.mockk.mockk
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
@@ -61,7 +64,9 @@ class TrackDownloaderTest {
             data[path] = existing + bytes.copyOf(len)
         }
         override fun truncate(path: String) { data[path] = ByteArray(0) }
-        override fun delete(path: String): Boolean = data.remove(path) != null
+        /** Runs after each delete: lets a test model a worker writing again or a cancel landing mid-wipe. */
+        var afterDelete: ((String) -> Unit)? = null
+        override fun delete(path: String): Boolean = (data.remove(path) != null).also { afterDelete?.invoke(path) }
     }
 
     /** A range response over a byte array; can fail after N bytes. */
@@ -106,6 +111,7 @@ class TrackDownloaderTest {
 
     @Test
     fun `download streams to completion and marks completed`() = runTest {
+        queue("t1") // the manager makes the row; the downloader only updates it
         val payload = ByteArray(2000) { it.toByte() }
         val source = FakeDownloader(payload) { _, offset ->
             FakeResponse(payload, offset, totalBytes = 2000, partial = offset > 0)
@@ -123,6 +129,7 @@ class TrackDownloaderTest {
 
     @Test
     fun `failure mid-stream marks failed and stores resume offset from disk`() = runTest {
+        queue("t1") // the manager makes the row; the downloader only updates it
         // Serves 4 bytes, then the stream throws — failed state must persist the
         // bytes-on-disk as the resume offset.
         val small = ByteArray(10) { 1 }
@@ -154,6 +161,7 @@ class TrackDownloaderTest {
 
     @Test
     fun `retry resumes from the stored offset and sends a range request`() = runTest {
+        queue("t1") // the manager makes the row; the downloader only updates it
         val payload = ByteArray(10) { (it + 1).toByte() }
 
         // Attempt 0: serve 4 bytes then fail. Attempt 1: serve the rest from offset 4.
@@ -190,6 +198,7 @@ class TrackDownloaderTest {
 
     @Test
     fun `server ignoring range restarts from zero`() = runTest {
+        queue("t1") // the manager makes the row; the downloader only updates it
         val payload = ByteArray(8) { (it + 1).toByte() }
         // Pre-seed a stale partial file of 3 bytes.
         files.data["/dl/t1"] = byteArrayOf(99, 99, 99)
@@ -208,6 +217,7 @@ class TrackDownloaderTest {
 
     @Test
     fun `http 416 on resume truncates and restarts from zero`() = runTest {
+        queue("t1") // the manager makes the row; the downloader only updates it
         val payload = ByteArray(8) { (it + 1).toByte() }
         // Pre-seed a partial file at/past the server's size — the server
         // rejects the range with 416 (beads_adagio-6q3).
@@ -245,6 +255,7 @@ class TrackDownloaderTest {
 
     @Test
     fun `cancelled during a blocking read - no append and the row is not FAILED`() = runTest {
+        queue("t1") // the manager makes the row; the downloader only updates it
         val payload = ByteArray(2000) { it.toByte() }
         lateinit var job: Job
         val source = FakeDownloader(payload) { _, _ ->
@@ -346,5 +357,83 @@ class TrackDownloaderTest {
         assertEquals(null, dao.getById("t1"))
         assertTrue(files.data.isEmpty())
         assertFreshDownloadStartsFromZero()
+    }
+
+    // ---- beads_adagio-gmq0 / ho3i ---------------------------------------------
+
+    @Test
+    fun `a download whose row was deleted before it started puts no row back and writes nothing`() = runTest {
+        val source = bigSource()
+        val outcome = downloader(big, source = source).download("t1", "http://x")
+
+        assertTrue(outcome is DownloadOutcome.RowGone)
+        assertEquals(null, dao.getById("t1"))
+        assertTrue(source.offsets.isEmpty())
+        assertTrue(files.data.isEmpty())
+    }
+
+    @Test
+    fun `an IO failure after a cancel on a deleted row still removes the new partial`() = runTest {
+        queue("t1")
+        lateinit var job: Job
+        var calls = 0
+        job = launch {
+            // Third read throws: the IOException lands while the job is already cancelled.
+            downloader(big, source = bigSource(failAfter = 128 * 1024), onBytes = { id, _, _ ->
+                calls++
+                if (calls == 1) deleteLikeTheManager(id) // the next append writes a new partial
+                if (calls == 2) job.cancel()
+            }).download("t1", "http://x")
+        }
+        job.join()
+
+        assertEquals(null, dao.getById("t1"))
+        assertTrue(files.data.isEmpty())
+        assertFreshDownloadStartsFromZero()
+    }
+
+    private fun manager() = DownloadManager(
+        RuntimeEnvironment.getApplication(),
+        dao,
+        mockk<MusicLibraryRepository>(relaxed = true),
+        files,
+    ).apply { cancelQueue = {} }
+
+    private suspend fun seedDownloaded(id: String) {
+        files.data["/dl/$id"] = ByteArray(10)
+        dao.upsert(
+            DownloadEntity(
+                id = id, status = DownloadStatus.DOWNLOADING, localPath = "/dl/$id", createdAt = clock, updatedAt = clock,
+            ),
+        )
+    }
+
+    @Test
+    fun `delete all leaves no file even when a running transfer writes again after its file was deleted`() = runTest {
+        seedDownloaded("t1")
+        // The worker's append lands right after the delete and re-creates the file; its cancel then sees the row
+        // still there and keeps it.
+        var rewritten = false
+        files.afterDelete = { path -> if (!rewritten) { rewritten = true; files.append(path, ByteArray(5), 5) } }
+
+        manager().deleteAll()
+
+        assertEquals(emptyList<DownloadEntity>(), dao.getAll())
+        assertTrue(files.data.isEmpty())
+        files.afterDelete = null
+        assertFreshDownloadStartsFromZero()
+    }
+
+    @Test
+    fun `delete all cancelled mid-wipe still removes every row and file`() = runTest {
+        seedDownloaded("t1")
+        seedDownloaded("t2")
+        lateinit var job: Job
+        val manager = manager().apply { cancelQueue = { job.cancel() } } // the storage screen closes during the wipe
+        job = launch { manager.deleteAll() }
+        job.join()
+
+        assertEquals(emptyList<DownloadEntity>(), dao.getAll())
+        assertTrue(files.data.isEmpty())
     }
 }

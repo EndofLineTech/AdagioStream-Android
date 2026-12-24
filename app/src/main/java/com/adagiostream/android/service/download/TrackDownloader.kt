@@ -60,10 +60,9 @@ class TrackDownloader(
 
         var offset = files.sizeOf(path)
 
-        // Persist the downloading state, mirroring the resume offset. A row deleted since it was read stays deleted.
-        if (existing == null) {
-            upsertProgress(trackId, DownloadStatus.DOWNLOADING, offset, 0, path, null, now())
-        } else if (!updateIfPresent(trackId, DownloadStatus.DOWNLOADING, offset, existing.bytesTotal, path, null)) {
+        // Persist the downloading state, mirroring the resume offset. Only the manager makes rows: one deleted since
+        // the drainer listed it (or since it was read here) stays deleted (beads_adagio-gmq0).
+        if (!updateIfPresent(trackId, DownloadStatus.DOWNLOADING, offset, existing?.bytesTotal ?: 0, path, null)) {
             return gone(path)
         }
 
@@ -116,9 +115,11 @@ class TrackDownloader(
             throw e
         } catch (e: IOException) {
             val onDisk = files.sizeOf(path)
-            if (!updateIfPresent(trackId, DownloadStatus.FAILED, onDisk, total ?: 0, path, e.message ?: "I/O error")) {
-                return gone(path)
+            // NonCancellable (ho3i): an IOException after a cancel must still reach gone(), or the partial stays.
+            val present = withContext(NonCancellable) {
+                updateIfPresent(trackId, DownloadStatus.FAILED, onDisk, total ?: 0, path, e.message ?: "I/O error")
             }
+            if (!present) return gone(path)
             DownloadOutcome.Failed(onDisk, e)
         }
     }
