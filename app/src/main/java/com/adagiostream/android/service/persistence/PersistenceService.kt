@@ -104,6 +104,12 @@ fun exportedFavorite(entry: String): String {
     return UrlSanitizer.redact(entry.substring(0, split)) + "|" + UrlSanitizer.address(entry.substring(split + 1))
 }
 
+/** The channel name of an old favourite `name|stream address`, or of a [keptOldFavorite]: never its address (63ba). */
+fun exportedFavoriteName(entry: String): String {
+    val shown = if (entry.startsWith('\u0000')) entry.substringAfter('\n') else entry
+    return UrlSanitizer.redact(favoriteAddressStart.find(shown)?.let { shown.substring(0, it.range.first) } ?: shown)
+}
+
 private val favoriteAddressStart = Regex("""\|(?=[a-zA-Z][a-zA-Z0-9+.-]*://)""")
 
 private fun sha256(text: String): String =

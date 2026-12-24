@@ -500,22 +500,42 @@ class SettingsViewModelTest {
         assertEquals(problem.message, vm.exportError.value)
     }
 
+    /** The export's favourites: channel name, and account name when known (PO, parity-a41). */
+    private fun favoritesOf(json: String) = Json.parseToJsonElement(json).jsonObject.getValue("favorites").jsonArray.map { f ->
+        f.jsonObject.let { it.getValue("channelName").jsonPrimitive.content to it["accountName"]?.jsonPrimitive?.content }
+    }
+
     /**
-     * beads_adagio-bxtw: favourites stored by channel ID are exported as before (parity-a41 is undecided): the
-     * channel's name and what is kept of its address, from every account's channels. Never a login.
+     * beads_adagio-63ba (parity-a41, parity-59e): favourites are exported as channel name and the account's display
+     * name only: no channel ID, no host (one can hold a per-user token, as bob.sesame here), no user name. A display
+     * name that holds a login gives the account type's default instead.
      */
     @Test
-    fun `favourites stored by channel ID are exported by name and address, without logins`() = runTest {
+    fun `favourites are exported by channel and account name, with no ID, host or login`() = runTest {
         every { persistenceService.loadSettingsSync() } returns AppSettings()
         coEvery { persistenceService.loadForExport() } returns StoredForExport(
             emptyList(), emptyList(), AppSettings(),
             favorites = listOf(
-                "a:1\ntv.example\n1\nJazz FM", "Old|http://tv.example:8080/live/fan/made-up-pw/2.ts", "b:7\ntv.example\n7\nOff",
+                "a:1\nbob.sesame.cdn.example\nhash1\n1\nJazz FM",
+                "Old|http://tv.example:8080/live/fan/made-up-pw/2.ts",
+                // B7: a channel not loaded, as an account that is off may not be: named from what finds it again.
+                "b:7\nbob.sesame.cdn.example\nhash2\n7\nOff Air",
+                "c:9\nx\n9\nOdd",
+                "entry-1",
             ),
         )
-        every { accountManager.accounts } returns MutableStateFlow(emptyList())
+        val tv = com.adagiostream.android.model.AccountType.XtreamCodes("http://bob.sesame.cdn.example", "fan", "made-up-pw")
+        every { accountManager.accounts } returns MutableStateFlow(
+            listOf(
+                com.adagiostream.android.model.Account("a", "My TV", tv),
+                com.adagiostream.android.model.Account("b", "fan's box", tv, isEnabled = false),
+            ),
+        )
         every { accountManager.channelsOfEveryAccount } returns listOf(
-            TestFixtures.makeChannel(name = "Jazz FM").copy(id = "a:1", streamURL = "http://tv.example:8080/live/fan/made-up-pw/1.ts"),
+            TestFixtures.makeChannel(name = "Jazz FM")
+                .copy(id = "a:1", accountId = "a", streamURL = "http://bob.sesame.cdn.example/live/fan/made-up-pw/1.ts"),
+            // A playlist entry with a share's default name: its host.
+            TestFixtures.makeChannel(name = "bob.sesame.cdn.example").copy(id = "entry-1", streamURL = "http://bob.sesame.cdn.example/2.ts"),
         )
         val vm = createViewModel()
         advanceUntilIdle()
@@ -524,13 +544,16 @@ class SettingsViewModelTest {
         advanceUntilIdle()
 
         val json = requireNotNull(vm.exportJson.value)
-        val favorites = Json.parseToJsonElement(json).jsonObject.getValue("favorites").jsonArray.map { it.jsonPrimitive.content }
-        // B7: a channel not loaded, as an account that is off may not be.
-        assertEquals(listOf("Jazz FM|http://tv.example:8080 (ts)", "Old|http://tv.example:8080 (ts)", "(channel from a disabled account)"), favorites)
-        for (secret in listOf("fan", "made-up-pw")) assertFalse(secret, json.contains(secret))
+        assertEquals(
+            listOf("Jazz FM" to "My TV", "Old" to null, "Off Air" to "Xtream Codes", "(channel from a disabled account)" to null, "Shared Stream" to null),
+            favoritesOf(json),
+        )
+        for (secret in listOf("bob", "sesame", "fan", "made-up-pw", "tv.example", "a:1", "b:7", "hash1", "://")) {
+            assertFalse(secret, json.contains(secret))
+        }
     }
 
-    /** beads_adagio-lqf4: also those of accounts that are off or failed to load; never a login of their address. */
+    /** beads_adagio-lqf4: also those of accounts that are off or failed to load; never a login or host of their address. */
     @Test
     fun `the export lists the stored favourites, not those in memory, without logins`() = runTest {
         every { persistenceService.loadSettingsSync() } returns AppSettings()
@@ -540,6 +563,9 @@ class SettingsViewModelTest {
                 "Jazz FM|http://tv.example:8080/bob/sesame/42.ts", "Off|Air|rtsp://alice:hunter2@cam.example/s",
                 "UK|BBC: One|http://carol:pw3@h/x", "FR|TF1:HD|http://h.example/1.ts",
                 "V6|http://[2001:db8::1]:8080/live/dave/pw4/7.ts", "No address",
+                // cahj: the kept copy of an old favourite.
+                "\u0000abc123\nKept|http://kept.example (ts)",
+                "http://erin:pw5@bare.example/1.ts",
             ),
         )
         every { accountManager.accounts } returns MutableStateFlow(emptyList())
@@ -553,22 +579,20 @@ class SettingsViewModelTest {
         advanceUntilIdle()
 
         val json = requireNotNull(vm.exportJson.value)
-        val favorites = Json.parseToJsonElement(json).jsonObject.getValue("favorites").jsonArray.map { it.jsonPrimitive.content }
         assertEquals(
-            listOf(
-                "Jazz FM|http://tv.example:8080 (ts)", "Off|Air|rtsp://cam.example",
-                "UK|BBC: One|http://h", "FR|TF1:HD|http://h.example (ts)",
-                "V6|http://[2001:db8::1]:8080 (ts)", "No address",
-            ),
-            favorites,
+            listOf("Jazz FM", "Off|Air", "UK|BBC: One", "FR|TF1:HD", "V6", "No address", "Kept", "Shared Stream").map { it to null },
+            favoritesOf(json),
         )
-        for (secret in listOf("bob", "sesame", "alice", "hunter2", "carol", "pw3", "dave", "pw4")) assertFalse(secret, json.contains(secret))
+        for (secret in listOf(
+            "bob", "sesame", "alice", "hunter2", "carol", "pw3", "dave", "pw4", "erin", "pw5", "abc123", ".example", "2001", "://",
+        )) assertFalse(secret, json.contains(secret))
     }
 
     /**
-     * beads_adagio-p1bk (iOS 879a): a saved song and the car's station keep the name their channel had, and a shared
-     * stream saved before tkxx could be named with its address, login included. The export names such a channel as a
-     * share is named now (its host, else "Shared Stream"), and writes nothing back.
+     * beads_adagio-p1bk (iOS 879a), 63ba: a saved song and the car's station keep the name their channel had, and a
+     * shared stream saved before tkxx could be named with its address, login included. The export names such a
+     * channel "Shared Stream", never its host, which can hold a per-user token, and writes nothing back. Saved songs
+     * go under "savedSongs" (parity-omx), without their artwork address.
      */
     @Test
     fun `the export holds no login in a saved song's or the car station's channel name, and saves nothing`() = runTest {
@@ -576,7 +600,12 @@ class SettingsViewModelTest {
             "http://dave:pw7secret@tv.example/live/1.ts", "dave:pw7secret@tv.example",
             "http://tv.example/get.php?username=dave&password=pw7secret", "Hits 1",
         )
-        val songs = names.map { com.adagiostream.android.model.LovedTrack(artist = "A", title = "Song", channelName = it) }
+        val songs = names.map {
+            com.adagiostream.android.model.LovedTrack(
+                artist = "A", title = "Song", album = "LP", channelName = it, lovedAt = 42,
+                albumArtURL = "http://art.example/rest/getCoverArt.view?u=frank&t=tok2",
+            )
+        }
         val settings = AppSettings(carResumeStation = CarResumeStation("c1", names[0]))
         every { persistenceService.loadSettingsSync() } returns AppSettings()
         coEvery { persistenceService.loadForExport() } returns StoredForExport(songs, emptyList(), settings)
@@ -589,14 +618,16 @@ class SettingsViewModelTest {
         advanceUntilIdle()
 
         val json = requireNotNull(vm.exportJson.value)
-        for (secret in listOf("dave", "pw7secret")) assertFalse(json, json.contains(secret))
+        for (secret in listOf("dave", "pw7secret", "tv.example", "art.example", "frank", "loved", "://")) {
+            assertFalse(secret, json.contains(secret, ignoreCase = true))
+        }
         val export = Json.parseToJsonElement(json).jsonObject
-        assertEquals(
-            listOf("tv.example", "Shared Stream", "tv.example", "Hits 1"),
-            export.getValue("lovedTracks").jsonArray.map { it.jsonObject.getValue("channelName").jsonPrimitive.content },
-        )
+        val saved = export.getValue("savedSongs").jsonArray.map { it.jsonObject }
+        assertEquals(listOf("Shared Stream", "Shared Stream", "Shared Stream", "Hits 1"), saved.map { it.getValue("channelName").jsonPrimitive.content })
+        assertEquals(setOf("artist", "title", "album", "channelName", "savedAt"), saved.first().keys)
+        assertEquals("42", saved.first().getValue("savedAt").jsonPrimitive.content)
         val station = export.getValue("settings").jsonObject.getValue("carResumeStation").jsonObject
-        assertEquals("tv.example", station.getValue("name").jsonPrimitive.content)
+        assertEquals("Shared Stream", station.getValue("name").jsonPrimitive.content)
         assertEquals("c1", station.getValue("id").jsonPrimitive.content)
         coVerify(exactly = 0) { persistenceService.saveLovedTracks(any()) }
         coVerify(exactly = 0) { persistenceService.saveSettings(any()) }
@@ -695,24 +726,136 @@ class SettingsViewModelTest {
         advanceUntilIdle()
 
         val json = requireNotNull(vm.exportJson.value)
+        // 63ba: no user name, and no address or host at all, as any host can hold a per-user token.
         for (secret in listOf(
             "alice", "hunter2", "bob", "sesame", "carol", "pw3", "dave", "pw4", "erin", "pw5", "pw6", "tok1", "frank", "tok2",
             "salt2", "gina", "s3 cret", "hank", "s3cret", "ivan", "1234#", "jill", "pw7", "kate", "pw8", "leo", "pw9", "tok3", "pw10", "mona", "pw11", "olga",
+            "://", ".example", "\"h\"", "username", "\"x\"",
         )) {
             assertTrue("leaked '$secret' in export", !json.contains(secret))
         }
-        // M3U and custom playlist addresses keep only scheme, host, port and a known extension (fy56).
-        assertTrue(json, json.contains("\"rtsp://cam.example\""))
-        assertTrue(json, json.contains("\"http://tv.example:8080 (ts)\""))
-        assertTrue(json, json.contains("\"http://(hidden)\""))
-        // Server hosts: never a login; a one-segment base path stays (fy56).
-        assertTrue(json, json.contains("\"https://music.example/navidrome\""))
-        assertTrue(json, json.contains("\"https://music.example\""))
-        assertTrue(json, json.contains("\"http://h:8080\""))
-        assertTrue(json.contains("logos.example/cam.png"))
-        assertTrue(json.contains("art.example"))
-        assertTrue(json.contains("\"Cam\""))
-        assertTrue(json, json.contains("\"radio.example\""))
+        val root = Json.parseToJsonElement(json).jsonObject
+        val exported = root.getValue("accounts").jsonArray.map { it.jsonObject }
+        assertEquals(setOf("id", "name", "isEnabled", "type"), exported.flatMap { it.keys }.toSet())
+        assertEquals(listOf("List"), exported.map { it.getValue("name").jsonPrimitive.content }.distinct())
+        val entries = root.getValue("customPlaylists").jsonArray.single().jsonObject.getValue("groups").jsonArray.single()
+            .jsonObject.getValue("entries").jsonArray.map { it.jsonObject }
+        // Named by its host before (radio.example): a host, so the default.
+        assertEquals(listOf("Cam", "TV", "Spaced", "Shared Stream", "Shared Stream"), entries.map { it.getValue("name").jsonPrimitive.content })
+        assertTrue(entries.none { "streamURL" in it || "logoURL" in it })
+    }
+
+    /** 63ba (parity-59e): an account's display name that holds its login, or is its host, exports as the type's default. */
+    @Test
+    fun `an account named with its login or host exports with its type's default name`() = runTest {
+        val accounts = listOf(
+            "Living room" to com.adagiostream.android.model.AccountType.XtreamCodes("http://tv.example", "carol", "pw3"),
+            "carol's TV" to com.adagiostream.android.model.AccountType.XtreamCodes("http://tv.example", "carol", "pw3"),
+            "Box pw3" to com.adagiostream.android.model.AccountType.XtreamCodes("http://tv.example", "carol", "pw3"),
+            "music.example" to com.adagiostream.android.model.AccountType.Subsonic("https://music.example", "dave", "pw4"),
+            "dave@music" to com.adagiostream.android.model.AccountType.Subsonic("https://music.example", "dave", "pw4"),
+            "erin" to com.adagiostream.android.model.AccountType.Audiobookshelf(host = "http://books.example", username = "erin"),
+            "Books" to com.adagiostream.android.model.AccountType.Audiobookshelf(host = "http://books.example"),
+            "http://h/get.php?username=fay" to com.adagiostream.android.model.AccountType.M3U("http://h/get.php?username=fay"),
+            "fay's list" to com.adagiostream.android.model.AccountType.M3U("http://h/get.php?username=fay&password=pw5"),
+            "News" to com.adagiostream.android.model.AccountType.M3U("http://h/get.php?username=fay&password=pw5"),
+        ).mapIndexed { i, (name, type) -> com.adagiostream.android.model.Account("id$i", name, type) }
+        every { persistenceService.loadSettingsSync() } returns AppSettings()
+        coEvery { persistenceService.loadForExport() } returns StoredForExport(emptyList(), emptyList(), AppSettings())
+        every { accountManager.accounts } returns MutableStateFlow(accounts)
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        vm.exportMyData()
+        advanceUntilIdle()
+
+        val json = requireNotNull(vm.exportJson.value)
+        assertEquals(
+            listOf(
+                "Living room", "Xtream Codes", "Xtream Codes", "Navidrome", "Navidrome",
+                "Audiobookshelf", "Books", "M3U", "M3U", "News",
+            ),
+            Json.parseToJsonElement(json).jsonObject.getValue("accounts").jsonArray.map { it.jsonObject.getValue("name").jsonPrimitive.content },
+        )
+        for (secret in listOf("carol", "pw3", "dave", "pw4", "erin", "fay", "pw5", ".example")) assertFalse(secret, json.contains(secret))
+    }
+
+    /**
+     * 63ba round 2: with every field filled, no host, address or login is anywhere in the file. A share's default
+     * name is its host, so a loved song, the car station or a favourite can carry one; By Provider group names are
+     * raw account names; an account can be named with a bare domain. Ordinary names stay.
+     */
+    @Test
+    fun `an export with every field filled holds no host or login anywhere`() = runTest {
+        val accounts = listOf(
+            com.adagiostream.android.model.Account(
+                "a", "example.tv", com.adagiostream.android.model.AccountType.XtreamCodes("http://line.example.tv:8080", "zed", "zpw123"),
+            ),
+            com.adagiostream.android.model.Account(
+                "b", "radio.example.net", com.adagiostream.android.model.AccountType.M3U("http://radio.example.net/list.m3u?token=tk9"),
+            ),
+            com.adagiostream.android.model.Account(
+                "c", "Living Room", com.adagiostream.android.model.AccountType.XtreamCodes("http://tv.example.com", "yan", "ypw456"),
+            ),
+        )
+        val playlist = com.adagiostream.android.model.CustomPlaylist(
+            name = "my.example.club",
+            groups = listOf(
+                com.adagiostream.android.model.CustomPlaylistGroup(
+                    name = "grp.example.biz",
+                    entries = listOf(
+                        com.adagiostream.android.model.CustomPlaylistEntry(
+                            name = "cdn.example.cc", streamURL = "http://cdn.example.cc/1.mp3", logoURL = "http://logo.example.cc/l.png",
+                        ),
+                        com.adagiostream.android.model.CustomPlaylistEntry(name = "Kitchen", streamURL = "http://k.example.cc/2.mp3"),
+                    ),
+                ),
+            ),
+        )
+        val settings = AppSettings(
+            carResumeStation = CarResumeStation("c1", "10.0.0.5:8000"),
+            startupStreamID = "a:1",
+            favoriteGroupOrder = listOf("radio.example.net", "example.tv", "News"),
+            expandedGroups = setOf("radio.example.net", "\u0000favorites"),
+            enabledGroups = setOf("radio.example.net", "News"),
+            sxmChannelGroups = setOf("example.tv", "SiriusXM"),
+        )
+        every { persistenceService.loadSettingsSync() } returns AppSettings()
+        coEvery { persistenceService.loadForExport() } returns StoredForExport(
+            listOf(
+                com.adagiostream.android.model.LovedTrack(artist = "A", title = "T", channelName = "stream.example.com"),
+                com.adagiostream.android.model.LovedTrack(artist = "B", title = "U", channelName = "Hits 1"),
+            ),
+            listOf(playlist),
+            settings,
+            favorites = listOf(
+                "a:1\nline.example.tv\nhash\n1\nplay.example.io",
+                "\u0000abc\nradio.example|http://radio.example (mp3)",
+                "c:2\ntv.example.com\nhash\n2\nJazz FM",
+            ),
+        )
+        every { accountManager.accounts } returns MutableStateFlow(accounts)
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        vm.exportMyData()
+        advanceUntilIdle()
+
+        val json = requireNotNull(vm.exportJson.value)
+        for (secret in listOf("example", "10.0.0.5", "zed", "zpw123", "yan", "ypw456", "tk9", "://")) {
+            assertFalse("leaked '$secret': $json", json.contains(secret))
+        }
+        for (kept in listOf("Living Room", "News", "SiriusXM", "Hits 1", "Kitchen", "Jazz FM")) assertTrue(kept, json.contains(kept))
+        val root = Json.parseToJsonElement(json).jsonObject
+        assertEquals(
+            listOf("M3U", "Xtream Codes", "News"),
+            root.getValue("favoriteGroups").jsonArray.map { it.jsonPrimitive.content },
+        )
+        assertEquals(
+            listOf("Shared Stream" to "Xtream Codes", "Shared Stream" to null, "Jazz FM" to "Living Room"),
+            favoritesOf(json),
+        )
+        assertEquals("a:1", root.getValue("settings").jsonObject.getValue("startupStreamID").jsonPrimitive.content)
     }
 
     /** beads_adagio-8c9: this screen's copy is from launch, or defaults when that read failed. */

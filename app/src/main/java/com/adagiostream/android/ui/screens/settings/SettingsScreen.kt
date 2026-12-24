@@ -869,7 +869,7 @@ fun SettingsScreen(
             Text("Export My Data")
         }
 
-        FooterText("Exports your accounts (without passwords), favorites, saved songs, playlists, groups, and settings as a JSON file.")
+        FooterText("Exports your accounts (without passwords), favorites, loved songs, playlists, groups, and settings as a JSON file.")
 
         Spacer(modifier = Modifier.height(12.dp))
 
@@ -1013,7 +1013,7 @@ fun SettingsScreen(
             onDismissRequest = { showDeleteStep1 = false },
             title = { Text("Delete All Data?") },
             text = {
-                Text("This will permanently erase all your accounts, favorites, saved songs, playlists, settings, cached images, and logs. This cannot be undone.")
+                Text("This will permanently erase all your accounts, favorites, loved songs, playlists, settings, cached images, and logs. This cannot be undone.")
             },
             confirmButton = {
                 TextButton(
