@@ -189,6 +189,38 @@ class AccountManagerAccountSafetyTest {
         assertEquals(listOf(a), stored)
     }
 
+    /** parity-t68.67 */
+    @Test
+    fun `after starting over with accounts only accounts can be added, and nothing else is reset`() = runTest {
+        firstRead.complete(Unit)
+        readable = false
+        coEvery { persistence.startOverWithAccountsOnly() } answers { stored = emptyList(); readable = true }
+        val manager = manager()
+        manager.awaitInitialLoad()
+        manager.startOverWithAccountsOnly()
+        assertNull(manager.accountsError.value)
+        assertNull(manager.unreadableAccountsError.value)
+        assertNull(manager.error.value)
+        assertEquals(emptyList<Account>(), manager.accounts.value)
+        manager.addAccount(a)
+        assertEquals(listOf(a), stored)
+        coVerify(exactly = 0) { persistence.deleteAllData() }
+        coVerify(exactly = 0) { custom.resetAll() }
+        coVerify(exactly = 0) { downloads.deleteAllForAccount(any()) }
+    }
+
+    @Test
+    fun `starting over that fails is reported and changes nothing`() = runTest {
+        firstRead.complete(Unit)
+        readable = false
+        coEvery { persistence.startOverWithAccountsOnly() } throws AccountStorageException("Not set aside")
+        val manager = manager()
+        manager.awaitInitialLoad()
+        manager.startOverWithAccountsOnly()
+        assertEquals("Not set aside", manager.accountsError.value)
+        assertTrue(manager.storedAccountsUnreadable())
+    }
+
     @Test
     fun `a failed save is reported and the list stays as stored`() = runTest {
         firstRead.complete(Unit)
@@ -562,12 +594,12 @@ class AccountManagerAccountSafetyTest {
         manager.clearAllFavorites()
         // beads_adagio-g9c: with the way out, as for accounts.
         assertEquals(
-            "Your favorites can't be read right now. Unlock the device and try again.",
+            "Your favorites can't be read right now. Restart your phone and try again. If this keeps happening, start over with Settings → Advanced → Delete All My Data.",
             manager.error.value,
         )
         manager.toggleLovedTrack(song, "C")
         assertEquals(
-            "Your loved songs can't be read right now. Unlock the device and try again.",
+            "Your loved songs can't be read right now. Restart your phone and try again. If this keeps happening, start over with Settings → Advanced → Delete All My Data.",
             manager.error.value,
         )
         assertEquals(listOf("old"), favorites)

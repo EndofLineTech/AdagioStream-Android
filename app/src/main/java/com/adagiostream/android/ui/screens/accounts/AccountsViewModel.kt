@@ -4,10 +4,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.service.account.AccountManager
+import com.adagiostream.android.service.persistence.AccountsUnreadableException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -45,6 +49,33 @@ class AccountsViewModel @Inject constructor(
         viewModelScope.launch {
             accountManager.deleteAccount(account.id)
         }
+    }
+
+    /**
+     * parity-t68.67: while the saved accounts can't be read and the key may be lost. Not for accounts of a newer
+     * version, which updating the app reads.
+     */
+    val offersStartOver: StateFlow<Boolean> = accountManager.unreadableAccountsError
+        .map { it == AccountsUnreadableException.NOT_NOW }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    private val _confirmingStartOver = MutableStateFlow(false)
+
+    /** True shows the dialog that asks before starting over with accounts only. */
+    val confirmingStartOver: StateFlow<Boolean> = _confirmingStartOver.asStateFlow()
+
+    fun requestStartOver() {
+        _confirmingStartOver.value = true
+    }
+
+    fun cancelStartOver() {
+        _confirmingStartOver.value = false
+    }
+
+    fun confirmStartOver() {
+        if (!_confirmingStartOver.value) return
+        _confirmingStartOver.value = false
+        viewModelScope.launch { accountManager.startOverWithAccountsOnly() }
     }
 
     fun reload() {

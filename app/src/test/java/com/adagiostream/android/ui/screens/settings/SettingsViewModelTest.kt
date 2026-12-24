@@ -424,7 +424,7 @@ class SettingsViewModelTest {
 
         assertNull(vm.exportJson.value)
         assertFalse(vm.isExporting.value)
-        assertEquals("Your loved songs can't be read right now. Unlock the device and try again.", vm.exportError.value)
+        assertEquals("Your loved songs can't be read right now. Restart your phone and try again. If this keeps happening, start over with Settings → Advanced → Delete All My Data.", vm.exportError.value)
         vm.clearExportError()
         assertNull(vm.exportError.value)
     }

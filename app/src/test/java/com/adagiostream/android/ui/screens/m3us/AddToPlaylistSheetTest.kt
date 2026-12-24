@@ -126,7 +126,7 @@ class AddToPlaylistSheetTest {
         compose.onNodeWithText("Create").performClick()
         compose.waitForIdle()
 
-        compose.onNodeWithText("Your playlists can't be read right now. Unlock the device and try again.").assertExists()
+        compose.onNodeWithText("Your playlists can't be read right now. Restart your phone and try again. If this keeps happening, start over with Settings → Advanced → Delete All My Data.").assertExists()
         assertEquals(0, closed)
     }
 
