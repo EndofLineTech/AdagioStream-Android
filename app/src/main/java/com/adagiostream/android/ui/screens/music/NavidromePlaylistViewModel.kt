@@ -399,8 +399,9 @@ class NavidromePlaylistViewModel @Inject constructor(
             } catch (e: Exception) {
                 // Undo and report only while it is still this account's screen (PR #123 review).
                 if (currentApi.isCurrent()) {
-                    showEditError(playlistEditMessage(e, fallback, currentApi))
+                    // Undo first: the screen reacts to the message, and must not see it beside the optimistic state.
                     onError(currentApi)
+                    showEditError(playlistEditMessage(e, fallback, currentApi))
                 }
                 false
             }

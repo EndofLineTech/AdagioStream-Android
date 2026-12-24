@@ -24,6 +24,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -851,10 +854,18 @@ class NavidromePlaylistViewModelTest {
         val original = viewModel.playlists.value.first()
         server.enqueue(MockResponse.Builder().code(500).build())
 
-        viewModel.renamePlaylist(original, "Should Revert")
-        val message = viewModel.playlistEditError.first { it != null }
+        // A reader on its own thread (the screen's) sees the error the moment it is set; the revert
+        // must already be done by then, or the error shows beside the wrong name.
+        val seen = CompletableDeferred<String>()
+        backgroundScope.launch(Dispatchers.Default) {
+            viewModel.playlistEditError.first { it != null }
+            seen.complete(viewModel.playlists.value.first { it.id == original.id }.name)
+        }
 
-        assertEquals("Server error (HTTP 500). Try again later.", message)
+        assertEquals(false, viewModel.renamePlaylist(original, "Should Revert").await())
+
+        assertEquals("Server error (HTTP 500). Try again later.", viewModel.playlistEditError.value)
+        assertEquals(original.name, withContext(Dispatchers.Default) { seen.await() })
         assertEquals(original.name, viewModel.playlists.value.first { it.id == original.id }.name)
     }
 
