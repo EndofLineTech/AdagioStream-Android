@@ -57,7 +57,6 @@ import com.adagiostream.android.service.audiobookshelf.AbsLibrary
 import com.adagiostream.android.service.audiobookshelf.AbsLibraryItem
 import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApi
-import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiException
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiProvider
 import com.adagiostream.android.service.audiobookshelf.PodcastPlaybackContext
 import com.adagiostream.android.service.audiobookshelf.PodcastShow
@@ -1917,11 +1916,13 @@ class AudioPlaybackService : MediaLibraryService() {
      */
     private fun absAccountId(): String? = absApiAccountId
 
-    /** A tapped row's account is gone: the car says so, in iOS's words, as its deleted account has no sign-in left. */
+    /**
+     * A tapped row's account is gone: the car says so (PO, beads_adagio-ll12). Not auth-expired: there is no sign-in
+     * to renew. INVALID_STATE reaches the car as the generic ERROR_CODE_APP_ERROR, which shows the message as sent.
+     */
     private fun tellCarAccountGone(what: String) {
         DebugLogger.log("ABS Auto $what tap: its Audiobookshelf account is gone", AUTO)
-        val message = AudiobookshelfApiException.ReauthRequired.message.orEmpty()
-        mediaLibrarySession?.sendError(SessionError(SessionError.ERROR_SESSION_AUTHENTICATION_EXPIRED, message))
+        mediaLibrarySession?.sendError(SessionError(SessionError.ERROR_INVALID_STATE, "This account was removed."))
     }
 
     /**

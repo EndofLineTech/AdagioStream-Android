@@ -23,6 +23,7 @@ import io.mockk.every
 import io.mockk.verify
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionError
 import com.adagiostream.android.model.ChannelGroup
 import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.model.CustomPlaylistEntry
@@ -250,14 +251,16 @@ class CarBrowseCallbackTest {
         verify(exactly = 1) { episodes.play(off, "show", "ep", any()) }
     }
 
-    /** beads_adagio-9m6w: as CarPlay, whose deleted account has no sign-in left. Never the address or login. */
+    /** beads_adagio-9m6w, ll12: in the PO's words, not auth-expired. Never the address or login. */
     @Test
     fun `a book or episode tap whose account is gone tells the car why`() {
         val session = mockk<MediaLibraryService.MediaLibrarySession>(relaxed = true)
         service.mediaLibrarySession = session
         tap("audiobooks_book_b1|gone", accounts = listOf(first))
         tap(PodcastAutoMediaMapper.episodeMediaId("show", "ep", "gone"), accounts = listOf(first))
-        verify(exactly = 2) { session.sendError(match { it.message == "Your session expired. Please sign in again." }) }
+        verify(exactly = 2) {
+            session.sendError(match { it.code == SessionError.ERROR_INVALID_STATE && it.message == "This account was removed." })
+        }
         verify(exactly = 0) { books.play(any(), any(), any()) }
         verify(exactly = 0) { episodes.play(any(), any(), any(), any()) }
     }
