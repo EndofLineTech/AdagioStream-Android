@@ -269,4 +269,82 @@ class TrackDownloaderTest {
         assertEquals(0L, files.sizeOf("/dl/t1"))
         assertNotEquals(DownloadStatus.FAILED, dao.getById("t1")!!.status)
     }
+
+    // ---- Delete All mid-transfer (beads_adagio-awjr) -------------------------
+
+    private val big = ByteArray(200 * 1024) { it.toByte() }
+
+    private suspend fun queue(id: String) = dao.upsert(
+        com.adagiostream.android.service.library.db.DownloadEntity(
+            id = id, status = DownloadStatus.QUEUED, createdAt = clock, updatedAt = clock,
+        ),
+    )
+
+    /** As DownloadManager.delete does it: the file, then the row. */
+    private suspend fun deleteLikeTheManager(id: String) {
+        dao.getById(id)?.localPath?.let { files.delete(it) }
+        dao.deleteById(id)
+    }
+
+    private fun bigSource(failAfter: Int = -1) = FakeDownloader(big) { _, offset ->
+        FakeResponse(big, offset, totalBytes = big.size.toLong(), partial = offset > 0, failAfter = failAfter)
+    }
+
+    /** A fresh request after the wipe downloads the whole track from 0, not from a leftover. */
+    private suspend fun assertFreshDownloadStartsFromZero() {
+        queue("t1")
+        val source = bigSource()
+        val outcome = downloader(big, source = source).download("t1", "http://x")
+        assertEquals(listOf(0L), source.offsets)
+        assertTrue(outcome is DownloadOutcome.Completed)
+        assertEquals(big.size, files.data["/dl/t1"]!!.size)
+    }
+
+    @Test
+    fun `a transfer that finishes after its row was deleted leaves no file and no row`() = runTest {
+        queue("t1")
+        var deleted = false
+        val outcome = downloader(big, source = bigSource(), onBytes = { id, _, _ ->
+            if (!deleted) { deleted = true; deleteLikeTheManager(id) }
+        }).download("t1", "http://x")
+
+        assertTrue(outcome is DownloadOutcome.RowGone)
+        assertEquals(null, dao.getById("t1"))
+        assertTrue(files.data.isEmpty())
+        assertFreshDownloadStartsFromZero()
+    }
+
+    @Test
+    fun `a transfer that fails after its row was deleted leaves no file and no row`() = runTest {
+        queue("t1")
+        var deleted = false
+        val outcome = downloader(big, source = bigSource(failAfter = 128 * 1024), onBytes = { id, _, _ ->
+            if (!deleted) { deleted = true; deleteLikeTheManager(id) }
+        }).download("t1", "http://x")
+
+        assertTrue(outcome is DownloadOutcome.RowGone)
+        assertEquals(null, dao.getById("t1"))
+        assertTrue(files.data.isEmpty())
+        assertFreshDownloadStartsFromZero()
+    }
+
+    @Test
+    fun `a cancel landing after the row was deleted and a fresh partial written leaves no file and no row`() = runTest {
+        queue("t1")
+        lateinit var job: Job
+        var calls = 0
+        job = launch {
+            downloader(big, source = bigSource(), onBytes = { id, _, _ ->
+                calls++
+                if (calls == 1) deleteLikeTheManager(id) // the next append writes a new partial
+                if (calls == 2) job.cancel() // the cancel lands late
+            }).download("t1", "http://x")
+        }
+        job.join()
+
+        assertTrue(job.isCancelled)
+        assertEquals(null, dao.getById("t1"))
+        assertTrue(files.data.isEmpty())
+        assertFreshDownloadStartsFromZero()
+    }
 }

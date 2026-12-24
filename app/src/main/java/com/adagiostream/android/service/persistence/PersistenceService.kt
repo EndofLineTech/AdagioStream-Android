@@ -824,7 +824,8 @@ class PersistenceService(
         val copies = context.noBackupFilesDir.listFiles().orEmpty()
             .filter { it.name.endsWith(SafeFiles.TEMPORARY) || it.name.endsWith(SafeFiles.UNREADABLE) }
         copies.forEach { it.delete() }
-        // Downloads (beads_adagio-awjr): also partial files and those no row names. Their work is stopped before.
+        // Downloads (beads_adagio-awjr): also partial files and those no row names. Book transfers are stopped before;
+        // a music transfer still unwinding deletes what it writes after this once it finds its row gone (TrackDownloader).
         val downloads = downloadRoots(context).onEach { it.deleteRecursively() }
         val left = (files + copies + downloads).any { it.exists() }
 

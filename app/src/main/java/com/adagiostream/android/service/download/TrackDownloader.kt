@@ -4,8 +4,11 @@ import com.adagiostream.android.service.library.db.DownloadDao
 import com.adagiostream.android.service.library.db.DownloadEntity
 import com.adagiostream.android.service.library.db.DownloadStatus
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 /**
  * The pure download state-machine driver (baw.6.1).
@@ -57,16 +60,12 @@ class TrackDownloader(
 
         var offset = files.sizeOf(path)
 
-        // Persist the downloading state, mirroring the resume offset.
-        upsertProgress(
-            id = trackId,
-            status = DownloadStatus.DOWNLOADING,
-            resumeOffset = offset,
-            bytesTotal = existing?.bytesTotal ?: 0,
-            localPath = path,
-            error = null,
-            createdAt = existing?.createdAt ?: now(),
-        )
+        // Persist the downloading state, mirroring the resume offset. A row deleted since it was read stays deleted.
+        if (existing == null) {
+            upsertProgress(trackId, DownloadStatus.DOWNLOADING, offset, 0, path, null, now())
+        } else if (!updateIfPresent(trackId, DownloadStatus.DOWNLOADING, offset, existing.bytesTotal, path, null)) {
+            return gone(path)
+        }
 
         var total: Long? = existing?.bytesTotal?.takeIf { it > 0 }
         return try {
@@ -103,32 +102,41 @@ class TrackDownloader(
                 }
 
                 val finalSize = files.sizeOf(path)
-                upsertProgress(
-                    id = trackId,
-                    status = DownloadStatus.COMPLETED,
-                    resumeOffset = finalSize,
-                    bytesTotal = total ?: finalSize,
-                    localPath = path,
-                    error = null,
-                    createdAt = existing?.createdAt ?: now(),
-                )
+                if (!updateIfPresent(trackId, DownloadStatus.COMPLETED, finalSize, total ?: finalSize, path, null)) {
+                    return gone(path)
+                }
                 DownloadOutcome.Completed(path, finalSize, total)
             } finally {
                 response.close()
             }
+        } catch (e: CancellationException) {
+            // Deleted mid-write (beads_adagio-awjr): the last append made a new partial after the delete removed the
+            // file. Left there, a later download of the track would resume from it.
+            withContext(NonCancellable) { if (dao.getById(trackId) == null) files.delete(path) }
+            throw e
         } catch (e: IOException) {
             val onDisk = files.sizeOf(path)
-            upsertProgress(
-                id = trackId,
-                status = DownloadStatus.FAILED,
-                resumeOffset = onDisk,
-                bytesTotal = total ?: 0,
-                localPath = path,
-                error = e.message ?: "I/O error",
-                createdAt = existing?.createdAt ?: now(),
-            )
+            if (!updateIfPresent(trackId, DownloadStatus.FAILED, onDisk, total ?: 0, path, e.message ?: "I/O error")) {
+                return gone(path)
+            }
             DownloadOutcome.Failed(onDisk, e)
         }
+    }
+
+    /** Writes the row only while it is there: a deleted download is not put back (beads_adagio-awjr, as 15nb for books). */
+    private suspend fun updateIfPresent(
+        id: String,
+        status: String,
+        resumeOffset: Long,
+        bytesTotal: Long,
+        localPath: String,
+        error: String?,
+    ): Boolean = dao.updateProgress(id, status, resumeOffset, bytesTotal, localPath, error, now()) > 0
+
+    /** The row was deleted during the download: its file goes too, also what was written after the delete. */
+    private fun gone(path: String): DownloadOutcome {
+        files.delete(path)
+        return DownloadOutcome.RowGone
     }
 
     private suspend fun upsertProgress(
@@ -160,4 +168,7 @@ sealed interface DownloadOutcome {
     data class Completed(val localPath: String, val bytesWritten: Long, val totalBytes: Long?) : DownloadOutcome
     data class Failed(val bytesOnDisk: Long, val cause: Throwable) : DownloadOutcome
     data class AlreadyComplete(val localPath: String, val bytesOnDisk: Long) : DownloadOutcome
+
+    /** The row was deleted while it downloaded; nothing of it is left. */
+    data object RowGone : DownloadOutcome
 }
