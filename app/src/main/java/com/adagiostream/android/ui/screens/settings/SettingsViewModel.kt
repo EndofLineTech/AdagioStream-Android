@@ -411,26 +411,6 @@ class SettingsViewModel @Inject constructor(
     private fun exportedGroupName(name: String, accounts: List<Account>): String =
         accounts.firstOrNull { it.name == name }?.let(::exportedAccountName) ?: exportedChannelName(name)
 
-    /**
-     * An account's display name for the export (63ba, parity-59e): its type's default when it is empty or holds, ignoring
-     * case, `://`, `@`, its user name or password, or a part of its address (host, path or query piece of 3+ characters),
-     * or is shaped like a host ([hostShape], `example.tv`).
-     * ponytail: a name that merely shares a 3+ letter word with the address gets the default too; safe side.
-     */
-    private fun exportedAccountName(account: Account): String {
-        val (addresses, logins, default) = when (val type = account.type) {
-            is AccountType.M3U -> Triple(listOfNotNull(type.url, type.epgUrl), emptyList(), "M3U")
-            is AccountType.XtreamCodes -> Triple(listOf(type.host), listOf(type.username, type.password), "Xtream Codes")
-            is AccountType.Subsonic -> Triple(listOf(type.host), listOf(type.username, type.password), "Navidrome")
-            is AccountType.Audiobookshelf -> Triple(listOf(type.host), listOfNotNull(type.username), "Audiobookshelf")
-        }
-        val tokens = addresses.flatMap { it.split(addressSeparators) }.filter { it.length >= 3 } + logins.filter { it.isNotEmpty() }
-        val pieces = listOf("://", "@") + tokens + tokens.map(CustomPlaylistManager::decoded)
-        val name = account.name.trim()
-        val holdsLogin = pieces.any { name.contains(it, ignoreCase = true) } || hostShape.matches(name)
-        return if (name.isEmpty() || holdsLogin) default else name
-    }
-
     /** A favourite for the export: its channel's name and its account's [exportedAccountName], never an ID or address. */
     private fun exportedFavoriteOf(entry: String, channels: Map<String, Channel>, accounts: Map<String, Account>): JsonObject {
         val channel = channels[favoriteId(entry)]
@@ -649,6 +629,28 @@ class SettingsViewModel @Inject constructor(
                 unchanged = before // written with the next change or retry
                 _settingsSaveError.value = "Could not save settings. The existing settings file was not changed."
             }
+        }
+    }
+
+    companion object {
+        /**
+         * An account's display name for the export (63ba, parity-59e): its type's default when it is empty or holds, ignoring
+         * case, `://`, `@`, its user name or password, or a part of its address (host, path or query piece of 3+ characters),
+         * or is shaped like a host ([hostShape], `example.tv`). Also the storage screen's account label (beads_adagio-0q85).
+         * ponytail: a name that merely shares a 3+ letter word with the address gets the default too; safe side.
+         */
+        internal fun exportedAccountName(account: Account): String {
+            val (addresses, logins, default) = when (val type = account.type) {
+                is AccountType.M3U -> Triple(listOfNotNull(type.url, type.epgUrl), emptyList(), "M3U")
+                is AccountType.XtreamCodes -> Triple(listOf(type.host), listOf(type.username, type.password), "Xtream Codes")
+                is AccountType.Subsonic -> Triple(listOf(type.host), listOf(type.username, type.password), "Navidrome")
+                is AccountType.Audiobookshelf -> Triple(listOf(type.host), listOfNotNull(type.username), "Audiobookshelf")
+            }
+            val tokens = addresses.flatMap { it.split(addressSeparators) }.filter { it.length >= 3 } + logins.filter { it.isNotEmpty() }
+            val pieces = listOf("://", "@") + tokens + tokens.map(CustomPlaylistManager::decoded)
+            val name = account.name.trim()
+            val holdsLogin = pieces.any { name.contains(it, ignoreCase = true) } || hostShape.matches(name)
+            return if (name.isEmpty() || holdsLogin) default else name
         }
     }
 }

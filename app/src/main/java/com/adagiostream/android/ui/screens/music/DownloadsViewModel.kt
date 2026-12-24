@@ -2,6 +2,8 @@ package com.adagiostream.android.ui.screens.music
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.adagiostream.android.model.Account
+import com.adagiostream.android.service.account.AccountRepository
 import com.adagiostream.android.service.download.AudiobookDownloadManager
 import com.adagiostream.android.service.download.DownloadFileStore
 import com.adagiostream.android.service.download.DownloadManager
@@ -10,6 +12,7 @@ import com.adagiostream.android.service.download.downloadDisplayTitle
 import com.adagiostream.android.service.library.MusicLibraryRepository
 import com.adagiostream.android.service.library.db.DownloadStatus
 import com.adagiostream.android.service.navidrome.Track
+import com.adagiostream.android.ui.screens.settings.SettingsViewModel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -43,7 +46,21 @@ data class DownloadedAudiobookItem(
     val author: String,
     val sizeBytes: Long,
     val status: String,
+    /** Whose copy, for the row ([storageAccountLabel]); null on an ownerless one (beads_adagio-0q85). */
+    val accountLabel: String? = null,
 )
+
+/**
+ * The storage screen's label for a download of [accountId] (beads_adagio-0q85, parity-t38): the account's display name,
+ * cleaned as the export cleans it so no login or host shows; "Removed account" once it is gone; null when ownerless.
+ */
+internal fun storageAccountLabel(accountId: String, accounts: List<Account>): String? =
+    if (accountId.isBlank()) null
+    else accounts.firstOrNull { it.id == accountId }?.let(SettingsViewModel::exportedAccountName) ?: "Removed account"
+
+/** A storage row's second line: the author and the account, whichever there are. */
+internal fun storageSubtitle(author: String, accountLabel: String?): String =
+    listOfNotNull(author.ifBlank { null }, accountLabel).joinToString(" · ")
 
 /**
  * Drives the download UI (baw.6.2): per-track button state + actions, bulk
@@ -57,6 +74,7 @@ class DownloadsViewModel @Inject constructor(
     private val repository: MusicLibraryRepository,
     private val fileStore: DownloadFileStore,
     private val audiobookDownloads: AudiobookDownloadManager,
+    private val accountRepository: AccountRepository,
 ) : ViewModel() {
 
     /** trackId → button state, kept live from the `downloads` table. */
@@ -82,10 +100,10 @@ class DownloadsViewModel @Inject constructor(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    /** Downloaded audiobooks (title + size) for the storage screen (beads_adagio-59p.1.6). */
+    /** Every account's downloaded audiobooks (title, size, account) for the storage screen (59p.1.6, 0q85). */
     val audiobookItems: StateFlow<List<DownloadedAudiobookItem>> =
-        audiobookDownloads.observeAll()
-            .map { rows ->
+        combine(audiobookDownloads.observeAll(), accountRepository.accounts) { rows, accounts -> rows to accounts }
+            .map { (rows, accounts) ->
                 rows.map { row ->
                     DownloadedAudiobookItem(
                         libraryItemId = row.id,
@@ -94,6 +112,7 @@ class DownloadsViewModel @Inject constructor(
                         author = row.author ?: "",
                         sizeBytes = audiobookDownloads.sizeOf(row),
                         status = row.status,
+                        accountLabel = storageAccountLabel(row.accountId, accounts),
                     )
                 }
             }
