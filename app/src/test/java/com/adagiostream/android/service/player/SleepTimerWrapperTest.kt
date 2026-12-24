@@ -403,6 +403,37 @@ class SleepTimerWrapperTest : FakeVlcTest() {
     }
 
     @Test
+    fun `another app taking over for good keeps a song, book or episode paused in place, with the timer frozen`() {
+        for (source in listOf(library, book, episode)) {
+            playItem(source)
+            countdownWith(200_000)
+            time = 42_000
+            focus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+            focus(AudioManager.AUDIOFOCUS_LOSS) // parity-t68.59, as on iOS
+            vlc(MediaPlayer.Event.Paused)
+            assertEquals(source.toString(), PlaybackState.Paused, state)
+            assertEquals("still loaded", source, wrapper.playbackSource.value)
+            assertVolume("un-ducked", 100)
+            advance(60_000)
+            assertEquals("frozen", 200_000.0, (timer as Countdown).remainingMs.toDouble(), 1_500.0)
+
+            val before = plays.get()
+            focus(AudioManager.AUDIOFOCUS_GAIN)
+            advance(5_000)
+            assertEquals("nothing resumes by itself", before, plays.get())
+            assertEquals(PlaybackState.Paused, state)
+
+            wrapper.resume()
+            await("plays on") { plays.get() > before }
+            assertEquals("from the same place", 42_000L, time)
+            vlc(MediaPlayer.Event.Playing)
+            hear(10_000)
+            assertEquals("runs again", 190_000.0, (timer as Countdown).remainingMs.toDouble(), 2_500.0)
+            wrapper.stop()
+        }
+    }
+
+    @Test
     fun `ducking and the fade multiply, and both come back`() {
         playLive()
         countdownWith(5_000)

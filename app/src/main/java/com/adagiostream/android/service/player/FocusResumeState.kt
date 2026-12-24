@@ -47,6 +47,9 @@ class FocusResumeState(private val clock: () -> Long = System::currentTimeMillis
 
     fun duck() { isDucking = true }
 
+    /** No gain will follow to end a duck. Returns whether there was one. */
+    fun endDuck(): Boolean = isDucking.also { isDucking = false }
+
     fun capture(source: PlaybackSource, streamUrl: String?, positionMs: Long, rate: Float, playerStopped: Boolean = false) {
         capture = FocusCapture(source, streamUrl, positionMs, rate, clock(), playerStopped)
     }
