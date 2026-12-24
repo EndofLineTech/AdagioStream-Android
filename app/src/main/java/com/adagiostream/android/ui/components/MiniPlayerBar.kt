@@ -39,6 +39,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -320,12 +322,13 @@ internal fun LiveButton(onClick: () -> Unit, style: TextStyle) {
 }
 
 /**
- * Reads the status line as words, in 30 s steps while it counts up ([TimeShiftStatus.spokenCoarse]).
- * No live region, but TalkBack still re-reads this when it has focus and the description changes,
- * hence the coarse steps (spec §9: don't announce buffer growth). Resuming is announced once (MainScreen).
+ * Reads the status line as words, in 5 s steps while it counts up ([TimeShiftStatus.spokenCoarse]). Set as the
+ * node's text, not its description: TalkBack re-reads a focused node when its description changes but not its
+ * text, so each step updates silently, as on iOS (spec §9: don't announce buffer growth; beads_adagio-9ml9).
+ * Resuming is announced once (MainScreen).
  */
 internal fun Modifier.timeShiftSemantics(status: TimeShiftStatus?): Modifier =
-    if (status == null) this else semantics { contentDescription = status.spokenCoarse }
+    if (status == null) this else semantics { text = AnnotatedString(status.spokenCoarse) }
 
 /** LIVE (seek-to-live-edge) only makes sense for radio; on-demand has no live edge. */
 internal fun showLiveButton(source: PlaybackSource, isTimeShifted: Boolean): Boolean =
