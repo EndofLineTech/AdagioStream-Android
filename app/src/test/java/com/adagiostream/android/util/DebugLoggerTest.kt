@@ -190,6 +190,31 @@ class DebugLoggerTest {
     }
 
     @Test
+    fun `a crash log keeps classes and frames but no exception message (airg)`() {
+        val context = RuntimeEnvironment.getApplication()
+        DebugLogger.init(context)
+        val log = File(context.filesDir, "adagiostream-debug.log").apply { delete() }
+        val crash = IllegalStateException(
+            "open Alice Smith's list",
+            java.io.IOException("Failed https://tv.example.com/live/42.ts for Alice Smith"),
+        ).apply { addSuppressed(RuntimeException("Bob Jones at https://other.example/x")) }
+
+        DebugLogger.logCrash(Thread.currentThread(), crash)
+
+        val text = log.readText()
+        for (leak in listOf("Alice", "Smith", "Bob", "Jones", "tv.example.com", "other.example", "42.ts", "Failed")) {
+            assertFalse(text, text.contains(leak))
+        }
+        assertTrue(text, text.contains("[CRASH]"))
+        assertTrue(text, text.contains("java.lang.IllegalStateException\n\tat "))
+        assertTrue(text, text.contains("Caused by: java.io.IOException\n"))
+        assertTrue(text, text.contains("Suppressed: java.lang.RuntimeException\n"))
+        assertTrue(text, text.contains("DebugLoggerTest"))
+        val logcat = ShadowLog.getLogsForTag("Adagio/CRASH").joinToString { it.msg }
+        assertFalse(logcat, logcat.contains("Alice") || logcat.contains("tv.example.com"))
+    }
+
+    @Test
     fun `logging and clearing never throw into the caller, and say the file was not written (5x0g)`() {
         val context = RuntimeEnvironment.getApplication()
         DebugLogger.init(context)
@@ -262,18 +287,19 @@ class DebugLoggerTest {
     }
 
     @Test
-    fun `every file with log text is kept out of backup, and the cleaning copies out of device transfer too (PR 149)`() {
+    fun `every file with log text or unsent book places is kept out of backup and device transfer (PR 149, airg, 4vqt)`() {
         val logs = listOf("adagiostream-debug.log", "adagiostream-debug-prev.log", "adagiostream-debug-share.log")
+        // The queue's key and set-aside copies are in noBackupFilesDir, which neither backup nor transfer takes.
+        val queue = listOf("abs_progress_queue.json", "abs_progress_queue.json.meanwhile", "abs_progress_queue.json.tmp")
         val backup = File("src/main/res/xml/backup_rules.xml").readText()
         val extraction = File("src/main/res/xml/data_extraction_rules.xml").readText()
         val cloud = extraction.substringAfter("<cloud-backup>").substringBefore("</cloud-backup>")
         val transfer = extraction.substringAfter("<device-transfer>").substringBefore("</device-transfer>")
-        for (name in logs + cleaningCopies) {
-            for ((what, rules) in listOf("backup" to backup, "cloud" to cloud)) {
+        for (name in logs + cleaningCopies + queue) {
+            for ((what, rules) in listOf("backup" to backup, "cloud" to cloud, "transfer" to transfer)) {
                 assertTrue("$name in $what", rules.contains("<exclude domain=\"file\" path=\"$name\" />"))
             }
         }
-        for (name in cleaningCopies) assertTrue(name, transfer.contains("<exclude domain=\"file\" path=\"$name\" />"))
         for ((what, rules) in listOf("backup" to backup, "cloud" to cloud, "transfer" to transfer)) {
             val excludes = Regex("path=\"([^\"]+)\"").findAll(rules).map { it.groupValues[1] }.toList()
             assertEquals("each once in $what", excludes.distinct(), excludes)

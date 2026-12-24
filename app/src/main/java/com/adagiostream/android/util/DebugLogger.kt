@@ -5,8 +5,6 @@ import android.util.Log
 import androidx.annotation.VisibleForTesting
 import com.adagiostream.android.BuildConfig
 import java.io.File
-import java.io.PrintWriter
-import java.io.StringWriter
 import java.text.SimpleDateFormat
 import java.util.Collections
 import java.util.Date
@@ -132,9 +130,8 @@ object DebugLogger {
         }
     }
 
-    /** Redacted stack trace; feeds both the crash logcat line and the log file. */
-    internal fun crashStack(throwable: Throwable): String =
-        UrlSanitizer.redactLog(StringWriter().also { throwable.printStackTrace(PrintWriter(it)) }.toString())
+    /** Classes and frames, no message (airg); feeds both the crash logcat line and the log file. */
+    internal fun crashStack(throwable: Throwable): String = UrlSanitizer.redactLog(stackForLog(throwable))
 
     /**
      * [t] for a log line that isn't a crash: each class and frame, of its causes and suppressed ones too, and no
