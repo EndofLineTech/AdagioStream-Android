@@ -189,6 +189,8 @@ class TimeShiftPolicyTest {
         val behind = TimeShiftStatus(Mode.Behind, 80_000)
         assertEquals("1:20 behind live", radioStatusText(PlaybackState.CatchingUp, behind))
         assertEquals("Paused", radioStatusText(PlaybackState.Paused, null))
+        assertEquals("held by a call, first", "Starts after your call", radioStatusText(PlaybackState.Paused, behind, "Starts after your call"))
+        assertEquals("1:20 behind live", radioStatusText(PlaybackState.CatchingUp, behind, "Starts after your call"))
         assertNull(radioStatusText(PlaybackState.Playing, null))
         assertNull(radioStatusText(PlaybackState.Buffering, null))
     }

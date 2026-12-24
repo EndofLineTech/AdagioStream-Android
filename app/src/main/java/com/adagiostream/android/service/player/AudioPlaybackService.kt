@@ -398,7 +398,7 @@ class AudioPlaybackService : MediaLibraryService() {
                     ServiceCompat.stopForeground(this@AudioPlaybackService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 }
                 // Update home screen widget
-                val statusText = radioStatusText(state, timeShift) ?: when (state) {
+                val statusText = radioStatusText(state, timeShift, pausedMessage) ?: when (state) {
                     is PlaybackState.Playing -> "Playing"
                     is PlaybackState.Buffering -> "Buffering..."
                     is PlaybackState.Error -> state.message
@@ -550,6 +550,8 @@ class AudioPlaybackService : MediaLibraryService() {
      */
     private suspend fun start(target: Target): List<MediaItem> {
         if (target.plan == ResumptionPolicy.Plan.NothingToResume) return emptyList()
+        // Nobody chose it: not now, and not after the call either (u3ey, beads_adagio-461t).
+        if (getSystemService(AudioManager::class.java).mode != AudioManager.MODE_NORMAL) return emptyList()
         try {
             val hasNotification = startInForeground()
             if (!hasNotification && !isInCar || !vlcPlayerWrapper.requestFocus()) {

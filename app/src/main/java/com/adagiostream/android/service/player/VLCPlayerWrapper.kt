@@ -148,9 +148,11 @@ class VLCPlayerWrapper(
     internal fun notChosen(action: () -> Unit) {
         val choices = listenerChoices
         val pause = listenerPause
+        val waits = startAfterCall
         action()
         listenerChoices = choices
         listenerPause = pause
+        if (!waits) cancelStartAfterCall() // nobody chose it: it may end the wait, never start one (461t)
     }
 
     var bufferDurationSeconds: Int = initialBufferSeconds
@@ -289,7 +291,29 @@ class VLCPlayerWrapper(
     private val _timeShiftEvents = kotlinx.coroutines.flow.MutableSharedFlow<TimeShiftEvent>(extraBufferCapacity = 4)
     val timeShiftEvents: kotlinx.coroutines.flow.SharedFlow<TimeShiftEvent> = _timeShiftEvents
     /** Radio is paused but still capturing, or will resume by itself: the service must stay in the foreground. */
-    val needsForegroundWhilePaused: Boolean get() = timeShift?.isPaused == true || focus.capture?.source is PlaybackSource.Radio
+    val needsForegroundWhilePaused: Boolean get() =
+        timeShift?.isPaused == true || focus.capture?.source is PlaybackSource.Radio || startAfterCall || setAside != null
+
+    // A choice during a call (beads_adagio-461t): selected at once, started when the call is over, silent until then.
+    /** The listener chose what is loaded during the call, and has not paused or stopped since. */
+    private var startAfterCall = false
+    /** The listener pressed Play in the app during this call: it plays anyway, until their pause or stop. */
+    private var playsThroughCall = false
+    private var callWatch: Job? = null
+    /** The station the call interrupted, with its saved audio, while something else is chosen: until that starts. */
+    private class SetAside(val channel: Channel, val capture: TimeShiftBuffer, val shift: TimeShift)
+    private var setAside: SetAside? = null
+
+    /** The same test as for what starts by itself (#171): ringing, a phone call or a VoIP one. */
+    private fun isInCall() = audioManager.mode != AudioManager.MODE_NORMAL
+
+    /** Whether a call holds back what would start now. */
+    private fun callHolds() = isInCall() && !playsThroughCall
+
+    private fun cancelStartAfterCall() {
+        startAfterCall = false
+        if (_pausedMessage.value == STARTS_AFTER_CALL) _pausedMessage.value = null
+    }
 
     // Channel debouncing
     private var lastTeardownTime: Long = 0L
@@ -440,6 +464,8 @@ class VLCPlayerWrapper(
                     audioManager.abandonAudioFocusRequest(audioFocusRequest)
                     dropFocusCapture()
                     resetFocus()
+                    cancelStartAfterCall() // the receiver plays it now
+                    dropSetAside()
                     // Send to Cast
                     castManager.loadMedia(channel, liveStreamUrl(channel))
                 }
@@ -730,7 +756,8 @@ class VLCPlayerWrapper(
     }
 
     /** Failed, or paused by a cut: what an Error was before parity-gyw. */
-    private fun isFailedOrCut() = _playbackState.value is PlaybackState.Error || _pausedMessage.value != null
+    private fun isFailedOrCut() = _playbackState.value is PlaybackState.Error ||
+        _pausedMessage.value.let { it != null && it != STARTS_AFTER_CALL }
 
     private fun isStreamed() = onDemandStreamUrl?.startsWith("http", ignoreCase = true) == true
 
@@ -1007,6 +1034,8 @@ class VLCPlayerWrapper(
                 DebugLogger.log("Audio focus lost permanently", DebugLogger.Category.AUDIO)
                 if (PlaybackContract.pausesOnFocusLoss(_playbackSource.value, _playbackState.value)) {
                     pauseRadio()
+                    cancelStartAfterCall() // as pause() does for the rest (#172)
+                    playsThroughCall = false
                     resetFocus() // after the pause: it restores a ducked volume
                 } else if (isOnDemand(_playbackSource.value)) {
                     // Paused in place, timer frozen, only the listener's play resumes, as on iOS (parity-t68.59).
@@ -1230,7 +1259,7 @@ class VLCPlayerWrapper(
         _playbackState.value = PlaybackState.Paused
         captureWakeLock.acquire(TimeShiftPolicy.IDLE_LIMIT_MS + 60_000L)
         shift.holdJob = scope.launch {
-            while (timeShift === shift) {
+            while (timeShift === shift || setAside?.shift === shift) {
                 updateHold(shift)
                 delay(1_000L)
             }
@@ -1258,15 +1287,16 @@ class VLCPlayerWrapper(
     }
 
     private fun updateHold(shift: TimeShift) {
-        val buffer = capture ?: return
+        val aside = setAside?.takeIf { it.shift === shift }
+        val buffer = aside?.capture ?: capture ?: return
         val now = SystemClock.elapsedRealtime()
         if (now - shift.heardAtMs >= TimeShiftPolicy.MIN_MS) buffer.keep() // a quick pause never touches storage
         when (val action = TimeShiftPolicy.holdAction(now - shift.pausedAtMs, shift.heardAtMs, shift.interrupted, buffer.snapshot())) {
             TimeShiftPolicy.HoldAction.Discard -> {
                 DebugLogger.log("TimeShift: discarding buffer after ${now - shift.pausedAtMs}ms paused", DebugLogger.Category.TIMESHIFT)
-                pauseRadioWithoutBuffer()
+                if (aside != null) dropSetAside() else pauseRadioWithoutBuffer()
             }
-            is TimeShiftPolicy.HoldAction.Show -> _timeShiftStatus.value = action.status
+            is TimeShiftPolicy.HoldAction.Show -> if (aside == null) _timeShiftStatus.value = action.status
         }
     }
 
@@ -1349,9 +1379,78 @@ class VLCPlayerWrapper(
         _timeShiftStatus.value = null
         val buffer = capture ?: return
         capture = null
+        closeCapture(buffer)
+    }
+
+    private fun closeCapture(buffer: TimeShiftBuffer) {
         buffer.close()
         // Whatever is opened next must not overlap with it.
         playerThread.run("close capture") { buffer.awaitDisconnected() }
+    }
+
+    /** In a call, the interrupted station's saved audio is not given up for a choice that can't start yet. */
+    private fun setAsideSavedAudio() {
+        if (!callHolds() || setAside != null) return
+        val shift = timeShift?.takeIf { it.isPaused } ?: return
+        setAside = SetAside(_currentChannel.value ?: return, capture ?: return, shift)
+        capture = null // its events are ignored meanwhile, see openLive
+        timeShift = null
+        _timeShiftStatus.value = null
+        watchCall()
+    }
+
+    private fun dropSetAside() {
+        val aside = setAside ?: return
+        setAside = null
+        endHold(aside.shift)
+        closeCapture(aside.capture)
+    }
+
+    /** The listener chose what is being loaded: in a call it starts once the call is over, instead of what it interrupted. */
+    private fun markChoice() {
+        startAfterCall = callHolds() && !castManager.isCasting.value // a receiver plays it at once, away from the call
+        if (!startAfterCall) return
+        focus.cancel()
+        watchCall()
+    }
+
+    /** Whether a call holds back this start: it stays loaded and paused, see [markChoice]. */
+    private fun heldByCall(): Boolean {
+        if (!callHolds()) return false.also { if (!isInCall()) startAfterCall = false }
+        DebugLogger.log("In a call: held back, a choice starts after it", DebugLogger.Category.AUDIO)
+        _playbackState.value = PlaybackState.Paused
+        if (startAfterCall) _pausedMessage.value = STARTS_AFTER_CALL
+        return true
+    }
+
+    private fun watchCall() {
+        if (callWatch?.isActive == true) return
+        callWatch = scope.launch {
+            // ponytail: polls the mode; AudioManager.OnModeChangedListener would do, but needs Android 12.
+            // Focus too: the phone app may give it back just after the mode.
+            while (isInCall() || startAfterCall && !requestFocus()) delay(1_000L)
+            playsThroughCall = false
+            onCallEnded()
+        }
+    }
+
+    private fun onCallEnded() {
+        setAside?.let { aside ->
+            setAside = null
+            val loaded = (_playbackSource.value as? PlaybackSource.Radio)?.channel
+            if (loaded?.isSameStation(aside.channel) == true && capture == null) {
+                aside.shift.playerHeld = false // the player has been stopped since
+                capture = aside.capture
+                timeShift = aside.shift
+            } else {
+                endHold(aside.shift)
+                closeCapture(aside.capture)
+            }
+        }
+        if (!startAfterCall) return
+        cancelStartAfterCall()
+        DebugLogger.log("Call over: starting what was chosen during it", DebugLogger.Category.AUDIO)
+        resume()
     }
 
     /**
@@ -1360,6 +1459,7 @@ class VLCPlayerWrapper(
      */
     fun play(channel: Channel) {
         listenerChoices++
+        markChoice()
         val state = _playbackState.value
         val hasSavedAudio = state is PlaybackState.Paused && timeShift != null
         if (_currentChannel.value?.isSameStation(channel) == true && !castManager.isCasting.value &&
@@ -1371,6 +1471,7 @@ class VLCPlayerWrapper(
             lastChannel = channel
             _playbackSource.value = PlaybackSource.Radio(channel)
             if (hasSavedAudio) resume()
+            if (startAfterCall) _pausedMessage.value = STARTS_AFTER_CALL // resume() is held back
             return
         }
         playFromLive(channel)
@@ -1411,6 +1512,7 @@ class VLCPlayerWrapper(
         lastCut = null
         // Cancel any pending debounced play
         pendingPlayJob?.cancel()
+        setAsideSavedAudio()
         dropFocusCapture()
         focus.releaseSleepHold()
 
@@ -1475,6 +1577,7 @@ class VLCPlayerWrapper(
             castManager.loadMedia(channel, liveStreamUrl(channel))
             return
         }
+        if (heldByCall()) return
 
         val focusResult = audioManager.requestAudioFocus(audioFocusRequest)
         if (focusResult != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
@@ -1507,6 +1610,7 @@ class VLCPlayerWrapper(
      */
     override fun playLibraryTrack(streamUrl: String, source: PlaybackSource.Library, startPositionMs: Long) {
         listenerChoices++
+        markChoice()
         listenerPause = 0
         lastCut = null
         startLibraryTrack(streamUrl, source, startPositionMs, isReopen = false)
@@ -1525,6 +1629,7 @@ class VLCPlayerWrapper(
 
         // Guard against stale VLC events FIRST, before updating state.
         isSwitchingChannels = true
+        setAsideSavedAudio()
         val gen = stopPlayer()
         stopBitratePolling()
         dropFocusCapture()
@@ -1548,6 +1653,7 @@ class VLCPlayerWrapper(
         _streamStartedAt.value = System.currentTimeMillis()
 
         startPlaybackService()
+        if (heldByCall()) return
 
         val focusResult = audioManager.requestAudioFocus(audioFocusRequest)
         if (focusResult != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
@@ -1592,6 +1698,7 @@ class VLCPlayerWrapper(
         paused: Boolean,
     ) {
         if (!paused) listenerPause = 0
+        if (!paused) markChoice()
         val last = _playbackSource.value as? PlaybackSource.Audiobook
         if (last == null || last.libraryItemId != source.libraryItemId || last.episodeId != source.episodeId ||
             last.fileStartSeconds != source.fileStartSeconds
@@ -1620,6 +1727,7 @@ class VLCPlayerWrapper(
 
         // Guard against stale VLC events FIRST, before updating state.
         isSwitchingChannels = true
+        setAsideSavedAudio()
         val gen = stopPlayer()
         stopBitratePolling()
         dropFocusCapture()
@@ -1646,6 +1754,7 @@ class VLCPlayerWrapper(
         _streamStartedAt.value = System.currentTimeMillis()
 
         startPlaybackService()
+        if (heldByCall()) return
 
         val focusResult = audioManager.requestAudioFocus(audioFocusRequest)
         if (focusResult != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
@@ -1773,6 +1882,8 @@ class VLCPlayerWrapper(
         // A user pause during an interruption cancels the pending resume. After the sleep timer nothing
         // resumes by itself anyway, and the capture is the place for the next play.
         if (!focus.sleepHold) focus.cancel()
+        cancelStartAfterCall()
+        playsThroughCall = false
         if (castOwnsTransport) {
             listeningTimer.fold()
             castPaused = true
@@ -1806,6 +1917,9 @@ class VLCPlayerWrapper(
     }
 
     private fun resumeLoaded() {
+        // Not even a headset's play, nor the next item after an end: nothing sounds in a call, and only a choice
+        // starts after it (u3ey, 461t). Before the sleep hold goes: that keeps a focus regain from resuming.
+        if (callHolds() && !castOwnsTransport) return DebugLogger.log("Resume blocked — in a call", DebugLogger.Category.AUDIO)
         focus.releaseSleepHold() // explicit user play from any surface (UI, session, notification, Auto)
         if (heldAtEnd) {
             heldAtEnd = false
@@ -1829,6 +1943,7 @@ class VLCPlayerWrapper(
             DebugLogger.log("Resume blocked — audio focus denied (another app has focus)", DebugLogger.Category.AUDIO)
             return
         }
+        cancelStartAfterCall() // it starts now, not again after a call
         when (route) {
             // User play during an interruption: same restore as a focus regain, so
             // a dead paused on-demand stream is re-opened instead of auto-advancing.
@@ -1862,15 +1977,25 @@ class VLCPlayerWrapper(
         DebugLogger.log("seekToLive(): restarting stream at live edge", DebugLogger.Category.TIMESHIFT)
         // As resume(): during a call, keep the buffer rather than give it up for nothing.
         if (!castManager.isCasting.value &&
-            audioManager.requestAudioFocus(audioFocusRequest) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            (callHolds() || audioManager.requestAudioFocus(audioFocusRequest) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
         ) return
         playFromLive(channel)
         _timeShiftEvents.tryEmit(TimeShiftEvent.JumpedToLive)
     }
 
-    fun togglePlayPause() {
+    /** [fromApp]: the app's own button, which alone plays during a call (beads_adagio-461t). Never a headset or the car. */
+    fun togglePlayPause(fromApp: Boolean = false) {
         val source = _playbackSource.value
-        when (PlaybackContract.toggleAction(_playbackState.value, source)) {
+        val action = PlaybackContract.toggleAction(_playbackState.value, source)
+        // Only once Android lets it play: a carrier call refuses focus, and then nothing changes.
+        if (fromApp && action != ToggleAction.Pause && callHolds() &&
+            audioManager.requestAudioFocus(audioFocusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        ) {
+            DebugLogger.log("Play in the app during a call: playing anyway", DebugLogger.Category.AUDIO)
+            playsThroughCall = true
+            watchCall() // which ends the override
+        }
+        when (action) {
             ToggleAction.Pause -> pause()
             ToggleAction.Resume -> resume()
             ToggleAction.PlayChannel -> _currentChannel.value?.let { listenerPlays { notChosen { play(it) } } }
@@ -1896,6 +2021,10 @@ class VLCPlayerWrapper(
         _playbackSource.value = null
         stopPlayer()
         endCapture() // after the stop: this waits for our connection
+        startAfterCall = false
+        playsThroughCall = false
+        callWatch?.cancel() // nothing is left to start or keep
+        dropSetAside()
         stopBitratePolling()
         _playbackState.value = PlaybackState.Idle
         // After Idle, which ends a fade: a stopped receiver has no stream to give its volume back to.
@@ -2025,6 +2154,7 @@ class VLCPlayerWrapper(
         // scope is cancelled, so this boundary never lands: stays stale, reads never touch the released player.
         stopPlayer { player.release(); lib.release() }
         endCapture() // after the stop: this waits for our connection
+        dropSetAside()
         playerThread.shutdown()
         _playbackState.value = PlaybackState.Idle
         _bitrateKbps.value = 0f
@@ -2135,3 +2265,6 @@ internal class PlayerGenerations {
 
     val isStale: Boolean get() = pending != 0
 }
+
+/** What a choice held by a call shows where a paused message goes (beads_adagio-461t). */
+internal const val STARTS_AFTER_CALL = "Starts after your call"

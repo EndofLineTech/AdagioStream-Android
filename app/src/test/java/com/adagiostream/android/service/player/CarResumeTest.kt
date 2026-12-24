@@ -458,6 +458,20 @@ class CarResumeTest {
     }
 
     @Test
+    fun `a lock-screen or headset play during a VoIP call starts nothing, then or after it (461t)`() {
+        val audio = RuntimeEnvironment.getApplication().getSystemService(AudioManager::class.java)
+        load()
+        for (entry in listOf(LastPlayed.Channel("x:1"), LastPlayed.LibraryTrack(songs, 1, 42_000, "Album"))) {
+            last = entry
+            audio.mode = AudioManager.MODE_IN_COMMUNICATION // focus stays granted
+            assertTrue("$entry", resumption().now().mediaItems.isEmpty())
+            audio.mode = AudioManager.MODE_NORMAL
+            settle()
+            assertNothingPlayed("$entry")
+        }
+    }
+
+    @Test
     fun `what the user starts while the record's accounts load stays`() {
         settings = AppSettings(carResume = CarResume.LAST_PLAYED)
         last = LastPlayed.Audiobook("book")

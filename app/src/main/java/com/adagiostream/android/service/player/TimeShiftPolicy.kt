@@ -128,8 +128,9 @@ sealed class TimeShiftEvent(val announcement: String) {
 }
 
 /** Status line for radio where the spec sets the copy; null = the surface's own text (live, buffering, error). */
-internal fun radioStatusText(state: PlaybackState, timeShift: TimeShiftStatus?): String? =
-    timeShift?.text ?: if (state is PlaybackState.Paused) "Paused" else null
+/** [pausedMessage], such as a station held until a call ends (beads_adagio-461t), comes first. */
+internal fun radioStatusText(state: PlaybackState, timeShift: TimeShiftStatus?, pausedMessage: String? = null): String? =
+    pausedMessage?.takeIf { state is PlaybackState.Paused } ?: timeShift?.text ?: if (state is PlaybackState.Paused) "Paused" else null
 
 internal fun spokenDuration(ms: Long): String {
     val total = ms / 1000

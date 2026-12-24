@@ -730,6 +730,29 @@ class OpeningPositionTest : FakeVlcTest() {
     }
 
     @Test
+    fun `a book chosen during a call keeps its place and its syncs, and opens there once the call ends (461t)`() {
+        val audio = context.getSystemService(AudioManager::class.java)
+        audio.mode = AudioManager.MODE_IN_COMMUNICATION // focus stays granted, as a VoIP app may leave it
+        val c = open(Kind.OneFile, refused = true)
+        advance(5_000)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals("B", c.nowPlaying.value?.bookTitle)
+        assertEquals("silent during the call", 0, plays.get())
+        assertEquals(deep, c.globalPositionSeconds(), 0.0)
+        audio.mode = AudioManager.MODE_NORMAL
+        opens { advance(2_000) }
+        assertEquals((deep * 1000).toLong(), wrapper.currentPositionMs())
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 100
+        time = (deep * 1000).toLong() + 60_000
+        nowMs += 60_000
+        advance(2_000)
+        assertTrue("$synced", deep + 60 in synced)
+        assertTrue("never before its place: $synced", synced.all { it >= deep })
+        main.cancel()
+    }
+
+    @Test
     fun `a next file refused during a call waits at its start for play`() {
         val audio = shadowOf(context.getSystemService(AudioManager::class.java))
         playTo(1_850_000)

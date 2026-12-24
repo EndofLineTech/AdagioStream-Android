@@ -4,6 +4,7 @@ import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.service.navidrome.Track
 import com.adagiostream.android.service.player.PlaybackSource
+import com.adagiostream.android.service.player.STARTS_AFTER_CALL
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -117,6 +118,14 @@ class MiniPlayerContentTest {
         assertEquals(
             MiniPlayerLines("Chapter 3", "Lost", isError = true),
             onDemandMiniPlayerLines(book, PlaybackState.Paused, pausedMessage = "Lost"),
+        )
+    }
+
+    @Test
+    fun `a choice held by a call says so, in the plain style (461t)`() {
+        assertEquals(
+            MiniPlayerLines("Chapter 3", STARTS_AFTER_CALL, isError = false),
+            onDemandMiniPlayerLines(book, PlaybackState.Paused, pausedMessage = STARTS_AFTER_CALL),
         )
     }
 
