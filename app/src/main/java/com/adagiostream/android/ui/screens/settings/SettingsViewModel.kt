@@ -401,16 +401,22 @@ class SettingsViewModel @Inject constructor(
 
     /**
      * A channel's name for the export: the name its channel had, and before tkxx a shared stream could be named with
-     * its address, login included (p1bk, iOS 879a exportableChannelName). Any address shape (`://`, `@`) exports as
-     * "Shared Stream", never its host, which can hold a per-user token (63ba). The saved name is not changed.
-     * ponytail: a login, or a bare host (a share's default name), in a name with no address shape can't be told
-     * apart; needs the stream address saved with it.
+     * its address, login included (p1bk, iOS 879a exportableChannelName), and a share's default name is its host.
+     * Any address or host shape (`://`, `@`, [hostShape]) exports as "Shared Stream", as a host can hold a per-user
+     * token (63ba). The saved name is not changed.
+     * ponytail: a login typed into a name with no address shape can't be told apart; needs the stream address saved with it.
      */
-    private fun exportedChannelName(name: String): String = if ("://" in name || '@' in name) SHARED_STREAM else name
+    private fun exportedChannelName(name: String): String =
+        if ("://" in name || '@' in name || hostShape.matches(name.trim())) SHARED_STREAM else name
+
+    /** A group name for the export: By Provider groups are account names ([exportedAccountName]), else [exportedChannelName]. */
+    private fun exportedGroupName(name: String, accounts: List<Account>): String =
+        accounts.firstOrNull { it.name == name }?.let(::exportedAccountName) ?: exportedChannelName(name)
 
     /**
      * An account's display name for the export (63ba, parity-59e): its type's default when it is empty or holds, ignoring
-     * case, `://`, `@`, its user name or password, or a part of its address (host, path or query piece of 3+ characters).
+     * case, `://`, `@`, its user name or password, or a part of its address (host, path or query piece of 3+ characters),
+     * or is shaped like a host ([hostShape], `example.tv`).
      * ponytail: a name that merely shares a 3+ letter word with the address gets the default too; safe side.
      */
     private fun exportedAccountName(account: Account): String {
@@ -423,7 +429,8 @@ class SettingsViewModel @Inject constructor(
         val tokens = addresses.flatMap { it.split(addressSeparators) }.filter { it.length >= 3 } + logins.filter { it.isNotEmpty() }
         val pieces = listOf("://", "@") + tokens + tokens.map(CustomPlaylistManager::decoded)
         val name = account.name.trim()
-        return if (name.isEmpty() || pieces.any { name.contains(it, ignoreCase = true) }) default else name
+        val holdsLogin = pieces.any { name.contains(it, ignoreCase = true) } || hostShape.matches(name)
+        return if (name.isEmpty() || holdsLogin) default else name
     }
 
     /** A favourite for the export: its channel's name and its account's [exportedAccountName], never an ID or address. */
@@ -431,9 +438,7 @@ class SettingsViewModel @Inject constructor(
         val channel = channels[favoriteId(entry)]
         val lines = entry.split('\n')
         val name = when {
-            // A share's default name is its host (63ba).
-            channel != null ->
-                channel.name.takeUnless { it.equals(UrlSanitizer.host(channel.streamURL), ignoreCase = true) } ?: SHARED_STREAM
+            channel != null -> channel.name
             // Not loaded, as an account that is off may not be: named from what finds it again (AccountManager.channelFinder).
             lines.size >= 5 && !entry.startsWith('\u0000') -> lines[4]
             '\n' in entry && !entry.startsWith('\u0000') -> "(channel from a disabled account)"
@@ -467,10 +472,15 @@ class SettingsViewModel @Inject constructor(
                 val lovedTracks = stored.lovedTracks
                 // Read from the file, so not renamed by CustomPlaylistManager's read yet (t1vs).
                 val playlists = CustomPlaylistManager.withoutLoginNames(stored.playlists)
-                // Without AccountManager's own entries, which start with a NUL and are not group names.
+                // Without AccountManager's own entries, which start with a NUL and are not group names. Group names
+                // as [exportedGroupName]; the open groups are UI state, left out (63ba).
+                fun groups(names: Collection<String>) = names.map { exportedGroupName(it, accounts) }
                 val settings = stored.settings.let { saved ->
                     saved.copy(
-                        enabledGroups = saved.enabledGroups?.filterNot { it.startsWith('\u0000') }?.toSet(),
+                        enabledGroups = saved.enabledGroups?.filterNot { it.startsWith('\u0000') }?.let(::groups)?.toSet(),
+                        favoriteGroupOrder = groups(saved.favoriteGroupOrder).distinct(),
+                        sxmChannelGroups = saved.sxmChannelGroups?.let(::groups)?.toSet(),
+                        expandedGroups = emptySet(),
                         carResumeStation = saved.carResumeStation?.let { it.copy(name = exportedChannelName(it.name)) },
                     )
                 }
@@ -513,26 +523,24 @@ class SettingsViewModel @Inject constructor(
                         }
                     })
                     // Field by field, without stream and logo addresses (63ba): their hosts can hold a per-user token.
-                    // A name that is its stream's host (a share's default) is one too. CustomPlaylistManager.exportAsM3U
-                    // stays raw on purpose: it is a working playlist the user chooses to share.
+                    // CustomPlaylistManager.exportAsM3U stays raw on purpose: it is a working playlist the user
+                    // chooses to share.
                     put("customPlaylists", buildJsonArray {
                         playlists.forEach { p ->
                             add(buildJsonObject {
                                 put("id", JsonPrimitive(p.id))
-                                put("name", JsonPrimitive(p.name))
+                                put("name", JsonPrimitive(exportedChannelName(p.name)))
                                 put("createdAt", JsonPrimitive(p.createdAt))
                                 put("updatedAt", JsonPrimitive(p.updatedAt))
                                 put("groups", buildJsonArray {
                                     p.groups.forEach { g ->
                                         add(buildJsonObject {
                                             put("id", JsonPrimitive(g.id))
-                                            put("name", JsonPrimitive(g.name))
+                                            put("name", JsonPrimitive(exportedGroupName(g.name, accounts)))
                                             put("entries", buildJsonArray {
                                                 g.entries.forEach { e -> add(buildJsonObject {
                                                     put("id", JsonPrimitive(e.id))
-                                                    val name = UrlSanitizer.redact(e.name)
-                                                    val isHost = name.equals(UrlSanitizer.host(e.streamURL), ignoreCase = true)
-                                                    put("name", JsonPrimitive(if (isHost) SHARED_STREAM else exportedChannelName(name)))
+                                                    put("name", JsonPrimitive(exportedChannelName(UrlSanitizer.redact(e.name))))
                                                     put("sourceChannelID", JsonPrimitive(e.sourceChannelID))
                                                 }) }
                                             })
@@ -649,6 +657,9 @@ internal fun stationSearch(groups: List<ChannelGroup>, query: String): List<Chan
 
 /** What the export calls a channel whose name is an address, as a share with no host is named (defaultStreamName). */
 private const val SHARED_STREAM = "Shared Stream"
+
+/** A name shaped like a host, IPs included: `example.tv`, `10.0.0.5:8000` (63ba). */
+private val hostShape = Regex("""^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?$""", RegexOption.IGNORE_CASE)
 
 /** What splits an address into the pieces [SettingsViewModel]'s export looks for in an account's name. */
 private val addressSeparators = Regex("[/?&=#:@;]")

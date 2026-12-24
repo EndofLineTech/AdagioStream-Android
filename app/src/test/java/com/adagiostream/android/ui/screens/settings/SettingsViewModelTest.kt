@@ -780,6 +780,84 @@ class SettingsViewModelTest {
         for (secret in listOf("carol", "pw3", "dave", "pw4", "erin", "fay", "pw5", ".example")) assertFalse(secret, json.contains(secret))
     }
 
+    /**
+     * 63ba round 2: with every field filled, no host, address or login is anywhere in the file. A share's default
+     * name is its host, so a loved song, the car station or a favourite can carry one; By Provider group names are
+     * raw account names; an account can be named with a bare domain. Ordinary names stay.
+     */
+    @Test
+    fun `an export with every field filled holds no host or login anywhere`() = runTest {
+        val accounts = listOf(
+            com.adagiostream.android.model.Account(
+                "a", "example.tv", com.adagiostream.android.model.AccountType.XtreamCodes("http://line.example.tv:8080", "zed", "zpw123"),
+            ),
+            com.adagiostream.android.model.Account(
+                "b", "radio.example.net", com.adagiostream.android.model.AccountType.M3U("http://radio.example.net/list.m3u?token=tk9"),
+            ),
+            com.adagiostream.android.model.Account(
+                "c", "Living Room", com.adagiostream.android.model.AccountType.XtreamCodes("http://tv.example.com", "yan", "ypw456"),
+            ),
+        )
+        val playlist = com.adagiostream.android.model.CustomPlaylist(
+            name = "my.example.club",
+            groups = listOf(
+                com.adagiostream.android.model.CustomPlaylistGroup(
+                    name = "grp.example.biz",
+                    entries = listOf(
+                        com.adagiostream.android.model.CustomPlaylistEntry(
+                            name = "cdn.example.cc", streamURL = "http://cdn.example.cc/1.mp3", logoURL = "http://logo.example.cc/l.png",
+                        ),
+                        com.adagiostream.android.model.CustomPlaylistEntry(name = "Kitchen", streamURL = "http://k.example.cc/2.mp3"),
+                    ),
+                ),
+            ),
+        )
+        val settings = AppSettings(
+            carResumeStation = CarResumeStation("c1", "10.0.0.5:8000"),
+            startupStreamID = "a:1",
+            favoriteGroupOrder = listOf("radio.example.net", "example.tv", "News"),
+            expandedGroups = setOf("radio.example.net", "\u0000favorites"),
+            enabledGroups = setOf("radio.example.net", "News"),
+            sxmChannelGroups = setOf("example.tv", "SiriusXM"),
+        )
+        every { persistenceService.loadSettingsSync() } returns AppSettings()
+        coEvery { persistenceService.loadForExport() } returns StoredForExport(
+            listOf(
+                com.adagiostream.android.model.LovedTrack(artist = "A", title = "T", channelName = "stream.example.com"),
+                com.adagiostream.android.model.LovedTrack(artist = "B", title = "U", channelName = "Hits 1"),
+            ),
+            listOf(playlist),
+            settings,
+            favorites = listOf(
+                "a:1\nline.example.tv\nhash\n1\nplay.example.io",
+                "\u0000abc\nradio.example|http://radio.example (mp3)",
+                "c:2\ntv.example.com\nhash\n2\nJazz FM",
+            ),
+        )
+        every { accountManager.accounts } returns MutableStateFlow(accounts)
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        vm.exportMyData()
+        advanceUntilIdle()
+
+        val json = requireNotNull(vm.exportJson.value)
+        for (secret in listOf("example", "10.0.0.5", "zed", "zpw123", "yan", "ypw456", "tk9", "://")) {
+            assertFalse("leaked '$secret': $json", json.contains(secret))
+        }
+        for (kept in listOf("Living Room", "News", "SiriusXM", "Hits 1", "Kitchen", "Jazz FM")) assertTrue(kept, json.contains(kept))
+        val root = Json.parseToJsonElement(json).jsonObject
+        assertEquals(
+            listOf("M3U", "Xtream Codes", "News"),
+            root.getValue("favoriteGroups").jsonArray.map { it.jsonPrimitive.content },
+        )
+        assertEquals(
+            listOf("Shared Stream" to "Xtream Codes", "Shared Stream" to null, "Jazz FM" to "Living Room"),
+            favoritesOf(json),
+        )
+        assertEquals("a:1", root.getValue("settings").jsonObject.getValue("startupStreamID").jsonPrimitive.content)
+    }
+
     /** beads_adagio-8c9: this screen's copy is from launch, or defaults when that read failed. */
     @Test
     fun `a change writes only that setting`() = runTest {
