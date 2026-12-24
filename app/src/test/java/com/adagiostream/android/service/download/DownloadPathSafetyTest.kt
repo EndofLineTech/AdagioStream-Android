@@ -332,6 +332,7 @@ class DownloadPathSafetyTest {
         val source = object : ByteRangeDownloader {
             override suspend fun open(url: String, offset: Long): RangeResponse = BytesResponse(byteArrayOf(1, 2, 3))
         }
+        dao.upsert(DownloadEntity(id = "t1", status = DownloadStatus.QUEUED, createdAt = 1, updatedAt = 1))
         TrackDownloader(dao, source, store).download("t1", "http://x", "mp3")
         assertEquals(File(base, "t1.mp3").canonicalPath, dao.getById("t1")!!.localPath)
     }
