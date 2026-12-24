@@ -167,9 +167,16 @@ class AudiobookshelfApi(
      * for one podcast episode. Returns null when the server 404s (episode never
      * started), so a missing record reads as "unplayed" rather than a failure.
      */
-    suspend fun getEpisodeProgress(libraryItemId: String, episodeId: String): AbsMediaProgress? {
+    suspend fun getEpisodeProgress(libraryItemId: String, episodeId: String): AbsMediaProgress? =
+        getProgress(libraryItemId, episodeId)
+
+    /**
+     * `GET /api/me/progress/{libraryItemId}[/{episodeId}]` — this user's progress for a book or episode, null on a 404
+     * (none yet). Throws on any other non-2xx, so a failed read is never taken for "no progress" (beads_adagio-u5bp).
+     */
+    suspend fun getProgress(libraryItemId: String, episodeId: String?): AbsMediaProgress? {
         val request = Request.Builder()
-            .url(buildUrl("/api/me/progress/$libraryItemId/$episodeId"))
+            .url(buildUrl("/api/me/progress/$libraryItemId" + episodeId?.let { "/$it" }.orEmpty()))
             .get()
             .build()
         return auth.fetch(request) { resp ->
