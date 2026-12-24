@@ -1919,11 +1919,16 @@ class AudioPlaybackService : MediaLibraryService() {
     /** What the car's Downloads list can show: the finished downloads with an account (beads_adagio-97s8). */
     private suspend fun carDownloads() = AudiobookAutoMediaMapper.carDownloads(audiobookDownloadManager.observeAll().first())
 
-    /** Refreshes the car's Downloads list when a download or an account's label changes, and the root when it empties or fills. */
+    /**
+     * Refreshes the car's Downloads list when what it shows changes, and the root when it empties or fills. Only the
+     * fields a row shows: a playing download's place is saved every 20 s, and each refresh reloads the car's list.
+     */
     @VisibleForTesting internal fun watchCarDownloads() {
         serviceScope.launch {
             combine(
-                audiobookDownloadManager.observeAll().map(AudiobookAutoMediaMapper::carDownloads),
+                audiobookDownloadManager.observeAll().map { rows ->
+                    AudiobookAutoMediaMapper.carDownloads(rows).map { listOf(it.id, it.accountId, it.title, it.author, it.coverPath) }
+                },
                 accountManager.knownAccounts.map(::storageAccountLabels),
                 ::Pair,
             ).distinctUntilChanged().collect { (rows, _) ->

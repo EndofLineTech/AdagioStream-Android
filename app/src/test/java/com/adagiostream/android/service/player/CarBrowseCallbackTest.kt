@@ -169,6 +169,49 @@ class CarBrowseCallbackTest {
         verify(exactly = 0) { books.play(any(), "b2", any()) }
     }
 
+    /**
+     * beads_adagio-97s8 (PR #182 review): a playing download's place is saved every 20 s; telling the car each time
+     * reloads the list and can lose its scroll. Only what the list shows refreshes it.
+     */
+    @Test
+    fun `the car's Downloads list and root are refreshed only when what they show changes`() {
+        val rows = MutableStateFlow(emptyList<AudiobookDownloadEntity>())
+        service.accountManager = mockk(relaxed = true) {
+            every { groups } returns MutableStateFlow(emptyList())
+            every { accounts } returns MutableStateFlow(emptyList())
+            every { knownAccounts } returns MutableStateFlow(listOf(shelf))
+        }
+        service.customPlaylistManager = mockk { every { playlists } returns MutableStateFlow(emptyList()) }
+        service.audiobookDownloadManager = mockk { every { observeAll() } returns rows }
+        val car = mockk<MediaSession.ControllerInfo>()
+        val session = mockk<MediaLibraryService.MediaLibrarySession>(relaxed = true) {
+            every { connectedControllers } returns listOf(car)
+        }
+        service.mediaLibrarySession = session
+        service.watchCarDownloads()
+        shadowOf(Looper.getMainLooper()).idle()
+        verify(exactly = 0) { session.notifyChildrenChanged(car, ROOT_ID, any(), any()) }
+
+        val book = downloaded("b1", "shelf", "Author")
+        rows.value = listOf(book)
+        shadowOf(Looper.getMainLooper()).idle()
+        verify(exactly = 1) { session.notifyChildrenChanged(car, ROOT_ID, 2, null) }
+        verify(exactly = 1) { session.notifyChildrenChanged(car, DOWNLOADS_ID, 1, null) }
+
+        rows.value = listOf(book.copy(currentTime = 20.0, updatedAt = 20_000)) // its place, saved while it plays
+        shadowOf(Looper.getMainLooper()).idle()
+        verify(exactly = 1) { session.notifyChildrenChanged(car, DOWNLOADS_ID, 1, null) }
+
+        rows.value = listOf(book, downloaded("b2", "shelf")) // another one finished
+        shadowOf(Looper.getMainLooper()).idle()
+        verify(exactly = 1) { session.notifyChildrenChanged(car, DOWNLOADS_ID, 2, null) }
+        verify(exactly = 1) { session.notifyChildrenChanged(car, ROOT_ID, any(), any()) }
+
+        rows.value = emptyList()
+        shadowOf(Looper.getMainLooper()).idle()
+        verify(exactly = 1) { session.notifyChildrenChanged(car, ROOT_ID, 1, null) }
+    }
+
     /** As on CarPlay: only when nothing else is there. */
     @Test
     fun `the car shows playlists and groups that are there, not the accounts message`() {
