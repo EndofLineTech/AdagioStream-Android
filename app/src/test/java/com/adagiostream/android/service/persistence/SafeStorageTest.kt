@@ -197,11 +197,73 @@ class SafeStorageTest {
         val complete = accountsFile.readBytes()
         accountsFile.writeBytes(complete.copyOf(complete.size / 2))
         assertUnreadableAndKept("half-written")
-        accountsFile.writeBytes(ByteArray(0))
-        assertUnreadableAndKept("empty")
+        accountsFile.writeBytes(ByteArray(28)) // an IV and a tag: could be readable with the right key
+        assertUnreadableAndKept("28 bytes")
         accountsFile.writeBytes(complete)
         FakeAndroidKeyStore.key = FakeAndroidKeyStore.newKey()
         assertUnreadableAndKept("another key")
+    }
+
+    /** parity-t68.67: under an IV and a tag (28 bytes) nothing can be recovered, whatever the key. */
+    @Test
+    fun `an accounts file with nothing recoverable is no accounts, kept as a copy`() = runTest {
+        for (size in listOf(0, 27)) {
+            val left = ByteArray(size) { 7 }
+            accountsFile.writeBytes(left)
+            assertEquals("$size bytes", emptyList<Account>(), service.loadAccounts())
+            assertArrayEquals("$size bytes", left, keptCopies().single().readBytes())
+            service.saveAccounts(listOf(m3u))
+            assertEquals(listOf(m3u), service.loadAccounts())
+            assertEquals("the copy is only kept", 1, keptCopies().size)
+            keptCopies().forEach { it.delete() }
+            accountsFile.delete()
+        }
+    }
+
+    private val song = LovedTrack(artist = "A", title = "T", channelName = "C")
+
+    /** Name to content of every file the app keeps, but the accounts and kept copies. */
+    private fun everythingElse(): Map<String, String> = listOf(context.filesDir, context.noBackupFilesDir)
+        .flatMap { it.walkTopDown().filter(File::isFile) }
+        .filter { it != accountsFile && !it.name.endsWith(".unreadable") }
+        .associate { it.path to it.readText() }
+
+    /** parity-t68.67: offered while the key may be lost for good, only after the user confirms. */
+    @Test
+    fun `start over with accounts only sets the accounts aside and keeps everything else`() = runTest {
+        for ((what, loseKey) in listOf<Pair<String, () -> Unit>>(
+            "key gone" to { FakeAndroidKeyStore.key = null },
+            "another key" to { FakeAndroidKeyStore.key = FakeAndroidKeyStore.newKey() },
+        )) {
+            service.saveAccounts(all)
+            service.saveFavoriteIds(listOf("a:1"))
+            service.saveLovedTracks(listOf(song))
+            service.saveCustomPlaylists(listOf(CustomPlaylist(name = "P")))
+            service.saveSettings(AppSettings(debugLoggingEnabled = true, sxmChannelGroups = emptySet()))
+            val download = File(context.filesDir, "downloads/book.mp3").apply { parentFile!!.mkdirs(); writeText("audio") }
+            val accounts = accountsFile.readBytes()
+            val before = everythingElse()
+            loseKey()
+            assertUnreadableAndKept(what)
+
+            service.startOverWithAccountsOnly()
+
+            assertEquals(what, emptyList<Account>(), service.loadAccounts())
+            assertArrayEquals(what, accounts, keptCopies().single().readBytes())
+            assertEquals(what, before, everythingElse())
+            assertTrue(download.exists())
+            service.saveAccounts(listOf(m3u))
+            assertEquals(what, listOf(m3u), service.loadAccounts())
+            keptCopies().forEach { it.delete() }
+        }
+    }
+
+    @Test
+    fun `start over with accounts only leaves accounts that can be read again`() = runTest {
+        service.saveAccounts(all)
+        service.startOverWithAccountsOnly()
+        assertEquals(all, service.loadAccounts())
+        assertEquals(emptyList<File>(), keptCopies())
     }
 
     @Test
@@ -474,7 +536,7 @@ class SafeStorageTest {
             val good = File(context.filesDir, "good")
             assertTrue(file.renameTo(good) && file.mkdir()) // exists, but reading it fails
             assertEquals(
-                "Your $what can't be read right now. Unlock the device and try again.",
+                "Your $what can't be read right now. Restart your phone and try again. If this keeps happening, $way",
                 runCatching { service.loadForExport() }.exceptionOrNull()?.message,
             )
             assertTrue(file.delete())

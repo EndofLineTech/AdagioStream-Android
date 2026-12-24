@@ -54,6 +54,24 @@ fun AccountsScreen(
     val accounts by viewModel.accounts.collectAsStateWithLifecycle()
     val accountsError by viewModel.accountsError.collectAsStateWithLifecycle()
     val pendingDelete by viewModel.pendingDelete.collectAsStateWithLifecycle()
+    val offersStartOver by viewModel.offersStartOver.collectAsStateWithLifecycle()
+    val confirmingStartOver by viewModel.confirmingStartOver.collectAsStateWithLifecycle()
+
+    if (confirmingStartOver) {
+        AlertDialog(
+            onDismissRequest = viewModel::cancelStartOver,
+            title = { Text("Start over with accounts only?") },
+            text = { Text(START_OVER_MESSAGE, style = MaterialTheme.typography.bodyMedium) },
+            confirmButton = {
+                TextButton(onClick = viewModel::confirmStartOver) {
+                    Text("Start Over", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::cancelStartOver) { Text("Cancel") }
+            },
+        )
+    }
 
     pendingDelete?.let { account ->
         AlertDialog(
@@ -108,6 +126,11 @@ fun AccountsScreen(
             }
 
             accountsError?.let { AccountsErrorText(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
+            if (offersStartOver) {
+                TextButton(onClick = viewModel::requestStartOver, modifier = Modifier.padding(horizontal = 4.dp)) {
+                    Text("Start over with accounts only")
+                }
+            }
 
             // With an error above, an empty list does not mean there are no accounts.
             if (accounts.isEmpty() && accountsError == null) {
@@ -162,6 +185,10 @@ internal fun AccountsErrorText(message: String, modifier: Modifier = Modifier) {
         modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite },
     )
 }
+
+/** parity-t68.67: the old accounts file is kept as a copy, but nothing reads it, so they are added again. */
+internal const val START_OVER_MESSAGE = "Your saved accounts will be removed, and you can add them again. " +
+    "Your favorites, loved songs, playlists, settings and downloads stay."
 
 /** Deleting an ABS account also removes its downloads (beads_adagio-295 PO decision), so say so. */
 internal fun deleteAccountMessage(account: Account): String =

@@ -541,6 +541,21 @@ class AccountManager @Inject constructor(
         return accountsUnreadable?.message
     }
 
+    /**
+     * parity-t68.67, after the user confirms: the saved accounts that can't be read are set aside, and the app starts
+     * with none; favourites, saved songs, playlists, settings and downloads stay. A failure is shown through
+     * [accountsError], with nothing changed.
+     */
+    suspend fun startOverWithAccountsOnly() {
+        try {
+            withContext(NonCancellable) { accountsMutex.withLock { persistenceService.startOverWithAccountsOnly() } }
+        } catch (e: AccountStorageException) {
+            _accountsError.value = e.message
+            return
+        }
+        loadAllChannels()
+    }
+
     /** For the app's return to the foreground (as on iOS). */
     suspend fun retryUnreadableAccounts() {
         if (storedAccountsUnreadable()) loadAllChannels()

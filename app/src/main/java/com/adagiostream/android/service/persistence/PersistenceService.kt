@@ -60,15 +60,16 @@ open class AccountStorageException(message: String) : Exception(message)
 
 /**
  * Why stored [what] (a plural, such as "playlists") can't be read, for the user; iOS's StoredDataProblem, word for
- * word. [forGood]: read, but this version doesn't understand it. Else it can't be read for the moment: never
- * Delete All My Data then, as the data may be readable again (deuc.1, iOS's .locked).
+ * word. [forGood]: read, but this version doesn't understand it. Else it can't be read now: it may be again after a
+ * restart, and Android can't tell when it never will (parity-e7i).
  */
 fun unreadableMessage(what: String, forGood: Boolean): String = if (forGood) {
-    "Your $what can't be read by this version of the app. Update the app, " +
-        "or start over with Settings → Advanced → Delete All My Data."
+    "Your $what can't be read by this version of the app. Update the app, or $DELETE_ALL"
 } else {
-    "Your $what can't be read right now. Unlock the device and try again."
+    "Your $what can't be read right now. Restart your phone and try again. If this keeps happening, $DELETE_ALL"
 }
+
+private const val DELETE_ALL = "start over with Settings → Advanced → Delete All My Data."
 
 /** [message] is [unreadableMessage]. No cause, as for [AccountStorageException]. */
 class StoredDataUnreadableException(what: String, forGood: Boolean) : Exception(unreadableMessage(what, forGood))
@@ -143,8 +144,12 @@ class UnknownAccountsException : AccountStorageException(
 /** Accounts are stored but can't be read, so they must not be saved over. */
 class AccountsUnreadableException(message: String = NOT_NOW) : AccountStorageException(message) {
     companion object {
-        /** Also for a lost key: Android can't tell that from a keystore that fails for a while. */
-        private val NOT_NOW = unreadableMessage("saved accounts", forGood = false)
+        /**
+         * Also for a lost key: Android can't tell that from a keystore that fails for a while. The way out is the
+         * Accounts screen's PersistenceService.startOverWithAccountsOnly (parity-t68.67).
+         */
+        const val NOT_NOW = "Your saved accounts can't be read right now. Restart your phone and try again. " +
+            "If this keeps happening, start over with accounts only."
         val NOT_UNDERSTOOD = unreadableMessage("saved accounts", forGood = true)
     }
 }
@@ -260,9 +265,21 @@ class PersistenceService(
         return cipher.doFinal(ciphertext)
     }
 
-    /** The stored list, undecoded. Throws [AccountsUnreadableException] when there is one that can't be read. */
+    /**
+     * The stored list, undecoded. Throws [AccountsUnreadableException] when there is one that can't be read. A file
+     * shorter than an IV and a tag, such as an empty one left by an older version, holds nothing to recover with
+     * any key: it is set aside and reads as none (parity-t68.67). Call with [mutex] held.
+     */
     private fun readStoredAccounts(): List<JsonElement> {
         if (!encryptedAccountsFile.exists()) return emptyList()
+        if (encryptedAccountsFile.length() < GCM_IV_LENGTH + GCM_TAG_LENGTH / 8) {
+            try {
+                setAccountsAside()
+            } catch (_: Exception) {
+                throw AccountsUnreadableException()
+            }
+            return emptyList()
+        }
         val text = try {
             String(decrypt(encryptedAccountsFile.readBytes()), Charsets.UTF_8)
         } catch (_: Exception) {
@@ -381,6 +398,35 @@ class PersistenceService(
         }
         rememberSecrets(secretsOf(accounts))
         accounts
+    }
+
+    /**
+     * Moves the accounts file to a copy that nothing reads, in [Context.getNoBackupFilesDir] as SafeFiles keeps
+     * them, which Delete All My Data clears. Throws and leaves it in its place when it can't. Call with [mutex] held.
+     */
+    private fun setAccountsAside() {
+        val copy = generateSequence(System.currentTimeMillis()) { it + 1 }
+            .map { File(context.noBackupFilesDir, "${encryptedAccountsFile.name}.$it${SafeFiles.UNREADABLE}") }
+            .first { !it.exists() }
+        Files.move(encryptedAccountsFile.toPath(), copy.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+    }
+
+    /**
+     * parity-t68.67, only after the user confirms: accounts that can't be read are set aside as a copy nothing reads,
+     * and the app starts with none. Nothing else changes. Accounts that can be read by now stay. Throws
+     * [AccountStorageException], with nothing changed, when the file can't be set aside.
+     */
+    suspend fun startOverWithAccountsOnly(): Unit = mutex.withLock {
+        withContext(NonCancellable + ioDispatcher) {
+            if (runCatching { readStoredAccounts() }.isSuccess) return@withContext
+            try {
+                setAccountsAside()
+            } catch (_: Exception) {
+                throw AccountStorageException("Your saved accounts could not be set aside, so nothing was changed. Try again.")
+            }
+            // A key that no longer works would keep new accounts from being saved. One that does stays, with the copy.
+            if (runCatching { decrypt(encrypt(ByteArray(0))) }.isFailure) runCatching { keyStore.deleteEntry(KEYSTORE_ALIAS) }
+        }
     }
 
     /** For a background worker, which changes no account: one that can't be read is one it can't use now. */

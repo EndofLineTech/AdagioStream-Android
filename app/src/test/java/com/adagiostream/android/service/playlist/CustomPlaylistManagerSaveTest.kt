@@ -143,7 +143,7 @@ class CustomPlaylistManagerSaveTest {
         assertEquals(listOf(old), onDisk)
         // beads_adagio-lqf4, deuc.1: says why, and not Delete All My Data, as they can be read again (iOS:
         // StoredDataProblem.locked's message for "playlists").
-        assertEquals("Your playlists can't be read right now. Unlock the device and try again.", manager.saveError.value)
+        assertEquals("Your playlists can't be read right now. Restart your phone and try again. If this keeps happening, start over with Settings → Advanced → Delete All My Data.", manager.saveError.value)
 
         readable = true
         manager.addPlaylist(CustomPlaylist(name = "New"))
@@ -232,7 +232,7 @@ class CustomPlaylistManagerSaveTest {
         val first = manager.addPlaylist(CustomPlaylist(name = "First"))
         val second = manager.addPlaylist(CustomPlaylist(name = "Second"))
         assertEquals("Could not save your playlists.", second.await())
-        assertEquals("Your playlists can't be read right now. Unlock the device and try again.", first.await())
+        assertEquals("Your playlists can't be read right now. Restart your phone and try again. If this keeps happening, start over with Settings → Advanced → Delete All My Data.", first.await())
     }
 
     /** beads_adagio-deuc.3: a screen left open on a deleted playlist is not told a save failed. */
