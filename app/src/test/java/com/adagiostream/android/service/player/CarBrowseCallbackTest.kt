@@ -55,6 +55,7 @@ class CarBrowseCallbackTest {
         val channel = makeChannel(name = "Jazz FM", epgChannelID = null, xtreamStreamId = 7).copy(accountId = "x")
         service.accountManager = mockk(relaxed = true) {
             every { channels } returns MutableStateFlow(listOf(channel))
+            every { isGroupEnabled(any()) } returns true
             every { feedMetadata } returns MutableStateFlow(emptyMap())
             every { epgEntries } returns
                 MutableStateFlow(mapOf(channel.epgKey() to listOf(EPGEntry("stream:7", "Late Night", null, now - 60_000, now + 600_000))))
@@ -64,6 +65,25 @@ class CarBrowseCallbackTest {
 
         val found = callback.onGetSearchResult(mockk(), mockk(relaxed = true), "jazz", 0, 10, null).get().value!!
         assertEquals(listOf("Late Night"), found.map { it.mediaMetadata.subtitle.toString() })
+    }
+
+    /** beads_adagio-mo8z: as on the phone and iOS, the car finds only what the user can see. */
+    @Test
+    fun `car search leaves out channels in hidden groups`() {
+        val shown = makeChannel(name = "Jazz Shown").copy(group = "Music")
+        val hidden = makeChannel(name = "Jazz Hidden").copy(group = "Secret", isFavorite = true)
+        service.accountManager = mockk(relaxed = true) {
+            every { channels } returns MutableStateFlow(listOf(shown, hidden))
+            every { isGroupEnabled("Music") } returns true
+            every { isGroupEnabled("Secret") } returns false
+            every { feedMetadata } returns MutableStateFlow(emptyMap())
+            every { epgEntries } returns MutableStateFlow(emptyMap())
+        }
+        service.espnScoreService = mockk { every { gamesByChannel } returns MutableStateFlow(emptyMap()) }
+        service.customPlaylistManager = mockk { every { playlists } returns MutableStateFlow(emptyList()) }
+
+        val found = callback.onGetSearchResult(mockk(), mockk(relaxed = true), "jazz", 0, 10, null).get().value!!
+        assertEquals(listOf("Jazz Shown"), found.map { it.mediaMetadata.title.toString() })
     }
 
     private fun root(
