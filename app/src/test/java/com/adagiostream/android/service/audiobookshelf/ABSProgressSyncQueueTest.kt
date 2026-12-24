@@ -186,6 +186,18 @@ class ABSProgressSyncQueueTest {
     }
 
     @Test
+    fun `a place read in this run is sent even when the server's progress is stamped later`() = runTest {
+        val queue = queue()
+        queue.enqueue(update("book1", 50.0, 1_000, readOrder = queue.nextReadOrder()), ann)
+        val api = server()
+        coEvery { api.getProgress("book1", null) } returns progress(lastUpdate = 5_000) // an older sync landing late
+
+        assertTrue(queue.flush(api, ann))
+        assertEquals(50.0, sent.single().currentTime, 0.0)
+        coVerify(exactly = 0) { api.getProgress(any(), any()) }
+    }
+
+    @Test
     fun `nothing is sent when the server has newer progress for every place`() = runTest {
         val queue = queue()
         queue.enqueue(update("book1", 10.0, 1_000), ann)

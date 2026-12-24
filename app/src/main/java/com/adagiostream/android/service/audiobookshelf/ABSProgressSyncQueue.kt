@@ -42,8 +42,8 @@ import javax.crypto.spec.SecretKeySpec
  *    server has. The rest wait: an account that is off, signed out or deleted loses nothing.
  *  - [flush] clears ONLY the exact snapshot it sent: entries enqueued while
  *    the batch request is in flight survive for the next flush.
- *  - [flush] first reads the server's progress for each item and drops a place older than it: the server already has
- *    later progress from another device (beads_adagio-u5bp, parity-d0a). A failed read keeps the place.
+ *  - [flush] first reads the server's progress for each place left from an earlier run and drops it when the server's
+ *    is newer: that is later progress from another device (beads_adagio-u5bp, parity-d0a). A failed read keeps it.
  *  - [pendingPosition] seeds resume so reconnecting never rewinds behind a
  *    position reached offline.
  *
@@ -570,10 +570,15 @@ class ABSProgressSyncQueue(
                 }
             }
             if (done.isEmpty()) return false
-            // A place the server has newer progress for, from another device, is dropped, not sent (beads_adagio-u5bp).
-            // A failed read throws, as [hasItem] does: the flush stops and every place is kept.
+            // A place left from an earlier run (readOrder 0, or -1 once merged) that the server has newer progress for,
+            // from another device, is dropped, not sent (beads_adagio-u5bp). Not one read in this run: a session sync is
+            // stamped with the server's clock, so an older one landing late looks newer (kpl5). A failed read throws, as
+            // [hasItem] does: the flush stops and every place is kept.
             val (batch, older) = done.groupBy { it.libraryItemId to it.episodeId }.map { (_, places) -> places.max() }
-                .partition { place -> (api.getProgress(place.libraryItemId, place.episodeId)?.lastUpdate ?: 0) <= place.lastUpdate }
+                .partition { place ->
+                    place.readOrder > 0 ||
+                        (api.getProgress(place.libraryItemId, place.episodeId)?.lastUpdate ?: 0) <= place.lastUpdate
+                }
             if (batch.isNotEmpty()) api.batchUpdateProgress(batch)
             if (older.isNotEmpty()) {
                 DebugLogger.log("Audiobook places: ${older.size} dropped, the server has newer progress", DebugLogger.Category.PLAYER)

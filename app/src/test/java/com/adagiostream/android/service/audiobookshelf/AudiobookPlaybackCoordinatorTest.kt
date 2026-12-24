@@ -301,7 +301,7 @@ class AudiobookPlaybackCoordinatorTest {
     }
 
     @Test
-    fun `a queued place older than the server's progress is dropped and resume takes the server's`() = runTest {
+    fun `a place left from an earlier run older than the server's progress is dropped and resume takes the server's`() = runTest {
         queue.enqueue(AbsProgressUpdate.of("book1", currentTime = 200.0, duration = 400.0, lastUpdate = 1L), account)
         coEvery { api.getProgress("book1", null) } returns AbsMediaProgress(currentTime = 50.0, lastUpdate = 2L)
         coEvery { api.openPlaybackSession(any(), any(), any(), any()) } returns session(currentTime = 50.0)
@@ -887,16 +887,26 @@ class AudiobookPlaybackCoordinatorTest {
 
     // ---- place order after a switch (beads_adagio-kpl5) ---------------------
 
-    /** book1's places as the server takes them, by session sync or batch; the sync of [slow] waits for [gate]. */
+    /**
+     * book1's places as the server takes them, by session sync or batch; the sync of [slow] waits for [gate]. Its
+     * progress has the time of the last one: a session sync's is the server's own clock as it lands, just after
+     * [nowMs]; a batch keeps the place's (beads_adagio-u5bp).
+     */
     private fun book1Server(slow: Double, gate: CompletableDeferred<Unit>): List<Double> {
         val server = mutableListOf<Double>()
+        var stamp: Long? = null
+        coEvery { api.getProgress("book1", null) } answers { stamp?.let { AbsMediaProgress(lastUpdate = it) } }
         coEvery { api.syncSession(match { it != "sess2" }, any(), any(), any()) } coAnswers {
             val place = arg<Double>(1)
             if (place == slow) gate.await()
             server += place
+            stamp = nowMs + 1
         }
         coEvery { api.batchUpdateProgress(any()) } coAnswers {
-            firstArg<List<AbsProgressUpdate>>().filter { it.libraryItemId == "book1" }.forEach { server += it.currentTime }
+            firstArg<List<AbsProgressUpdate>>().filter { it.libraryItemId == "book1" }.forEach {
+                server += it.currentTime
+                stamp = it.lastUpdate
+            }
         }
         coEvery { api.openPlaybackSession("book2", any(), any(), any()) } returns session("sess2")
         return server
