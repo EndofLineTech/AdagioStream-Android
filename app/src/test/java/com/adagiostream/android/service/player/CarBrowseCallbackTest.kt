@@ -29,6 +29,10 @@ import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.model.CustomPlaylistEntry
 import com.adagiostream.android.model.CustomPlaylistGroup
 import io.mockk.mockk
+import com.adagiostream.android.service.download.AudiobookDownloadManager
+import com.adagiostream.android.service.library.db.AudiobookDownloadEntity
+import com.adagiostream.android.service.library.db.DownloadStatus
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -90,6 +94,7 @@ class CarBrowseCallbackTest {
         accountsProblem: String?,
         shownGroups: List<ChannelGroup> = emptyList(),
         shownPlaylists: List<CustomPlaylist> = emptyList(),
+        downloads: List<AudiobookDownloadEntity> = emptyList(),
     ): List<Pair<String, String>> {
         service.accountManager = mockk(relaxed = true) {
             every { groups } returns MutableStateFlow(shownGroups)
@@ -98,6 +103,7 @@ class CarBrowseCallbackTest {
             every { lovedTracks } returns MutableStateFlow(emptyList())
             coEvery { storedAccountsProblem() } returns accountsProblem
         }
+        service.audiobookDownloadManager = downloadsOf(downloads)
         service.customPlaylistManager = mockk { every { playlists } returns MutableStateFlow(shownPlaylists) }
         val result = callback.onGetChildren(mockk(), mockk(relaxed = true), "root", 0, 100, null)
         shadowOf(Looper.getMainLooper()).idle()
@@ -109,6 +115,58 @@ class CarBrowseCallbackTest {
     fun `the car says when the saved accounts can't be read`() {
         assertEquals(listOf("Can't read your accounts" to "Open Adagio Stream on your phone"), root("Your saved accounts can't be read"))
         assertEquals(listOf("Favorites" to "No favorites yet"), root(null))
+    }
+
+    private fun downloaded(id: String, accountId: String, author: String? = null) = AudiobookDownloadEntity(
+        id = id, accountId = accountId, title = "Title $id", author = author, status = DownloadStatus.COMPLETED, createdAt = 0, updatedAt = 0,
+    )
+
+    /** Only the phone's database: no server is asked (audiobookshelfApiProvider is never set). */
+    private fun downloadsOf(rows: List<AudiobookDownloadEntity>) = mockk<AudiobookDownloadManager> {
+        every { observeAll() } returns flowOf(rows)
+        every { observeCovers() } returns flowOf(emptyMap())
+    }
+
+    /**
+     * beads_adagio-97s8 (parity-3c0): offline from a cold start, with no Audiobookshelf account listed, what is
+     * downloaded is still there; with nothing downloaded the node is left out, as Podcasts is with no library.
+     */
+    @Test
+    fun `the car's root has Downloads only when something is downloaded, with no server and no account`() {
+        assertEquals(
+            listOf("Favorites" to "No favorites yet", "Downloads" to "null"),
+            root(null, downloads = listOf(downloaded("b1", "gone"))),
+        )
+        assertEquals(listOf("Favorites" to "No favorites yet"), root(null, downloads = listOf(downloaded("b1", "x").copy(status = DownloadStatus.QUEUED))))
+    }
+
+    /** beads_adagio-97s8: every download lists, labelled as #173 does, and plays; a removed account's refuses as #171. */
+    @Test
+    fun `the car's Downloads list shows every download and taps play them, or say the account was removed`() {
+        val rows = listOf(downloaded("b1", "shelf", "Author"), downloaded("episode:show:ep", "shelf", "The Show"), downloaded("b2", "gone"))
+        service.accountManager = mockk(relaxed = true) {
+            every { groups } returns MutableStateFlow(emptyList())
+            every { channels } returns MutableStateFlow(emptyList())
+            every { lovedTracks } returns MutableStateFlow(emptyList())
+            every { accounts } returns MutableStateFlow(listOf(shelf))
+            every { knownAccounts } returns MutableStateFlow(listOf(shelf.copy(name = "Home")))
+        }
+        service.audiobookDownloadManager = downloadsOf(rows)
+        val result = callback.onGetChildren(mockk(), mockk(relaxed = true), DOWNLOADS_ID, 0, 100, null)
+        shadowOf(Looper.getMainLooper()).idle()
+        val items = result.get().value!!
+        assertEquals(
+            listOf("Title b1" to "Home · Author", "Title episode:show:ep" to "Home · The Show", "Title b2" to "Removed account"),
+            items.map { it.mediaMetadata.title.toString() to it.mediaMetadata.subtitle.toString() },
+        )
+
+        val session = mockk<MediaLibraryService.MediaLibrarySession>(relaxed = true)
+        service.mediaLibrarySession = session
+        items.forEach { tap(it.mediaId, accounts = listOf(shelf)) }
+        verify(exactly = 1) { books.play(shelf, "b1", null) }
+        verify(exactly = 1) { episodes.play(shelf, "show", "ep", any()) }
+        verify(exactly = 1) { session.sendError(match { it.code == SessionError.ERROR_INVALID_STATE && it.message == "This account was removed." }) }
+        verify(exactly = 0) { books.play(any(), "b2", any()) }
     }
 
     /** As on CarPlay: only when nothing else is there. */

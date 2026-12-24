@@ -8,6 +8,9 @@ import com.adagiostream.android.service.audiobookshelf.AbsLibraryItem
 import com.adagiostream.android.service.audiobookshelf.AbsMedia
 import com.adagiostream.android.service.audiobookshelf.AbsMediaProgress
 import com.adagiostream.android.service.audiobookshelf.AbsMetadata
+import com.adagiostream.android.service.library.db.AudiobookDownloadEntity
+import com.adagiostream.android.service.library.db.DownloadStatus
+import com.adagiostream.android.testutil.TestFixtures
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -315,5 +318,52 @@ class AudiobookAutoMediaMapperTest {
         // beads_adagio-9m6w: CarPlay still plays through the account it listed the book under.
         assertEquals("turned off", "acct-b", AudiobookAutoMediaMapper.accountFor("acct-b", listOf(abs("acct-a"), abs("acct-b", enabled = false)))?.id)
         assertEquals("a row without one: never a turned off one", "acct-b", AudiobookAutoMediaMapper.accountFor(null, listOf(abs("acct-a", enabled = false), abs("acct-b")))?.id)
+    }
+
+    // =========================================================================
+    // Downloads list (beads_adagio-97s8, parity-3c0)
+    // =========================================================================
+
+    private fun download(id: String, accountId: String = "home", status: String = DownloadStatus.COMPLETED, author: String? = "Author") =
+        AudiobookDownloadEntity(id = id, accountId = accountId, title = "Title $id", author = author, status = status, createdAt = 0, updatedAt = 0)
+
+    @Test
+    fun `downloads list books and episodes with ids the tap handlers play, labelled as the storage screen labels them`() {
+        val cover = Uri.parse("content://cover/show")
+        val items = AudiobookAutoMediaMapper.downloadItems(
+            listOf(download("b1"), download("episode:show:ep", author = "The Show")),
+            labels = mapOf("home" to "Home"),
+            coverArtUri = { accountId, itemId -> cover.takeIf { accountId == "home" && itemId == "show" } },
+        )
+        assertEquals(listOf("audiobooks_book_b1|home", PodcastAutoMediaMapper.episodeMediaId("show", "ep", "home")), items.map { it.mediaId })
+        assertEquals(listOf("Title b1", "Title episode:show:ep"), items.map { it.mediaMetadata.title.toString() })
+        assertEquals(listOf("Home · Author", "Home · The Show"), items.map { it.mediaMetadata.subtitle.toString() })
+        assertEquals("the episode's show cover", listOf(null, cover), items.map { it.mediaMetadata.artworkUri })
+        assertTrue(items.all { it.mediaMetadata.isPlayable == true && it.mediaMetadata.isBrowsable == false })
+        assertEquals("book", "b1", AudiobookAutoMediaMapper.bookIdFrom(items[0].mediaId))
+        assertEquals("home", AudiobookAutoMediaMapper.accountIdFrom(items[0].mediaId))
+        assertEquals("show" to "ep", PodcastAutoMediaMapper.episodeIdsFrom(items[1].mediaId))
+        assertEquals("home", PodcastAutoMediaMapper.accountIdFrom(items[1].mediaId))
+    }
+
+    @Test
+    fun `downloads list only finished copies that have an account`() {
+        val items = AudiobookAutoMediaMapper.downloadItems(
+            listOf(download("done"), download("queued", status = DownloadStatus.QUEUED), download("failed", status = DownloadStatus.FAILED), download("ownerless", accountId = " ")),
+            labels = mapOf("home" to "Home"),
+        )
+        assertEquals(listOf("audiobooks_book_done|home"), items.map { it.mediaId })
+    }
+
+    /** As #173: a removed account's copy still lists, called removed; no login ever shows. */
+    @Test
+    fun `a removed account's download lists as removed, and no row shows a login`() {
+        val named = TestFixtures.makeAccount(id = "home", name = "bob", type = AccountType.Audiobookshelf(host = "http://abs.example", username = "bob"))
+        val items = AudiobookAutoMediaMapper.downloadItems(
+            listOf(download("b1"), download("b2", accountId = "gone", author = null)),
+            labels = com.adagiostream.android.ui.screens.music.storageAccountLabels(listOf(named)),
+        )
+        assertEquals(listOf("Audiobookshelf · Author", "Removed account"), items.map { it.mediaMetadata.subtitle.toString() })
+        items.forEach { assertFalse(it.mediaMetadata.toString(), listOf(it.mediaMetadata.title, it.mediaMetadata.subtitle).any { s -> "bob" in s.toString() || "abs.example" in s.toString() }) }
     }
 }

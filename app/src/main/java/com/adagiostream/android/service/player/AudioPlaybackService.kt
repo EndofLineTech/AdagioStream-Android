@@ -52,6 +52,7 @@ import com.adagiostream.android.service.persistence.LastPlayed
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.account.AccountManager
 import com.adagiostream.android.service.download.AudiobookDownloadManager
+import com.adagiostream.android.ui.screens.music.storageAccountLabels
 import com.adagiostream.android.service.audiobookshelf.AbsEpisode
 import com.adagiostream.android.service.audiobookshelf.AbsLibrary
 import com.adagiostream.android.service.audiobookshelf.AbsLibraryItem
@@ -260,6 +261,7 @@ class AudioPlaybackService : MediaLibraryService() {
 
         refreshRootWhenAccountsProblemChanges()
         watchDownloadCovers()
+        watchCarDownloads()
 
         // Reactive browse tree updates for dynamic subtitle data (ESPN scores, SXM tracks, EPG)
         serviceScope.launch {
@@ -887,7 +889,7 @@ class AudioPlaybackService : MediaLibraryService() {
             .count { playlist -> playlist.groups.sumOf { it.entries.size } > 0 }
         val groupCount = accountManager.groups.value.size
         return 1 + nonEmptyPlaylistCount + groupCount + (if (hasSubsonic) 1 else 0) +
-            (if (hasAudiobookshelf) 1 else 0) + (if (hasPodcastLibrary()) 1 else 0)
+            (if (hasAudiobookshelf) 1 else 0) + (if (hasPodcastLibrary()) 1 else 0) + (if (hasCarDownloads) 1 else 0)
     }
 
     /**
@@ -1241,7 +1243,18 @@ class AudioPlaybackService : MediaLibraryService() {
                         ) {
                             // CarPlay's rootPlaceholderState(.unreadable), not an ordinary empty list (beads_adagio-4gk).
                             listOf(messageItem("Can't read your accounts", "Open Adagio Stream on your phone"))
-                        } else if (order == AutoSourceOrder.MUSIC_FIRST) mediaItems + channelItems else channelItems + mediaItems
+                        } else {
+                            // Last, from the phone's database: there offline from a cold start too (beads_adagio-97s8).
+                            val downloads = if (carDownloads().isNotEmpty()) listOf(AudiobookAutoMediaMapper.downloadsRootItem()) else emptyList()
+                            if (order == AutoSourceOrder.MUSIC_FIRST) mediaItems + downloads + channelItems else channelItems + mediaItems + downloads
+                        }
+                    }
+                    DOWNLOADS_ID -> {
+                        val covers = audiobookDownloadManager.observeCovers().first()
+                        AudiobookAutoMediaMapper.downloadItems(
+                            carDownloads(),
+                            storageAccountLabels(accountManager.knownAccounts.value),
+                        ) { accountId, itemId -> covers[accountId to itemId]?.let(CoverProvider::uriFor) }
                     }
                     FAVORITES_ID -> {
                         favorites.forEach { DebugLogger.log("  Favorite: id=${it.id}", AUTO) }
@@ -1896,6 +1909,29 @@ class AudioPlaybackService : MediaLibraryService() {
             audiobookDownloadManager.observeCovers().collect { covers ->
                 downloadCovers = covers
                 CoverProvider.keepDownloadCovers(covers.values)
+            }
+        }
+    }
+
+    /** Whether the root shows Downloads, as [watchCarDownloads] last saw it. */
+    @Volatile private var hasCarDownloads = false
+
+    /** What the car's Downloads list can show: the finished downloads with an account (beads_adagio-97s8). */
+    private suspend fun carDownloads() = AudiobookAutoMediaMapper.carDownloads(audiobookDownloadManager.observeAll().first())
+
+    /** Refreshes the car's Downloads list when a download or an account's label changes, and the root when it empties or fills. */
+    @VisibleForTesting internal fun watchCarDownloads() {
+        serviceScope.launch {
+            combine(
+                audiobookDownloadManager.observeAll().map(AudiobookAutoMediaMapper::carDownloads),
+                accountManager.knownAccounts.map(::storageAccountLabels),
+                ::Pair,
+            ).distinctUntilChanged().collect { (rows, _) ->
+                if (hasCarDownloads != rows.isNotEmpty()) {
+                    hasCarDownloads = rows.isNotEmpty()
+                    notifyChildrenChangedAll(ROOT_ID, currentRootChildCount())
+                }
+                notifyChildrenChangedAll(DOWNLOADS_ID, rows.size)
             }
         }
     }
