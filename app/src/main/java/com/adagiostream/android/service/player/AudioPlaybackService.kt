@@ -1332,6 +1332,15 @@ class AudioPlaybackService : MediaLibraryService() {
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<Void>> = Futures.immediateFuture(LibraryResult.ofVoid())
 
+        /** beads_adagio-mo8z: what the phone's search finds: provider channels of groups that aren't hidden, and the user's own playlists. */
+        private fun searchableChannels(): List<Channel> {
+            val customChannels = customPlaylistManager.playlists.value
+                .flatMap { playlist ->
+                    playlist.groups.flatMap { group -> group.entries.map { it.asChannel(group.name) } }
+                }
+            return accountManager.channels.value.filter { accountManager.isGroupEnabled(it.group) } + customChannels
+        }
+
         override fun onSearch(
             session: MediaLibrarySession,
             browser: MediaSession.ControllerInfo,
@@ -1339,11 +1348,7 @@ class AudioPlaybackService : MediaLibraryService() {
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<Void>> {
             DebugLogger.log("onSearch() - query length=${query.length} from ${browser.packageName}", AUTO)
-            val customChannels = customPlaylistManager.playlists.value
-                .flatMap { playlist ->
-                    playlist.groups.flatMap { group -> group.entries.map { it.asChannel(group.name) } }
-                }
-            val results = (accountManager.channels.value + customChannels)
+            val results = searchableChannels()
                 .filter { it.name.contains(query, ignoreCase = true) }
                 .map { buildPlayableItem(it) }
 
@@ -1363,11 +1368,7 @@ class AudioPlaybackService : MediaLibraryService() {
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
             DebugLogger.log("onGetSearchResult() - query length=${query.length}, page=$page, pageSize=$pageSize from ${browser.packageName}", AUTO)
-            val customChannels = customPlaylistManager.playlists.value
-                .flatMap { playlist ->
-                    playlist.groups.flatMap { group -> group.entries.map { it.asChannel(group.name) } }
-                }
-            val results = (accountManager.channels.value + customChannels)
+            val results = searchableChannels()
                 .filter { it.name.contains(query, ignoreCase = true) }
                 .map { buildPlayableItem(it) }
 
