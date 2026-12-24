@@ -793,6 +793,47 @@ class TimeShiftWrapperTest : FakeVlcTest() {
     }
 
     @Test
+    fun `play in the app refused by a carrier call changes nothing - a later choice still waits, keeping the saved audio`() {
+        callFor(5)
+        audioFocus.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        wrapper.togglePlayPause(fromApp = true)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals(1, plays.get())
+        chooseInCall(other)
+        assertNothingNewOpened()
+        assertEquals("the saved audio stays", 1, bufferDirs)
+        audioFocus.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        endCall()
+        await("the choice") { live.sockets.size == 2 }
+        advance(10_000)
+        Thread.sleep(100)
+        assertEquals("once", 2, live.sockets.size)
+        assertEquals(other, wrapper.currentChannel.value)
+        await("the saved audio goes once it starts") { bufferDirs == 0 }
+    }
+
+    @Test
+    fun `another app taking over ends the in-app override - the next choice waits for the call`() {
+        callFor(2)
+        wrapper.togglePlayPause(fromApp = true)
+        await("un-paused") { plays.get() == 2 }
+        focusChange(AudioManager.AUDIOFOCUS_LOSS)
+        chooseInCall(other)
+        assertEquals(1, live.sockets.size)
+    }
+
+    @Test
+    fun `a song nobody chose, held at once during a call, says nothing of after it`() {
+        callFor(2)
+        wrapper.notChosen { wrapper.playLibraryTrack("http://127.0.0.1/t", PlaybackSource.Library(TestFixtures.makeTracks(1), 0), 0) }
+        assertEquals(PlaybackState.Paused, state)
+        assertNull(wrapper.pausedMessage.value)
+        endCall()
+        advance(10_000)
+        assertEquals("nothing opened", 1, plays.get())
+    }
+
+    @Test
     fun `what nobody chose during a call never waits for its end`() {
         callFor(2)
         wrapper.notChosen { wrapper.play(other) } // a resumption from the lock screen

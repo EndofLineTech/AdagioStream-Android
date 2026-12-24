@@ -54,6 +54,7 @@ import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.model.TrackMetadata
 import com.adagiostream.android.service.player.JUMP_TO_LIVE
 import com.adagiostream.android.service.player.PlaybackSource
+import com.adagiostream.android.service.player.STARTS_AFTER_CALL
 import com.adagiostream.android.service.player.TimeShiftStatus
 import com.adagiostream.android.service.player.radioStatusText
 import com.adagiostream.android.ui.theme.glassBackground
@@ -367,7 +368,7 @@ internal fun onDemandMiniPlayerLines(source: PlaybackSource, state: PlaybackStat
         is PlaybackSource.Audiobook -> (source.chapterTitle ?: source.bookTitle) to source.bookTitle
     }
     val error = (state as? PlaybackState.Error)?.message ?: pausedMessage
-    return if (error != null) MiniPlayerLines(title, error, isError = true)
+    return if (error != null) MiniPlayerLines(title, error, isError = error != STARTS_AFTER_CALL) // a held choice is no failure (461t)
     else MiniPlayerLines(title, subtitle, isError = false)
 }
 

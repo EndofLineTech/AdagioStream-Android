@@ -152,7 +152,7 @@ class VLCPlayerWrapper(
         action()
         listenerChoices = choices
         listenerPause = pause
-        startAfterCall = startAfterCall && waits // nobody chose it: it may end the wait, never start one (461t)
+        if (!waits) cancelStartAfterCall() // nobody chose it: it may end the wait, never start one (461t)
     }
 
     var bufferDurationSeconds: Int = initialBufferSeconds
@@ -1035,6 +1035,7 @@ class VLCPlayerWrapper(
                 if (PlaybackContract.pausesOnFocusLoss(_playbackSource.value, _playbackState.value)) {
                     pauseRadio()
                     cancelStartAfterCall() // as pause() does for the rest (#172)
+                    playsThroughCall = false
                     resetFocus() // after the pause: it restores a ducked volume
                 } else if (isOnDemand(_playbackSource.value)) {
                     // Paused in place, timer frozen, only the listener's play resumes, as on iOS (parity-t68.59).
@@ -1986,7 +1987,10 @@ class VLCPlayerWrapper(
     fun togglePlayPause(fromApp: Boolean = false) {
         val source = _playbackSource.value
         val action = PlaybackContract.toggleAction(_playbackState.value, source)
-        if (fromApp && action != ToggleAction.Pause && isInCall()) {
+        // Only once Android lets it play: a carrier call refuses focus, and then nothing changes.
+        if (fromApp && action != ToggleAction.Pause && callHolds() &&
+            audioManager.requestAudioFocus(audioFocusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        ) {
             DebugLogger.log("Play in the app during a call: playing anyway", DebugLogger.Category.AUDIO)
             playsThroughCall = true
             watchCall() // which ends the override
