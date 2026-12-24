@@ -232,7 +232,7 @@ class VLCSessionPlayer(
                                 .setTitle(displayTitle)
                                 .setStation(channel.name)
                                 // The car / lock-screen subtitle: the time-shift status takes it over.
-                                .setArtist(radioStatusText(state, timeShift) ?: displayArtist)
+                                .setArtist(radioStatusText(state, timeShift, vlcWrapper.pausedMessage.value) ?: displayArtist)
                                 .setMediaType(MediaMetadata.MEDIA_TYPE_RADIO_STATION)
                                 .setIsPlayable(true)
                                 .apply { artworkUri?.let { setArtworkUri(it) } }
@@ -384,8 +384,8 @@ class VLCSessionPlayer(
             val isCurrent = index == currentIndex
             val metaBuilder = MediaMetadata.Builder()
                 .setTitle(track.title)
-                // Artist display NAME (Track.artist), never the opaque artistId.
-                .setArtist(track.artist)
+                // Artist display NAME (Track.artist), never the opaque artistId. Why it is paused takes it over (461t).
+                .setArtist(vlcWrapper.pausedMessage.value ?: track.artist)
                 .setAlbumTitle(albumTitle)
                 .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
                 .setIsPlayable(true)

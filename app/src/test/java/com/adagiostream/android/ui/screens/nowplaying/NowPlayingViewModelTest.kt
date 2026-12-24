@@ -100,7 +100,7 @@ class NowPlayingViewModelTest {
     fun `togglePlayPause delegates to VLCPlayerWrapper`() = runTest {
         val vm = createViewModel()
         vm.togglePlayPause()
-        verify { vlcPlayer.togglePlayPause() }
+        verify { vlcPlayer.togglePlayPause(fromApp = true) }
     }
 
     @Test

@@ -628,6 +628,12 @@ class TimeShiftWrapperTest : FakeVlcTest() {
         advance(2_000)
         assertEquals(channel, wrapper.currentChannel.value)
         assertEquals(PlaybackState.Paused, state)
+        assertHeld()
+    }
+
+    private fun assertHeld() {
+        assertEquals(STARTS_AFTER_CALL, wrapper.pausedMessage.value)
+        assertEquals(STARTS_AFTER_CALL, radioStatusText(state, status, wrapper.pausedMessage.value))
     }
 
     private fun assertNothingNewOpened() {
@@ -645,6 +651,7 @@ class TimeShiftWrapperTest : FakeVlcTest() {
         assertNothingNewOpened()
         assertEquals("the saved audio stays", 1, bufferDirs)
         endCall()
+        assertNull("not held any more", wrapper.pausedMessage.value)
         await("the new station") { live.sockets.size == 2 }
         opens { live.send(mp3Frames(10)) }
         vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
@@ -696,6 +703,7 @@ class TimeShiftWrapperTest : FakeVlcTest() {
         callFor(5)
         wrapper.play(sameStream)
         assertEquals(PlaybackState.Paused, state)
+        assertHeld()
         air(2)
         assertEquals(1, plays.get())
         endCall()
@@ -709,6 +717,7 @@ class TimeShiftWrapperTest : FakeVlcTest() {
         advance(2_000)
         assertTrue(wrapper.playbackSource.value is PlaybackSource.Library)
         assertEquals(PlaybackState.Paused, state)
+        assertHeld()
         assertEquals(30_000, wrapper.currentPositionMs())
         assertEquals("silent during the call", 1, plays.get())
         assertEquals("the saved audio stays", 1, bufferDirs)
@@ -719,16 +728,78 @@ class TimeShiftWrapperTest : FakeVlcTest() {
     }
 
     @Test
-    fun `play during a call starts nothing, then or after it (u3ey)`() {
+    fun `play from a headset, the car or the notification during a call starts nothing, then or after it (u3ey)`() {
         playLive()
         pauseAndCapture(2)
         audio.mode = AudioManager.MODE_IN_COMMUNICATION
         wrapper.resume() // a headset that has just connected
+        wrapper.togglePlayPause()
         assertEquals(PlaybackState.Paused, state)
+        assertNull(wrapper.pausedMessage.value)
         endCall()
         advance(10_000)
         assertEquals(PlaybackState.Paused, state)
         assertEquals(1, plays.get())
+    }
+
+    @Test
+    fun `headset play on a held choice starts it after the call, once, not during it`() {
+        callFor(2)
+        chooseInCall(other)
+        wrapper.resume()
+        assertNothingNewOpened()
+        assertHeld()
+        endCall()
+        await("the choice") { live.sockets.size == 2 }
+        advance(10_000)
+        Thread.sleep(100)
+        assertEquals("once", 2, live.sockets.size)
+    }
+
+    @Test
+    fun `play in the app on a held choice starts it during the call, and not again after it`() {
+        callFor(2)
+        chooseInCall(other)
+        wrapper.togglePlayPause(fromApp = true)
+        await("the choice, now") { live.sockets.size == 2 }
+        opens { live.send(mp3Frames(10)) }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        played = 1
+        await("playing") { advance(100); state == PlaybackState.Playing }
+        assertNull(wrapper.pausedMessage.value)
+        endCall()
+        advance(10_000)
+        Thread.sleep(100)
+        assertEquals("once", 2, live.sockets.size)
+        assertEquals(PlaybackState.Playing, state)
+    }
+
+    @Test
+    fun `play in the app on what a call paused plays it anyway`() {
+        callFor(5)
+        wrapper.togglePlayPause(fromApp = true)
+        assertEquals(PlaybackState.CatchingUp, state)
+        await("un-paused") { plays.get() == 2 }
+    }
+
+    @Test
+    fun `another app taking over a held station during the call - nothing starts after it`() {
+        callFor(2)
+        chooseInCall(other)
+        focusChange(AudioManager.AUDIOFOCUS_LOSS)
+        assertNull(wrapper.pausedMessage.value)
+        endCall()
+        assertNothingNewOpened()
+    }
+
+    @Test
+    fun `what nobody chose during a call never waits for its end`() {
+        callFor(2)
+        wrapper.notChosen { wrapper.play(other) } // a resumption from the lock screen
+        advance(2_000)
+        assertNull(wrapper.pausedMessage.value)
+        endCall()
+        assertNothingNewOpened()
     }
 
     /** From Buffering. */

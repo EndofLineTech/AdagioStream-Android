@@ -102,6 +102,7 @@ fun NowPlayingSheet(
     val castDeviceName by viewModel.castDeviceName.collectAsStateWithLifecycle()
     val isLibrarySource by viewModel.isLibrarySource.collectAsStateWithLifecycle()
     val playbackSource by viewModel.playbackSource.collectAsStateWithLifecycle()
+    val pausedMessage by viewModel.pausedMessage.collectAsStateWithLifecycle()
 
     // Library (on-demand) playback is a fundamentally different surface from
     // live radio — no channel, no EPG/ESPN, a real seekable position, and a
@@ -185,7 +186,7 @@ fun NowPlayingSheet(
             Spacer(modifier = Modifier.height(8.dp))
 
             val listeningTime = rememberListeningTime(accumulatedMs = listeningTimeMs, segmentStartMs = listeningSegmentStartMs)
-            val status = radioStatusText(playbackState, timeShift) ?: when (playbackState) {
+            val status = radioStatusText(playbackState, timeShift, pausedMessage) ?: when (playbackState) {
                 is PlaybackState.Buffering -> "Buffering..."
                 is PlaybackState.Playing -> "Playing"
                 is PlaybackState.Error -> (playbackState as PlaybackState.Error).message
@@ -393,6 +394,7 @@ private fun LibraryNowPlayingSheet(
     val listeningSegmentStartMs by viewModel.listeningSegmentStartMs.collectAsStateWithLifecycle()
     val isShuffleEnabled by viewModel.isShuffleEnabled.collectAsStateWithLifecycle()
     val repeatMode by viewModel.repeatMode.collectAsStateWithLifecycle()
+    val pausedMessage by viewModel.pausedMessage.collectAsStateWithLifecycle()
     var showUpNext by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val currentTrack = track ?: return
@@ -455,13 +457,13 @@ private fun LibraryNowPlayingSheet(
                 BufferingBar()
             }
 
-            // beads_adagio-ir7.3: show the error; the play button below re-opens (retry).
-            (playbackState as? PlaybackState.Error)?.let {
+            // beads_adagio-ir7.3: show the error; the play button below re-opens (retry). Or why it is paused (461t).
+            ((playbackState as? PlaybackState.Error)?.message ?: pausedMessage)?.let {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = it.message,
+                    text = it,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
+                    color = if (playbackState is PlaybackState.Error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
             }

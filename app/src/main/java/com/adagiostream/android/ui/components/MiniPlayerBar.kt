@@ -143,7 +143,7 @@ fun MiniPlayerBar(
                         val listeningTime = rememberListeningTime(accumulatedMs = listeningTimeMs, segmentStartMs = listeningSegmentStartMs)
                         // Like an error, the time-shift status replaces the track line. While casting
                         // "Casting to ..." keeps its own Paused text.
-                        val radioStatus = if (isCasting) null else radioStatusText(playbackState, timeShift)
+                        val radioStatus = if (isCasting) null else radioStatusText(playbackState, timeShift, pausedMessage)
                         if (playbackState is PlaybackState.Error) {
                             // beads_adagio-ir7.3 (iOS evf): the error replaces the subtitle.
                             Text(

@@ -793,4 +793,24 @@ class SleepTimerWrapperTest : FakeVlcTest() {
         cast.onCastSessionEnded!!()
         await("goes on on the phone") { live.sockets.size >= 2 }
     }
+
+    @Test
+    fun `a Cast session starting during a call plays the held station there, once, and nothing after the call (461t)`() {
+        val audio = context.getSystemService(AudioManager::class.java)
+        playLive()
+        audio.mode = AudioManager.MODE_IN_CALL
+        focus(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        val other = channel("b", live.url + "/b")
+        wrapper.play(other)
+        advance(2_000)
+        assertEquals(STARTS_AFTER_CALL, wrapper.pausedMessage.value)
+        casting.value = true
+        cast.onCastSessionStarted!!()
+        verify(exactly = 1) { cast.loadMedia(other, any(), any()) }
+        audio.mode = AudioManager.MODE_NORMAL
+        advance(5_000)
+        Thread.sleep(100)
+        verify(exactly = 1) { cast.loadMedia(any(), any(), any()) }
+        assertEquals("not on the phone too", 1, live.sockets.size)
+    }
 }
