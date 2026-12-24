@@ -8,6 +8,8 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.adagiostream.android.model.Account
+import com.adagiostream.android.model.AccountType
+import com.adagiostream.android.service.account.AccountRepository
 import com.adagiostream.android.service.audiobookshelf.ABSProgressSyncQueue
 import com.adagiostream.android.service.audiobookshelf.OfflineAudiobook
 import com.adagiostream.android.service.audiobookshelf.OfflineAudiobookSource
@@ -108,6 +110,8 @@ class AudiobookDownloadManager @Inject constructor(
     private val dao: AudiobookDownloadDao,
     private val fileStore: DownloadFileStore,
     private val queue: AudiobookDownloadQueue,
+    /** Lazy: the account manager gives this manager the ownerless downloads. */
+    private val accounts: dagger.Lazy<AccountRepository>,
 ) : AudiobookDownloadActions, OfflineAudiobookSource {
 
     private val now: () -> Long = { System.currentTimeMillis() }
@@ -205,7 +209,20 @@ class AudiobookDownloadManager @Inject constructor(
     }
 
     override suspend fun delete(accountId: String, libraryItemId: String) {
-        queue.cancelAndRemove(libraryItemId, accountId) { removeAudiobookDownload(libraryItemId, accountId, dao, fileStore) }
+        queue.cancelAndRemove(libraryItemId, accountId) { removeOwnCopy(libraryItemId, accountId) }
+    }
+
+    /**
+     * beads_adagio-15sp: [accountId]'s copy of [recordId] and, when it is the only Audiobookshelf account, the
+     * ownerless one kept apart for it (m4no), which would otherwise be given to it at the next account change. The
+     * ownerless one goes first: a crash in between leaves the account's own copy, so a delete again finishes the job.
+     */
+    private suspend fun removeOwnCopy(recordId: String, accountId: String) {
+        val soleAbs = accounts.get().accounts.value.singleOrNull { it.type is AccountType.Audiobookshelf }?.id
+        if (soleAbs == accountId && dao.getById(recordId, accountId) != null) {
+            removeAudiobookDownload(recordId, "", dao, fileStore)
+        }
+        removeAudiobookDownload(recordId, accountId, dao, fileStore)
     }
 
     override suspend fun downloadEpisode(
@@ -237,7 +254,7 @@ class AudiobookDownloadManager @Inject constructor(
 
     override suspend fun deleteEpisode(accountId: String, showLibraryItemId: String, episodeId: String) {
         val recordId = episodeRecordId(showLibraryItemId, episodeId)
-        queue.cancelAndRemove(recordId, accountId) { removeAudiobookDownload(recordId, accountId, dao, fileStore) }
+        queue.cancelAndRemove(recordId, accountId) { removeOwnCopy(recordId, accountId) }
     }
 
     // beads_adagio-295: otherwise its rows stay QUEUED forever with no account to drain them.
