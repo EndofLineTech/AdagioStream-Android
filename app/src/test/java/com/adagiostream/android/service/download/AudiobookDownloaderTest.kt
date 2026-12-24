@@ -5,6 +5,7 @@ import com.adagiostream.android.service.audiobookshelf.AbsChapter
 import com.adagiostream.android.service.library.db.AudiobookDownloadDao
 import com.adagiostream.android.service.library.db.AudiobookDownloadEntity
 import com.adagiostream.android.service.library.db.NavidromeCacheDatabase
+import com.adagiostream.android.service.library.db.OwnerlessResult
 import com.adagiostream.android.service.library.db.upsert
 import com.adagiostream.android.service.library.db.DownloadStatus
 import java.io.IOException
@@ -378,7 +379,8 @@ class AudiobookDownloaderTest {
         ),
     )
 
-    private fun manager() = AudiobookDownloadManager(io.mockk.mockk(), dao, files, AudiobookDownloadQueue(dao)).also { it.kick = {} }
+    private fun manager(vararg absAccounts: String) =
+        AudiobookDownloadManager(io.mockk.mockk(), dao, files, AudiobookDownloadQueue(dao), absAccounts(*absAccounts)).also { it.kick = {} }
 
     private fun account(id: String) = com.adagiostream.android.model.Account(
         id, id, com.adagiostream.android.model.AccountType.Audiobookshelf(host = "https://abs.example.test", username = "user-$id"),
@@ -450,7 +452,7 @@ class AudiobookDownloaderTest {
                 override suspend fun getById(id: String, accountId: String) =
                     dao.getById(id, accountId).also { dao.updateCurrentTime(id, "acct1", "", 99.0, 2) }
             }
-            val m = AudiobookDownloadManager(io.mockk.mockk(), racing, files, AudiobookDownloadQueue(racing)).also { it.kick = {} }
+            val m = AudiobookDownloadManager(io.mockk.mockk(), racing, files, AudiobookDownloadQueue(racing), absAccounts()).also { it.kick = {} }
             if (episode) m.downloadEpisode(account("acct1"), "book1", "ep1") else m.download(account("acct1"), "book1")
             val row = dao.getById(id, "acct1")!!
             assertEquals(DownloadStatus.QUEUED, row.status)
@@ -604,4 +606,110 @@ class AudiobookDownloaderTest {
         assertEquals(1, planFetches) // its own manifest, fetched for it
         assertEquals(before, dao.getById(id, "acct1"))
     }
+    // ---- beads_adagio-15sp: the account's own delete also removes the ownerless copy kept apart for it ----
+
+    /** [id] from before aqd3 with no owner, its files under the old names, which the downloader no longer writes. */
+    private suspend fun seedOwnerless(id: String): Set<String> {
+        val legacy = plan.files.map { it.copy(localPath = "abs_${id}_${it.ino}.m4b") }
+        legacy.forEach { files.append(it.localPath!!, ByteArray(64) { 7 }, 64) }
+        files.append("abs_${id}_cover.webp", ByteArray(4) { 7 }, 4)
+        dao.upsert(
+            AudiobookDownloadEntity(
+                id = id, accountId = "", title = "Old", status = DownloadStatus.COMPLETED, filesJson = encodeManifestFiles(legacy),
+                coverPath = "abs_${id}_cover.webp", createdAt = 1, updatedAt = 1,
+            ),
+        )
+        return legacy.map { it.localPath!! }.toSet() + "abs_${id}_cover.webp"
+    }
+
+    private suspend fun seedOwn(id: String, owner: String) {
+        val own = plan.files.map { it.copy(localPath = DownloadPaths.audiobookFileName(owner, id, it.ino, it.ext)) }
+        own.forEach { files.append(it.localPath!!, ByteArray(8) { 1 }, 8) }
+        dao.upsert(
+            AudiobookDownloadEntity(
+                id = id, accountId = owner, title = "Own", status = DownloadStatus.COMPLETED,
+                filesJson = encodeManifestFiles(own), createdAt = 2, updatedAt = 2,
+            ),
+        )
+    }
+
+    @Test
+    fun `15sp - deleting its own copy also removes the ownerless one kept apart for it, which never comes back`() = runTest {
+        val episode = AudiobookDownloadManager.episodeRecordId("show1", "ep1")
+        for (id in listOf("book1", episode)) {
+            seedOwnerless(id)
+            seedOwn(id, "acct1")
+            assertEquals(0, dao.giveOwnerlessTo("acct1").given) // precondition: kept apart
+
+            val m = manager("acct1")
+            if (id == episode) m.deleteEpisode("acct1", "show1", "ep1") else m.delete("acct1", id)
+
+            assertNull(dao.getById(id, "acct1"))
+            assertNull(dao.getById(id, ""))
+            assertTrue(files.data.keys.toString(), files.data.isEmpty())
+            assertEquals(OwnerlessResult(given = 0, kept = 0), dao.giveOwnerlessTo("acct1"))
+        }
+    }
+
+    @Test
+    fun `15sp - a kept-apart row whose files went with a crash is removed on the next delete`() = runTest {
+        seedOwnerless("book1").forEach { files.delete(it) } // crashed after its files, before its row
+        seedOwn("book1", "acct1")
+
+        manager("acct1").delete("acct1", "book1")
+
+        assertEquals(emptyList<AudiobookDownloadEntity>(), dao.getAll())
+        assertTrue(files.data.keys.toString(), files.data.isEmpty())
+    }
+
+    @Test
+    fun `15sp - other copies stay - another account's, another item's, and an ownerless one not kept apart for it`() = runTest {
+        // Two Audiobookshelf accounts: nobody can tell whose the ownerless copy is, so it isn't kept apart for acct1.
+        val nobodys = seedOwnerless("book1")
+        seedOwn("book1", "acct1")
+        seedOwn("book1", "acct2")
+        manager("acct1", "acct2").delete("acct1", "book1")
+        assertNotNull(dao.getById("book1", ""))
+        assertNotNull(dao.getById("book1", "acct2"))
+        assertTrue(files.data.keys.containsAll(nobodys))
+
+        // The only Audiobookshelf account: another account's copy and another item's ownerless copy stay.
+        val otherItem = seedOwnerless("book2")
+        seedOwn("book1", "acct1")
+        manager("acct1").delete("acct1", "book1")
+        assertNull(dao.getById("book1", ""))
+        assertTrue(dao.getById("book1", "acct2")!!.allFilesPresent(files))
+        assertTrue(dao.getById("book2", "")!!.allFilesPresent(files))
+        assertTrue(files.data.keys.containsAll(otherItem))
+    }
+
+    @Test
+    fun `15sp - with no copy of its own nothing is kept apart for it, so the ownerless one stays`() = runTest {
+        dao.deleteById("book1", "acct1")
+        val legacy = seedOwnerless("book1")
+        manager("acct1").delete("acct1", "book1")
+        assertNotNull(dao.getById("book1", ""))
+        assertEquals(legacy, files.data.keys)
+    }
+
+    @Test
+    fun `15sp - Delete All removes ownerless rows and their files too`() = runTest {
+        seedOwnerless("book1")
+        seedOwnerless("book2")
+        seedOwn("book1", "acct1")
+        manager("acct1").deleteAll()
+        assertEquals(emptyList<AudiobookDownloadEntity>(), dao.getAll())
+        assertTrue(files.data.keys.toString(), files.data.isEmpty())
+    }
+}
+
+/** Accounts whose Audiobookshelf ones are [ids], as the download manager reads them. */
+internal fun absAccounts(vararg ids: String): dagger.Lazy<com.adagiostream.android.service.account.AccountRepository> {
+    val list = ids.map {
+        com.adagiostream.android.model.Account(it, it, com.adagiostream.android.model.AccountType.Audiobookshelf(host = "https://abs.example.test", username = "u"))
+    }
+    val repo = object : com.adagiostream.android.service.account.AccountRepository {
+        override val accounts = kotlinx.coroutines.flow.MutableStateFlow(list)
+    }
+    return dagger.Lazy { repo }
 }

@@ -60,7 +60,7 @@ class AudiobookEpisodeDownloadTest {
         dao = db.audiobookDownloadDao()
         files = FakeFileStore()
         queue = AudiobookDownloadQueue(dao)
-        manager = AudiobookDownloadManager(mockk<Context>(), dao, files, queue)
+        manager = AudiobookDownloadManager(mockk<Context>(), dao, files, queue, absAccounts())
         manager.kick = {}
     }
 
@@ -500,7 +500,7 @@ class AudiobookEpisodeDownloadTest {
                 dao.deleteById(id, accountId)
             }
         }
-        m = AudiobookDownloadManager(mockk<Context>(), requestMidDelete, files, queue).also { it.kick = {} }
+        m = AudiobookDownloadManager(mockk<Context>(), requestMidDelete, files, queue, absAccounts()).also { it.kick = {} }
 
         m.deleteEpisode("acct", "show1", "ep1")
         request!!.join()

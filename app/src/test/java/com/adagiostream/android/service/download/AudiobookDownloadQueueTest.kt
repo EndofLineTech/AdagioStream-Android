@@ -364,7 +364,7 @@ class AudiobookDownloadQueueTest {
 
     @Test
     fun `M2 - startup kicks the drainer only when a row is pending`() = runTest {
-        val manager = AudiobookDownloadManager(mockk(), dao, mockk(), queue)
+        val manager = AudiobookDownloadManager(mockk(), dao, mockk(), queue, absAccounts())
         var kicks = 0
         manager.kick = { kicks++ }
         seed("done", DownloadStatus.COMPLETED, createdAt = 1)
