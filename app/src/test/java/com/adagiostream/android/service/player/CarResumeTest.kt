@@ -57,12 +57,12 @@ class CarResumeTest {
     class CarProvider : ContentProvider() {
         override fun onCreate() = true
         override fun query(uri: Uri, p: Array<String>?, s: String?, a: Array<String>?, o: String?): Cursor =
-            MatrixCursor(arrayOf("CarConnectionState")).apply { addRow(arrayOf<Any>(state)) }
+            if (fails) throw SecurityException("unreadable") else MatrixCursor(arrayOf("CarConnectionState")).apply { addRow(arrayOf<Any>(state)) }
         override fun getType(uri: Uri): String? = null
         override fun insert(uri: Uri, values: ContentValues?): Uri? = null
         override fun delete(uri: Uri, s: String?, a: Array<String>?) = 0
         override fun update(uri: Uri, values: ContentValues?, s: String?, a: Array<String>?) = 0
-        companion object { @Volatile var state = 0 }
+        companion object { @Volatile var state = 0; @Volatile var fails = false }
     }
 
     private val jazz = TestFixtures.makeChannel(id = "x:1", name = "Jazz", group = "Music")
@@ -95,6 +95,7 @@ class CarResumeTest {
         every { play(any()) } answers { if (!isUnasked) choices += firstArg<Channel>().id; source.value = PlaybackSource.Radio(firstArg()) }
         every { playStartupStation(any(), any()) } answers { if (source.value == null) source.value = PlaybackSource.Radio(firstArg()) }
         every { requestFocus() } answers { hasFocus }
+        every { stop() } answers { source.value = null; playState.value = PlaybackState.Idle }
     }
     private val music = mockk<MusicPlaybackCoordinator>(relaxed = true) {
         every { nowPlayingAlbumTitle } returns MutableStateFlow("Album")
@@ -149,6 +150,7 @@ class CarResumeTest {
     @Before
     fun setUp() {
         CarProvider.state = 0
+        CarProvider.fails = false
         Robolectric.buildContentProvider(CarProvider::class.java).create("androidx.car.app.connection")
         connection.attach(service::onCarChecked)
     }
@@ -325,7 +327,7 @@ class CarResumeTest {
         settings = AppSettings(startupStreamID = "x:1")
         val others = listOf(
             "com.adagiostream.android", "com.android.systemui", "com.google.android.wearable.app",
-            "com.google.android.apps.maps", "com.waze",
+            "com.google.android.apps.maps", "com.waze", "com.android.bluetooth", "com.google.android.googlequicksearchbox",
         )
         load()
         others.forEach(::connect)
@@ -577,6 +579,91 @@ class CarResumeTest {
         last = LastPlayed.Channel("x:1")
         getIn(); car(false); load()
         assertNothingPlayed()
+    }
+
+    @Test
+    fun `nothing starts by itself when the car connection can't be read`() {
+        settings = AppSettings(startupStreamID = "x:1", carResume = CarResume.LAST_PLAYED)
+        last = LastPlayed.Channel("x:2")
+        CarProvider.fails = true // parity-t68.24: the safe side
+        load(); getIn()
+        assertNothingPlayed()
+    }
+
+    // ---- parity-t68.25: leaving the car stops everything, as on iOS ---------
+
+    @Test
+    fun `leaving the car stops radio, music, a book and an episode, paused or not`() {
+        load()
+        for (item in listOf(PlaybackSource.Radio(news), PlaybackSource.Library(songs, 0), book, book.copy(episodeId = "e1"))) {
+            for (s in listOf(PlaybackState.Playing, PlaybackState.Paused)) {
+                getIn()
+                source.value = item
+                playState.value = s
+                car(false)
+                assertEquals("$item $s", null, source.value)
+            }
+        }
+    }
+
+    @Test
+    fun `leaving the car saves a book's place before it stops`() {
+        val order = mutableListOf<String>()
+        every { books.stop() } answers { order += "place saved" }
+        every { wrapper.stop() } answers { order += "stopped" }
+        load(); getIn()
+        source.value = book
+        playState.value = PlaybackState.Playing
+        car(false)
+        assertEquals(listOf("place saved", "stopped"), order)
+    }
+
+    @Test
+    fun `leaving the car saves the song's place before it stops`() {
+        val order = mutableListOf<String>()
+        every { wrapper.currentPositionMs() } answers { order += "place read"; 42_000L }
+        every { wrapper.stop() } answers { order += "stopped" }
+        load(); getIn()
+        source.value = PlaybackSource.Library(songs, 1)
+        playState.value = PlaybackState.Playing
+        car(false)
+        assertEquals(listOf("place read", "stopped"), order)
+        coVerify(exactly = 1) { persistence.saveLastPlayedPosition(1, 42_000L) }
+    }
+
+    @Test
+    fun `a car status that can't be read mid-drive stops nothing`() {
+        load(); getIn()
+        source.value = PlaybackSource.Radio(news)
+        playState.value = PlaybackState.Playing
+        CarProvider.fails = true
+        tellOfCarChange()
+        assertEquals(PlaybackSource.Radio(news), source.value)
+        verify(exactly = 0) { wrapper.stop() }
+    }
+
+    @Test
+    fun `a new service after the car was left unseen stops nothing the user started`() {
+        load(); getIn()
+        connection.detach() // the service ends while paused in the car
+        CarProvider.state = 0 // left, but Android holds the news until a service runs
+        source.value = PlaybackSource.Radio(news) // started at home, from the widget
+        playState.value = PlaybackState.Playing
+        connection.attach(service::onCarChecked)
+        settle()
+        assertEquals(PlaybackSource.Radio(news), source.value)
+        verify(exactly = 0) { wrapper.stop() }
+    }
+
+    @Test
+    fun `back in the car after leaving it, the setting decides again`() {
+        settings = AppSettings(carResume = CarResume.LAST_PLAYED)
+        last = LastPlayed.Channel("x:1")
+        load(); getIn()
+        car(false)
+        assertEquals(null, source.value)
+        getIn()
+        verify(exactly = 2) { wrapper.play(jazz) }
     }
 
     // ---- resume when asked to play with nothing loaded (beads_adagio-qz9) ---
