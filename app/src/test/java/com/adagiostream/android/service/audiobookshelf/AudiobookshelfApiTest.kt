@@ -269,6 +269,26 @@ class AudiobookshelfApiTest {
         )
     }
 
+    @Test
+    fun `book progress is read by item, and null when there is none`() = runTest {
+        server.enqueue(mockJson(200, """{"libraryItemId":"book1","currentTime":60.0,"lastUpdate":1700000000000}"""))
+        server.enqueue(mockJson(404, """{"error":"Not found"}"""))
+
+        assertEquals(1_700_000_000_000L, api.getProgress("book1", null)?.lastUpdate)
+        assertEquals("/api/me/progress/book1", server.takeRequest().url.encodedPath)
+        assertNull(api.getProgress("book1", null))
+    }
+
+    @Test
+    fun `progress throws on a server error`() = runTest {
+        server.enqueue(mockJson(503, "{}"))
+        try {
+            api.getProgress("book1", null)
+            fail("expected a ServerError")
+        } catch (_: AudiobookshelfApiException.ServerError) {
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Playback sessions
     // -------------------------------------------------------------------------

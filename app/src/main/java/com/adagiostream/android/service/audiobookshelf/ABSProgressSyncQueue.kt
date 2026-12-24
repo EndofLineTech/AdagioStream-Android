@@ -42,6 +42,8 @@ import javax.crypto.spec.SecretKeySpec
  *    server has. The rest wait: an account that is off, signed out or deleted loses nothing.
  *  - [flush] clears ONLY the exact snapshot it sent: entries enqueued while
  *    the batch request is in flight survive for the next flush.
+ *  - [flush] first reads the server's progress for each item and drops a place older than it: the server already has
+ *    later progress from another device (beads_adagio-u5bp, parity-d0a). A failed read keeps the place.
  *  - [pendingPosition] seeds resume so reconnecting never rewinds behind a
  *    position reached offline.
  *
@@ -568,15 +570,21 @@ class ABSProgressSyncQueue(
                 }
             }
             if (done.isEmpty()) return false
-            val batch = done.groupBy { it.libraryItemId to it.episodeId }.map { (_, places) -> places.max() }
-            api.batchUpdateProgress(batch)
+            // A place the server has newer progress for, from another device, is dropped, not sent (beads_adagio-u5bp).
+            // A failed read throws, as [hasItem] does: the flush stops and every place is kept.
+            val (batch, older) = done.groupBy { it.libraryItemId to it.episodeId }.map { (_, places) -> places.max() }
+                .partition { place -> (api.getProgress(place.libraryItemId, place.episodeId)?.lastUpdate ?: 0) <= place.lastUpdate }
+            if (batch.isNotEmpty()) api.batchUpdateProgress(batch)
+            if (older.isNotEmpty()) {
+                DebugLogger.log("Audiobook places: ${older.size} dropped, the server has newer progress", DebugLogger.Category.PLAYER)
+            }
             synchronized(lock) {
                 // Also under the account as stored by now: its address may have been edited meanwhile (beads_adagio-h0fp).
                 val asStored = current(account)
                 batch.filterNot { it.fromBeforeDeletion }.forEach { place ->
                     listOf(account, asStored).forEach { noteSent(place.copy(owner = owner(it, place.libraryItemId))) }
                 }
-                // Whoever owns them by now, see [accountEdited].
+                // Whoever owns them by now, see [accountEdited]. Those of [older] too: the server has newer ones.
                 val sentPlaces = done.map { it.copy(owner = null) }.toSet()
                 pending = pending.filterNot { it.copy(owner = null) in sentPlaces }
                 persist()

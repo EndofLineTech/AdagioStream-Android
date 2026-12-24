@@ -56,6 +56,7 @@ class ABSProgressSyncQueueTest {
     private fun server(vararg items: String = arrayOf("book1", "book2", "pod1")) = mockk<AudiobookshelfApi> {
         coEvery { hasItem(any()) } answers { firstArg<String>() in items }
         coEvery { getMe() } returns AbsUser()
+        coEvery { getProgress(any(), any()) } returns null
         coEvery { batchUpdateProgress(any()) } answers {
             sent = firstArg()
             batches += sent
@@ -163,6 +164,86 @@ class ABSProgressSyncQueueTest {
         // Only the SENT snapshot was cleared — the in-flight enqueue survives.
         assertEquals(30.0, queue.pendingPosition(ann, "book1")!!, 1e-9)
         assertEquals(1, queue.snapshot().size)
+    }
+
+    // ---- newer progress from another device (beads_adagio-u5bp) -----------
+
+    private fun progress(lastUpdate: Long) = AbsMediaProgress(currentTime = 900.0, lastUpdate = lastUpdate)
+
+    @Test
+    fun `a queued place is dropped, not sent, when the server has newer progress`() = runTest {
+        val queue = queue()
+        queue.enqueue(update("book1", 10.0, 1_000), ann)
+        queue.enqueue(update("book2", 20.0, 1_000), ann)
+        val api = server()
+        coEvery { api.getProgress("book1", null) } returns progress(lastUpdate = 1_001)
+        coEvery { api.getProgress("book2", null) } returns progress(lastUpdate = 999)
+
+        assertTrue(queue.flush(api, ann))
+        assertEquals(listOf("book2"), sent.map { it.libraryItemId })
+        assertTrue(queue.isEmpty)
+        assertNull("resume takes the server's newer place", queue.pendingPosition(ann, "book1"))
+    }
+
+    @Test
+    fun `nothing is sent when the server has newer progress for every place`() = runTest {
+        val queue = queue()
+        queue.enqueue(update("book1", 10.0, 1_000), ann)
+        val api = server()
+        coEvery { api.getProgress("book1", null) } returns progress(lastUpdate = 5_000)
+
+        assertTrue(queue.flush(api, ann))
+        coVerify(exactly = 0) { api.batchUpdateProgress(any()) }
+        assertFalse(queueFile().exists())
+    }
+
+    @Test
+    fun `a place is sent when the server has no progress, the same time, or no time`() = runTest {
+        val queue = queue()
+        queue.enqueue(update("book1", 10.0, 1_000), ann)
+        queue.enqueue(update("book2", 20.0, 1_000), ann)
+        queue.enqueue(update("pod1", 30.0, 1_000, episodeId = "ep1"), ann)
+        val api = server()
+        coEvery { api.getProgress("book2", null) } returns progress(lastUpdate = 1_000)
+        coEvery { api.getProgress("pod1", "ep1") } returns AbsMediaProgress(currentTime = 900.0)
+
+        assertTrue(queue.flush(api, ann))
+        assertEquals(setOf("book1", "book2", "pod1"), sent.map { it.libraryItemId }.toSet())
+        coVerify(exactly = 1) { api.getProgress("pod1", "ep1") }
+    }
+
+    @Test
+    fun `a place is kept, not dropped, when its progress can't be read`() = runTest {
+        for (failure in listOf(AudiobookshelfApiException.ServerError(503), java.io.IOException("offline"))) {
+            queueFile().delete()
+            sent = emptyList()
+            val queue = queue()
+            queue.enqueue(update("book1", 10.0, 1_000), ann)
+            val api = server()
+            coEvery { api.getProgress(any(), any()) } throws failure
+
+            assertFalse(queue.flush(api, ann))
+            assertEquals(emptyList<Any>(), sent)
+            assertEquals(10.0, queue().pendingPosition(ann, "book1")!!, 0.0)
+
+            coEvery { api.getProgress(any(), any()) } returns null
+            assertTrue(queue.flush(api, ann))
+            assertEquals(10.0, sent.single().currentTime, 0.0)
+        }
+    }
+
+    @Test
+    fun `a place enqueued while its progress is read survives the drop`() = runTest {
+        val queue = queue()
+        queue.enqueue(update("book1", 10.0, 1_000), ann)
+        val api = server()
+        coEvery { api.getProgress("book1", null) } answers {
+            queue.enqueue(update("book1", 30.0, 9_000), ann)
+            progress(lastUpdate = 5_000)
+        }
+
+        assertTrue(queue.flush(api, ann))
+        assertEquals(30.0, queue.pendingPosition(ann, "book1")!!, 0.0)
     }
 
     @Test

@@ -206,6 +206,7 @@ class AudiobookPlaybackCoordinatorTest {
         coEvery { api.batchUpdateProgress(any()) } returns Unit
         coEvery { api.getItem(any()) } answers { AbsLibraryItem(id = firstArg()) }
         coEvery { api.hasItem(any()) } returns true
+        coEvery { api.getProgress(any(), any()) } returns null
         every { api.resolveContentUrl(any()) } answers {
             ("https://abs.example" + firstArg<String>() + "?token=x").toHttpUrl()
         }
@@ -297,6 +298,18 @@ class AudiobookPlaybackCoordinatorTest {
         val play = player.lastPlay!!
         assertTrue(play.url.contains("/hls/file1.m4b"))
         assertEquals(100_000L, play.startPositionMs) // 200s global = 100s into file 1
+    }
+
+    @Test
+    fun `a queued place older than the server's progress is dropped and resume takes the server's`() = runTest {
+        queue.enqueue(AbsProgressUpdate.of("book1", currentTime = 200.0, duration = 400.0, lastUpdate = 1L), account)
+        coEvery { api.getProgress("book1", null) } returns AbsMediaProgress(currentTime = 50.0, lastUpdate = 2L)
+        coEvery { api.openPlaybackSession(any(), any(), any(), any()) } returns session(currentTime = 50.0)
+
+        coordinator().playAudiobook(account, "book1")
+        coVerify(exactly = 0) { api.batchUpdateProgress(any()) }
+        assertTrue(queue.isEmpty)
+        assertEquals(50_000L, player.lastPlay!!.startPositionMs)
     }
 
     @Test
