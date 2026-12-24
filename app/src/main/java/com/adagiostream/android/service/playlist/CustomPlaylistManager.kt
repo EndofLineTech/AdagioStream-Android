@@ -290,6 +290,14 @@ class CustomPlaylistManager @Inject constructor(
         const val GONE_ERROR = "That playlist or group no longer exists."
 
         /**
+         * Whether a stream address in [m3u], a file from [exportAsM3U], holds a login (user info, an Xtream
+         * `/live/<user>/<pass>` path, a `username=`/`password=` query): whatever [UrlSanitizer.redact] would hide
+         * (parity-ycn).
+         */
+        fun m3uHoldsLogin(m3u: String): Boolean =
+            m3u.lineSequence().filter { it.isNotBlank() && !it.startsWith("#") }.any { UrlSanitizer.redact(it) != it }
+
+        /**
          * Builds before tkxx could name a shared stream `user:pass@host` (beads_adagio-t1vs, iOS j43s). Such a name
          * gets the one a share gets now; only the name changes, and a second run changes nothing. For every reader of
          * the stored playlists: the manager's read, and Export My Data's. Not an entry that is one of the old

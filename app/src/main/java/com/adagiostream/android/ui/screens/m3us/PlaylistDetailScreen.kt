@@ -53,6 +53,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.adagiostream.android.model.CustomPlaylistEntry
 import com.adagiostream.android.model.CustomPlaylistGroup
+import com.adagiostream.android.service.playlist.CustomPlaylistManager
 import com.adagiostream.android.ui.components.RetryableAsyncImage
 import com.adagiostream.android.ui.screens.accounts.AccountsErrorText
 import com.adagiostream.android.util.UrlSanitizer
@@ -83,6 +84,16 @@ fun PlaylistDetailScreen(
     val renameGroupTarget = currentPlaylist.groups.find { it.id == renameGroupTargetId }
     // While a dialog that saves is open, its failure shows in it alone (z1na).
     val shownError = saveError.takeIf { !showAddGroupDialog && addEntryToGroup == null && renameGroupTarget == null }
+    // A file with a login goes to another app only after Share here (parity-ycn).
+    var showShareLoginsDialog by rememberSaveable { mutableStateOf(false) }
+    fun share(m3u: String) {
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "audio/x-mpegurl"
+            putExtra(Intent.EXTRA_TEXT, m3u)
+            putExtra(Intent.EXTRA_SUBJECT, "${currentPlaylist.name}.m3u")
+        }
+        context.startActivity(Intent.createChooser(shareIntent, "Share Playlist"))
+    }
 
     Scaffold(
         topBar = {
@@ -98,13 +109,9 @@ fun PlaylistDetailScreen(
                         Icon(Icons.Default.CreateNewFolder, contentDescription = "Add group")
                     }
                     IconButton(onClick = {
+                        // The file checked is the one shared, so none with a login gets past the dialog.
                         val m3u = viewModel.exportAsM3U()
-                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "audio/x-mpegurl"
-                            putExtra(Intent.EXTRA_TEXT, m3u)
-                            putExtra(Intent.EXTRA_SUBJECT, "${currentPlaylist.name}.m3u")
-                        }
-                        context.startActivity(Intent.createChooser(shareIntent, "Share Playlist"))
+                        if (CustomPlaylistManager.m3uHoldsLogin(m3u)) showShareLoginsDialog = true else share(m3u)
                     }) {
                         Icon(Icons.Default.Share, contentDescription = "Share as M3U")
                     }
@@ -180,6 +187,23 @@ fun PlaylistDetailScreen(
             confirmText = "Rename",
             onConfirm = { name -> viewModel.renameGroup(group.id, name) },
             onDismiss = { renameGroupTargetId = null },
+        )
+    }
+
+    if (showShareLoginsDialog) {
+        AlertDialog(
+            onDismissRequest = { showShareLoginsDialog = false },
+            title = { Text("Share with Logins?") },
+            text = { Text("This file includes your login for these streams. Only share it with people you trust.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showShareLoginsDialog = false
+                    share(viewModel.exportAsM3U())
+                }) { Text("Share") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showShareLoginsDialog = false }) { Text("Cancel") }
+            },
         )
     }
 
