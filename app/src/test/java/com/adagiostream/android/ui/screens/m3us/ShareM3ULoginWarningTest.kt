@@ -34,8 +34,8 @@ class ShareM3ULoginWarningTest {
     @get:Rule
     val compose = createComposeRule()
 
-    private fun show(vararg urls: String) {
-        val entries = urls.map { CustomPlaylistEntry(name = "Station", streamURL = it) }
+    private fun show(vararg urls: String, logo: String? = null) {
+        val entries = urls.map { CustomPlaylistEntry(name = "Station", streamURL = it, logoURL = logo) }
         val playlist = CustomPlaylist(name = "Mine", groups = listOf(CustomPlaylistGroup(name = "Radio", entries = entries)))
         val manager = CustomPlaylistManager(
             mockk<PersistenceService> {
@@ -85,6 +85,13 @@ class ShareM3ULoginWarningTest {
 
     @Test
     fun queryLogin_warns() = assertWarnsBeforeSharing("http://iptv.example/get.php?username=bob&password=s3cret")
+
+    @Test
+    fun logoLogin_warns() {
+        show("https://radio.example/stream.mp3", logo = "https://cdn.example/logo.png?token=abc123")
+        assertWarning()
+        assertNull(started())
+    }
 
     @Test
     fun cancel_sharesNothing() {

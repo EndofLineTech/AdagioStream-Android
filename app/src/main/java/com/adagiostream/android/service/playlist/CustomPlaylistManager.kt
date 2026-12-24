@@ -290,12 +290,12 @@ class CustomPlaylistManager @Inject constructor(
         const val GONE_ERROR = "That playlist or group no longer exists."
 
         /**
-         * Whether a stream address in [m3u], a file from [exportAsM3U], holds a login (user info, an Xtream
-         * `/live/<user>/<pass>` path, a `username=`/`password=` query): whatever [UrlSanitizer.redact] would hide
-         * (parity-ycn).
+         * Whether any line of [m3u], a file from [exportAsM3U], holds a login (user info, an Xtream
+         * `/live/<user>/<pass>` path, a login query): whatever [UrlSanitizer.redact] would hide. `#EXTINF` lines too,
+         * as a logo address or a name can hold one (parity-ycn).
          */
         fun m3uHoldsLogin(m3u: String): Boolean =
-            m3u.lineSequence().filter { it.isNotBlank() && !it.startsWith("#") }.any { UrlSanitizer.redact(it) != it }
+            m3u.lineSequence().filter { it.isNotBlank() }.any { UrlSanitizer.redact(it) != it }
 
         /**
          * Builds before tkxx could name a shared stream `user:pass@host` (beads_adagio-t1vs, iOS j43s). Such a name
