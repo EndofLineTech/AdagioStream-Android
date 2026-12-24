@@ -106,6 +106,10 @@ class FavoritesByAccountTest {
             }
             // An account whose server is down.
             if (request.url.encodedPath.startsWith("/down/")) return MockResponse.Builder().code(500).build()
+            // An account whose server answers no channels (an outage that reads as none).
+            if (request.url.encodedPath.startsWith("/empty/") && request.url.queryParameter("action") != null) {
+                return MockResponse.Builder().code(200).body("[]").build()
+            }
             return when (request.url.queryParameter("action")) {
                 "get_live_streams" -> MockResponse.Builder().code(200).body(
                     """[{"stream_id":1,"name":"One","category_id":"1"},{"stream_id":2,"name":"Two","category_id":"1"}]""",
@@ -683,5 +687,63 @@ class FavoritesByAccountTest {
 
         assertEquals(listOf("s1"), stored.map(::favoriteId))
         assertEquals(setOf("s1"), manager.starred(playlists))
+    }
+
+    /** c5nz: the launch that matches an old favourite also renames the entry it kept its login name for. */
+    @Test
+    fun `an entry kept for its old favourite is renamed in the launch that matches it`() = runTest {
+        for (converted in listOf(false, true)) {
+            needsConversion = !converted
+            stored = if (converted) listOf("old:0") else listOf(sharedOldKey)
+            keptCopy = if (converted) listOf(sharedOldKey) else emptyList()
+            accounts = listOf(xtream("a"))
+            val onDisk = mutableListOf(inPlaylist(shared("s1")))
+            val playlists = realPlaylists(onDisk)
+            val manager = managerWith(playlists)
+            manager.awaitInitialLoad()
+
+            assertEquals("converted=$converted", listOf("s1"), stored.map(::favoriteId))
+            assertEquals("example.com", onDisk.last().single().groups.single().entries.single().name)
+            assertEquals("example.com", playlists.playlists.value.single().groups.single().entries.single().name)
+            assertEquals(setOf("s1"), manager.starred(playlists))
+            assertNoLogin(stored)
+        }
+    }
+
+    /**
+     * 9f2j by design: an old favourite that matches no channel is never dropped, also when its account loaded and
+     * when another account shares its server.
+     */
+    @Test
+    fun `an old favourite no channel has is kept, also with two accounts on one server`() = runTest {
+        for (accountsHere in listOf(listOf(xtream("a")), listOf(xtream("a"), xtream("b", login = "u2")))) {
+            needsConversion = true
+            stored = listOf(oldKey("Old Name", 1))
+            keptCopy = emptyList()
+            accounts = accountsHere
+            manager().awaitInitialLoad()
+
+            assertEquals("accounts=${accountsHere.map { it.id }}", listOf("old:0"), stored)
+        }
+    }
+
+    /** 9f2j by design: an account that loads no channels (an outage can read as none) keeps its old favourites. */
+    @Test
+    fun `an Xtream account loading no channels keeps its old favourite`() = runTest {
+        accounts = listOf(Account("e", "E", AccountType.XtreamCodes("${host()}/empty", user, password)))
+        stored = listOf("One|${host()}/empty/live/$user/$password/1.ts")
+        manager().awaitInitialLoad()
+
+        assertEquals(listOf("old:0"), stored)
+    }
+
+    /** 9f2j by design, with 1wr: a deleted account's old favourite stays for when it is added again, also on a shared server. */
+    @Test
+    fun `a deleted account's old favourite is kept`() = runTest {
+        accounts = listOf(xtream("a"))
+        stored = listOf("One|http://gone.example/live/$user/$password/1.ts", "One|${host()}/live/other/other-made-up-pw/1.ts")
+        manager().awaitInitialLoad()
+
+        assertEquals(listOf("old:0", "old:1"), stored)
     }
 }

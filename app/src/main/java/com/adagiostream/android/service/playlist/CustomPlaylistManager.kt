@@ -107,6 +107,9 @@ class CustomPlaylistManager @Inject constructor(
             }
     }
 
+    /** Renames what the last read kept for an old favourite, once the favourites are matched (c5nz). */
+    suspend fun renameLoginNames() = mutex.withLock { if (!unread) read() }
+
     fun retryLoad() {
         if (!_isLoaded.value) return
         loadPlaylists()

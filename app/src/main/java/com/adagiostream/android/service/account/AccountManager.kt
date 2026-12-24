@@ -1097,8 +1097,9 @@ class AccountManager @Inject constructor(
      * beads_adagio-bxtw: favourites saved by `name|stream address` are stored by channel ID instead, and old ones
      * not matched yet ([matchOldFavorites]) are matched again, once every account's channels ([providerChannels],
      * also of those that are off) and the playlists have loaded. An account that [failed] to load doesn't hold that
-     * up (beads_adagio-cahj): only what could be its channel waits for it. A failure is only logged: tried at the next
-     * load.
+     * up (beads_adagio-cahj): only what could be its channel waits for it. An old one never goes: not matched, it
+     * stays hidden (9f2j by design). When the favourites changed, the playlists are renamed again (c5nz). A failure is
+     * only logged: tried at the next load.
      */
     private suspend fun convertFavorites(generation: Long, providerChannels: List<Channel>, failed: List<Account>) = savedListsMutex.withLock {
         if (generation != channelLoadGeneration.get() || favoritesUnread || accountsUnreadable != null) return@withLock
@@ -1111,6 +1112,7 @@ class AccountManager @Inject constructor(
             sourceKey(copy)?.let { id -> byId[id]?.also { copyKeys.getOrPut(id) { HashSet() } += oldKeys(copy) } ?: copy.copy(id = id) } ?: copy
         }
         val unsure = mayBeOf(failed)
+        var idsChanged = false
         try {
             if (favoritesByAddress) {
                 val ids = withContext(Dispatchers.Default) {
@@ -1119,6 +1121,7 @@ class AccountManager @Inject constructor(
                 val stored = persistenceService.convertFavorites(ids)
                 favoritesByAddress = false
                 setFavorites(stored)
+                idsChanged = true
             } else {
                 var ids: List<String> = favoriteIds
                 if (ids.any { oldFavoriteIndex(it) != null }) {
@@ -1129,8 +1132,11 @@ class AccountManager @Inject constructor(
                 if (ids != favoriteIds) {
                     persistenceService.saveFavoriteIds(ids)
                     setFavorites(ids)
+                    idsChanged = true
                 }
             }
+            // c5nz: entries kept for old favourites matched now get their new names, not at the next launch.
+            if (idsChanged) customPlaylistManager.renameLoginNames()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
