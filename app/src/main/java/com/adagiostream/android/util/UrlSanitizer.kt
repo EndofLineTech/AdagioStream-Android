@@ -482,9 +482,14 @@ object UrlSanitizer {
     /** The longest URL taken from a share: 8 KB, about what servers accept, and small enough to keep in saved state. */
     const val MAX_SHARED_URL_LENGTH = 8192
 
-    fun sharedStreamUrl(text: String): String? =
-        text.split(Regex("(?U)\\s+")).filter { it.length <= MAX_SHARED_URL_LENGTH && isSharableStreamUrl(it) }
-            .distinct().singleOrNull()?.takeIf(::hasDigitPort)
+    fun sharedStreamUrl(text: String): String? = sharedStreamUrls(text).singleOrNull()?.takeIf(::hasDigitPort)
+
+    /** Each stream URL in a share, once: more than one and the share can't say which was meant (4uvu). */
+    fun sharedStreamUrls(text: String): List<String> =
+        sharedWords(text).filter { it.length <= MAX_SHARED_URL_LENGTH && isSharableStreamUrl(it) }.distinct()
+
+    /** A share's text split on blanks, as [sharedStreamUrl] reads it. */
+    fun sharedWords(text: String): List<String> = text.split(Regex("(?U)\\s+")).filter { it.isNotEmpty() }
 
     /**
      * Whether [url]'s port, if any, is digits, as a URL parser reads it: the authority ends at the first `/ ? #` and

@@ -64,29 +64,32 @@ class ShareReceiverActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
-        val url = sharedUrl(intent)
+        val text = sharedText(intent)
+        val url = UrlSanitizer.sharedStreamUrl(text)
+        val several = UrlSanitizer.sharedStreamUrls(text).size > 1
         setContent {
             AdagioStreamTheme {
-                if (url == null) {
+                if (several) {
                     NothingToSaveDialog(onDismiss = ::finish)
                 } else {
-                    ShareReceiverScreen(url = url, playlistManager = playlistManager, onDone = ::finish)
+                    // No link: the screen with nothing to save and a hint, as iOS disables Post (parity-2gs).
+                    ShareReceiverScreen(
+                        url = url,
+                        playlistManager = playlistManager,
+                        onDone = ::finish,
+                        name = url?.let { sharedStreamName(text, it) }.orEmpty(),
+                    )
                 }
             }
         }
     }
 }
 
-/**
- * The one stream URL in a share, words around it and all (b9s8). Read as a CharSequence, as rich text (a Spanned)
- * is null to getStringExtra.
- */
-internal fun sharedUrl(intent: Intent?): String? {
-    if (intent?.action != Intent.ACTION_SEND) return null
-    return intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.let(UrlSanitizer::sharedStreamUrl)
-}
+/** A share's text, or "" for anything else. Read as a CharSequence, as rich text (a Spanned) is null to getStringExtra. */
+internal fun sharedText(intent: Intent?): String =
+    if (intent?.action == Intent.ACTION_SEND) intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty() else ""
 
-/** iOS's share extension alert, word for word (uxb.6), for a share with no link in it, or more than one. */
+/** iOS's share extension alert, word for word (uxb.6), for a share with more than one link (parity-2gs). */
 @Composable
 internal fun NothingToSaveDialog(onDismiss: () -> Unit) {
     AlertDialog(
@@ -97,18 +100,22 @@ internal fun NothingToSaveDialog(onDismiss: () -> Unit) {
     )
 }
 
+/** Shown on the share screen when the share has no stream link; iOS has no copy for this yet (parity-2gs). */
+internal const val NO_LINK_HINT = "No stream link found. Share a link to a stream to save it."
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ShareReceiverScreen(
-    url: String,
+    url: String?,
     playlistManager: CustomPlaylistManager,
     onDone: () -> Unit,
+    name: String = url?.let(::defaultStreamName).orEmpty(),
 ) {
     val playlists by playlistManager.playlists.collectAsStateWithLifecycle()
     // Saveable, so a rotation keeps the screen as it was (b9s8). The playlist by id, read from the stored list.
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     val selectedPlaylist = playlists.find { it.id == selectedId }
-    var streamName by rememberSaveable { mutableStateOf(defaultStreamName(url)) }
+    var streamName by rememberSaveable { mutableStateOf(name) }
     var showCreatePlaylist by rememberSaveable { mutableStateOf(false) }
     var showCreateGroup by rememberSaveable { mutableStateOf(false) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
@@ -116,11 +123,13 @@ internal fun ShareReceiverScreen(
     // this screen's scope, so a rotation mid-save drops it and the screen stays open. Hoist it into a ViewModel if
     // that is ever seen.
     var busy by remember { mutableStateOf(false) }
+    // No link, nothing to save: every pick is off (parity-2gs).
+    val locked = busy || url == null
     val scope = rememberCoroutineScope()
     /** Goes on only once [save] is stored; else says so and stays (b9s8, deuc.2). */
     fun whenSaved(save: () -> Deferred<String?>, then: () -> Unit) {
         // Two taps in one frame, before the list is redrawn as disabled (z1na).
-        if (busy) return
+        if (busy || url == null) return
         busy = true
         error = null
         scope.launch {
@@ -130,7 +139,7 @@ internal fun ShareReceiverScreen(
             if (error == null) then()
         }
     }
-    fun entry() = CustomPlaylistEntry(name = sharedEntryName(streamName, url), streamURL = url)
+    fun entry() = CustomPlaylistEntry(name = sharedEntryName(streamName, url!!), streamURL = url)
 
     Scaffold(
         topBar = {
@@ -153,8 +162,13 @@ internal fun ShareReceiverScreen(
                 onValueChange = { streamName = it.take(MAX_STREAM_NAME_LENGTH) },
                 label = { Text("Stream name") },
                 singleLine = true,
+                enabled = url != null,
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (url == null) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(NO_LINK_HINT, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             // The host alone: a login can be anywhere else in the address (tkxx).
             UrlSanitizer.host(url)?.let { host ->
                 Spacer(modifier = Modifier.height(4.dp))
@@ -184,7 +198,7 @@ internal fun ShareReceiverScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(enabled = !busy) { selectedId = p.id }
+                                .clickable(enabled = !locked) { selectedId = p.id }
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -197,7 +211,7 @@ internal fun ShareReceiverScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(enabled = !busy) { showCreatePlaylist = true }
+                                .clickable(enabled = !locked) { showCreatePlaylist = true }
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -209,7 +223,7 @@ internal fun ShareReceiverScreen(
                 }
             } else {
                 Text("Select group in \"${playlist.name}\":", style = MaterialTheme.typography.labelMedium)
-                TextButton(onClick = { selectedId = null }, enabled = !busy) {
+                TextButton(onClick = { selectedId = null }, enabled = !locked) {
                     Text("< Back", modifier = Modifier.semantics { contentDescription = "Back to playlists" })
                 }
                 LazyColumn {
@@ -217,7 +231,7 @@ internal fun ShareReceiverScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(enabled = !busy) {
+                                .clickable(enabled = !locked) {
                                     whenSaved({ playlistManager.addEntry(entry(), group.id, playlist.id) }, onDone)
                                 }
                                 .padding(12.dp),
@@ -232,7 +246,7 @@ internal fun ShareReceiverScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(enabled = !busy) { showCreateGroup = true }
+                                .clickable(enabled = !locked) { showCreateGroup = true }
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -295,6 +309,21 @@ internal const val MAX_STREAM_NAME_LENGTH = 200
 
 /** The name a shared stream starts with: its host alone, as a login can be anywhere else in the address (tkxx). */
 internal fun defaultStreamName(url: String): String = (UrlSanitizer.host(url) ?: "Shared Stream").take(MAX_STREAM_NAME_LENGTH)
+
+/**
+ * The name a shared stream starts with: the words shared around [url], without it, else as [defaultStreamName]. As
+ * iOS contentText (parity-2gs). Words holding any piece of the link's address or login (Xtream's is in its path or
+ * query) count as none, and any other login in them is hidden.
+ * ponytail: every piece of 4+ characters counts, so `live` from an Xtream path sends `live jazz` to the host; safe side.
+ */
+internal fun sharedStreamName(text: String, url: String): String {
+    val words = UrlSanitizer.sharedWords(text).filter { it != url }.joinToString(" ")
+    val pieces = url.substringAfter("://", "").split('/', '?', '&', '=', '#', ':', '@') +
+        CustomPlaylistManager.logins(url).flatMap { listOf(it.substringBefore(':'), it.substringAfter(':', "")) }
+    val clean = UrlSanitizer.logCleaner(pieces + pieces.map(CustomPlaylistManager::decoded))
+    return words.takeIf { clean(it) == it }?.let { usableName(it, url) }?.let(UrlSanitizer::redact)
+        ?.take(MAX_STREAM_NAME_LENGTH) ?: defaultStreamName(url)
+}
 
 /**
  * The name a shared stream is saved with: the typed name, trimmed, else its host, else "Shared Stream" (l5g). Typed

@@ -108,4 +108,44 @@ class ShareReceiverNameTest {
             "2001:db8::1" to "http://[2001:db8::1]:8000/x",
         )) assertEquals(url, typed, sharedEntryName(typed, url))
     }
+
+    @Test
+    fun `the words around a shared link name it, trimmed and without the link (4uvu)`() {
+        val url = "http://h.example/x"
+        for ((text, expected) in listOf(
+            "  Jazz FM  $url \n" to "Jazz FM",
+            "$url Jazz FM" to "Jazz FM",
+            "Listen to\nJazz FM $url\n\nnow" to "Listen to Jazz FM now",
+            "Jazz $url $url" to "Jazz",
+        )) assertEquals(text, expected, sharedStreamName(text, url))
+    }
+
+    @Test
+    fun `a shared link with no words around it keeps the host, else the plain name (4uvu)`() {
+        assertEquals("h.example", sharedStreamName("  http://h.example/x\n", "http://h.example/x"))
+        assertEquals("Shared Stream", sharedStreamName("rtsp://alice:s3cret@/stream", "rtsp://alice:s3cret@/stream"))
+    }
+
+    @Test
+    fun `words around a shared link never name it with a login (4uvu)`() {
+        val url = "http://alice:s3cret@h.example:8080/live/12.ts?token=t0k3n9"
+        for (words in listOf("alice", "S3CRET radio", "Jazz t0k3n9", "/live/12.ts", "alice:s3cret@h.example")) {
+            assertEquals(words, "h.example", sharedStreamName("$words $url", url))
+        }
+        // Xtream: the login is in the path, and in the query of get.php.
+        for (xtream in listOf("http://h.example:8080/live/alice/s3cret/12.ts", "http://h.example/get.php?username=alice&password=s3cret")) {
+            for (words in listOf("alice radio", "Jazz s3cret", "Jazz s3cret!")) {
+                assertEquals("$xtream $words", "h.example", sharedStreamName("$words $xtream", xtream))
+            }
+            assertEquals(xtream, "Jazz FM", sharedStreamName("Jazz FM $xtream", xtream))
+        }
+        // Another app's login in the words is hidden too, as names are elsewhere.
+        val name = sharedStreamName("Jazz password=hunter2 http://h.example/x", "http://h.example/x")
+        assertEquals(false, name.contains("hunter2"))
+    }
+
+    @Test
+    fun `a shared name is no longer than a name may be (4uvu)`() {
+        assertEquals(MAX_STREAM_NAME_LENGTH, sharedStreamName("n".repeat(5_000) + " http://h.example/x", "http://h.example/x").length)
+    }
 }

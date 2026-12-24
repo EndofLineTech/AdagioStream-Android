@@ -1215,6 +1215,13 @@ class UrlSanitizerTest {
     }
 
     @Test
+    fun `sharedStreamUrls lists each link once, so several can be told from none (4uvu)`() {
+        assertEquals(listOf("http://h/a", "rtmp://h/b"), UrlSanitizer.sharedStreamUrls("Jazz http://h/a http://h/a or rtmp://h/b"))
+        assertEquals(listOf("http://h/a"), UrlSanitizer.sharedStreamUrls("Jazz http://h/a"))
+        assertEquals(emptyList<String>(), UrlSanitizer.sharedStreamUrls("Jazz, no link"))
+    }
+
+    @Test
     fun `sharedStreamUrl takes the same URL shared twice, and refuses one too long to keep (PR 117)`() {
         assertEquals("http://h/a", UrlSanitizer.sharedStreamUrl("http://h/a Jazz http://h/a"))
         val longest = "http://h/" + "a".repeat(UrlSanitizer.MAX_SHARED_URL_LENGTH - 9)
