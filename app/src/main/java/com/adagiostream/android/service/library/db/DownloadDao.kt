@@ -65,7 +65,7 @@ interface DownloadDao {
         localPath: String?,
         error: String?,
         updatedAt: Long,
-    )
+    ): Int
 
     @Query("DELETE FROM downloads WHERE id = :id")
     suspend fun deleteById(id: String)

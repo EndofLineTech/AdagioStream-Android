@@ -21,6 +21,7 @@ import com.adagiostream.android.model.TextSizeMode
 import com.adagiostream.android.service.account.AccountManager
 import com.adagiostream.android.service.audiobookshelf.ABSProgressSyncQueue
 import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
+import com.adagiostream.android.service.download.AudiobookDownloadManager
 import com.adagiostream.android.service.audiobookshelf.PodcastEpisodeEndBehavior
 import com.adagiostream.android.service.audiobookshelf.PodcastEpisodeOrder
 import com.adagiostream.android.service.download.DownloadManager
@@ -69,6 +70,7 @@ class SettingsViewModel @Inject constructor(
     private val musicLibraryRepository: MusicLibraryRepository,
     private val progressQueue: ABSProgressSyncQueue,
     private val books: AudiobookPlaybackCoordinator,
+    private val audiobookDownloads: AudiobookDownloadManager,
     private val imageLoader: coil3.ImageLoader,
 ) : ViewModel() {
 
@@ -590,15 +592,24 @@ class SettingsViewModel @Inject constructor(
             // Left to the player's stop, that is read later on another thread (beads_adagio-wewf).
             books.stop()
             vlcPlayerWrapper.stop()
+            // While the accounts are there; best-effort, the places are deleted either way (beads_adagio-awjr).
+            try {
+                books.sendQueuedPlaces(accountManager.accounts.value)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+            }
             // E6: also clear the Navidrome cache DB + downloaded files (delete-all path).
             val steps = listOf<suspend () -> Unit>(
                 // Before the cache folder is emptied under it: Coil keeps its own list of what it has (beads_adagio-ycic).
                 { withContext(Dispatchers.IO) { imageLoader.memoryCache?.clear(); imageLoader.diskCache?.clear() } },
-                accountManager::deleteAllData,
+                // Music, books and episodes (parity-t68.37), their work stopped before the account manager empties
+                // their folders with what no row names.
+                audiobookDownloads::deleteAll,
                 downloadManager::deleteAll,
+                accountManager::deleteAllData,
                 musicLibraryRepository::clearLibraryCache,
                 { withContext(Dispatchers.IO) { progressQueue.deleteAll() } },
-                // The downloads themselves stay: parity-t68.37.
                 books::deletePlaces,
             )
             // Each one, also when another fails.

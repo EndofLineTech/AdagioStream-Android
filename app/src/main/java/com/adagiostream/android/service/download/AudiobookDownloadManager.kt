@@ -243,9 +243,14 @@ class AudiobookDownloadManager @Inject constructor(
     // beads_adagio-295: otherwise its rows stay QUEUED forever with no account to drain them.
     // NonCancellable like cancelAndRemove (review M1): the account is already gone, a half-done loop strands rows.
     // IO: callers (AccountsViewModel) run on Main and files.delete blocks.
-    override suspend fun deleteAllForAccount(accountId: String) = withContext(NonCancellable + Dispatchers.IO) {
-        dao.getAll().filter { it.accountId == accountId }.forEach { row ->
-            queue.cancelAndRemove(row.id, accountId) { removeAudiobookDownload(row.id, accountId, dao, fileStore) }
+    override suspend fun deleteAllForAccount(accountId: String) = deleteWhere { it.accountId == accountId }
+
+    /** Delete All My Data (beads_adagio-awjr): every account's books and episodes, in flight too. */
+    suspend fun deleteAll() = deleteWhere { true }
+
+    private suspend fun deleteWhere(which: (AudiobookDownloadEntity) -> Boolean) = withContext(NonCancellable + Dispatchers.IO) {
+        dao.getAll().filter(which).forEach { row ->
+            queue.cancelAndRemove(row.id, row.accountId) { removeAudiobookDownload(row.id, row.accountId, dao, fileStore) }
         }
     }
 

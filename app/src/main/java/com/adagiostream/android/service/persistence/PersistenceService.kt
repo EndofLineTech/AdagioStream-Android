@@ -10,6 +10,7 @@ import com.adagiostream.android.util.UrlSanitizer
 import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.model.LovedTrack
+import com.adagiostream.android.service.download.downloadRoots
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -795,6 +796,7 @@ class PersistenceService(
             lastPlayedFile,
             lastPlayedPositionFile,
             customPlaylistsFile,
+            deviceIdFile,
         )
         files.forEach { file ->
             if (file.exists()) {
@@ -822,7 +824,10 @@ class PersistenceService(
         val copies = context.noBackupFilesDir.listFiles().orEmpty()
             .filter { it.name.endsWith(SafeFiles.TEMPORARY) || it.name.endsWith(SafeFiles.UNREADABLE) }
         copies.forEach { it.delete() }
-        val left = (files + copies).any { it.exists() }
+        // Downloads (beads_adagio-awjr): also partial files and those no row names. Book transfers are stopped before;
+        // a music transfer still unwinding deletes what it writes after this once it finds its row gone (TrackDownloader).
+        val downloads = downloadRoots(context).onEach { it.deleteRecursively() }
+        val left = (files + copies + downloads).any { it.exists() }
 
         // A key that no longer works would keep new accounts from being saved.
         runCatching { keyStore.deleteEntry(KEYSTORE_ALIAS) }

@@ -423,6 +423,22 @@ class SafeStorageTest {
         assertFalse(stuck.exists())
     }
 
+    // beads_adagio-awjr: downloads too, in both folders, also partial files no row names; and the device id.
+    @Test
+    fun `delete all data removes the downloads folders and the device id`() = runTest {
+        service.deviceId()
+        val external = context.getExternalFilesDir(android.os.Environment.DIRECTORY_MUSIC)!!
+        val left = listOf(
+            File(external, "downloads/track1.mp3"),
+            File(context.filesDir, "downloads/abs_old_book1_9.m4b"),
+        ).onEach { it.parentFile!!.mkdirs(); it.writeText("x") }
+
+        service.deleteAllData()
+
+        assertFalse(File(context.filesDir, "device_id.txt").exists())
+        left.forEach { assertFalse(it.path, it.exists()) }
+    }
+
     @Test
     fun `delete all data removes everything else when the new settings can't be written`() = runTest {
         service.saveAccounts(all)

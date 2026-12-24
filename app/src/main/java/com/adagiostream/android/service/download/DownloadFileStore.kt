@@ -107,6 +107,12 @@ object DownloadPaths {
         recordId.also { id -> id.split(':').forEach { safe(it, "item id") } }
 }
 
+/** Where downloads are kept: external `Music/downloads` first, then `filesDir/downloads`. */
+fun downloadRoots(context: Context): List<File> = listOfNotNull(
+    context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)?.let { File(it, "downloads") },
+    File(context.filesDir, "downloads"),
+)
+
 /**
  * Production [DownloadFileStore] backed by app-private storage.
  *
@@ -116,12 +122,7 @@ object DownloadPaths {
  */
 class AppFileDownloadStore(private val roots: () -> List<File>) : DownloadFileStore {
 
-    constructor(context: Context) : this({
-        listOfNotNull(
-            context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)?.let { File(it, "downloads") },
-            File(context.filesDir, "downloads"),
-        )
-    })
+    constructor(context: Context) : this({ downloadRoots(context) })
 
     /**
      * The single resolver + containment check for every op. Absolute paths

@@ -296,6 +296,24 @@ class AudiobookEpisodeDownloadTest {
         assertEquals(setOf("/dl/other.m4b"), files.data.keys)
     }
 
+    // Delete All My Data (beads_adagio-awjr): every account's books and episodes, also one in flight.
+    @Test
+    fun `deleteAll cancels the transfer and removes every account's rows and files`() = runTest {
+        useInPlaceQueries()
+        seedEpisode("show1", "ep1", owner = "acct-a", status = DownloadStatus.QUEUED)
+        seedEpisode("show1", "ep2", owner = "acct-b")
+        val (t, drain) = startTransfer()
+        t.started.await()
+
+        manager.deleteAll()
+        t.release.complete(Unit)
+        drain.join()
+
+        assertTrue(t.cancelled)
+        assertEquals(emptyList<Any>(), dao.getAll())
+        assertEquals(emptySet<String>(), files.data.keys)
+    }
+
     private fun account(id: String) =
         Account(id, id, AccountType.Audiobookshelf(host = "https://abs.example.test", username = "user-$id"))
 

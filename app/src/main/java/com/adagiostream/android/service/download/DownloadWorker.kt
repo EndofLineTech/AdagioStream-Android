@@ -199,6 +199,9 @@ class DownloadWorker(
                         DebugLogger.log("Already complete: ${track.title}", DebugLogger.Category.DOWNLOAD)
                         completed++
                     }
+                    is DownloadOutcome.RowGone -> {
+                        DebugLogger.log("Deleted while downloading: ${track.title}", DebugLogger.Category.DOWNLOAD)
+                    }
                     is DownloadOutcome.Failed -> {
                         DebugLogger.log("Failed: ${track.title} — ${outcome.cause.javaClass.simpleName}", DebugLogger.Category.DOWNLOAD)
                         anyFailed = true

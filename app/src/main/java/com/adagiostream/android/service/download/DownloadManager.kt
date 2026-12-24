@@ -17,6 +17,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Public entry point for offline downloads (baw.6.1, beads_adagio-acq).
@@ -146,8 +148,11 @@ class DownloadManager @Inject constructor(
         downloadDao.deleteById(trackId)
     }
 
-    /** Deletes every download (storage screen "Delete All"). */
-    suspend fun deleteAll() {
+    /**
+     * Deletes every download (storage screen "Delete All", Delete All My Data). The cancel is not waited for: a
+     * transfer still unwinding finds its row gone and deletes what it wrote since ([TrackDownloader]).
+     */
+    suspend fun deleteAll() = withContext(Dispatchers.IO) {
         workManager.cancelUniqueWork(QUEUE_WORK_NAME)
         downloadDao.getAll().forEach { row ->
             row.localPath?.let { fileStore.delete(it) }

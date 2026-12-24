@@ -893,7 +893,7 @@ fun SettingsScreen(
             )
         }
 
-        FooterText("Permanently deletes all app data including accounts, favorites, playlists, settings, cached images, and logs. This cannot be undone.")
+        FooterText("Permanently deletes all app data including accounts, favorites, playlists, downloads, settings, cached images, and logs. This cannot be undone.")
 
         Spacer(modifier = Modifier.height(24.dp))
         HorizontalDivider()
@@ -1013,7 +1013,7 @@ fun SettingsScreen(
             onDismissRequest = { showDeleteStep1 = false },
             title = { Text("Delete All Data?") },
             text = {
-                Text("This will permanently erase all your accounts, favorites, loved songs, playlists, settings, cached images, and logs. This cannot be undone.")
+                Text("This will permanently erase all your accounts, favorites, loved songs, playlists, downloads, settings, cached images, and logs. This cannot be undone.")
             },
             confirmButton = {
                 TextButton(
