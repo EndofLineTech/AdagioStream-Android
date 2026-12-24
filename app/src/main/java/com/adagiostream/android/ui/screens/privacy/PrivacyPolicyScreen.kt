@@ -68,7 +68,7 @@ fun PrivacyPolicyScreen(
             SectionTitle("Data Stored on Your Device")
 
             DataItemCard("Provider Credentials", "Server URLs, usernames, and passwords for your streaming accounts, stored in encrypted local storage.")
-            DataItemCard("Favorites and Playlists", "Your favorite channels, custom playlists, and loved songs.")
+            DataItemCard("Favorites and Playlists", "Your favorite channels, custom playlists, and saved songs.")
             DataItemCard("Preferences", "App settings including appearance, sorting, buffer duration, and startup stream preferences.")
             DataItemCard("Cached Images", "Channel logos and album artwork cached locally for performance.")
             DataItemCard("Debug Logs", "Optional diagnostic logs that you can enable in Settings. Never transmitted automatically.")

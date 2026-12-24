@@ -450,7 +450,7 @@ class SafeStorageTest {
         val way = "start over with Settings → Advanced → Delete All My Data."
         for ((name, what) in listOf(
             "favorite_channels.json" to "favorites",
-            "loved_tracks.json" to "loved songs",
+            "loved_tracks.json" to "saved songs",
             "custom_playlists.json" to "playlists",
             "settings.json" to "settings",
         )) {

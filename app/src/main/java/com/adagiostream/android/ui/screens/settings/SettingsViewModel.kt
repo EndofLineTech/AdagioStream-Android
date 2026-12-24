@@ -3,7 +3,7 @@ package com.adagiostream.android.ui.screens.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.BuildConfig
-import com.adagiostream.android.defaultStreamName
+import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.AppearanceMode
@@ -29,7 +29,7 @@ import com.adagiostream.android.service.metadata.ESPNScoreService
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.AccountStorageException
 import com.adagiostream.android.service.persistence.StoredDataUnreadableException
-import com.adagiostream.android.service.persistence.exportedFavorite
+import com.adagiostream.android.service.persistence.exportedFavoriteName
 import com.adagiostream.android.service.persistence.favoriteId
 import com.adagiostream.android.service.player.VLCPlayerWrapper
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
@@ -47,6 +47,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -399,24 +400,51 @@ class SettingsViewModel @Inject constructor(
     }
 
     /**
-     * A server's base address for the export, never with a login in it: cleaned by [UrlSanitizer.redact] if it has
-     * no `@`, query or fragment and at most one path segment (`https://h/navidrome`), else [UrlSanitizer.address].
-     * ponytail: a longer base path (`/apps/navidrome`) is dropped too, as two segments can be a user and password.
+     * A channel's name for the export: the name its channel had, and before tkxx a shared stream could be named with
+     * its address, login included (p1bk, iOS 879a exportableChannelName). Any address shape (`://`, `@`) exports as
+     * "Shared Stream", never its host, which can hold a per-user token (63ba). The saved name is not changed.
+     * ponytail: a login, or a bare host (a share's default name), in a name with no address shape can't be told
+     * apart; needs the stream address saved with it.
      */
-    private fun exportedHost(host: String): String {
-        val uri = runCatching { java.net.URI(host) }.getOrNull()
-        val safe = uri != null && uri.host != null && '@' !in host && uri.rawQuery == null && uri.rawFragment == null &&
-            uri.rawPath.orEmpty().split('/').count { it.isNotEmpty() } <= 1
-        return if (safe) UrlSanitizer.redact(host) else UrlSanitizer.address(host)
-    }
+    private fun exportedChannelName(name: String): String = if ("://" in name || '@' in name) SHARED_STREAM else name
 
     /**
-     * A saved song's or the car station's channel name, for the export: the name its channel had, and before tkxx a
-     * shared stream could be named with its address, login included (p1bk, iOS 879a exportableChannelName). Any address
-     * shape (`://`, `@`) gets the name a share gets now: its host, else "Shared Stream". The saved name is not changed.
-     * ponytail: a login typed into a name with no address shape can't be told apart; needs the stream address saved with it.
+     * An account's display name for the export (63ba, parity-59e): its type's default when it is empty or holds, ignoring
+     * case, `://`, `@`, its user name or password, or a part of its address (host, path or query piece of 3+ characters).
+     * ponytail: a name that merely shares a 3+ letter word with the address gets the default too; safe side.
      */
-    private fun exportedChannelName(name: String): String = if ("://" in name || '@' in name) defaultStreamName(name) else name
+    private fun exportedAccountName(account: Account): String {
+        val (addresses, logins, default) = when (val type = account.type) {
+            is AccountType.M3U -> Triple(listOfNotNull(type.url, type.epgUrl), emptyList(), "M3U")
+            is AccountType.XtreamCodes -> Triple(listOf(type.host), listOf(type.username, type.password), "Xtream Codes")
+            is AccountType.Subsonic -> Triple(listOf(type.host), listOf(type.username, type.password), "Navidrome")
+            is AccountType.Audiobookshelf -> Triple(listOf(type.host), listOfNotNull(type.username), "Audiobookshelf")
+        }
+        val tokens = addresses.flatMap { it.split(addressSeparators) }.filter { it.length >= 3 } + logins.filter { it.isNotEmpty() }
+        val pieces = listOf("://", "@") + tokens + tokens.map(CustomPlaylistManager::decoded)
+        val name = account.name.trim()
+        return if (name.isEmpty() || pieces.any { name.contains(it, ignoreCase = true) }) default else name
+    }
+
+    /** A favourite for the export: its channel's name and its account's [exportedAccountName], never an ID or address. */
+    private fun exportedFavoriteOf(entry: String, channels: Map<String, Channel>, accounts: Map<String, Account>): JsonObject {
+        val channel = channels[favoriteId(entry)]
+        val lines = entry.split('\n')
+        val name = when {
+            // A share's default name is its host (63ba).
+            channel != null ->
+                channel.name.takeUnless { it.equals(UrlSanitizer.host(channel.streamURL), ignoreCase = true) } ?: SHARED_STREAM
+            // Not loaded, as an account that is off may not be: named from what finds it again (AccountManager.channelFinder).
+            lines.size >= 5 && !entry.startsWith('\u0000') -> lines[4]
+            '\n' in entry && !entry.startsWith('\u0000') -> "(channel from a disabled account)"
+            else -> exportedFavoriteName(entry)
+        }
+        val account = accounts[channel?.accountId ?: favoriteId(entry).substringBefore(':')]
+        return buildJsonObject {
+            put("channelName", JsonPrimitive(exportedChannelName(name)))
+            account?.let { put("accountName", JsonPrimitive(exportedAccountName(it))) }
+        }
+    }
 
     fun exportMyData() {
         _isExporting.value = true
@@ -431,13 +459,11 @@ class SettingsViewModel @Inject constructor(
                 val accounts = accountManager.accounts.value
                 val stored = persistenceService.loadForExport()
                 // From the file, as on iOS: also those of accounts that are off or failed to load.
-                // By channel ID since beads_adagio-bxtw: named as before, which parity-a41 may change, from the
-                // channels of every account. Never a login, so not what finds an account's channel again either.
+                // By channel ID since beads_adagio-bxtw, from the channels of every account. Exported as channel and
+                // account name only (parity-a41): no ID, no host, so never a login or a token in a host.
                 val byId = accountManager.channelsOfEveryAccount.associateBy { it.id }
-                val favorites = stored.favorites.map { entry ->
-                    byId[favoriteId(entry)]?.let { exportedFavorite("${it.name}|${it.streamURL}") }
-                        ?: if ('\n' in entry && !entry.startsWith('\u0000')) "(channel from a disabled account)" else exportedFavorite(entry)
-                }
+                val accountsById = accounts.associateBy { it.id }
+                val favorites = stored.favorites.map { exportedFavoriteOf(it, byId, accountsById) }
                 val lovedTracks = stored.lovedTracks
                 // Read from the file, so not renamed by CustomPlaylistManager's read yet (t1vs).
                 val playlists = CustomPlaylistManager.withoutLoginNames(stored.playlists)
@@ -458,62 +484,64 @@ class SettingsViewModel @Inject constructor(
                         accounts.forEach { account ->
                             add(buildJsonObject {
                                 put("id", JsonPrimitive(account.id))
-                                put("name", JsonPrimitive(account.name))
+                                put("name", JsonPrimitive(exportedAccountName(account)))
                                 put("isEnabled", JsonPrimitive(account.isEnabled))
-                                when (val type = account.type) {
-                                    is AccountType.M3U -> {
-                                        put("type", JsonPrimitive("m3u"))
-                                        // M3U URLs often embed a login in any part; nothing imports the export, so
-                                        // only scheme, host, port and extension (ir7.8, fy56).
-                                        put("url", JsonPrimitive(UrlSanitizer.address(type.url)))
-                                        type.epgUrl?.let { put("epgUrl", JsonPrimitive(UrlSanitizer.address(it))) }
-                                    }
-                                    is AccountType.XtreamCodes -> {
-                                        put("type", JsonPrimitive("xtream"))
-                                        put("host", JsonPrimitive(exportedHost(type.host)))
-                                        put("username", JsonPrimitive(type.username))
-                                        // Password intentionally omitted
-                                    }
-                                    // Subsonic accounts: type only; credentials omitted intentionally.
-                                    is AccountType.Subsonic -> {
-                                        put("type", JsonPrimitive("subsonic"))
-                                        put("host", JsonPrimitive(exportedHost(type.host)))
-                                        put("username", JsonPrimitive(type.username))
-                                        // Password intentionally omitted from diagnostic export
-                                    }
-                                    is AccountType.Audiobookshelf -> {
-                                        put("type", JsonPrimitive("audiobookshelf"))
-                                        put("host", JsonPrimitive(exportedHost(type.host)))
-                                        type.username?.let { put("username", JsonPrimitive(it)) }
-                                        // Tokens intentionally omitted from diagnostic export
-                                    }
-                                }
+                                // No address, user name, password or token (63ba, parity-59e): nothing imports the
+                                // export, and any host can hold a per-user token.
+                                put("type", JsonPrimitive(when (account.type) {
+                                    is AccountType.M3U -> "m3u"
+                                    is AccountType.XtreamCodes -> "xtream"
+                                    is AccountType.Subsonic -> "subsonic"
+                                    is AccountType.Audiobookshelf -> "audiobookshelf"
+                                }))
                             })
                         }
                     })
 
-                    put("favorites", buildJsonArray {
-                        favorites.forEach { add(JsonPrimitive(it)) }
-                    })
+                    put("favorites", JsonArray(favorites))
 
-                    put("lovedTracks", prettyJson.encodeToJsonElement(
-                        lovedTracks.map {
-                            it.copy(albumArtURL = it.albumArtURL?.let(UrlSanitizer::redact), channelName = exportedChannelName(it.channelName))
-                        },
-                    ))
-                    // Same reason as the M3U url. CustomPlaylistManager.exportAsM3U stays raw on purpose:
-                    // it is a working playlist the user chooses to share.
-                    val redactedPlaylists = playlists.map { p ->
-                        p.copy(groups = p.groups.map { g ->
-                            g.copy(entries = g.entries.map {
-                                it.copy(
-                                    name = UrlSanitizer.redact(it.name),
-                                    streamURL = UrlSanitizer.address(it.streamURL),
-                                    logoURL = it.logoURL?.let(UrlSanitizer::redact))
+                    // "saved songs", as on screen and on iOS (parity-omx); no artwork address (63ba).
+                    put("savedSongs", buildJsonArray {
+                        lovedTracks.forEach { song ->
+                            add(buildJsonObject {
+                                put("artist", JsonPrimitive(song.artist))
+                                put("title", JsonPrimitive(song.title))
+                                put("album", JsonPrimitive(song.album))
+                                put("channelName", JsonPrimitive(exportedChannelName(song.channelName)))
+                                put("savedAt", JsonPrimitive(song.lovedAt))
                             })
-                        })
-                    }
-                    put("customPlaylists", prettyJson.encodeToJsonElement(redactedPlaylists))
+                        }
+                    })
+                    // Field by field, without stream and logo addresses (63ba): their hosts can hold a per-user token.
+                    // A name that is its stream's host (a share's default) is one too. CustomPlaylistManager.exportAsM3U
+                    // stays raw on purpose: it is a working playlist the user chooses to share.
+                    put("customPlaylists", buildJsonArray {
+                        playlists.forEach { p ->
+                            add(buildJsonObject {
+                                put("id", JsonPrimitive(p.id))
+                                put("name", JsonPrimitive(p.name))
+                                put("createdAt", JsonPrimitive(p.createdAt))
+                                put("updatedAt", JsonPrimitive(p.updatedAt))
+                                put("groups", buildJsonArray {
+                                    p.groups.forEach { g ->
+                                        add(buildJsonObject {
+                                            put("id", JsonPrimitive(g.id))
+                                            put("name", JsonPrimitive(g.name))
+                                            put("entries", buildJsonArray {
+                                                g.entries.forEach { e -> add(buildJsonObject {
+                                                    put("id", JsonPrimitive(e.id))
+                                                    val name = UrlSanitizer.redact(e.name)
+                                                    val isHost = name.equals(UrlSanitizer.host(e.streamURL), ignoreCase = true)
+                                                    put("name", JsonPrimitive(if (isHost) SHARED_STREAM else exportedChannelName(name)))
+                                                    put("sourceChannelID", JsonPrimitive(e.sourceChannelID))
+                                                }) }
+                                            })
+                                        })
+                                    }
+                                })
+                            })
+                        }
+                    })
 
                     put("favoriteGroups", buildJsonArray {
                         settings.favoriteGroupOrder.forEach { add(JsonPrimitive(it)) }
@@ -618,3 +646,9 @@ internal fun stationSearch(groups: List<ChannelGroup>, query: String): List<Chan
     if (query.isBlank()) groups
     else groups.map { group -> group.copy(channels = group.channels.filter { it.name.contains(query.trim(), ignoreCase = true) }) }
         .filter { it.channels.isNotEmpty() }
+
+/** What the export calls a channel whose name is an address, as a share with no host is named (defaultStreamName). */
+private const val SHARED_STREAM = "Shared Stream"
+
+/** What splits an address into the pieces [SettingsViewModel]'s export looks for in an account's name. */
+private val addressSeparators = Regex("[/?&=#:@;]")
