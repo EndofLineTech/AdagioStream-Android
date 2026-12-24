@@ -57,6 +57,12 @@ class CustomPlaylistLoginNameTest {
         entry("bob:pa?ss", "http://bob:pa?ss@h.example/x") to "Shared Stream",
         entry("bob@h.example", "http://bob:pa#ss@h.example/x") to "Shared Stream",
         entry("12/ss FM", "http://bob:12/ss@h.example/x") to "Shared Stream",
+        // Nothing after the host (iOS x1mr), and a percent-encoded host (an encoded non-ASCII name).
+        entry("Radio bob:12/ss", "http://bob:12/ss@h.example") to "Shared Stream",
+        entry("Radio 12/ss", "http://bob:12/ss@h.example") to "Shared Stream",
+        entry("bob@h.example", "http://bob:12/ss@h.example") to "Shared Stream",
+        entry("Radio 12/ss", "http://bob:12/ss@m%C3%BCnchen.de/x") to "Shared Stream",
+        entry("bob@h%2Dx.example", "http://bob:12/ss@h%2Dx.example") to "Shared Stream",
         // A bad escape elsewhere still lets the rest decode (4ug1).
         entry("s3cret%zz/x", "http://alice:s3cret%zz%2Fx@h.example/1.ts") to "h.example",
     )
@@ -82,6 +88,9 @@ class CustomPlaylistLoginNameTest {
         entry("Mail a@b.c", "http://h.example/x?mail=a@b.c"),
         entry("h.example:8080", "http://h.example:8080/p?mail=a@b.c"),
         entry("Jazz [2001:db8::1]", "http://[2001:db8::1]:8000/x?m=a@b.c"),
+        entry("Kitchen Radio", "http://bob:12/ss@h.example"),
+        // An @ in the query at the very end: a port and path, not a login.
+        entry("Jazz h.example@b.c", "http://h.example:8080/p?mail=a@b.c"),
     )
 
     private fun stored() = listOf(
@@ -140,6 +149,16 @@ class CustomPlaylistLoginNameTest {
         val url = "http://bob:$password@h.example/1.ts"
         assertTrue(CustomPlaylistManager.holdsLogin("Radio $password", url))
         assertTrue(CustomPlaylistManager.holdsLogin("bob@h.example", url))
+    }
+
+    @Test
+    fun `a long host after many at signs is never copied once per at sign (PR 136 round 3)`() {
+        val url = "http://a:" + "@".repeat(257) + "h".repeat(65_536)
+        val input = listOf(CustomPlaylist(name = "Mine", groups = listOf(CustomPlaylistGroup(name = "G", entries = listOf(entry("Jazz", url))))))
+        val started = System.nanoTime()
+        assertEquals(input, CustomPlaylistManager.withoutLoginNames(input))
+        assertTrue("too much memory", CustomPlaylistManager.loginPieces(url, withPassword = true).sumOf { it.length } < 16 * url.length)
+        assertTrue("too slow", System.nanoTime() - started < 5_000_000_000L)
     }
 
     private fun persistence(

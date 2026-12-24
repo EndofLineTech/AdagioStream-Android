@@ -81,6 +81,16 @@ class ShareReceiverNameTest {
     }
 
     @Test
+    fun `a login with nothing after the host, or a percent-encoded host, counts as no name (iOS x1mr)`() {
+        for (url in listOf("http://bob:12/ss@h.example", "http://bob:12/ss@h%2Dx.example/x", "http://bob:12/ss@m%C3%BCnchen.de")) {
+            for (typed in listOf(null, "bob", "Bob radio", "12/ss", "bob:12/ss")) {
+                assertEquals("$url $typed", "Shared Stream", sharedEntryName(typed, url))
+            }
+            assertEquals(url, "Kitchen Radio", sharedEntryName("Kitchen Radio", url))
+        }
+    }
+
+    @Test
     fun `a password with a bad escape still counts decoded (4ug1)`() {
         val url = "http://alice:s3cret%zz%2Fx@h.example/1.ts"
         for (typed in listOf("s3cret%zz/x", "s3cret%zz%2Fx")) assertEquals(typed, "h.example", sharedEntryName(typed, url))
