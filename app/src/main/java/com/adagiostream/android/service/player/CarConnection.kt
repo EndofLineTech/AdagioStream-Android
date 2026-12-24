@@ -54,6 +54,7 @@ class CarConnection @Inject constructor(@ApplicationContext private val context:
 
     fun detach() {
         onChecked = null
+        isConnected = false // the next service's first check is no leave: the car may have gone unseen meanwhile
         triedByEarlierService = hasTriedResume
     }
 
@@ -71,13 +72,14 @@ class CarConnection @Inject constructor(@ApplicationContext private val context:
      */
     private fun check(isNews: Boolean = false) {
         scope.launch {
+            // Unread is no news: a failed read mid-drive must not stop playback. Before any read, not connected.
             val connected = withContext(io) {
                 runCatching {
                     context.contentResolver.query(URI, arrayOf(STATE), null, null, null)?.use {
                         it.moveToFirst() && it.getInt(0) != 0
                     }
-                }.getOrNull() ?: false
-            }
+                }.getOrNull()
+            } ?: return@launch
             val left = isConnected && !connected
             isConnected = connected
             if (!connected || isNews && triedByEarlierService) {

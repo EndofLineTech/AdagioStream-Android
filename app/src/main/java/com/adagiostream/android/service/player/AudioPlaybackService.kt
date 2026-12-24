@@ -631,7 +631,7 @@ class AudioPlaybackService : MediaLibraryService() {
 
     /**
      * Leaving the car stops everything, paused or not, as on iOS (parity-t68.25). A book or episode keeps its place:
-     * its coordinator saves it before it stops. Radio then plays live when the car is back (spec E14).
+     * its coordinator saves it before it stops, and a song's is saved here. Radio then plays live when the car is back (spec E14).
      */
     internal fun onCarChecked(left: Boolean) {
         if (left) {
@@ -639,8 +639,12 @@ class AudioPlaybackService : MediaLibraryService() {
             carResumeJob?.cancel()
             giveUpPlayRequests()
             DebugLogger.log("Android Auto disconnected, stopping", AUTO)
+            (vlcPlayerWrapper.playbackSource.value as? PlaybackSource.Library)?.let { song ->
+                val positionMs = vlcPlayerWrapper.currentPositionMs() // before the stop; the ticker's may be 10 s old
+                serviceScope.launch { persistenceService.saveLastPlayedPosition(song.index, positionMs) }
+            }
             audiobookPlaybackCoordinator.stop() // the place first; nothing if no book is open
-            vlcPlayerWrapper.stop()
+            vlcPlayerWrapper.stop() // the coordinator stops only a book it has open; this stops the rest, a no-op after it
         }
         resumeInCar()
     }

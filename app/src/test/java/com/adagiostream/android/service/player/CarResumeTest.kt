@@ -619,6 +619,43 @@ class CarResumeTest {
     }
 
     @Test
+    fun `leaving the car saves the song's place before it stops`() {
+        val order = mutableListOf<String>()
+        every { wrapper.currentPositionMs() } answers { order += "place read"; 42_000L }
+        every { wrapper.stop() } answers { order += "stopped" }
+        load(); getIn()
+        source.value = PlaybackSource.Library(songs, 1)
+        playState.value = PlaybackState.Playing
+        car(false)
+        assertEquals(listOf("place read", "stopped"), order)
+        coVerify(exactly = 1) { persistence.saveLastPlayedPosition(1, 42_000L) }
+    }
+
+    @Test
+    fun `a car status that can't be read mid-drive stops nothing`() {
+        load(); getIn()
+        source.value = PlaybackSource.Radio(news)
+        playState.value = PlaybackState.Playing
+        CarProvider.fails = true
+        tellOfCarChange()
+        assertEquals(PlaybackSource.Radio(news), source.value)
+        verify(exactly = 0) { wrapper.stop() }
+    }
+
+    @Test
+    fun `a new service after the car was left unseen stops nothing the user started`() {
+        load(); getIn()
+        connection.detach() // the service ends while paused in the car
+        CarProvider.state = 0 // left, but Android holds the news until a service runs
+        source.value = PlaybackSource.Radio(news) // started at home, from the widget
+        playState.value = PlaybackState.Playing
+        connection.attach(service::onCarChecked)
+        settle()
+        assertEquals(PlaybackSource.Radio(news), source.value)
+        verify(exactly = 0) { wrapper.stop() }
+    }
+
+    @Test
     fun `back in the car after leaving it, the setting decides again`() {
         settings = AppSettings(carResume = CarResume.LAST_PLAYED)
         last = LastPlayed.Channel("x:1")
