@@ -4,6 +4,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -124,6 +126,33 @@ class AudiobookshelfApi(
         AbsLibraryItem.serializer(),
         params = mapOf("expanded" to "1", "include" to "progress"),
     )
+
+    /**
+     * Whether this user's server has the item, for the progress queue: `GET /api/items/{id}`, not expanded, and only
+     * its `id` read, so an item of any shape counts (beads_adagio-nvm4). False on a 403, 404 or 410: not there, or
+     * not this user's. Throws on any other answer, such as a 5xx, a Wi-Fi's sign-in page or another item: it says
+     * nothing of this one.
+     */
+    suspend fun hasItem(id: String): Boolean {
+        val request = Request.Builder().url(buildUrl("/api/items/$id")).get().build()
+        return auth.fetch(request) { resp ->
+            when (resp.code) {
+                in 200..299 -> {
+                    val found = try {
+                        json.parseToJsonElement(resp.body.string()).jsonObject["id"]
+                    } catch (e: Exception) {
+                        throw AudiobookshelfApiException.DecodingError(e)
+                    }
+                    if ((found as? JsonPrimitive)?.content != id) {
+                        throw AudiobookshelfApiException.DecodingError(IllegalStateException("not the item asked for"))
+                    }
+                    true
+                }
+                403, 404, 410 -> false
+                else -> throw AudiobookshelfApiException.ServerError(resp.code)
+            }
+        }
+    }
 
     /** `GET /api/me` — the current user, including `permissions.download`. */
     suspend fun getMe(): AbsUser = get("/api/me", AbsUser.serializer())

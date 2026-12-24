@@ -14,10 +14,15 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.SecureRandom
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * Disk-persisted offline progress queue for Audiobookshelf — port of iOS
@@ -42,11 +47,17 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * Persistence is a plain JSON array in [file] (app files dir), read at the first use and
  * deleted when the queue drains; see [read] and [persist] for a file that can't be read.
+ *
+ * A place goes when its server takes it, or when it is older than [EXPIRES_AFTER] and can't be sent: no account here
+ * may take it, or its server no longer has the item ([send]). A deleted account's places stay, as on iOS: the same
+ * user's account added again takes them (beads_adagio-e9h7).
  */
 class ABSProgressSyncQueue(
     private val file: File,
     /** For temporary files and copies of damaged ones; see [SafeFiles]. */
     private val asideDir: File = file.parentFile!!,
+    /** Wall clock, for [EXPIRES_AFTER], [ASK_AGAIN_AFTER] and [SET_ASIDE_AFTER]. */
+    private val now: () -> Long = System::currentTimeMillis,
     /** All stored accounts; empty while they are not read. */
     private val accounts: () -> List<Account> = { emptyList() },
 ) {
@@ -82,6 +93,21 @@ class ABSProgressSyncQueue(
 
     private val reads = AtomicLong()
 
+    /**
+     * The salt of the user hash in [PlaceOwner.user] (beads_adagio-nvm4): random, one for the app, and in [asideDir],
+     * which is not backed up, so a hash in a backed-up [file] can't be tested against common names. Null until read.
+     */
+    private var key: ByteArray? = null
+    private val keyFile = File(asideDir, "${file.name}.key")
+
+    /** Items each server, by account, is known to have this session ([send]), and when one was last found missing. */
+    private val itemsThere = ConcurrentHashMap.newKeySet<String>()
+    private val itemsMissing = ConcurrentHashMap<String, Long>()
+
+    /** Since when [file] can't be read, see [setAside]. */
+    private var unreadableSince: Long? = null
+    private var setAsideFailed = false
+
     /** The last [nextReadOrder] handed out before [deleteAll]: a place read by then is never taken again. */
     private var deletedUpTo = Long.MIN_VALUE
 
@@ -100,6 +126,9 @@ class ABSProgressSyncQueue(
         pending = emptyList()
         sent.clear()
         inMeanwhile = null
+        key = null
+        itemsThere.clear()
+        itemsMissing.clear()
         unread.clear() // nothing left to read
         // Not through [files]: that keeps a copy of a file it could not read.
         // The temporary file beside it is from v1.0.127-157, which wrote it there.
@@ -124,10 +153,15 @@ class ABSProgressSyncQueue(
      * of it is kept when it is replaced.
      */
     private fun read() {
+        readFiles()
+        rekey()
+    }
+
+    private fun readFiles() {
         if (settled) return // else also a failed move from [meanwhile] is tried again
         var merged = false
         for (source in unread.toList()) {
-            val stored = load(source) ?: continue
+            val stored = load(source) ?: if (source == file && setAside()) emptyList() else continue
             unread -= source
             if (stored.isEmpty() && (pending.isEmpty() || source == meanwhile)) continue
             val before = pending
@@ -154,6 +188,63 @@ class ABSProgressSyncQueue(
         emptyList()
     } catch (_: Exception) {
         null
+    }
+
+    /**
+     * [file] that has not been readable for [SET_ASIDE_AFTER] is moved to [asideDir], as for good it would stop every
+     * flush (beads_adagio-nvm4). Its places stay there, not sent; those read since go on. True when it was moved.
+     * ponytail: counted from the first failed read in this run, so a run shorter than that never sets it aside; keep
+     * the time in a file if that turns out to matter.
+     */
+    private fun setAside(): Boolean {
+        val since = unreadableSince ?: now().also { unreadableSince = it }
+        if (now() - since < SET_ASIDE_AFTER) return false
+        val aside = File(asideDir, "${file.name}.${now()}${SafeFiles.UNREADABLE}")
+        return try {
+            Files.move(file.toPath(), aside.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            DebugLogger.log(
+                "Audiobook places: the unreadable queue file was set aside; ${pending.size} places read since are kept",
+                DebugLogger.Category.PLAYER,
+            )
+            true
+        } catch (e: Exception) {
+            if (!setAsideFailed) {
+                DebugLogger.log("Audiobook places: the unreadable queue file could not be set aside: ${e::class.simpleName}", DebugLogger.Category.PLAYER)
+            }
+            setAsideFailed = true
+            false
+        }
+    }
+
+    /**
+     * A place hashed before beads_adagio-nvm4 (an MD5, with no salt) gets the salted hash of the account here whose
+     * user it names on that server, or of [also], an account as it was before an edit; one no account matches keeps its
+     * hash, held for no one, until it expires.
+     */
+    private fun rekey(also: Account? = null) {
+        val old = pending.filter { it.owner?.user?.let(::isOldHash) == true }
+        if (old.isEmpty()) return
+        val stored = listOfNotNull(also) + accounts().filter { it.type is AccountType.Audiobookshelf }
+        val rekeyed = pending.map { place ->
+            if (place !in old) return@map place
+            val account = stored.find { place.owner!!.user!! in oldHashes(it, place.libraryItemId) } ?: return@map place
+            val user = owner(account, place.libraryItemId).user ?: return@map place
+            place.copy(owner = place.owner!!.copy(user = user))
+        }
+        if (rekeyed != pending) {
+            pending = rekeyed
+            persist()
+        }
+    }
+
+    /** The salted hash is 64 hex digits; the old one a UUID. */
+    private fun isOldHash(user: String) = user.length == 36 && user.count { it == '-' } == 4
+
+    /** What the old hash was for [account]'s user in [libraryItemId]: by the user ID or by the name. */
+    private fun oldHashes(account: Account, libraryItemId: String): Set<String> {
+        val abs = account.type as? AccountType.Audiobookshelf ?: return emptySet()
+        return setOfNotNull(userOf(abs), abs.username?.let { "name ${it.lowercase()}" })
+            .map { UUID.nameUUIDFromBytes("$libraryItemId ${account.server()} $it".toByteArray()).toString() }.toSet()
     }
 
     /** A place from a file, which the server or [pending] may have a newer one for. */
@@ -202,12 +293,29 @@ class ABSProgressSyncQueue(
         return if (userOf(now) == userOf(was)) stored else account
     }
 
-    /** [account] as the owner of a place in [libraryItemId]. The item in the hash keeps it from being looked up in a list. */
+    /**
+     * [account] as the owner of a place in [libraryItemId]. The item in the hash keeps it from being looked up in a
+     * list, the salt from being tested against common names. Without the salt the place is held for the account only.
+     */
     private fun owner(account: Account, libraryItemId: String) = PlaceOwner(
         accountId = account.id,
-        user = (account.type as? AccountType.Audiobookshelf)?.let { userOf(it) }
-            ?.let { UUID.nameUUIDFromBytes("$libraryItemId ${account.server()} $it".toByteArray()).toString() },
+        user = (account.type as? AccountType.Audiobookshelf)?.let { userOf(it) }?.let { user ->
+            key()?.let { key ->
+                Mac.getInstance("HmacSHA256").run {
+                    init(SecretKeySpec(key, "HmacSHA256"))
+                    doFinal("$libraryItemId ${account.server()} $user".toByteArray()).joinToString("") { "%02x".format(it) }
+                }
+            }
+        },
     )
+
+    /** See [key]. Made when there is none, or a damaged one; null while one can't be read, or a new one stored. */
+    private fun key(): ByteArray? = key ?: try {
+        keyFile.takeIf { it.exists() }?.readBytes()?.takeIf { it.size == KEY_SIZE }
+            ?: ByteArray(KEY_SIZE).also { SecureRandom().nextBytes(it) }.also { files.write(keyFile, it) }
+    } catch (_: Exception) {
+        null
+    }?.also { key = it }
 
     /**
      * Who signed in, for the same user's account added again or on a new phone: the server's user ID, which every
@@ -358,7 +466,9 @@ class ABSProgressSyncQueue(
         // No user known: they are held for the account's ID, which stays.
         if (before.server() == after.server() || userOf(was) == null || userOf(was) != userOf(now)) return
         synchronized(lock) {
-            read()
+            // Old hashes by the old address too: this may be the first use since they were written.
+            readFiles()
+            rekey(also = before)
             // Copied, not moved: another account of the user may still be on the old address.
             sent.values.filter { it.owner?.user == owner(before, it.libraryItemId).user }
                 .forEach { noteSent(it.copy(owner = owner(after, it.libraryItemId))) }
@@ -393,6 +503,13 @@ class ABSProgressSyncQueue(
     private fun flushKey(account: Account) =
         (account.type as? AccountType.Audiobookshelf)?.let(::userOf) ?: account.id
 
+    /** Older than [EXPIRES_AFTER]. */
+    private fun AbsProgressUpdate.expired() = lastUpdate < now() - EXPIRES_AFTER
+
+    /** Whether an account here other than [but] may take this place. */
+    private fun AbsProgressUpdate.takenByAnother(but: Account? = null) =
+        accounts().any { it.id != but?.id && isFor(owner(it, libraryItemId)) }
+
     /** Current queue contents (immutable snapshot). */
     fun snapshot(): List<AbsProgressUpdate> = synchronized(lock) { read(); pending }
 
@@ -413,6 +530,8 @@ class ABSProgressSyncQueue(
             read()
             // Sent and cleared now, a newer place would be forgotten when an older one in a file can be read.
             if (!settled) return false
+            // Without the salt the account's places would not be told from those of the user it had before.
+            if ((account.type as? AccountType.Audiobookshelf)?.let(::userOf) != null && key() == null) return false
             // All is read now, and the markers stopped what they had to: [sent] takes over.
             val markers = pending.filter { it.onServer }
             markers.forEach(::noteSent)
@@ -421,25 +540,41 @@ class ABSProgressSyncQueue(
                 val owner = place.owner?.takeIf { it.notFor.isNotEmpty() } ?: return@map place
                 place.copy(owner = owner.copy(notFor = owner.notFor.map { place.mark(it) }.toSet()))
             }
-            if (marked != pending) {
-                pending = marked
+            // Old ones no account here may take go. Not before the accounts are read: then none would seem to.
+            val kept = if (accounts().isEmpty()) marked else marked.filterNot { it.expired() && !it.takenByAnother() }
+            if (kept != pending) {
+                pending = kept
                 persist()
             }
             pending.filter { it.isFor(owner(account, it.libraryItemId)) }
         }
         if (own.isEmpty()) return true
+        // Items this flush was told are missing; a miss from an earlier flush drops nothing.
+        val missing = mutableSetOf<String>()
+        var shown = false
         return try {
             // The batch request is answered with 200 also for an item the server doesn't have.
-            val known = own.map { it.libraryItemId }.distinct().filter { hasItem(api, it) }
+            val known = own.map { it.libraryItemId }.distinct().filter { hasItem(api, account, it, missing) }
             val done = own.filter { it.libraryItemId in known }
+            // A wrong path or a proxy reloading answers 404 for all: then the misses are not believed, now or later.
+            shown = known.isNotEmpty() || missing.isNotEmpty() && runCatching { api.getMe() }.isSuccess
+            // An old place for an item its server no longer has can never be sent, unless it may be another's.
+            val gone = own.filter { it.libraryItemId in missing && it.expired() }
+            if (gone.isNotEmpty() && shown) synchronized(lock) {
+                val dropped = gone.filterNot { it.takenByAnother(but = account) }.toSet()
+                if (pending.any { it in dropped }) {
+                    pending = pending.filterNot { it in dropped }
+                    persist()
+                }
+            }
             if (done.isEmpty()) return false
             val batch = done.groupBy { it.libraryItemId to it.episodeId }.map { (_, places) -> places.max() }
             api.batchUpdateProgress(batch)
             synchronized(lock) {
                 // Also under the account as stored by now: its address may have been edited meanwhile (beads_adagio-h0fp).
-                val now = current(account)
+                val asStored = current(account)
                 batch.filterNot { it.fromBeforeDeletion }.forEach { place ->
-                    listOf(account, now).forEach { noteSent(place.copy(owner = owner(it, place.libraryItemId))) }
+                    listOf(account, asStored).forEach { noteSent(place.copy(owner = owner(it, place.libraryItemId))) }
                 }
                 // Whoever owns them by now, see [accountEdited].
                 val sentPlaces = done.map { it.copy(owner = null) }.toSet()
@@ -449,19 +584,42 @@ class ABSProgressSyncQueue(
             done.size == own.size
         } catch (_: Exception) {
             false
+        } finally {
+            if (!shown) missing.forEach { itemsMissing -= account.asked(it) }
         }
     }
 
-    /** Throws when the server can't be reached, so that not every item waits for it in vain. */
-    private suspend fun hasItem(api: AudiobookshelfApi, id: String): Boolean = try {
-        api.getItem(id)
-        true
-    } catch (_: AudiobookshelfApiException.ServerError) {
-        false
-    } catch (_: AudiobookshelfApiException.DecodingError) {
-        false // not Audiobookshelf's answer, for example a Wi-Fi's sign-in page
+    /**
+     * Whether [account]'s server has item [id], asked once this run, and when it was missing again only after
+     * [ASK_AGAIN_AFTER] (beads_adagio-nvm4). Throws when the server can't be reached or answers with a 5xx, so
+     * that the flush stops and not every item waits for it in vain. An item it answers missing for is added to [missing].
+     */
+    private suspend fun hasItem(api: AudiobookshelfApi, account: Account, id: String, missing: MutableSet<String>): Boolean {
+        val asked = account.asked(id)
+        if (asked in itemsThere) return true
+        itemsMissing[asked]?.let { if (now() - it < ASK_AGAIN_AFTER) return false }
+        return api.hasItem(id).also { there ->
+            if (there) itemsThere += asked
+            if (there) itemsMissing -= asked else itemsMissing[asked] = now()
+            if (!there) missing += id
+        }
     }
+
+    private fun Account.asked(id: String) = "${this.id} ${server()} $id"
 
     private fun AbsProgressUpdate.sameItemAs(other: AbsProgressUpdate): Boolean =
         libraryItemId == other.libraryItemId && episodeId == other.episodeId
+
+    companion object {
+        /** A place that can't be sent is dropped once it is this old (beads_adagio-nvm4). */
+        const val EXPIRES_AFTER = 90L * 24 * 60 * 60 * 1000
+
+        /** How long a server's "no such item" holds before it is asked again. */
+        const val ASK_AGAIN_AFTER = 60L * 60 * 1000
+
+        /** How long [file] stays unreadable before it is set aside. */
+        const val SET_ASIDE_AFTER = 10L * 60 * 1000
+
+        private const val KEY_SIZE = 32
+    }
 }

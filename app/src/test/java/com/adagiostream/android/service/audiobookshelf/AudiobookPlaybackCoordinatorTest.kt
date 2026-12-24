@@ -205,6 +205,7 @@ class AudiobookPlaybackCoordinatorTest {
         coEvery { api.closeSession(any()) } returns Unit
         coEvery { api.batchUpdateProgress(any()) } returns Unit
         coEvery { api.getItem(any()) } answers { AbsLibraryItem(id = firstArg()) }
+        coEvery { api.hasItem(any()) } returns true
         every { api.resolveContentUrl(any()) } answers {
             ("https://abs.example" + firstArg<String>() + "?token=x").toHttpUrl()
         }
@@ -1954,6 +1955,7 @@ class AudiobookPlaybackCoordinatorTest {
             "offline" to { coEvery { api.openPlaybackSession(any(), any(), any(), any()) } throws IOException("offline") },
             "can't tell" to {
                 coEvery { api.getItem(any()) } throws IOException("offline")
+                coEvery { api.hasItem(any()) } throws IOException("offline")
                 coEvery { api.getEpisodeProgress(any(), any()) } throws IOException("offline")
             },
         )

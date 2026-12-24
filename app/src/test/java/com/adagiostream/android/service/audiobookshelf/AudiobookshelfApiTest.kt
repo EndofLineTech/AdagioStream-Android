@@ -158,6 +158,43 @@ class AudiobookshelfApiTest {
     }
 
     @Test
+    fun `hasItem reads only the id, so an item of any shape counts (beads_adagio-nvm4)`() = runTest {
+        server.enqueue(mockJson(200, """{"id":"item1","media":{"duration":"odd","chapters":{}}}"""))
+        server.enqueue(mockJson(404, "Not Found"))
+        server.enqueue(mockJson(403, "Forbidden"))
+
+        assertTrue(api.hasItem("item1"))
+        assertFalse(api.hasItem("item1"))
+        assertFalse(api.hasItem("item1"))
+        val request = server.takeRequest()
+        assertEquals("/api/items/item1", request.url.encodedPath)
+        assertNull("not the expanded item", request.url.queryParameter("expanded"))
+    }
+
+    @Test
+    fun `hasItem throws on a server error and on a page that is not Audiobookshelf's`() = runTest {
+        server.enqueue(mockJson(503, "busy"))
+        server.enqueue(mockJson(200, "<html>Sign in to the Wi-Fi</html>"))
+        server.enqueue(mockJson(200, """{"id":"another"}"""))
+        try {
+            api.hasItem("item1")
+            fail("a 5xx says nothing about the item")
+        } catch (e: AudiobookshelfApiException.ServerError) {
+            assertEquals(503, e.statusCode)
+        }
+        try {
+            api.hasItem("item1")
+            fail("a sign-in page says nothing about the item")
+        } catch (_: AudiobookshelfApiException.DecodingError) {
+        }
+        try {
+            api.hasItem("item1")
+            fail("another item's answer is not this one's")
+        } catch (_: AudiobookshelfApiException.DecodingError) {
+        }
+    }
+
+    @Test
     fun `audio file ino decodes from a JSON number as well as a string`() = runTest {
         server.enqueue(
             mockJson(
