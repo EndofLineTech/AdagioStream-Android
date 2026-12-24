@@ -16,6 +16,9 @@ class StorageAccountLabelTest {
     private val home = abs("a1", "Home")
     private val work = abs("a2", "Work", user = "bob")
 
+    private fun storageAccountLabel(accountId: String, accounts: List<Account>?) =
+        storageAccountLabel(accountId, storageAccountLabels(accounts))
+
     @Test
     fun `labels a download with its account's display name`() {
         assertEquals("Home", storageAccountLabel("a1", listOf(home, work)))
@@ -28,8 +31,15 @@ class StorageAccountLabelTest {
     }
 
     @Test
-    fun `a removed account's download says Removed account`() {
+    fun `a known list without the account says Removed account`() {
         assertEquals("Removed account", storageAccountLabel("gone", listOf(home)))
+        assertEquals("Removed account", storageAccountLabel("gone", emptyList()))
+    }
+
+    @Test
+    fun `an unread or unreadable account list gives no label`() {
+        assertNull(storageAccountLabel("a1", null))
+        assertNull(storageAccountLabel("gone", null))
     }
 
     @Test
@@ -49,8 +59,8 @@ class StorageAccountLabelTest {
     }
 
     @Test
-    fun `audiobook row subtitle joins author and account`() {
-        assertEquals("Author · Home", storageSubtitle("Author", "Home"))
+    fun `audiobook row subtitle puts the account first, so truncation keeps it`() {
+        assertEquals("Home · Author", storageSubtitle("Author", "Home"))
         assertEquals("Home", storageSubtitle("", "Home"))
         assertEquals("Author", storageSubtitle("Author", null))
     }

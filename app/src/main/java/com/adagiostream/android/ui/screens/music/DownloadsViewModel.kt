@@ -3,7 +3,7 @@ package com.adagiostream.android.ui.screens.music
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.model.Account
-import com.adagiostream.android.service.account.AccountRepository
+import com.adagiostream.android.service.account.AccountManager
 import com.adagiostream.android.service.download.AudiobookDownloadManager
 import com.adagiostream.android.service.download.DownloadFileStore
 import com.adagiostream.android.service.download.DownloadManager
@@ -14,9 +14,12 @@ import com.adagiostream.android.service.library.db.DownloadStatus
 import com.adagiostream.android.service.navidrome.Track
 import com.adagiostream.android.ui.screens.settings.SettingsViewModel
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -51,16 +54,23 @@ data class DownloadedAudiobookItem(
 )
 
 /**
- * The storage screen's label for a download of [accountId] (beads_adagio-0q85, parity-t38): the account's display name,
- * cleaned as the export cleans it so no login or host shows; "Removed account" once it is gone; null when ownerless.
+ * Account id → the storage screen's label for it (beads_adagio-0q85, parity-t38): its display name, cleaned as the
+ * export cleans it so no login or host shows. Null while the accounts are unread or unreadable
+ * ([AccountManager.knownAccounts]).
  */
-internal fun storageAccountLabel(accountId: String, accounts: List<Account>): String? =
-    if (accountId.isBlank()) null
-    else accounts.firstOrNull { it.id == accountId }?.let(SettingsViewModel::exportedAccountName) ?: "Removed account"
+internal fun storageAccountLabels(accounts: List<Account>?): Map<String, String>? =
+    accounts?.associate { it.id to SettingsViewModel.exportedAccountName(it) }
 
-/** A storage row's second line: the author and the account, whichever there are. */
+/**
+ * The label for a download of [accountId]: its account's from [labels]; "Removed account" only when the list is known
+ * and the account isn't in it; null when ownerless or the list isn't known, so no copy that has an account is called removed.
+ */
+internal fun storageAccountLabel(accountId: String, labels: Map<String, String>?): String? =
+    if (accountId.isBlank() || labels == null) null else labels[accountId] ?: "Removed account"
+
+/** A storage row's second line: the account first, so a one-line ellipsis never hides it, then the author. */
 internal fun storageSubtitle(author: String, accountLabel: String?): String =
-    listOfNotNull(author.ifBlank { null }, accountLabel).joinToString(" · ")
+    listOfNotNull(accountLabel, author.ifBlank { null }).joinToString(" · ")
 
 /**
  * Drives the download UI (baw.6.2): per-track button state + actions, bulk
@@ -74,7 +84,7 @@ class DownloadsViewModel @Inject constructor(
     private val repository: MusicLibraryRepository,
     private val fileStore: DownloadFileStore,
     private val audiobookDownloads: AudiobookDownloadManager,
-    private val accountRepository: AccountRepository,
+    accountManager: AccountManager,
 ) : ViewModel() {
 
     /** trackId → button state, kept live from the `downloads` table. */
@@ -102,20 +112,24 @@ class DownloadsViewModel @Inject constructor(
 
     /** Every account's downloaded audiobooks (title, size, account) for the storage screen (59p.1.6, 0q85). */
     val audiobookItems: StateFlow<List<DownloadedAudiobookItem>> =
-        combine(audiobookDownloads.observeAll(), accountRepository.accounts) { rows, accounts -> rows to accounts }
-            .map { (rows, accounts) ->
-                rows.map { row ->
-                    DownloadedAudiobookItem(
-                        libraryItemId = row.id,
-                        accountId = row.accountId,
-                        title = row.title,
-                        author = row.author ?: "",
-                        sizeBytes = audiobookDownloads.sizeOf(row),
-                        status = row.status,
-                        accountLabel = storageAccountLabel(row.accountId, accounts),
-                    )
-                }
+        combine(
+            audiobookDownloads.observeAll(),
+            // Labels, not accounts: a token refresh re-emits the accounts with the same labels.
+            accountManager.knownAccounts.map(::storageAccountLabels).distinctUntilChanged(),
+        ) { rows, labels ->
+            rows.map { row ->
+                DownloadedAudiobookItem(
+                    libraryItemId = row.id,
+                    accountId = row.accountId,
+                    title = row.title,
+                    author = row.author ?: "",
+                    sizeBytes = audiobookDownloads.sizeOf(row),
+                    status = row.status,
+                    accountLabel = storageAccountLabel(row.accountId, labels),
+                )
             }
+        }
+            .flowOn(Dispatchers.IO) // sizeOf reads the disk
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /** Total on-disk size of all downloads (File.length sums, never a DB counter). */
