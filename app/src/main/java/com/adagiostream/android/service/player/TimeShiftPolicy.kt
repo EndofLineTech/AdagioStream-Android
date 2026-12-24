@@ -95,19 +95,18 @@ data class TimeShiftStatus(val mode: Mode, val ms: Long) {
         get() = spokenDuration(ms).let { if (mode == Mode.Behind) "$it behind live" else "$mode, $it saved" }
 
     /**
-     * Saved time in 5 s steps, for surfaces outside the app (widget, notification); null (plain Paused) before
+     * Saved time in 5 s steps, for screen readers and surfaces outside the app (widget, notification); null (plain Paused) before
      * the first step, never zero. The delay is constant, so exact.
      */
     val coarse: TimeShiftStatus?
         get() = if (mode == Mode.Behind) this else copy(ms = ms / 5_000 * 5_000).takeIf { it.ms > 0 }
 
     /**
-     * What a screen reader says: [spoken], with a growing buffer in 30 s steps (just the mode, Paused or
-     * Interrupted, before the first). TalkBack re-reads a focused node whenever its description changes, so this changes at most
-     * 4 times in the 2 min window (beads_adagio-lp6). [coarse] keeps 5 s steps for the widget and notification.
+     * What a screen reader says: [spoken] of [coarse], so the amount on screen in the same 5 s steps, and plain
+     * Paused before the first, interrupted too, as iOS says it (TimeShift.spokenStatus, beads_adagio-9ml9).
      */
     val spokenCoarse: String
-        get() = if (mode == Mode.Behind) spoken else copy(ms = ms / 30_000 * 30_000).takeIf { it.ms > 0 }?.spoken ?: "$mode"
+        get() = coarse?.spoken ?: "Paused"
 }
 
 /** Accessibility label of the LIVE control, and the name of its car / notification action. */
