@@ -7,7 +7,13 @@ import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.service.audiobookshelf.AbsLibrary
 import com.adagiostream.android.service.audiobookshelf.AbsLibraryItem
+import com.adagiostream.android.service.download.AudiobookDownloadManager
+import com.adagiostream.android.service.library.db.AudiobookDownloadEntity
+import com.adagiostream.android.service.library.db.DownloadStatus
 import com.adagiostream.android.ui.screens.audiobooks.progressBadge
+import com.adagiostream.android.ui.screens.music.storageAccountLabel
+import com.adagiostream.android.ui.screens.music.storageAccountLabels
+import com.adagiostream.android.ui.screens.music.storageSubtitle
 
 /**
  * Pure helper that maps Audiobookshelf domain objects to namespaced Media3
@@ -138,6 +144,49 @@ object AudiobookAutoMediaMapper {
         return listOfNotNull(author, progressBadge(item))
             .takeIf { it.isNotEmpty() }
             ?.joinToString(" · ")
+    }
+
+    // -------------------------------------------------------------------------
+    // Downloads list (beads_adagio-97s8, parity-3c0)
+    // -------------------------------------------------------------------------
+
+    /** The "Downloads" entry in the Root list: shown only when something is downloaded, as Podcasts needs a library. */
+    fun downloadsRootItem(): MediaItem = buildBrowsable(DOWNLOADS_ID, "Downloads", null)
+
+    /** The downloads the car lists: finished, with an account. */
+    fun carDownloads(rows: List<AudiobookDownloadEntity>) =
+        rows.filter { it.status == DownloadStatus.COMPLETED && it.accountId.isNotBlank() }
+
+    /**
+     * The car's Downloads list: every finished book and episode on the phone, from the database only, so it works
+     * offline from a cold start. Ids are the ones the book and episode taps already play, offline through the
+     * coordinator's download fallback, with the row's account. The second line is the storage screen's (#173):
+     * [labels] from [storageAccountLabels]. Ownerless rows are left out: no account would find their files.
+     * [coverArtUri] gets the account and the book, or an episode's show, whose saved cover it is (7jhi).
+     */
+    fun downloadItems(
+        rows: List<AudiobookDownloadEntity>,
+        labels: Map<String, String>?,
+        coverArtUri: (accountId: String, itemId: String) -> Uri? = { _, _ -> null },
+    ): List<MediaItem> = carDownloads(rows).map { row ->
+        val (itemId, episodeId) = AudiobookDownloadManager.parseRecordId(row.id)
+        val subtitle = storageSubtitle(row.author.orEmpty(), storageAccountLabel(row.accountId, labels)).ifEmpty { null }
+        MediaItem.Builder()
+            .setMediaId(
+                if (episodeId != null) PodcastAutoMediaMapper.episodeMediaId(itemId, episodeId, row.accountId)
+                else withAccount("$AUDIOBOOK_BOOK_PREFIX$itemId", row.accountId),
+            )
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(row.title)
+                    .apply { if (subtitle != null) { setArtist(subtitle); setSubtitle(subtitle) } }
+                    .apply { coverArtUri(row.accountId, itemId)?.let { setArtworkUri(it) } }
+                    .setIsPlayable(true)
+                    .setIsBrowsable(false)
+                    .setMediaType(if (episodeId != null) MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE else MediaMetadata.MEDIA_TYPE_AUDIO_BOOK)
+                    .build()
+            )
+            .build()
     }
 
     // -------------------------------------------------------------------------

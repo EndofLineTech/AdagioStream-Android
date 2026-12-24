@@ -127,7 +127,7 @@ class CarListsTest {
     // rko5: a group name or message row title is shown as a hash; our own ids stay readable.
     @Test
     fun `browseIdForLog hides names and keeps our own ids`() {
-        for (id in listOf(ROOT_ID, FAVORITES_ID, "${CUSTOM_PLAYLIST_PREFIX}p1", "${CUSTOM_GROUP_PREFIX}g1",
+        for (id in listOf(ROOT_ID, FAVORITES_ID, DOWNLOADS_ID, "${CUSTOM_PLAYLIST_PREFIX}p1", "${CUSTOM_GROUP_PREFIX}g1",
             "${FAVORITE_ITEM_PREFIX}acct:7", MusicAutoMediaMapper.MUSIC_ROOT_ID, "${MusicAutoMediaMapper.MUSIC_ALBUM_PREFIX}a1",
             AudiobookAutoMediaMapper.AUDIOBOOKS_ROOT_ID, "${PodcastAutoMediaMapper.PODCAST_SHOW_PREFIX}s1",
         )) assertEquals(id, browseIdForLog(id))

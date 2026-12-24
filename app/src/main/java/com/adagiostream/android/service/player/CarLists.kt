@@ -7,6 +7,8 @@ import com.adagiostream.android.model.CustomPlaylistGroup
 
 internal const val ROOT_ID = "root"
 internal const val FAVORITES_ID = "favorites"
+/** The car's offline list of downloaded books and episodes (beads_adagio-97s8). */
+internal const val DOWNLOADS_ID = "downloads"
 internal const val CUSTOM_PLAYLIST_PREFIX = "custom_playlist_"
 internal const val CUSTOM_GROUP_PREFIX = "custom_group_"
 
@@ -23,7 +25,7 @@ internal const val FAVORITE_ITEM_PREFIX = "favorites/"
  * ponytail: String.hashCode, enough to tell rows apart, not a secret; a group named like our ids shows as it is.
  */
 internal fun browseIdForLog(id: String): String =
-    if (id == ROOT_ID || id == FAVORITES_ID || id.startsWith(CUSTOM_PLAYLIST_PREFIX) || id.startsWith(CUSTOM_GROUP_PREFIX) ||
+    if (id == ROOT_ID || id == FAVORITES_ID || id == DOWNLOADS_ID || id.startsWith(CUSTOM_PLAYLIST_PREFIX) || id.startsWith(CUSTOM_GROUP_PREFIX) ||
         id.startsWith(FAVORITE_ITEM_PREFIX) || MusicAutoMediaMapper.isMusicId(id) || AudiobookAutoMediaMapper.isAudiobookId(id) ||
         PodcastAutoMediaMapper.isPodcastId(id)
     ) id else "#%08x".format(id.hashCode())
