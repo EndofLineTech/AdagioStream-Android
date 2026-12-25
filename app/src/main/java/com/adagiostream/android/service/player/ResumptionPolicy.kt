@@ -45,6 +45,7 @@ object ResumptionPolicy {
         channels: List<Channel>,
         hasSubsonicApi: Boolean,
         audiobookshelfIds: List<String> = emptyList(),
+        channelId: (String) -> String = { it },
     ): Plan {
         fun account(id: String?) = audiobookshelfIds.firstOrNull { id == null || it == id }
         return when (lastPlayed) {
@@ -55,7 +56,7 @@ object ResumptionPolicy {
                 account(lastPlayed.accountId)?.let { Plan.ResumeAudiobook(it, lastPlayed.showId, lastPlayed.episodeId) }
                     ?: Plan.NothingToResume
             is LastPlayed.Channel -> {
-                val channel = channels.find { it.id == lastPlayed.channelId }
+                val channel = savedChannel(lastPlayed.channelId, channels, channelId)
                 if (channel != null) Plan.ResumeChannel(channel) else Plan.NothingToResume
             }
             is LastPlayed.LibraryTrack -> {

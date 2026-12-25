@@ -53,8 +53,11 @@ class SettingsViewModelTest {
             firstArg<(AppSettings) -> AppSettings>().invoke(AppSettings()).also(updatedSettings::add)
         }
     }
+    private val renamedChannelIds = MutableStateFlow<Map<String, String>>(emptyMap())
     private val accountManager = mockk<AccountManager>(relaxed = true) {
         coEvery { storedAccountsProblem() } returns null
+        every { renamedChannelIds } returns this@SettingsViewModelTest.renamedChannelIds
+        every { channelId(any()) } answers { this@SettingsViewModelTest.renamedChannelIds.value[firstArg()] ?: firstArg() }
     }
     private val vlcPlayerWrapper = mockk<VLCPlayerWrapper>(relaxed = true)
     private val espnScoreService = mockk<ESPNScoreService>(relaxed = true)
@@ -318,6 +321,29 @@ class SettingsViewModelTest {
     // --- Clear Favorites ---
 
     @Test
+    fun `the startup stream and car station follow a channel's new ID (beads_adagio-fgnl)`() = runTest {
+        val channel = Channel(id = "a:N", name = "One", streamURL = "http://h/1", group = "g")
+        every { accountManager.channels } returns MutableStateFlow(listOf(channel))
+        every { accountManager.listWithoutTap(channel) } returns listOf(channel)
+        coEvery { persistenceService.loadSettings() } returns
+            AppSettings(startupStreamID = "a:L", carResumeStation = CarResumeStation("a:L", "One"))
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        renamedChannelIds.value = mapOf("a:L" to "a:N")
+        advanceUntilIdle()
+
+        assertEquals("a:N", vm.settings.value.startupStreamID)
+        assertEquals(CarResumeStation("a:N", "One"), vm.settings.value.carResumeStation)
+        vm.playStartupStream()
+        verify(exactly = 1) { vlcPlayerWrapper.playStartupStation(channel, listOf(channel)) }
+        // Not a change of the user's: never written by the next save.
+        vm.updateBufferDuration(5)
+        advanceUntilIdle()
+        assertEquals(null, updatedSettings.last().startupStreamID)
+    }
+
+    @Test
     fun `the startup station starts once, also when the screen is recreated`() = runTest {
         val channel = Channel(id = "c1", name = "One", streamURL = "http://h/1", group = "g")
         every { accountManager.channels } returns MutableStateFlow(listOf(channel))
@@ -369,6 +395,45 @@ class SettingsViewModelTest {
         advanceUntilIdle()
 
         coVerify { accountManager.retrySxmChannelGroupInventory() }
+    }
+
+    @Test
+    fun `the export leaves out old M3U IDs that could not be moved (beads_adagio-fgnl Q1)`() = runTest {
+        val old = "acct:c3e50abc-d4d8-36ec-8bc0-86344c6b30a0"
+        val entries = listOf("$old#2", "acct:m3u2-7154ef3cf5ff759b277311f540abbf07", "acct:12").map {
+            com.adagiostream.android.model.CustomPlaylistEntry(name = "E", streamURL = "http://h.example/1", sourceChannelID = it)
+        }
+        val playlist = com.adagiostream.android.model.CustomPlaylist(
+            name = "P", groups = listOf(com.adagiostream.android.model.CustomPlaylistGroup(name = "G", entries = entries)),
+        )
+        val persisted = AppSettings(startupStreamID = old, carResumeStation = CarResumeStation(old, "BBC One"))
+        coEvery { persistenceService.loadForExport() } returns StoredForExport(emptyList(), listOf(playlist), persisted)
+        every { accountManager.accounts } returns MutableStateFlow(emptyList())
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        vm.exportMyData()
+        advanceUntilIdle()
+
+        val text = requireNotNull(vm.exportJson.value)
+        assertFalse(text, text.contains("c3e50abc"))
+        val root = Json.parseToJsonElement(text).jsonObject
+        val settings = root.getValue("settings").jsonObject
+        assertEquals("null", settings.getValue("startupStreamID").toString())
+        assertEquals("null", settings.getValue("carResumeStation").toString())
+        val sources = root.getValue("customPlaylists").jsonArray.single().jsonObject.getValue("groups").jsonArray.single()
+            .jsonObject.getValue("entries").jsonArray.map { it.jsonObject.getValue("sourceChannelID").toString() }
+        assertEquals(listOf("null", "\"acct:m3u2-7154ef3cf5ff759b277311f540abbf07\"", "\"acct:12\""), sources)
+    }
+
+    @Test
+    fun `old M3U IDs are UUID v3 only, bare or after an account, with their #n`() {
+        val old = "c3e50abc-d4d8-36ec-8bc0-86344c6b30a0"
+        for (id in listOf(old, "a:$old", "a:$old#3")) assertTrue(id, SettingsViewModel.isOldM3UId(id))
+        for (id in listOf("a:m3u2-7154ef3cf5ff759b277311f540abbf07", "a:12", "a:bbc1", "a:${old.uppercase()}",
+            "a:c3e50abc-d4d8-46ec-8bc0-86344c6b30a0", "a:c3e50abc-d4d8-36ec-cbc0-86344c6b30a0", "a:$old#x")) {
+            assertFalse(id, SettingsViewModel.isOldM3UId(id))
+        }
     }
 
     @Test

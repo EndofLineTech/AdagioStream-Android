@@ -115,6 +115,7 @@ class CarResumeTest {
         coEvery { saveLastPlayed(capture(saved)) } returns Unit
     }
     private val manager = mockk<AccountManager>(relaxed = true) {
+        every { channelId(any()) } answers { firstArg() } // fgnl: no migration here
         every { channels } returns loadedChannels
         every { allChannels } answers { loadedChannels.value + customChannels }
         every { visibleChannels } answers { loadedChannels.value - hidden }
