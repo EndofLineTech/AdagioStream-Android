@@ -65,6 +65,7 @@ class CarBrowserTest {
         vlcPlayerWrapper = wrapper
         musicPlaybackCoordinator = music
         accountManager = mockk(relaxed = true) {
+        every { channelId(any()) } answers { firstArg() } // fgnl: no migration here
             every { groups } returns MutableStateFlow(listOf(ChannelGroup("Account A", accountA), ChannelGroup("Account B", listOf(rock))))
             every { channels } returns MutableStateFlow(listOf(jazz, news, rock))
             every { lovedTracks } returns MutableStateFlow(emptyList())

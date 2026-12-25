@@ -128,12 +128,16 @@ class CarListsTest {
     @Test
     fun `browseIdForLog hides names and keeps our own ids`() {
         for (id in listOf(ROOT_ID, FAVORITES_ID, DOWNLOADS_ID, "${CUSTOM_PLAYLIST_PREFIX}p1", "${CUSTOM_GROUP_PREFIX}g1",
-            "${FAVORITE_ITEM_PREFIX}acct:7", MusicAutoMediaMapper.MUSIC_ROOT_ID, "${MusicAutoMediaMapper.MUSIC_ALBUM_PREFIX}a1",
+            MusicAutoMediaMapper.MUSIC_ROOT_ID, "${MusicAutoMediaMapper.MUSIC_ALBUM_PREFIX}a1",
             AudiobookAutoMediaMapper.AUDIOBOOKS_ROOT_ID, "${PodcastAutoMediaMapper.PODCAST_SHOW_PREFIX}s1",
         )) assertEquals(id, browseIdForLog(id))
         val hidden = browseIdForLog("Alice's Sports")
         assertEquals(hidden, browseIdForLog("Alice's Sports"))
         assertEquals(false, "Alice" in hidden)
         assertEquals(true, hidden.startsWith("#"))
+        // fgnl: a favourite row holds a channel ID, never logged.
+        val favorite = browseIdForLog("${FAVORITE_ITEM_PREFIX}acct:c3e50abc-d4d8-36ec-8bc0-86344c6b30a0")
+        assertEquals(false, "c3e50abc" in favorite || "acct" in favorite)
+        assertEquals(true, favorite.startsWith("$FAVORITE_ITEM_PREFIX#"))
     }
 }

@@ -280,6 +280,9 @@ class AccountManager @Inject constructor(
      */
     val renamedChannelIds: StateFlow<Map<String, String>> = _renamedChannelIds.asStateFlow()
 
+    /** beads_adagio-fgnl: a channel ID read before the migration, as it is now (iOS movedIDs). */
+    fun channelId(saved: String): String = _renamedChannelIds.value[saved] ?: saved
+
     private val _channels = MutableStateFlow<List<Channel>>(emptyList())
     val channels: StateFlow<List<Channel>> = _channels.asStateFlow()
 
@@ -456,7 +459,13 @@ class AccountManager @Inject constructor(
         // fgnl (PO ruling): the load running now is cancelled, and a channel-ID migration it started finishes the
         // write it is in, and no other, before anything is deleted: none lands after the deletion.
         channelLoadGeneration.incrementAndGet()
+        // No timeout: a write cut off could still land. Only said when it is slow.
+        val slow = launch {
+            delay(5_000)
+            DebugLogger.log("Delete All is waiting for a channel ID update to finish", DebugLogger.Category.GENERAL)
+        }
         channelIdMigrationMutex.withLock {
+            slow.cancel()
             accountsMutex.withLock {
                 savedListsMutex.withLock {
                     resetAll()
@@ -495,6 +504,7 @@ class AccountManager @Inject constructor(
         // Not awaited (see above). Queued behind a rebuild already running, which would put the old guide back.
         scope.launch { publishEpg() }
         favoriteIds = mutableListOf()
+        _renamedChannelIds.value = emptyMap()
         _favoriteKeys.value = emptySet()
         favoritesUnread = false
         favoritesByAddress = false
@@ -1029,6 +1039,8 @@ class AccountManager @Inject constructor(
 
             // Before the channels are published: the startup stream is looked up once they are.
             if (accountsUnreadable == null) migrateChannelIds(generation, visibleChannels)
+            // Cancelled meanwhile, by Delete All too: publishes and saves nothing.
+            if (generation != channelLoadGeneration.get()) return
 
             val withFavorites = visibleChannels.map { channel ->
                 channel.copy(isFavorite = favoriteKey(channel) in _favoriteKeys.value)

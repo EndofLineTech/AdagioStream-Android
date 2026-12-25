@@ -57,6 +57,7 @@ class SettingsViewModelTest {
     private val accountManager = mockk<AccountManager>(relaxed = true) {
         coEvery { storedAccountsProblem() } returns null
         every { renamedChannelIds } returns this@SettingsViewModelTest.renamedChannelIds
+        every { channelId(any()) } answers { this@SettingsViewModelTest.renamedChannelIds.value[firstArg()] ?: firstArg() }
     }
     private val vlcPlayerWrapper = mockk<VLCPlayerWrapper>(relaxed = true)
     private val espnScoreService = mockk<ESPNScoreService>(relaxed = true)

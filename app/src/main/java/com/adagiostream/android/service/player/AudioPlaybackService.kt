@@ -517,7 +517,7 @@ class AudioPlaybackService : MediaLibraryService() {
     private suspend fun carTarget(settings: AppSettings): Target {
         settings.startupStreamID?.let { id ->
             accountManager.channels.awaitLoaded()
-            accountManager.visibleChannels.find { it.id == id }?.let {
+            savedChannel(id, accountManager.visibleChannels, accountManager::channelId)?.let {
                 return Target(ResumptionPolicy.Plan.ResumeChannel(it), isStartup = true)
             }
         }
@@ -589,6 +589,7 @@ class AudioPlaybackService : MediaLibraryService() {
         channels = channels,
         hasSubsonicApi = resolveSubsonicApiNow() != null,
         audiobookshelfIds = audiobookshelfAccounts().map { it.id },
+        channelId = accountManager::channelId, // fgnl: read before the migration, maybe
     )
 
     /**
@@ -1551,7 +1552,7 @@ class AudioPlaybackService : MediaLibraryService() {
             }
         val allSearchable = allChannels + customChannels
         return mediaItems.map { item ->
-            val channel = requestedChannel(item.mediaId, allSearchable)
+            val channel = requestedChannel(item.mediaId, allSearchable, accountManager::channelId)
             if (channel != null) {
                 DebugLogger.log("  Resolved channel: id=${channel.id}", AUTO)
                 val fromFavorites = item.mediaId.startsWith(FAVORITE_ITEM_PREFIX)

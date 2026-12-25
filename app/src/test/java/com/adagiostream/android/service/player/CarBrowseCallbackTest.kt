@@ -58,6 +58,7 @@ class CarBrowseCallbackTest {
         val now = System.currentTimeMillis()
         val channel = makeChannel(name = "Jazz FM", epgChannelID = null, xtreamStreamId = 7).copy(accountId = "x")
         service.accountManager = mockk(relaxed = true) {
+        every { channelId(any()) } answers { firstArg() } // fgnl: no migration here
             every { channels } returns MutableStateFlow(listOf(channel))
             every { isGroupEnabled(any()) } returns true
             every { feedMetadata } returns MutableStateFlow(emptyMap())
@@ -77,6 +78,7 @@ class CarBrowseCallbackTest {
         val shown = makeChannel(name = "Jazz Shown").copy(group = "Music")
         val hidden = makeChannel(name = "Jazz Hidden").copy(group = "Secret", isFavorite = true)
         service.accountManager = mockk(relaxed = true) {
+        every { channelId(any()) } answers { firstArg() } // fgnl: no migration here
             every { channels } returns MutableStateFlow(listOf(shown, hidden))
             every { isGroupEnabled("Music") } returns true
             every { isGroupEnabled("Secret") } returns false
@@ -97,6 +99,7 @@ class CarBrowseCallbackTest {
         downloads: List<AudiobookDownloadEntity> = emptyList(),
     ): List<Pair<String, String>> {
         service.accountManager = mockk(relaxed = true) {
+        every { channelId(any()) } answers { firstArg() } // fgnl: no migration here
             every { groups } returns MutableStateFlow(shownGroups)
             every { channels } returns MutableStateFlow(emptyList())
             every { accounts } returns MutableStateFlow(emptyList())
@@ -145,6 +148,7 @@ class CarBrowseCallbackTest {
     fun `the car's Downloads list shows every download and taps play them, or say the account was removed`() {
         val rows = listOf(downloaded("b1", "shelf", "Author"), downloaded("episode:show:ep", "shelf", "The Show"), downloaded("b2", "gone"))
         service.accountManager = mockk(relaxed = true) {
+        every { channelId(any()) } answers { firstArg() } // fgnl: no migration here
             every { groups } returns MutableStateFlow(emptyList())
             every { channels } returns MutableStateFlow(emptyList())
             every { lovedTracks } returns MutableStateFlow(emptyList())
@@ -177,6 +181,7 @@ class CarBrowseCallbackTest {
     fun `the car's Downloads list and root are refreshed only when what they show changes`() {
         val rows = MutableStateFlow(emptyList<AudiobookDownloadEntity>())
         service.accountManager = mockk(relaxed = true) {
+        every { channelId(any()) } answers { firstArg() } // fgnl: no migration here
             every { groups } returns MutableStateFlow(emptyList())
             every { accounts } returns MutableStateFlow(emptyList())
             every { knownAccounts } returns MutableStateFlow(listOf(shelf))
@@ -229,6 +234,7 @@ class CarBrowseCallbackTest {
     fun `the car's root is refreshed when the accounts become unreadable or readable again`() {
         val problem = MutableStateFlow<String?>(null)
         service.accountManager = mockk(relaxed = true) {
+        every { channelId(any()) } answers { firstArg() } // fgnl: no migration here
             every { unreadableAccountsError } returns problem
             every { groups } returns MutableStateFlow(emptyList())
             every { accounts } returns MutableStateFlow(emptyList())
@@ -270,6 +276,7 @@ class CarBrowseCallbackTest {
         service.musicLibraryRepository = mockk { coEvery { cachedTrack(any()) } returns null }
         service.espnScoreService = mockk { every { gamesByChannel } returns MutableStateFlow(emptyMap()) }
         service.accountManager = mockk(relaxed = true) {
+        every { channelId(any()) } answers { firstArg() } // fgnl: no migration here
             every { channels } returns MutableStateFlow(listOf(jazz))
             every { groups } returns MutableStateFlow(emptyList())
             every { feedMetadata } returns MutableStateFlow(emptyMap())
@@ -402,6 +409,7 @@ class CarBrowseCallbackTest {
     fun `book and episode rows carry the account they were listed from`() {
         val accounts = MutableStateFlow(listOf(shelf))
         service.accountManager = mockk(relaxed = true) {
+        every { channelId(any()) } answers { firstArg() } // fgnl: no migration here
             every { groups } returns MutableStateFlow(emptyList())
             every { channels } returns MutableStateFlow(emptyList())
             every { lovedTracks } returns MutableStateFlow(emptyList())

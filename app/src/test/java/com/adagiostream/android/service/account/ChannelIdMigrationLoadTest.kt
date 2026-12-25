@@ -263,4 +263,32 @@ class ChannelIdMigrationLoadTest {
         assertEquals("delete", events.last())
         assertEquals(1, events.count { it == "delete" })
     }
+
+    @Test
+    fun `an old ID read before the migration resolves through channelId, until Delete All`() = runTest {
+        val a = m3u("a")
+        accounts = listOf(a)
+        val manager = manager()
+        manager.awaitInitialLoad()
+
+        assertEquals("a:$new", manager.channelId("a:$legacy"))
+        assertEquals("zz:unknown", manager.channelId("zz:unknown"))
+        manager.deleteAllData()
+        assertEquals("a:$legacy", manager.channelId("a:$legacy"))
+    }
+
+    @Test
+    fun `settings not migrated yet (MigrationUninitialized) still find the startup station`() = runTest {
+        val settings = AppSettings(startupStreamID = "a:$legacy")
+        coEvery { persistence.loadSettingsResult() } returns SettingsLoadResult.MigrationUninitialized(settings)
+        coEvery { persistence.renameChannelIdsInSettings(any()) } returns false // not Loaded: never written
+        accounts = listOf(m3u("a"))
+        val manager = manager()
+        manager.awaitInitialLoad()
+
+        val startup = com.adagiostream.android.service.player.savedChannel(
+            requireNotNull(settings.startupStreamID), manager.visibleChannels, manager::channelId,
+        )
+        assertEquals("a:$new", startup?.id)
+    }
 }

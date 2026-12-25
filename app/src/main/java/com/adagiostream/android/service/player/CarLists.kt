@@ -28,7 +28,10 @@ internal fun browseIdForLog(id: String): String =
     if (id == ROOT_ID || id == FAVORITES_ID || id == DOWNLOADS_ID || id.startsWith(CUSTOM_PLAYLIST_PREFIX) || id.startsWith(CUSTOM_GROUP_PREFIX) ||
         id.startsWith(FAVORITE_ITEM_PREFIX) || MusicAutoMediaMapper.isMusicId(id) || AudiobookAutoMediaMapper.isAudiobookId(id) ||
         PodcastAutoMediaMapper.isPodcastId(id)
-    ) id else "#%08x".format(id.hashCode())
+    ) {
+        // fgnl: a Favorites row holds a channel ID, which is never logged.
+        if (id.startsWith(FAVORITE_ITEM_PREFIX)) FAVORITE_ITEM_PREFIX + "#%08x".format(id.hashCode()) else id
+    } else "#%08x".format(id.hashCode())
 
 /**
  * The list next and previous step through once [channel] is chosen: favorites when tapped there, else the
@@ -89,5 +92,14 @@ internal fun changedLists(old: Map<String, List<Any>>, new: Map<String, List<Any
  * ("<accountId>:<id>"), and a name would reach into another account's channel of the same name.
  * As on CarPlay, which plays a channel by its id and provider, never by name.
  */
-internal fun requestedChannel(mediaId: String, channels: List<Channel>): Channel? =
-    channels.find { it.id == mediaId.removePrefix(FAVORITE_ITEM_PREFIX) }
+internal fun requestedChannel(mediaId: String, channels: List<Channel>, channelId: (String) -> String = { it }): Channel? =
+    savedChannel(mediaId.removePrefix(FAVORITE_ITEM_PREFIX), channels, channelId)
+
+/**
+ * beads_adagio-fgnl: the channel of a [saved] ID, which may have been read before the channel-ID migration renamed
+ * it; [channelId] is AccountManager.channelId.
+ */
+internal fun savedChannel(saved: String, channels: List<Channel>, channelId: (String) -> String): Channel? {
+    val id = channelId(saved)
+    return channels.find { it.id == id }
+}
