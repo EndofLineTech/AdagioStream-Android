@@ -17,8 +17,11 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -229,5 +232,35 @@ class ChannelIdMigrationLoadTest {
 
         assertEquals(listOf("again:$new"), stored.map(::favoriteId))
         assertEquals(listOf("again:$new"), manager.favoriteIds())
+    }
+
+    @Test
+    fun `a migration save in flight during Delete All brings nothing back (PO ruling)`() = runTest {
+        val a = m3u("a")
+        accounts = listOf(a)
+        stored = listOf(favorite("a:$legacy", a, legacy))
+        val events = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val settingsStarted = CompletableDeferred<Unit>()
+        val settingsGate = CompletableDeferred<Unit>()
+        coEvery { persistence.saveFavoriteIds(any()) } answers { events += "favorites"; stored = firstArg() }
+        coEvery { persistence.renameChannelIdsInSettings(any()) } coAnswers {
+            settingsStarted.complete(Unit)
+            settingsGate.await()
+            events += "settings"
+            true
+        }
+        coEvery { persistence.renameLastPlayedChannel(any()) } answers { events += "last played"; true }
+        coEvery { custom.renameSourceChannelIds(any()) } answers { events += "playlists"; 1 }
+        coEvery { persistence.deleteAllData() } answers { events += "delete" }
+
+        val manager = manager()
+        settingsStarted.await()
+        val deleting = launch { manager.deleteAllData() }
+        advanceUntilIdle()
+        settingsGate.complete(Unit)
+        deleting.join()
+
+        assertEquals("delete", events.last())
+        assertEquals(1, events.count { it == "delete" })
     }
 }

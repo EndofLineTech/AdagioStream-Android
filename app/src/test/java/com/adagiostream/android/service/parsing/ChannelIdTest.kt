@@ -3,6 +3,7 @@ package com.adagiostream.android.service.parsing
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -47,6 +48,47 @@ class ChannelIdTest {
     fun `tab, CR and LF are trimmed too, and only ASCII is lower-cased`() {
         assertEquals("radio.example.org/a.mp3", M3UParser.addressKey("\t\r\nhttp://RADIO.example.org/a.mp3\n\r\t"))
         assertEquals("ÄÖ.radio.org/A.mp3", M3UParser.addressKey("http://ÄÖ.RADIO.org/A.mp3"))
+    }
+
+    @Test
+    fun `only space, tab, CR and LF are trimmed, a leading vertical tab stays in the key, as on iOS`() {
+        assertEquals("\u000Bradio.example.org/a.mp3", M3UParser.addressKey("\u000Bradio.example.org/a.mp3"))
+        assertEquals("\u000Bradio.example.org/a.mp3", M3UParser.addressKey(" \u000Bradio.example.org/a.mp3 "))
+        assertEquals("\u000Bradio.example.org/a.mp3", M3UParser.addressKey("http://\u000Bradio.example.org/a.mp3"))
+        assertTrue(M3UParser.channelId("X", "\u000Bradio.example.org/a.mp3") != M3UParser.channelId("X", "radio.example.org/a.mp3"))
+        assertEquals("radio.example.org/a.mp3\u000C", M3UParser.addressKey("http://radio.example.org/a.mp3\u000C "))
+    }
+
+    @Test
+    fun `keys and IDs don't depend on the default locale (Turkish I, Arabic digits)`() {
+        val before = java.util.Locale.getDefault()
+        try {
+            for (locale in listOf(java.util.Locale.forLanguageTag("tr-TR"), java.util.Locale.forLanguageTag("ar-EG"))) {
+                java.util.Locale.setDefault(locale)
+                assertEquals("iptv.example.com/I.ts", M3UParser.addressKey("http://IPTV.EXAMPLE.COM/live/u/p/I.ts"))
+                fixtures.forEach { assertEquals(it.id, M3UParser.channelId(it.name, it.address)) }
+            }
+        } finally {
+            java.util.Locale.setDefault(before)
+        }
+    }
+
+    @Test
+    fun `the query and fragment go before the scheme is looked for, and the login up to the last @`() {
+        assertEquals("example.com/get.php", M3UParser.addressKey("example.com/get.php?next=http://other.example/x"))
+        assertEquals("example.com/a", M3UParser.addressKey("example.com/a#x://y/z"))
+        assertEquals("host.example:81/s.mp3", M3UParser.addressKey("http://u@x:p@ss@host.example:81/s.mp3"))
+        assertEquals("host.example/b", M3UParser.addressKey("http://host.example/a@b/b"))
+    }
+
+    @Test
+    fun `tvg-ids are in the legacy pass's used set, as in the last release`() {
+        val old = "c3e50abc-d4d8-36ec-8bc0-86344c6b30a0"
+        val channels = parser.parseContent(
+            "#EXTINF:-1 tvg-id=\"$old\",Odd\nhttp://a.example/1\n#EXTINF:-1,BBC One\nhttp://example.com:8080/live/alice/s3cret/12345.ts",
+        )
+        assertEquals(listOf(old, "m3u2-7154ef3cf5ff759b277311f540abbf07"), channels.map { it.id })
+        assertEquals(listOf(null, "$old#2"), channels.map { it.legacyId })
     }
 
     @Test

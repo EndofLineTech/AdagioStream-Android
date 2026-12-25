@@ -474,7 +474,10 @@ class SettingsViewModel @Inject constructor(
                         favoriteGroupOrder = groups(saved.favoriteGroupOrder).distinct(),
                         sxmChannelGroups = saved.sxmChannelGroups?.let(::groups)?.toSet(),
                         expandedGroups = emptySet(),
-                        carResumeStation = saved.carResumeStation?.let { it.copy(name = exportedChannelName(it.name)) },
+                        // Q1 (beads_adagio-fgnl, as iOS #98): an old M3U ID that could not be moved is left out.
+                        startupStreamID = saved.startupStreamID?.takeUnless(::isOldM3UId),
+                        carResumeStation = saved.carResumeStation?.takeUnless { isOldM3UId(it.id) }
+                            ?.let { it.copy(name = exportedChannelName(it.name)) },
                     )
                 }
 
@@ -534,7 +537,7 @@ class SettingsViewModel @Inject constructor(
                                                 g.entries.forEach { e -> add(buildJsonObject {
                                                     put("id", JsonPrimitive(e.id))
                                                     put("name", JsonPrimitive(exportedChannelName(UrlSanitizer.redact(e.name))))
-                                                    put("sourceChannelID", JsonPrimitive(e.sourceChannelID))
+                                                    put("sourceChannelID", JsonPrimitive(e.sourceChannelID?.takeUnless(::isOldM3UId)))
                                                 }) }
                                             })
                                         })
@@ -648,6 +651,14 @@ class SettingsViewModel @Inject constructor(
     }
 
     companion object {
+        /**
+         * beads_adagio-fgnl, Q1: an M3U channel ID from before the login-free scheme, a UUID v3 of name and stream
+         * address that hashes the login, once its account prefix is removed; with its `#n`. As iOS isOldM3UID.
+         */
+        internal fun isOldM3UId(saved: String): Boolean = oldM3UId.matches(saved.substringAfter(':'))
+
+        private val oldM3UId = Regex("""[0-9a-f]{8}-[0-9a-f]{4}-3[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(#[0-9]+)?""")
+
         /**
          * An account's display name for the export (63ba, parity-59e): its type's default when it is empty or holds, ignoring
          * case, `://`, `@`, its user name or password, or a part of its address (host, path or query piece of 3+ characters),

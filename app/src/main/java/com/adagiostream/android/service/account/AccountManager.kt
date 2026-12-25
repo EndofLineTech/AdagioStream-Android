@@ -453,10 +453,15 @@ class AccountManager @Inject constructor(
     suspend fun deleteAllData() = withContext(NonCancellable) {
         storedStateRead.await()
         customPlaylistManager.isLoaded.first { it }
-        accountsMutex.withLock {
-            savedListsMutex.withLock {
-                resetAll()
-                persistenceService.deleteAllData()
+        // fgnl (PO ruling): the load running now is cancelled, and a channel-ID migration it started finishes the
+        // write it is in, and no other, before anything is deleted: none lands after the deletion.
+        channelLoadGeneration.incrementAndGet()
+        channelIdMigrationMutex.withLock {
+            accountsMutex.withLock {
+                savedListsMutex.withLock {
+                    resetAll()
+                    persistenceService.deleteAllData()
+                }
             }
         }
     }
@@ -525,6 +530,8 @@ class AccountManager @Inject constructor(
     /** Completed once the settings, accounts, favourites and loved songs were read at launch. */
     private val storedStateRead = CompletableDeferred<Unit>()
     private val accountsMutex = Mutex()
+    /** Held by a channel-ID migration while it writes, and by Delete All, which waits for it. Taken before the others. */
+    private val channelIdMigrationMutex = Mutex()
     private val savedListsMutex = Mutex()
     /** The stored favourites or saved songs were not read, so those in memory must not be saved over them. */
     private var favoritesUnread = true
@@ -1065,13 +1072,14 @@ class AccountManager @Inject constructor(
      * Each store on its own, written only when read and changed: one that fails is done at the next load. Only counts
      * are logged.
      */
-    private suspend fun migrateChannelIds(generation: Long, loaded: List<Channel>) {
+    private suspend fun migrateChannelIds(generation: Long, loaded: List<Channel>) = channelIdMigrationMutex.withLock {
         val ids = ChannelIdMigration.mapping(loaded)
-        if (ids.isEmpty()) return
-        _renamedChannelIds.value = ids
+        if (ids.isEmpty()) return@withLock
         var renamedCount = 0
         var failedCount = 0
         suspend fun store(rename: suspend () -> Int) {
+            // A newer load, or Delete All, cancelled this one: no write starts.
+            if (generation != channelLoadGeneration.get()) return
             try {
                 renamedCount += rename()
             } catch (e: CancellationException) {
@@ -1080,6 +1088,8 @@ class AccountManager @Inject constructor(
                 failedCount++
             }
         }
+        if (generation != channelLoadGeneration.get()) return@withLock
+        _renamedChannelIds.value = ids
         store { // favourites
             savedListsMutex.withLock {
                 if (generation != channelLoadGeneration.get() || favoritesUnread || favoritesByAddress) return@withLock 0

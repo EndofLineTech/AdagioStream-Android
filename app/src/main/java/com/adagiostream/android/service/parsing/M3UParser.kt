@@ -35,7 +35,8 @@ class M3UParser(private val client: OkHttpClient) {
         fun channelId(name: String, address: String): String {
             val digest = MessageDigest.getInstance("SHA-256")
                 .digest("m3u2\u0000$name\u0000${addressKey(address)}".toByteArray(Charsets.UTF_8))
-            return "m3u2-" + digest.take(16).joinToString("") { "%02x".format(it) }
+            val hex = "0123456789abcdef" // not String.format, whose digits follow the locale
+            return "m3u2-" + buildString(32) { digest.take(16).forEach { append(hex[(it.toInt() shr 4) and 15]).append(hex[it.toInt() and 15]) } }
         }
 
         /** What the release before beads_adagio-fgnl gave such a channel. Holds the login: in memory only. */
