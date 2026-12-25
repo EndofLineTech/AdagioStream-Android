@@ -53,8 +53,10 @@ class SettingsViewModelTest {
             firstArg<(AppSettings) -> AppSettings>().invoke(AppSettings()).also(updatedSettings::add)
         }
     }
+    private val renamedChannelIds = MutableStateFlow<Map<String, String>>(emptyMap())
     private val accountManager = mockk<AccountManager>(relaxed = true) {
         coEvery { storedAccountsProblem() } returns null
+        every { renamedChannelIds } returns this@SettingsViewModelTest.renamedChannelIds
     }
     private val vlcPlayerWrapper = mockk<VLCPlayerWrapper>(relaxed = true)
     private val espnScoreService = mockk<ESPNScoreService>(relaxed = true)
@@ -316,6 +318,29 @@ class SettingsViewModelTest {
     }
 
     // --- Clear Favorites ---
+
+    @Test
+    fun `the startup stream and car station follow a channel's new ID (beads_adagio-fgnl)`() = runTest {
+        val channel = Channel(id = "a:N", name = "One", streamURL = "http://h/1", group = "g")
+        every { accountManager.channels } returns MutableStateFlow(listOf(channel))
+        every { accountManager.listWithoutTap(channel) } returns listOf(channel)
+        coEvery { persistenceService.loadSettings() } returns
+            AppSettings(startupStreamID = "a:L", carResumeStation = CarResumeStation("a:L", "One"))
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        renamedChannelIds.value = mapOf("a:L" to "a:N")
+        advanceUntilIdle()
+
+        assertEquals("a:N", vm.settings.value.startupStreamID)
+        assertEquals(CarResumeStation("a:N", "One"), vm.settings.value.carResumeStation)
+        vm.playStartupStream()
+        verify(exactly = 1) { vlcPlayerWrapper.playStartupStation(channel, listOf(channel)) }
+        // Not a change of the user's: never written by the next save.
+        vm.updateBufferDuration(5)
+        advanceUntilIdle()
+        assertEquals(null, updatedSettings.last().startupStreamID)
+    }
 
     @Test
     fun `the startup station starts once, also when the screen is recreated`() = runTest {

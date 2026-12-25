@@ -10,9 +10,38 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedReader
 import java.io.StringReader
+import java.security.MessageDigest
 import java.util.UUID
 
 class M3UParser(private val client: OkHttpClient) {
+    companion object {
+        /**
+         * beads_adagio-fgnl: what the ID of a channel without a tvg-id keeps of its [address]: host, port and last path
+         * segment, never the scheme, a login, the query or another segment. Plain string handling, as on iOS, so both
+         * give the same bytes (channel-id-scheme.md, section 1).
+         */
+        fun addressKey(address: String): String {
+            var rest = address.trim(' ', '\t', '\r', '\n')
+            rest.indexOfFirst { it == '?' || it == '#' }.let { if (it >= 0) rest = rest.substring(0, it) }
+            rest = rest.substringAfter("://")
+            val slash = rest.indexOf('/')
+            val authority = (if (slash < 0) rest else rest.substring(0, slash)).substringAfterLast('@')
+            val path = if (slash < 0) "" else rest.substring(slash)
+            val host = buildString { authority.forEach { append(if (it in 'A'..'Z') it + 32 else it) } }
+            return host + "/" + path.substringAfterLast('/')
+        }
+
+        /** beads_adagio-fgnl: the ID of a channel without a tvg-id, of its [name] and [addressKey]. Same on iOS. */
+        fun channelId(name: String, address: String): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest("m3u2\u0000$name\u0000${addressKey(address)}".toByteArray(Charsets.UTF_8))
+            return "m3u2-" + digest.take(16).joinToString("") { "%02x".format(it) }
+        }
+
+        /** What the release before beads_adagio-fgnl gave such a channel. Holds the login: in memory only. */
+        fun legacyId(name: String, address: String): String =
+            UUID.nameUUIDFromBytes("$name|$address".toByteArray()).toString()
+    }
 
     suspend fun parse(url: String): List<Channel> = withContext(Dispatchers.IO) {
         UrlSanitizer.requireHttpUrl(url)
@@ -29,6 +58,7 @@ class M3UParser(private val client: OkHttpClient) {
     fun parseContent(reader: BufferedReader): List<Channel> {
         val channels = mutableListOf<Channel>()
         val seenIds = HashSet<String>()
+        val seenLegacyIds = HashSet<String>()
         var pendingExtInf: String? = null
 
         reader.lineSequence().forEach { rawLine ->
@@ -52,9 +82,9 @@ class M3UParser(private val client: OkHttpClient) {
                             // channels one id. The first keeps it (favorites/last-played saved
                             // under it still resolve); later ones get "<id>#2", "#3"…
                             // epgChannelID keeps the tvg-id, so EPG matching is unaffected.
-                            val id = if (seenIds.add(ch.id)) ch.id
-                                else generateSequence(2) { it + 1 }.map { "${ch.id}#$it" }.first(seenIds::add)
-                            channels.add(ch.copy(id = id))
+                            // fgnl: the legacy IDs get their own pass, over the legacy list, as the last release did.
+                            val legacy = unique(ch.legacyId ?: ch.id, seenLegacyIds)
+                            channels.add(ch.copy(id = unique(ch.id, seenIds), legacyId = legacy.takeIf { ch.legacyId != null }))
                         }
                         pendingExtInf = null
                     }
@@ -66,6 +96,9 @@ class M3UParser(private val client: OkHttpClient) {
         return channels
     }
 
+    private fun unique(id: String, seen: HashSet<String>): String =
+        if (seen.add(id)) id else generateSequence(2) { it + 1 }.map { "$id#$it" }.first(seen::add)
+
     private fun parseExtInf(line: String, streamUrl: String): Channel? {
         if (!UrlSanitizer.isHttpUrl(streamUrl)) return null
         val name = extractDisplayName(line) ?: return null
@@ -75,10 +108,10 @@ class M3UParser(private val client: OkHttpClient) {
         val groupTitle = extractAttribute(line, "group-title") ?: "Uncategorized"
 
         val channelName = tvgName?.ifBlank { null } ?: name
-        val stableId = tvgId?.ifBlank { null }
-            ?: UUID.nameUUIDFromBytes("$channelName|$streamUrl".toByteArray()).toString()
+        val guideId = tvgId?.ifBlank { null }
         return Channel(
-            id = stableId,
+            id = guideId ?: channelId(channelName, streamUrl),
+            legacyId = if (guideId == null) legacyId(channelName, streamUrl) else null,
             name = channelName,
             streamURL = streamUrl,
             logoURL = tvgLogo?.ifBlank { null }?.takeIf { UrlSanitizer.isHttpUrl(it) },

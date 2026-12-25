@@ -273,6 +273,13 @@ class AccountManager @Inject constructor(
     /** Only why the stored accounts can't be read: for screens that don't change accounts, such as Manage Groups. */
     val unreadableAccountsError: StateFlow<String?> = _unreadableAccountsError.asStateFlow()
 
+    private val _renamedChannelIds = MutableStateFlow<Map<String, String>>(emptyMap())
+    /**
+     * beads_adagio-fgnl: the legacy channel IDs of the last load that migrated and their new ones, for what holds
+     * a channel ID in memory, such as the settings screen. Set before the channels are published.
+     */
+    val renamedChannelIds: StateFlow<Map<String, String>> = _renamedChannelIds.asStateFlow()
+
     private val _channels = MutableStateFlow<List<Channel>>(emptyList())
     val channels: StateFlow<List<Channel>> = _channels.asStateFlow()
 
@@ -1013,6 +1020,9 @@ class AccountManager @Inject constructor(
             // Only surface errors if no channels loaded at all, and never a disabled account's
             if (visibleChannels.isEmpty() && enabledError != null) _error.value = enabledError
 
+            // Before the channels are published: the startup stream is looked up once they are.
+            if (accountsUnreadable == null) migrateChannelIds(generation, visibleChannels)
+
             val withFavorites = visibleChannels.map { channel ->
                 channel.copy(isFavorite = favoriteKey(channel) in _favoriteKeys.value)
             }
@@ -1047,6 +1057,43 @@ class AccountManager @Inject constructor(
         } finally {
             if (generation == channelLoadGeneration.get()) _isLoading.value = false
         }
+    }
+
+    /**
+     * beads_adagio-fgnl: stored keys of [loaded] channels (of accounts that are on and loaded some) move from their
+     * legacy ID to the new one: favourites, startup stream, car resume station, last played and playlist entries.
+     * Each store on its own, written only when read and changed: one that fails is done at the next load. Only counts
+     * are logged.
+     */
+    private suspend fun migrateChannelIds(generation: Long, loaded: List<Channel>) {
+        val ids = ChannelIdMigration.mapping(loaded)
+        if (ids.isEmpty()) return
+        _renamedChannelIds.value = ids
+        var renamedCount = 0
+        var failedCount = 0
+        suspend fun store(rename: suspend () -> Int) {
+            try {
+                renamedCount += rename()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                failedCount++
+            }
+        }
+        store { // favourites
+            savedListsMutex.withLock {
+                if (generation != channelLoadGeneration.get() || favoritesUnread || favoritesByAddress) return@withLock 0
+                val updated = ChannelIdMigration.favorites(favoriteIds, ids)
+                if (updated == favoriteIds) return@withLock 0
+                persistenceService.saveFavoriteIds(updated)
+                favoriteIds.count { favoriteId(it) in ids }.also { setFavorites(updated) }
+            }
+        }
+        store { if (persistenceService.renameChannelIdsInSettings(ids)) 1 else 0 }
+        store { if (persistenceService.renameLastPlayedChannel(ids)) 1 else 0 }
+        store { customPlaylistManager.renameSourceChannelIds(ids) }
+        if (renamedCount > 0) DebugLogger.log("channel IDs updated: $renamedCount", DebugLogger.Category.GENERAL)
+        if (failedCount > 0) DebugLogger.log("channel IDs not updated in $failedCount stores", DebugLogger.Category.GENERAL)
     }
 
     /** Reads the favourites and saved songs that were not read yet. Call with [savedListsMutex] held. */

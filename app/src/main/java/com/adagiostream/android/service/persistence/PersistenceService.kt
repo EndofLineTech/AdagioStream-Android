@@ -697,6 +697,32 @@ class PersistenceService(
         updated
     }
 
+    /**
+     * beads_adagio-fgnl: the startup stream and car resume station by their new channel [ids]. Written only when the
+     * settings were read as they are stored and something changed; answers whether so.
+     */
+    suspend fun renameChannelIdsInSettings(ids: Map<String, String>): Boolean = mutex.withLock {
+        val stored = (loadSettingsResultSync() as? SettingsLoadResult.Loaded)?.settings ?: return@withLock false
+        val renamed = stored.copy(
+            startupStreamID = stored.startupStreamID?.let { ids[it] ?: it },
+            carResumeStation = stored.carResumeStation?.let { it.copy(id = ids[it.id] ?: it.id) },
+        )
+        if (renamed == stored) return@withLock false
+        write(settingsFile, json.encodeToString(renamed)) { _settings.value = renamed }
+        true
+    }
+
+    /** beads_adagio-fgnl: the last played channel by its new ID in [ids]; answers whether it was written. */
+    suspend fun renameLastPlayedChannel(ids: Map<String, String>): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val text = lastPlayedFile.takeIf { it.exists() }?.readText()?.ifBlank { null } ?: return@withLock false
+            val entry = runCatching { json.decodeFromString<LastPlayed>(text) }.getOrElse { LastPlayed.Channel(text) }
+            val renamed = ids[(entry as? LastPlayed.Channel)?.channelId] ?: return@withLock false
+            writeSafely(lastPlayedFile, json.encodeToString<LastPlayed>(LastPlayed.Channel(renamed)).toByteArray())
+            true
+        }
+    }
+
     suspend fun clearAllFavorites(): Unit = mutex.withLock {
         Files.deleteIfExists(favoritesFile.toPath())
         Files.deleteIfExists(favoriteChannelsFile.toPath())

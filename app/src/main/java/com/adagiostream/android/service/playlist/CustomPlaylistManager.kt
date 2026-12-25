@@ -110,6 +110,26 @@ class CustomPlaylistManager @Inject constructor(
     /** Renames what the last read kept for an old favourite, once the favourites are matched (c5nz). */
     suspend fun renameLoginNames() = mutex.withLock { if (!unread) read() }
 
+    /**
+     * beads_adagio-fgnl: entries' [CustomPlaylistEntry.sourceChannelID] by their channel's new ID in [ids]. Only once
+     * read; answers how many changed. Throws when they can't be stored, with nothing changed.
+     */
+    suspend fun renameSourceChannelIds(ids: Map<String, String>): Int = mutex.withLock {
+        if (unread) return@withLock 0
+        var count = 0
+        val updated = _playlists.value.map { playlist ->
+            playlist.copy(groups = playlist.groups.map { group ->
+                group.copy(entries = group.entries.map { entry ->
+                    ids[entry.sourceChannelID]?.let { count++; entry.copy(sourceChannelID = it) } ?: entry
+                })
+            })
+        }
+        if (count == 0) return@withLock 0
+        persistenceService.saveCustomPlaylists(updated)
+        _playlists.value = updated
+        count
+    }
+
     fun retryLoad() {
         if (!_isLoaded.value) return
         loadPlaylists()

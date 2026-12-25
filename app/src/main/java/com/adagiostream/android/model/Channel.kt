@@ -15,6 +15,11 @@ data class Channel(
     val accountName: String? = null,
     // Owning Account.id; null for channels not loaded from a provider.
     val accountId: String? = null,
+    /**
+     * beads_adagio-fgnl: for an M3U channel without a tvg-id, the ID the release before gave it, of `name|stream
+     * address`, so login-derived: only to move stored keys to [id]. In memory only, never logged or stored.
+     */
+    @kotlinx.serialization.Transient val legacyId: String? = null,
 ) {
     /**
      * The same stream in another group or playlist, which may give it its own id. Or the same id, as on

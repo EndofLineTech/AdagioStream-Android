@@ -136,6 +136,21 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    init {
+        // beads_adagio-fgnl: the stored ones are renamed by AccountManager; not a change of the user's to save.
+        viewModelScope.launch {
+            accountManager.renamedChannelIds.collect { ids ->
+                if (ids.isEmpty()) return@collect
+                fun AppSettings.renamed() = copy(
+                    startupStreamID = startupStreamID?.let { ids[it] ?: it },
+                    carResumeStation = carResumeStation?.let { it.copy(id = ids[it.id] ?: it.id) },
+                )
+                _settings.value = _settings.value.renamed()
+                unchanged = unchanged.renamed()
+            }
+        }
+    }
+
     fun reloadSettings() {
         viewModelScope.launch {
             _settings.value = persistenceService.loadSettings()
@@ -354,7 +369,7 @@ class SettingsViewModel @Inject constructor(
     fun playStartupStream() {
         if (hasAttemptedStartupStream) return
         hasAttemptedStartupStream = true
-        val streamId = _settings.value.startupStreamID ?: return
+        val streamId = _settings.value.startupStreamID?.let { accountManager.renamedChannelIds.value[it] ?: it } ?: return
         val channel = accountManager.channels.value.find { it.id == streamId } ?: return
         vlcPlayerWrapper.playStartupStation(channel, accountManager.listWithoutTap(channel))
     }
