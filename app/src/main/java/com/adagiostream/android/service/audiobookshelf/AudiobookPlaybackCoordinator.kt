@@ -114,6 +114,8 @@ class AudiobookPlaybackCoordinator(
         /** Waits between tries to open the next item, the last one repeated until [AUTO_START_LIMIT_MS]. */
         private val NEXT_RETRY_MS = listOf(2_000L, 4_000L, 8_000L, 15_000L)
 
+        private const val NEXT_FAILED = "Couldn't open the next item"
+
         /**
          * Resume precedence (bead .1.5 contract): explicit override >
          * unflushed offline queue position > session `/play` currentTime >
@@ -231,6 +233,8 @@ class AudiobookPlaybackCoordinator(
     ) {
         /** Why it could not be opened, in iOS's words (beads_adagio-hd3). */
         var failure: String? = null
+        /** Offline, with no complete download: no try can help, see [openNext] (beads_adagio-u6pd). */
+        var isFinal = false
         val heldUntil = clock() + AUTO_START_LIMIT_MS
         private val id = requests.incrementAndGet()
         private val choices = listenerChoices()
@@ -450,7 +454,7 @@ class AudiobookPlaybackCoordinator(
                         held = request
                     } else if (ended) {
                         chosenNext = choice
-                        openNext(choice.play)
+                        openNext(open = choice.play)
                     } else {
                         request.failure?.let { _openFailures.tryEmit(it) }
                     }
@@ -473,16 +477,24 @@ class AudiobookPlaybackCoordinator(
         false
     }
 
-    /** Tries to [open] what comes next until it starts or the listener chooses otherwise, but not for long: see [AUTO_START_LIMIT_MS]. */
-    private fun openNext(open: suspend (Request) -> Boolean) {
+    /**
+     * Tries to [open] what comes next until it starts or the listener chooses otherwise, but not for long: see
+     * [AUTO_START_LIMIT_MS]. [stopsWhenFinal]: one that is [Request.isFinal] gives up at once and says why, as on iOS
+     * (beads_adagio-u6pd).
+     */
+    private fun openNext(stopsWhenFinal: Boolean = false, open: suspend (Request) -> Boolean) {
         val request = Request(clock() + AUTO_START_LIMIT_MS)
         scope.launch {
             var tries = 0
             while (withContext(mainDispatcher) { request.isWanted() }) {
                 if (tryOpen(open, request)) return@launch
+                if (stopsWhenFinal && request.isFinal) {
+                    withContext(mainDispatcher) { if (request.isWanted()) player.giveUpNext(request.failure ?: NEXT_FAILED) }
+                    return@launch
+                }
                 delay(NEXT_RETRY_MS[tries++.coerceAtMost(NEXT_RETRY_MS.lastIndex)])
             }
-            withContext(mainDispatcher) { if (request.isLast() && !request.isHeld()) player.giveUpNext("Couldn't open the next item") }
+            withContext(mainDispatcher) { if (request.isLast() && !request.isHeld()) player.giveUpNext(NEXT_FAILED) }
         }
     }
 
@@ -578,6 +590,7 @@ class AudiobookPlaybackCoordinator(
             }
             if (offline == null || offline.timeline.files.isEmpty()) {
                 DebugLogger.log("ABS startPlayback: no session and no complete download", DebugLogger.Category.PLAYER)
+                request.isFinal = offlineMode()
                 when {
                     offline != null -> request.failure = "This download is incomplete."
                     offlineMode() -> request.failure = "This ${if (episodeId != null) "episode" else "audiobook"} isn't downloaded for offline listening."
@@ -835,7 +848,7 @@ class AudiobookPlaybackCoordinator(
             ended = true
             takeHeld()?.let { chosenNext = it }
             if (opening?.isWanted() == true) return // what comes next is being opened already
-            chosenNext?.let { return openNext(it.play) }
+            chosenNext?.let { return openNext(open = it.play) }
         }
         val ctx = podcastContext
         val epId = episodeId
@@ -863,7 +876,7 @@ class AudiobookPlaybackCoordinator(
             stop()
             return
         }
-        openNext { request ->
+        openNext(stopsWhenFinal = true) { request ->
             val settings = persistenceService?.loadSettings()
             val behavior = settings?.podcastEpisodeEndBehavior
                 ?: PodcastEpisodeEndBehavior.NEXT_UNPLAYED
