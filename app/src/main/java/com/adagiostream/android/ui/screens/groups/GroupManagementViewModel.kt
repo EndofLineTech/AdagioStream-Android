@@ -19,6 +19,8 @@ data class GroupItem(
     val isEnabled: Boolean,
     val isFavorite: Boolean,
     val channelCount: Int,
+    /** Only custom playlist channels, which hiding never hides: no Hide (parity-t68.49). */
+    val isCustomOnly: Boolean = false,
 )
 
 @HiltViewModel
@@ -33,18 +35,22 @@ class GroupManagementViewModel @Inject constructor(
     val accountsError: StateFlow<String?> = accountManager.unreadableAccountsError
 
     val groupItems: StateFlow<List<GroupItem>> = combine(
-        accountManager.allGroupNames,
+        combine(accountManager.allGroupNames, accountManager.customGroupChannelCounts, ::Pair),
         accountManager.groupChannelCounts,
         accountManager.favoriteGroupNames,
         accountManager.enabledGroupNames,
         _searchQuery,
-    ) { allGroups, channelCounts, favoriteNames, enabledNames, query ->
-        fun item(name: String) = GroupItem(
-            name = name,
-            isEnabled = enabledNames?.contains(name) ?: true,
-            isFavorite = name in favoriteNames,
-            channelCount = channelCounts[name] ?: 0,
-        )
+    ) { (providerGroups, customCounts), channelCounts, favoriteNames, enabledNames, query ->
+        val allGroups = providerGroups + customCounts.keys
+        fun item(name: String) = (name !in providerGroups).let { customOnly ->
+            GroupItem(
+                name = name,
+                isEnabled = customOnly || enabledNames?.contains(name) ?: true,
+                isFavorite = name in favoriteNames,
+                channelCount = if (customOnly) customCounts.getValue(name) else channelCounts[name] ?: 0,
+                isCustomOnly = customOnly,
+            )
+        }
         fun matches(name: String) = query.isBlank() || name.contains(query, ignoreCase = true)
         // iOS: favourites in their saved order (new ones last), then the rest alphabetically.
         favoriteNames.filter { it in allGroups && matches(it) }.map(::item) +
@@ -56,6 +62,7 @@ class GroupManagementViewModel @Inject constructor(
     }
 
     fun toggleEnabled(groupName: String) {
+        if (groupItems.value.any { it.name == groupName && it.isCustomOnly }) return
         viewModelScope.launch {
             accountManager.toggleGroupEnabled(groupName)
         }

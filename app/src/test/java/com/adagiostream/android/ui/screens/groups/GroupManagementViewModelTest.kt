@@ -34,6 +34,7 @@ class GroupManagementViewModelTest {
         accountManager = mockk<AccountManager>(relaxed = true) {
             every { allGroupNames } returns MutableStateFlow(all)
             every { groupChannelCounts } returns MutableStateFlow(emptyMap())
+            every { customGroupChannelCounts } returns MutableStateFlow(emptyMap())
             every { favoriteGroupNames } returns MutableStateFlow(favorites)
             every { enabledGroupNames } returns MutableStateFlow(null)
             coEvery { updateFavoriteGroupOrder(capture(saved)) } returns Unit

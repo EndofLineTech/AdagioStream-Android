@@ -209,6 +209,7 @@ private fun GroupRow(
         Switch(
             checked = group.isEnabled,
             onCheckedChange = { onToggleEnabled() },
+            enabled = !group.isCustomOnly, // your own channels: always shown (parity-t68.49)
             modifier = Modifier.semantics { contentDescription = "Enable ${group.name}" },
         )
 

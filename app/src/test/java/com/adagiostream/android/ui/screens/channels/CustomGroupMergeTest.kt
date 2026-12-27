@@ -133,12 +133,37 @@ class CustomGroupMergeTest {
         val items = withTimeout(10_000) {
             mainDispatcherRule.track(GroupManagementViewModel(manager)).groupItems.first { it.isNotEmpty() }
         }
-        assertEquals(listOf("News" to 2, "Sport" to 1), items.map { it.name to it.channelCount })
+        assertEquals(listOf("Mine" to 2, "News" to 2, "Sport" to 1), items.map { it.name to it.channelCount })
 
         manager.toggleGroupEnabled("News")
         assertGroups(manager, "Sport" to listOf("Goal"), "News" to listOf("Beta"), "Mine" to listOf("Own 1", "Own 2"))
         manager.toggleGroupEnabled("News")
         assertEquals(listOf("News", "Sport", "Mine"), live(manager).map { it.name })
+    }
+
+    // beads_adagio-hma, PO decision parity-t68.49: hiding hides only the provider's channels, so a custom-only group has no Hide.
+    @Test
+    fun `custom-only groups are in Group Management with no Hide, and Live offers Hide only for provider channels`() = runBlocking {
+        val manager = manager()
+        val groups = mainDispatcherRule.track(GroupManagementViewModel(manager))
+        val items = withTimeout(10_000) { groups.groupItems.first { it.isNotEmpty() } }
+        assertEquals(
+            listOf(Triple("Mine", 2, true), Triple("News", 2, false), Triple("Sport", 1, false)),
+            items.map { Triple(it.name, it.channelCount, it.isCustomOnly) },
+        )
+        assertEquals(true, items.first { it.name == "Mine" }.isEnabled) // shown, and nothing can hide it
+        groups.toggleEnabled("Mine")
+        groups.setAllEnabled(false) // Disable All
+        assertGroups(manager, "News" to listOf("Beta"), "Mine" to listOf("Own 1", "Own 2"))
+        groups.setAllEnabled(true)
+
+        val live = mainDispatcherRule.track(ChannelsViewModel(manager, mockk(relaxed = true), custom, persistence))
+        withTimeout(10_000) { live.filteredGroups.first { it.isNotEmpty() } }
+        assertEquals(listOf("News" to true, "Sport" to true, "Mine" to false), live.filteredGroups.value.map { it.name to live.canHideGroup(it.name) })
+        live.hideGroup("Mine")
+        manager.toggleGroupEnabled("News") // only its custom channel is left, which Hide can't hide
+        assertEquals(false, live.canHideGroup("News"))
+        assertGroups(manager, "Sport" to listOf("Goal"), "News" to listOf("Beta"), "Mine" to listOf("Own 1", "Own 2"))
     }
 
     /** Live and the Guide show exactly [expected], in this order, with each name once. */
