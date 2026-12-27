@@ -3044,6 +3044,43 @@ class AudiobookPlaybackCoordinatorTest {
         coVerify { api.syncSession("sess1", currentTime = 120.0, timeListened = any(), duration = any()) }
     }
 
+    /** beads_adagio-klx7, iOS keeps the error on the player: a failure with nobody to show it, as in the car, waits. */
+    @Test
+    fun `why a choice didn't open is shown when the app is next on screen`() = runTest {
+        coEvery { api.openPlaybackSession("book1", any(), any(), any()) } throws AudiobookshelfApiException.ServerError(500)
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        assertEquals(listOf("Server error (HTTP 500)."), shownWhile(c) {})
+        assertEquals("shown once", emptyList<String>(), shownWhile(c) {})
+    }
+
+    @Test
+    fun `a failure that wasn't shown is dropped once a book opens`() = runTest {
+        coEvery { api.openPlaybackSession("book1", any(), any(), any()) } throws AudiobookshelfApiException.ServerError(500)
+        coEvery { api.openPlaybackSession("book2", any(), any(), any()) } returns session()
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        c.playAudiobook(account, "book2")
+        assertEquals(emptyList<String>(), shownWhile(c) {})
+    }
+
+    @Test
+    fun `a book whose address can't be built says so later, until play opens it`() = runTest {
+        every { api.resolveContentUrl(any()) } returns null
+        every { api.hostBase } returns "not a host"
+        coEvery { api.getLibraries() } returns emptyList()
+        coEvery { api.openPlaybackSession(any(), any(), any(), any()) } returns session()
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        assertEquals(listOf("Could not build audiobook stream URL."), shownWhile(c) {})
+
+        c.playAudiobook(account, "book1")
+        every { api.hostBase } returns "https://abs.example"
+        every { api.resolveContentUrl(any()) } answers { ("https://abs.example" + firstArg<String>() + "?token=x").toHttpUrl() }
+        c.freshFileUrl()
+        assertEquals("not after play opened it", emptyList<String>(), shownWhile(c) {})
+    }
+
     @Test
     fun `a download whose address can't be built also waits paused at its place`() = runTest {
         every { api.resolveContentUrl(any()) } returns null

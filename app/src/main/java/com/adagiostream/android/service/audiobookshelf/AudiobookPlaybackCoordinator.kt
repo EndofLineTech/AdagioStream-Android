@@ -18,14 +18,13 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -321,10 +320,14 @@ class AudiobookPlaybackCoordinator(
     /** The active book snapshot (null when no audiobook is playing) — for UI surfaces. */
     val nowPlaying: StateFlow<PlaybackSource.Audiobook?> = _nowPlaying.asStateFlow()
 
-    private val _openFailures = MutableSharedFlow<String>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private val _openFailures = Channel<String>(Channel.CONFLATED)
 
-    /** Why the listener's choice could not be opened or play stopped, for the app to show wherever they are (beads_adagio-hd3). */
-    val openFailures: SharedFlow<String> = _openFailures.asSharedFlow()
+    /**
+     * Why the listener's choice could not be opened or play stopped, for the app to show wherever they are (beads_adagio-hd3).
+     * Shown once. The latest waits for the app when nobody shows it, as in the car, until another item opens or play
+     * opens this one (beads_adagio-klx7: iOS keeps it on the player).
+     */
+    val openFailures: Flow<String> = _openFailures.receiveAsFlow()
 
     init {
         // Forced sync on pause + finalize on stop, regardless of which surface
@@ -430,7 +433,8 @@ class AudiobookPlaybackCoordinator(
         val (api, file) = withContext(mainDispatcher) { checkNotNull(this@AudiobookPlaybackCoordinator.api) to checkNotNull(currentFile) }
         AudiobookshelfUrl.resolve(api.hostBase, file.contentUrl) ?: throw AudiobookshelfApiException.NoStreamUrl
         api.getLibraries()
-        return api.resolveContentUrl(file.contentUrl)?.toString() ?: throw AudiobookshelfApiException.ReauthRequired
+        return (api.resolveContentUrl(file.contentUrl)?.toString() ?: throw AudiobookshelfApiException.ReauthRequired)
+            .also { _openFailures.tryReceive() } // it opens: why it didn't is old news
     }
 
     private suspend fun playChosen(choice: Choice) {
@@ -453,7 +457,7 @@ class AudiobookPlaybackCoordinator(
                         chosenNext = choice
                         openNext(open = choice.play)
                     } else {
-                        request.failure?.let { _openFailures.tryEmit(it) }
+                        request.failure?.let { _openFailures.trySend(it) }
                     }
                 }
             }
@@ -509,6 +513,7 @@ class AudiobookPlaybackCoordinator(
         request: Request,
     ): Boolean {
         opening = request
+        _openFailures.tryReceive() // another item, or this one again: the last one's failure is old news
         try {
             val abs = account.type as? AccountType.Audiobookshelf ?: return false
             return open(abs, account, libraryItemId, episodeId, context, resumeOverride, request)
@@ -1130,7 +1135,7 @@ class AudiobookPlaybackCoordinator(
         // asks freshFileUrl again.
         if (url == null) {
             DebugLogger.log("ABS loadFileAt: unresolvable content URL", DebugLogger.Category.PLAYER)
-            _openFailures.tryEmit(AudiobookshelfApiException.NoStreamUrl.message.orEmpty()) // never the address
+            _openFailures.trySend(AudiobookshelfApiException.NoStreamUrl.message.orEmpty()) // never the address
         }
         currentFile = location.file
         lastObservedGlobal = globalSeconds.coerceIn(0.0, tl.totalDuration)

@@ -21,6 +21,7 @@ import com.adagiostream.android.service.player.TimeShiftEvent
 import com.adagiostream.android.service.player.TimeShiftStatus
 import com.adagiostream.android.service.player.VLCPlayerWrapper
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -53,7 +54,7 @@ class NowPlayingViewModel @Inject constructor(
     fun audiobookPreviousChapter() = audiobookCoordinator.previousChapter()
 
     /** Why a chosen book or episode didn't open, shown wherever the listener is (beads_adagio-hd3). */
-    val audiobookOpenFailures: SharedFlow<String> = audiobookCoordinator.openFailures
+    val audiobookOpenFailures: Flow<String> = audiobookCoordinator.openFailures
 
     // Sleep timer (beads_adagio-g9y): one for every source, owned by the player.
     val sleepTimer: StateFlow<SleepTimer> = vlcPlayer.sleepTimer
