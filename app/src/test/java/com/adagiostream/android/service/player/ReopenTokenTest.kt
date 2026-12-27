@@ -274,10 +274,8 @@ class ReopenTokenTest : FakeVlcTest() {
                 server.expire()
                 server.isDown = true
                 wrapper.resume()
-                if (wrapper.playbackState.value !is PlaybackState.Error) {
-                    await("asked or opened") { state is PlaybackState.Error || RecordingMedia.opened.isNotEmpty() }
-                    if (state !is PlaybackState.Error) vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.EncounteredError)
-                }
+                await("asked or opened") { wrapper.pausedMessage.value != null || RecordingMedia.opened.isNotEmpty() }
+                if (wrapper.pausedMessage.value == null) vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.EncounteredError)
                 RecordingMedia.opened.clear()
                 server.isDown = false
                 server.expire()
@@ -359,8 +357,9 @@ class ReopenTokenTest : FakeVlcTest() {
         server.expire()
         server.isDown = true
         wrapper.resume()
-        await("error") { state is PlaybackState.Error }
-        val message = (state as PlaybackState.Error).message
+        await("says why") { wrapper.pausedMessage.value != null }
+        assertEquals(PlaybackState.Paused, state) // as iOS (beads_adagio-bi6n)
+        val message = wrapper.pausedMessage.value.orEmpty()
         assertTrue("says why", message.isNotEmpty())
         assertFalse("without an address or token", listOf("abs.test", "access", "refresh").any { it in message })
         assertNothingOpens("down")
@@ -384,8 +383,9 @@ class ReopenTokenTest : FakeVlcTest() {
             Thread.sleep(2_500) // the auth waits that long for a newer stored pair
             advance(0)
             move.first()
-            await("$what: error") { state is PlaybackState.Error }
-            assertEquals(what, "Your session expired. Please sign in again.", (state as PlaybackState.Error).message)
+            await("$what: says why") { wrapper.pausedMessage.value != null }
+            assertEquals(what, PlaybackState.Paused, state)
+            assertEquals(what, "Your session expired. Please sign in again.", wrapper.pausedMessage.value)
             assertTrue("$what: still loaded", wrapper.playbackSource.value is PlaybackSource.Audiobook)
             assertEquals("$what: at its place", move.second, wrapper.currentPositionMs())
             assertNothingOpens(what)
@@ -398,27 +398,35 @@ class ReopenTokenTest : FakeVlcTest() {
 
     /** beads_adagio-9m6w, iOS openingFailed: loaded with no address at all, the book waits; each play asks again. */
     @Test
-    fun `a file whose address can't be built waits paused at its place, says so on play, and play tries again`() {
-        // beads_adagio-klx7: a play that still can't open it stays paused with why, as iOS, not an error.
-        start()
-        val source = wrapper.playbackSource.value as PlaybackSource.Audiobook
-        var built: String? = null
-        wrapper.freshAudiobookUrl = { built ?: throw AudiobookshelfApiException.NoStreamUrl }
-        wrapper.playAudiobookFile("", source, 200_000, 1f, renewUrl = true, paused = true)
-        assertEquals(PlaybackState.Paused, state)
-        assertEquals(200_000, wrapper.currentPositionMs())
-        for (attempt in 1..2) {
-            wrapper.togglePlayPause()
-            await("says so $attempt") { wrapper.pausedMessage.value != null }
-            assertEquals(PlaybackState.Paused, state)
-            assertEquals("Could not build audiobook stream URL.", wrapper.pausedMessage.value)
-            assertTrue("still loaded", wrapper.playbackSource.value is PlaybackSource.Audiobook)
-            assertNothingOpens("no address")
-            assertEquals("at its place", 200_000, wrapper.currentPositionMs())
+    fun `a file whose address can't be had waits paused at its place, says why on play, and play tries again`() {
+        // beads_adagio-klx7, beads_adagio-bi6n: every failure stays paused with why, as iOS, not an error.
+        val failures = mapOf(
+            AudiobookshelfApiException.NoStreamUrl to "Could not build audiobook stream URL.",
+            AudiobookshelfApiException.TimedOut to "The request timed out. Check your server address and network.",
+            AudiobookshelfApiException.ServerError(500) to "Server error (HTTP 500).",
+            AudiobookshelfApiException.ReauthRequired to "Your session expired. Please sign in again.",
+        )
+        for ((failure, message) in failures) {
+            start()
+            val source = wrapper.playbackSource.value as PlaybackSource.Audiobook
+            var built: String? = null
+            wrapper.freshAudiobookUrl = { built ?: throw failure }
+            wrapper.playAudiobookFile("", source, 200_000, 1f, renewUrl = true, paused = true)
+            assertEquals(message, PlaybackState.Paused, state)
+            assertEquals(message, 200_000, wrapper.currentPositionMs())
+            for (attempt in 1..2) {
+                wrapper.togglePlayPause()
+                await("$message: says so $attempt") { wrapper.pausedMessage.value != null }
+                assertEquals(message, PlaybackState.Paused, state)
+                assertEquals(message, wrapper.pausedMessage.value)
+                assertTrue("$message: still loaded", wrapper.playbackSource.value is PlaybackSource.Audiobook)
+                assertNothingOpens(message)
+                assertEquals("$message: at its place", 200_000, wrapper.currentPositionMs())
+            }
+            built = "http://abs.test/b/f0?token=${signIn.accessToken}"
+            opens { wrapper.togglePlayPause() }
+            assertOpened(message, "/b/f0", 200_000)
         }
-        built = "http://abs.test/b/f0?token=${signIn.accessToken}"
-        opens { wrapper.togglePlayPause() }
-        assertOpened("play", "/b/f0", 200_000)
     }
 
     @Test
@@ -429,7 +437,8 @@ class ReopenTokenTest : FakeVlcTest() {
         wrapper.resume()
         assertEquals(PlaybackState.Buffering, state)
         advance(30_000)
-        assertTrue("$state", state is PlaybackState.Error)
+        assertEquals(PlaybackState.Paused, state)
+        assertEquals("The request timed out. Check your server address and network.", wrapper.pausedMessage.value)
         assertEquals(200_000, wrapper.currentPositionMs())
         server.gate.countDown()
         assertNothingOpens("a late answer")
@@ -613,7 +622,8 @@ class ReopenTokenTest : FakeVlcTest() {
         call()
         server.isDown = true
         focus(AudioManager.AUDIOFOCUS_GAIN)
-        await("the error") { state is PlaybackState.Error }
+        await("says why") { wrapper.pausedMessage.value != null }
+        assertEquals(PlaybackState.Paused, state)
         assertEquals("without the server too", 200_000, wrapper.currentPositionMs())
 
         refusesService = false
@@ -682,14 +692,14 @@ class ReopenTokenTest : FakeVlcTest() {
     }
 
     @Test
-    fun `without the server a seek shows the error once, with its target as the place`() {
+    fun `without the server a seek waits paused with why, once, with its target as the place`() {
         start()
         server.isDown = true
         coordinator.seekTo(230.0)
         seekFails()
-        await("error") { state is PlaybackState.Error }
+        await("says why") { wrapper.pausedMessage.value != null }
         assertNothingOpens("down")
-        assertTrue("$state", state is PlaybackState.Error)
+        assertEquals(PlaybackState.Paused, state)
         assertEquals(230_000, wrapper.currentPositionMs())
     }
 
