@@ -399,6 +399,7 @@ class ReopenTokenTest : FakeVlcTest() {
     /** beads_adagio-9m6w, iOS openingFailed: loaded with no address at all, the book waits; each play asks again. */
     @Test
     fun `a file whose address can't be built waits paused at its place, says so on play, and play tries again`() {
+        // beads_adagio-klx7: a play that still can't open it stays paused with why, as iOS, not an error.
         start()
         val source = wrapper.playbackSource.value as PlaybackSource.Audiobook
         var built: String? = null
@@ -408,8 +409,9 @@ class ReopenTokenTest : FakeVlcTest() {
         assertEquals(200_000, wrapper.currentPositionMs())
         for (attempt in 1..2) {
             wrapper.togglePlayPause()
-            await("error $attempt") { state is PlaybackState.Error }
-            assertEquals("Could not build audiobook stream URL.", (state as PlaybackState.Error).message)
+            await("says so $attempt") { wrapper.pausedMessage.value != null }
+            assertEquals(PlaybackState.Paused, state)
+            assertEquals("Could not build audiobook stream URL.", wrapper.pausedMessage.value)
             assertTrue("still loaded", wrapper.playbackSource.value is PlaybackSource.Audiobook)
             assertNothingOpens("no address")
             assertEquals("at its place", 200_000, wrapper.currentPositionMs())
