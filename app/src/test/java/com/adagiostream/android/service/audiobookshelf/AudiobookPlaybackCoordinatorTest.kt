@@ -2224,6 +2224,40 @@ class AudiobookPlaybackCoordinatorTest {
     }
 
     @Test
+    fun `in offline mode a next episode that isn't downloaded or is incomplete stops at once and says why`() = runTest {
+        val incomplete = offlineEpisode().copy(timeline = AudiobookTimeline(emptyList(), emptyList()))
+        for ((next, why) in listOf(
+            null to "This episode isn't downloaded for offline listening.",
+            incomplete to "This download is incomplete.",
+        )) {
+            setUp()
+            stubEpisodeSessions()
+            val looked = mutableListOf<String>()
+            val offline = object : OfflineAudiobookSource {
+                override suspend fun completeBook(accountId: String, libraryItemId: String): OfflineAudiobook? = null
+                override suspend fun completeEpisode(accountId: String, showLibraryItemId: String, episodeId: String) =
+                    next.also { looked += episodeId }
+                override suspend fun savePosition(accountId: String, libraryItemId: String, episodeId: String?, user: String?, seconds: Double) {}
+                override suspend fun deleteEpisode(accountId: String, showLibraryItemId: String, episodeId: String) {}
+                override suspend fun forgetPlaces() {}
+            }
+            val ps = fakePersistence(AppSettings())
+            val c = coordinator(offline, ps)
+            c.playPodcastEpisode(account, "show1", "ep1", podcastContext()) // streamed: a download ends without a next
+            (ps.settings as MutableStateFlow<AppSettings>).value = AppSettings(offlineMode = true)
+            player.positionMs = 1_800_000
+            playerState.value = PlaybackState.Buffering
+            c.onFileEnded()
+            assertEquals(why, player.gaveUp) // at once, in iOS's words
+            pass(60_000)
+            assertEquals("$why: never tried again", listOf("ep2"), looked)
+            coVerify(exactly = 0) { api.openPlaybackSession("show1", "ep2", any(), any()) }
+            assertEquals(why, 1, player.played.size)
+            assertEquals(why, 1800.0, c.lastKnownPlace(account, "show1", "ep1")!!, 1e-9)
+        }
+    }
+
+    @Test
     fun `asleep during a try, the phone does not start the next episode hours later`() = runTest {
         stubEpisodeSessions()
         val gate = CompletableDeferred<Unit>()
