@@ -338,6 +338,8 @@ class AudiobookPlaybackCoordinator(
             scope.launch(mainDispatcher) {
                 var prev: PlaybackState? = null
                 flow.collect { state ->
+                    // Anything plays, also a station or a track: why a book didn't open is old news (as iOS, klx7).
+                    if (state is PlaybackState.Playing && prev !is PlaybackState.Playing) _openFailures.tryReceive()
                     if (active) {
                         if ((state is PlaybackState.Paused || state is PlaybackState.Error) && prev is PlaybackState.Playing) {
                             scope.launch { syncNow() }

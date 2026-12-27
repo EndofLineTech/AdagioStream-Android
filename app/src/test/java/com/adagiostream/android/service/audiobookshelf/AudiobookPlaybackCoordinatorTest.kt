@@ -3064,6 +3064,26 @@ class AudiobookPlaybackCoordinatorTest {
         assertEquals(emptyList<String>(), shownWhile(c) {})
     }
 
+    /** As iOS clears its error when a station or queue plays. Also a play of what was loaded, streamed or downloaded. */
+    @Test
+    fun `a failure that wasn't shown is dropped once anything plays`() = runTest {
+        coEvery { api.openPlaybackSession("book1", any(), any(), any()) } throws AudiobookshelfApiException.ServerError(500)
+        val plays = mapOf<String, () -> Unit>(
+            "radio" to { sourceFlow.value = PlaybackSource.Radio(TestFixtures.makeChannel()) },
+            "library" to { sourceFlow.value = PlaybackSource.Library(listOf(TestFixtures.makeTrack()), 0) },
+            "the loaded item" to {},
+        )
+        for ((what, play) in plays) {
+            val c = coordinator()
+            playerState.value = PlaybackState.Paused
+            c.playAudiobook(account, "book1")
+            playerState.value = PlaybackState.Buffering
+            play()
+            playerState.value = PlaybackState.Playing
+            assertEquals(what, emptyList<String>(), shownWhile(c) {})
+        }
+    }
+
     @Test
     fun `a book whose address can't be built says so later, until play opens it`() = runTest {
         every { api.resolveContentUrl(any()) } returns null
