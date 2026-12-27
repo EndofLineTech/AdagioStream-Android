@@ -3,6 +3,7 @@ package com.adagiostream.android.ui.screens.music
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.model.Account
+import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.service.account.AccountManager
 import com.adagiostream.android.service.download.AudiobookDownloadManager
 import com.adagiostream.android.service.download.DownloadFileStore
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.net.URI
 import javax.inject.Inject
 
 /**
@@ -59,7 +61,17 @@ data class DownloadedAudiobookItem(
  * ([AccountManager.knownAccounts]).
  */
 internal fun storageAccountLabels(accounts: List<Account>?): Map<String, String>? =
-    accounts?.associate { it.id to SettingsViewModel.exportedAccountName(it) }
+    accounts?.associate { it.id to storageAccountName(it) }
+
+/**
+ * [SettingsViewModel.exportedAccountName], plus iOS downloadAccountLabel's host rule (beads_adagio-ss6w): a 3+ character
+ * name inside an Audiobookshelf host (`Example` for `abs.example.com`) shows "Audiobookshelf". Labels only, as on iOS.
+ */
+private fun storageAccountName(account: Account): String {
+    val name = SettingsViewModel.exportedAccountName(account)
+    val host = (account.type as? AccountType.Audiobookshelf)?.let { runCatching { URI(it.host).host }.getOrNull() }.orEmpty()
+    return if (name.length >= 3 && host.contains(name, ignoreCase = true)) "Audiobookshelf" else name
+}
 
 /**
  * The label for a download of [accountId]: its account's from [labels]; "Removed account" only when the list is known
