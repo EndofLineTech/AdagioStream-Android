@@ -1786,7 +1786,7 @@ class VLCPlayerWrapper(
             url.onSuccess {
                 onDemandStreamUrl = it
                 openAudiobookMedia(gen)
-            }.onFailure { fail(loadErrorMessage(it), paused = it is AudiobookshelfApiException.NoStreamUrl) } // as iOS (beads_adagio-klx7)
+            }.onFailure { fail(loadErrorMessage(it), paused = true) } // any failure, as iOS openingFailed (beads_adagio-klx7, bi6n)
         }
     }
 
