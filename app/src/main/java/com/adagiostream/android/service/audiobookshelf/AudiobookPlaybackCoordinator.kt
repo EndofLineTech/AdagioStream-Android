@@ -476,16 +476,16 @@ class AudiobookPlaybackCoordinator(
 
     /**
      * Tries to [open] what comes next until it starts or the listener chooses otherwise, but not for long: see
-     * [AUTO_START_LIMIT_MS]. [stopsWhenFinal]: one that is [Request.isFinal] gives up at once and says why, as on iOS
-     * (beads_adagio-u6pd).
+     * [AUTO_START_LIMIT_MS]. One that is [Request.isFinal] gives up at once and says why, as on iOS: the next episode
+     * (beads_adagio-u6pd) and the listener's own choice at the end alike (beads_adagio-6k9a).
      */
-    private fun openNext(stopsWhenFinal: Boolean = false, open: suspend (Request) -> Boolean) {
+    private fun openNext(open: suspend (Request) -> Boolean) {
         val request = Request(clock() + AUTO_START_LIMIT_MS)
         scope.launch {
             var tries = 0
             while (withContext(mainDispatcher) { request.isWanted() }) {
                 if (tryOpen(open, request)) return@launch
-                if (stopsWhenFinal && request.isFinal) {
+                if (request.isFinal) {
                     withContext(mainDispatcher) { if (request.isWanted()) player.giveUpNext(request.failure ?: NEXT_FAILED) }
                     return@launch
                 }
@@ -872,7 +872,7 @@ class AudiobookPlaybackCoordinator(
             stop()
             return
         }
-        openNext(stopsWhenFinal = true) { request ->
+        openNext { request ->
             val settings = persistenceService?.loadSettings()
             val behavior = settings?.podcastEpisodeEndBehavior
                 ?: PodcastEpisodeEndBehavior.NEXT_UNPLAYED
