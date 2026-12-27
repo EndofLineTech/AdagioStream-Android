@@ -3,4 +3,6 @@
     <string name="app_name">AdagioStream</string>
     <string name="widget_description">Shows currently playing channel and playback controls</string>
     <string name="playback_channel_name">Playback</string>
+    <!-- A custom-only group's locked switch in Group Management (parity-t68.49). iOS uses the same words. -->
+    <string name="custom_group_always_shown">Your channels, always shown</string>
 </resources>
