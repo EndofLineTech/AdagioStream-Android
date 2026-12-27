@@ -59,6 +59,20 @@ class StorageAccountLabelTest {
     }
 
     @Test
+    fun `a name that is a piece of the host shows the default, as iOS (beads_adagio-ss6w)`() {
+        val accounts = listOf(abs("x", "Example"), abs("b", "BOOKS"), abs("t", " ple "))
+        for (id in listOf("x", "b", "t")) assertEquals("Audiobookshelf", storageAccountLabel(id, accounts))
+    }
+
+    @Test
+    fun `an ordinary name not in the host still shows, short host pieces too`() {
+        val accounts = listOf(abs("h", "Home"), abs("f", "Family"), abs("s", "tv"))
+        assertEquals("Home", storageAccountLabel("h", accounts))
+        assertEquals("Family", storageAccountLabel("f", accounts))
+        assertEquals("tv", storageAccountLabel("s", accounts))
+    }
+
+    @Test
     fun `audiobook row subtitle puts the account first, so truncation keeps it`() {
         assertEquals("Home · Author", storageSubtitle("Author", "Home"))
         assertEquals("Home", storageSubtitle("", "Home"))
