@@ -2257,6 +2257,66 @@ class AudiobookPlaybackCoordinatorTest {
         }
     }
 
+    // parity-nv3 / beads_adagio-99xy: a downloaded episode moves on, as iOS does.
+    @Test
+    fun `a downloaded episode moves on to the next one, offline and when the server fails`() = runTest {
+        val ep2Copy = offlineEpisode().copy(
+            title = "Episode Two",
+            timeline = AudiobookTimeline(listOf(AbsAudioTrack(0, 0.0, 1800.0, null, "file:///dl/ep2.m4b")), emptyList()),
+        )
+        for (offlineMode in listOf(true, false)) {
+            setUp()
+            stubEpisodeSessions()
+            if (!offlineMode) coEvery { api.openPlaybackSession(any(), any(), any(), any()) } throws IOException("no route")
+            val offline = DownloadedEpisodes(mapOf("ep1" to offlineEpisode(), "ep2" to ep2Copy))
+            val c = coordinator(offline, fakePersistence(AppSettings(offlineMode = offlineMode)))
+            c.playPodcastEpisode(account, "show1", "ep1", podcastContext())
+            assertEquals("file:///dl/ep1.m4b", player.lastPlay!!.url)
+            player.positionMs = 1_800_000
+            playerState.value = PlaybackState.Buffering
+            c.onFileEnded()
+            assertEquals("offline=$offlineMode", "file:///dl/ep2.m4b", player.lastPlay!!.url)
+            assertEquals("Episode Two", player.lastPlay!!.source.bookTitle)
+            assertNull(player.gaveUp)
+            assertEquals(1800.0, c.lastKnownPlace(account, "show1", "ep1")!!, 1e-9) // the finished one keeps its end
+        }
+    }
+
+    @Test
+    fun `from a download, a next episode that isn't downloaded stops at once offline and is tried again otherwise`() = runTest {
+        for (offlineMode in listOf(true, false)) {
+            setUp()
+            stubEpisodeSessions()
+            coEvery { api.openPlaybackSession(any(), any(), any(), any()) } throws IOException("no route")
+            val c = coordinator(
+                DownloadedEpisodes(mapOf("ep1" to offlineEpisode())),
+                fakePersistence(AppSettings(offlineMode = offlineMode)),
+            )
+            c.playPodcastEpisode(account, "show1", "ep1", podcastContext())
+            player.positionMs = 1_800_000
+            playerState.value = PlaybackState.Buffering
+            c.onFileEnded()
+            if (offlineMode) {
+                assertEquals("This episode isn't downloaded for offline listening.", player.gaveUp)
+            } else {
+                assertNull(player.gaveUp)
+                pass(60_000)
+                coVerify(atLeast = 2) { api.openPlaybackSession("show1", "ep2", any(), any()) } // the 5-minute retry
+            }
+            assertEquals(1, player.played.size)
+            assertEquals(1800.0, c.lastKnownPlace(account, "show1", "ep1")!!, 1e-9)
+        }
+    }
+
+    /** Complete downloads of these episodes only. */
+    private class DownloadedEpisodes(private val copies: Map<String, OfflineAudiobook>) : OfflineAudiobookSource {
+        override suspend fun completeBook(accountId: String, libraryItemId: String): OfflineAudiobook? = null
+        override suspend fun completeEpisode(accountId: String, showLibraryItemId: String, episodeId: String) = copies[episodeId]
+        override suspend fun savePosition(accountId: String, libraryItemId: String, episodeId: String?, user: String?, seconds: Double) {}
+        override suspend fun deleteEpisode(accountId: String, showLibraryItemId: String, episodeId: String) {}
+        override suspend fun forgetPlaces() {}
+    }
+
     @Test
     fun `asleep during a try, the phone does not start the next episode hours later`() = runTest {
         stubEpisodeSessions()

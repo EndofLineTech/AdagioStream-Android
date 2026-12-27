@@ -167,10 +167,7 @@ class AudiobookPlaybackCoordinator(
      *  episode without refetching the show (iOS `PodcastPlaybackContext`). */
     private var podcastContext: PodcastPlaybackContext? = null
 
-    /** The account the active session plays through — auto-play-next replays it. */
-    private var activeAccount: Account? = null
-
-    /** Also for a download, which has no [activeAccount]. */
+    /** The account the active session plays through, streamed or downloaded — auto-play-next replays it. */
     private var account: Account? = null
 
     /** Whether an audiobook session is active (drives every guard below). */
@@ -651,7 +648,6 @@ class AudiobookPlaybackCoordinator(
         this.libraryItemId = libraryItemId
         this.episodeId = episodeId
         this.podcastContext = if (episodeId != null) ctx else null
-        this.activeAccount = account
         this.account = account
         this.sessionId = session.id.takeIf { it.isNotEmpty() }
         if (episodeId != null) {
@@ -871,7 +867,7 @@ class AudiobookPlaybackCoordinator(
      */
     private fun onEpisodeEnded(ctx: PodcastPlaybackContext?, epId: String) {
         val api = this.api
-        val account = activeAccount
+        val account = this.account // a download's too (parity-nv3)
         if (ctx == null || api == null || account == null) {
             stop()
             return
@@ -1281,7 +1277,6 @@ class AudiobookPlaybackCoordinator(
         libraryItemId = null
         episodeId = null
         podcastContext = null
-        activeAccount = null
         _nowPlaying.value = null
         this.api = null
         return final
