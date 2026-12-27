@@ -264,7 +264,7 @@ fun ChannelsScreen(
                                 onToggle = { viewModel.toggleGroupExpanded(group.name) },
                                 onToggleFavorite = { viewModel.toggleGroupFavorite(group.name) },
                                 // Other modes label sections by account/source, which are not hideable groups (as iOS).
-                                onHide = if (viewModel.canHideGroups) ({ viewModel.hideGroup(group.name) }) else null,
+                                onHide = if (viewModel.canHideGroup(group.name)) ({ viewModel.hideGroup(group.name) }) else null,
                             )
                         }
 

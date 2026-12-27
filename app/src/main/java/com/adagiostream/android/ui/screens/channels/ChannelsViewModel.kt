@@ -82,6 +82,12 @@ class ChannelsViewModel @Inject constructor(
     val canHideGroups: Boolean
         get() = accountManager.groupingMode == com.adagiostream.android.model.ChannelGroupingMode.ALL_GROUPS
 
+    /**
+     * Hide for this group: only where the provider's channels of it are shown. Hiding never hides custom channels,
+     * so a group of only those has none (parity-t68.49).
+     */
+    fun canHideGroup(name: String): Boolean = canHideGroups && accountManager.groups.value.any { it.name == name }
+
     val filteredGroups: StateFlow<List<ChannelGroup>> = combine(
         accountManager.groupsWithCustom,
         _searchQuery,
@@ -181,6 +187,7 @@ class ChannelsViewModel @Inject constructor(
     }
 
     fun hideGroup(groupName: String) {
+        if (!canHideGroup(groupName)) return
         viewModelScope.launch {
             if (accountManager.isGroupEnabled(groupName)) {
                 accountManager.toggleGroupEnabled(groupName)

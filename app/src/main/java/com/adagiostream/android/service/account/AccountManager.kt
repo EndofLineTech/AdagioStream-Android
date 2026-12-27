@@ -321,6 +321,10 @@ class AccountManager @Inject constructor(
     private val _groupChannelCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
     val groupChannelCounts: StateFlow<Map<String, Int>> = _groupChannelCounts.asStateFlow()
 
+    /** Custom playlist channels per group name. Hiding never hides them (parity-t68.49). */
+    private val _customGroupChannelCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val customGroupChannelCounts: StateFlow<Map<String, Int>> = _customGroupChannelCounts.asStateFlow()
+
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
@@ -490,6 +494,7 @@ class AccountManager @Inject constructor(
         _groups.value = emptyList()
         _groupsWithCustom.value = emptyList()
         _groupChannelCounts.value = emptyMap()
+        _customGroupChannelCounts.value = emptyMap()
         _loadError.value = null
         _allGroupNames.value = emptySet()
         _lovedTracks.value = emptyList()
@@ -1826,6 +1831,7 @@ class AccountManager @Inject constructor(
 
         val custom = customChannels().map { it.copy(isFavorite = favoriteKey(it) in _favoriteKeys.value) }.groupBy { it.group }
         _groupChannelCounts.value = allGrouped.mapValues { (_, channels) -> channels.size }
+        _customGroupChannelCounts.value = custom.mapValues { (_, channels) -> channels.size }
         _groupsWithCustom.value = _groups.value.map { group ->
             custom[group.name]?.let { group.copy(channels = sortChannels(group.channels + it)) } ?: group
         } + (custom - filteredGrouped.keys).map { (name, channels) -> ChannelGroup(name, channels) }

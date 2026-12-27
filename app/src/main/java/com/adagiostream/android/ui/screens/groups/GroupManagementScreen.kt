@@ -45,6 +45,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import com.adagiostream.android.ui.components.reorderActions
 import com.adagiostream.android.ui.screens.accounts.AccountsErrorText
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.res.stringResource
+import com.adagiostream.android.R
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -206,10 +208,14 @@ private fun GroupRow(
             dragHandle()
         }
 
+        val alwaysShown = stringResource(R.string.custom_group_always_shown)
         Switch(
             checked = group.isEnabled,
             onCheckedChange = { onToggleEnabled() },
-            modifier = Modifier.semantics { contentDescription = "Enable ${group.name}" },
+            enabled = !group.isCustomOnly, // your own channels: always shown (parity-t68.49)
+            modifier = Modifier.semantics {
+                contentDescription = if (group.isCustomOnly) alwaysShown else "Enable ${group.name}"
+            },
         )
 
         Spacer(modifier = Modifier.width(12.dp))
