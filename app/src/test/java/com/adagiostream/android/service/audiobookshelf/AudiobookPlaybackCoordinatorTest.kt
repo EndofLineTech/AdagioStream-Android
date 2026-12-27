@@ -2369,6 +2369,61 @@ class AudiobookPlaybackCoordinatorTest {
         }
     }
 
+    // beads_adagio-6k9a: the listener's own choice stops at once offline, as the next episode does (u6pd).
+    @Test
+    fun `in offline mode a book chosen at the end that isn't downloaded or is incomplete stops at once and says why`() = runTest {
+        val incomplete = offlineBook().copy(libraryItemId = "book2", timeline = AudiobookTimeline(emptyList(), emptyList()))
+        for ((copy, why) in listOf(
+            null to "This audiobook isn't downloaded for offline listening.",
+            incomplete to "This download is incomplete.",
+        )) for (chosen in listOf("after the end", "before the end", "held over the end")) {
+            setUp()
+            stubEpisodeSessions()
+            val gate = CompletableDeferred<Unit>()
+            if (chosen == "after the end") gate.complete(Unit)
+            var looked = 0
+            val offline = object : OfflineAudiobookSource {
+                override suspend fun completeBook(accountId: String, libraryItemId: String): OfflineAudiobook? {
+                    looked++
+                    gate.await()
+                    return copy
+                }
+                override suspend fun completeEpisode(accountId: String, showLibraryItemId: String, episodeId: String): OfflineAudiobook? = null
+                override suspend fun savePosition(accountId: String, libraryItemId: String, episodeId: String?, user: String?, seconds: Double) {}
+                override suspend fun deleteEpisode(accountId: String, showLibraryItemId: String, episodeId: String) {}
+                override suspend fun forgetPlaces() {}
+            }
+            val ps = fakePersistence(AppSettings())
+            val c = coordinator(offline, ps)
+            c.playPodcastEpisode(account, "show1", "ep1", podcastContext())
+            (ps.settings as MutableStateFlow<AppSettings>).value = AppSettings(offlineMode = true)
+            fun end() {
+                player.positionMs = 1_800_000
+                playerState.value = PlaybackState.Buffering
+                c.onFileEnded()
+            }
+            if (chosen == "after the end") {
+                end()
+                player.gaveUp = null // the next episode's own, see the u6pd test
+            }
+            launch(UnconfinedTestDispatcher(testScheduler)) { c.playAudiobook(account, "book2") }
+            if (chosen == "held over the end") {
+                player.pause++
+                playerState.value = PlaybackState.Paused
+                gate.complete(Unit) // fails while paused: held
+            }
+            if (chosen != "after the end") end()
+            gate.complete(Unit)
+            val case = "$why, $chosen"
+            assertEquals(case, why, player.gaveUp) // at once, in iOS's words
+            pass(60_000)
+            assertTrue("$case: never tried again, looked $looked", looked <= 2)
+            coVerify(exactly = 0) { api.openPlaybackSession("book2", any(), any(), any()) }
+            assertEquals(case, 1, player.played.size)
+            assertEquals(case, 1800.0, c.lastKnownPlace(account, "show1", "ep1")!!, 1e-9)
+        }
+    }
+
     @Test
     fun `the place a stream was cut off at is sent, and is not the end`() = runTest {
         val c = coordinator()
