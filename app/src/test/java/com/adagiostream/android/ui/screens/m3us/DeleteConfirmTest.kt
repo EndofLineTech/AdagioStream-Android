@@ -103,4 +103,21 @@ class DeleteConfirmTest {
         compose.onNode(isDialog()).assertDoesNotExist()
         assertEquals(0, manager.playlists.value.single().groups.size)
     }
+
+    /** parity-7c3: the tab's copy is iOS's. */
+    @Test
+    fun list_copyMatchesIos() {
+        val accounts = mockk<AccountManager> {
+            every { accounts } returns MutableStateFlow(emptyList())
+            every { accountsError } returns MutableStateFlow(null)
+        }
+        compose.setContent { MyM3UsScreen(onPlaylistClick = {}, onEditAccount = {}, viewModel = MyM3UsViewModel(manager, accounts)) }
+        compose.waitForIdle()
+        compose.onNodeWithText("Custom M3Us").assertExists()
+        compose.onNodeWithText("1 groups, 0 channels").assertExists()
+        compose.runOnIdle { manager.deletePlaylist(playlist.id) }
+        compose.waitForIdle()
+        compose.onNodeWithText("No Playlists").assertExists()
+        compose.onNodeWithText("Tap + to create a custom playlist or add an M3U.").assertExists()
+    }
 }

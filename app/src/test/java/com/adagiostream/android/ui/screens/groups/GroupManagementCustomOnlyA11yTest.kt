@@ -2,6 +2,10 @@ package com.adagiostream.android.ui.screens.groups
 
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import com.adagiostream.android.R
@@ -40,5 +44,33 @@ class GroupManagementCustomOnlyA11yTest {
         compose.onNodeWithContentDescription(why).assertIsOn().assertIsNotEnabled()
         compose.onNodeWithContentDescription("Enable News").assertExists() // a provider group keeps its label
         compose.onNodeWithContentDescription("Enable Mine").assertDoesNotExist()
+    }
+
+    /** parity-7c3: iOS heading, and Enable All / Disable All grey out when they would change nothing. */
+    @Test
+    fun `favourites heading and the all buttons follow iOS`() {
+        val enabled = MutableStateFlow<Set<String>?>(null)
+        val accountManager = mockk<AccountManager>(relaxed = true) {
+            every { allGroupNames } returns MutableStateFlow(setOf("News", "Sport"))
+            every { customGroupChannelCounts } returns MutableStateFlow(emptyMap())
+            every { groupChannelCounts } returns MutableStateFlow(mapOf("News" to 3, "Sport" to 1))
+            every { favoriteGroupNames } returns MutableStateFlow(listOf("News"))
+            every { enabledGroupNames } returns enabled
+            every { unreadableAccountsError } returns MutableStateFlow(null)
+        }
+        compose.setContent { GroupManagementScreen(onBack = {}, viewModel = GroupManagementViewModel(accountManager)) }
+        compose.waitForIdle()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0) // the list may open scrolled
+        compose.onNodeWithText("Favorite Groups").assertExists()
+        compose.onNodeWithText("Enable All").assertIsNotEnabled()
+        compose.onNodeWithText("Disable All").assertIsEnabled()
+        enabled.value = emptySet()
+        compose.waitForIdle()
+        compose.onNodeWithText("Enable All").assertIsEnabled()
+        compose.onNodeWithText("Disable All").assertIsNotEnabled()
+        enabled.value = setOf("News")
+        compose.waitForIdle()
+        compose.onNodeWithText("Enable All").assertIsEnabled()
+        compose.onNodeWithText("Disable All").assertIsEnabled()
     }
 }

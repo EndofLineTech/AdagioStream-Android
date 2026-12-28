@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import com.adagiostream.android.ui.screens.channels.EmptyListText
 import com.adagiostream.android.ui.screens.channels.emptyListContent
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -95,14 +96,7 @@ fun GuideScreen(
                         modifier = Modifier.align(Alignment.Center).padding(horizontal = 16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        content.message?.let {
-                            Text(
-                                text = it,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
+                        EmptyListText(content)
                         if (content.showRetry) {
                             Button(onClick = { viewModel.refresh() }) { Text("Retry") }
                         }

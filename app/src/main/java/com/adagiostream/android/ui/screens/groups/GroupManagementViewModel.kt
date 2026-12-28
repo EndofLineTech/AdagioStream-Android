@@ -34,6 +34,9 @@ class GroupManagementViewModel @Inject constructor(
     /** Why groups can't be hidden, while the stored accounts can't be read. */
     val accountsError: StateFlow<String?> = accountManager.unreadableAccountsError
 
+    /** null = every group on (Enable All greys out, as on iOS); empty = every one off (Disable All does). */
+    val enabledGroupNames: StateFlow<Set<String>?> = accountManager.enabledGroupNames
+
     val groupItems: StateFlow<List<GroupItem>> = combine(
         combine(accountManager.allGroupNames, accountManager.customGroupChannelCounts, ::Pair),
         accountManager.groupChannelCounts,

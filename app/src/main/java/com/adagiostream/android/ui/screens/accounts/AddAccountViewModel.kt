@@ -586,7 +586,7 @@ class AddAccountViewModel @Inject constructor(
                         _saveComplete.value = true
                     } else {
                         val result = accountManager.addAccount(account)
-                        if (result.newGroupCount > 0) {
+                        if (result.newGroupsHidden) {
                             _addAccountResult.value = result
                         } else {
                             _saveComplete.value = true

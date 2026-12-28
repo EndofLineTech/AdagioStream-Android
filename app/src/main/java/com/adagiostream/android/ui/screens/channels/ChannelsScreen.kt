@@ -7,9 +7,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -74,17 +72,46 @@ import com.adagiostream.android.service.playlist.CustomPlaylistManager
 internal fun shouldShowPinnedFavorites(searchQuery: String, favoritesCount: Int): Boolean =
     searchQuery.isBlank() && favoritesCount > 0
 
-/** What an empty Live or Guide list says: [message] (null if already shown above), a [hint], or a Retry button. */
+/**
+ * What an empty Live or Guide list says: [message] (null if already shown above), a [hint], or a Retry button.
+ * [isTitle]: [message] is a heading (as iOS's empty-state titles), not a sentence.
+ */
 internal data class EmptyListContent(
     val message: String?,
     val hint: String? = null,
     val showRetry: Boolean = false,
+    val isTitle: Boolean = false,
 )
+
+/** Title, then hint, as on iOS: the title in a heading style when [EmptyListContent.isTitle]. */
+@Composable
+internal fun EmptyListText(content: EmptyListContent, modifier: Modifier = Modifier) {
+    content.message?.let {
+        Text(
+            text = it,
+            style = if (content.isTitle) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = if (content.isTitle) modifier.semantics { heading() } else modifier,
+        )
+    }
+    content.hint?.let {
+        Text(
+            text = it,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = modifier,
+        )
+    }
+}
 
 /**
  * Shared by Live and the Guide once loading is over. Order: a search with no match is plain empty; then a
  * load error (with "Pull down to retry" where the screen can pull, else a Retry button); then
- * every-group-hidden; else plain empty. [errorShownAbove] is the red line Live already shows, not repeated.
+ * every-group-hidden; then, on Live ([hasAccounts] given), No Accounts or No Channels; else plain empty.
+ * [errorShownAbove] is the red line Live already shows, not repeated. Copy is iOS's, with Android's
+ * Settings paths (Settings → Manage Groups / Manage Accounts).
  */
 internal fun emptyListContent(
     searchQuery: String,
@@ -92,6 +119,7 @@ internal fun emptyListContent(
     providerGroupCount: Int,
     hasPullToRefresh: Boolean,
     errorShownAbove: String?,
+    hasAccounts: Boolean? = null,
 ): EmptyListContent = when {
     searchQuery.isNotBlank() -> EmptyListContent("No channels available")
     loadError != null -> EmptyListContent(
@@ -100,7 +128,9 @@ internal fun emptyListContent(
         showRetry = !hasPullToRefresh,
     )
     providerGroupCount > 0 ->
-        EmptyListContent("All groups hidden. Enable groups in Settings > Manage Groups to see channels here.")
+        EmptyListContent("All Groups Hidden", "Enable groups in Settings → Manage Groups to see channels here.", isTitle = true)
+    hasAccounts == false -> EmptyListContent("No Accounts", "Add an account in Settings → Manage Accounts to get started.", isTitle = true)
+    hasAccounts == true -> EmptyListContent("No Channels", "No channels loaded from your accounts.", isTitle = true)
     else -> EmptyListContent("No channels available")
 }
 
@@ -141,6 +171,7 @@ fun ChannelsScreen(
     val favorites by favoritesViewModel.favorites.collectAsStateWithLifecycle()
     val expandedGroups by viewModel.expandedGroups.collectAsStateWithLifecycle()
     val providerGroupCount by viewModel.providerGroupCount.collectAsStateWithLifecycle()
+    val hasChannelAccounts by viewModel.hasChannelAccounts.collectAsStateWithLifecycle()
     val loadError by viewModel.loadError.collectAsStateWithLifecycle()
     val failedAccountErrors by viewModel.failedAccountErrors.collectAsStateWithLifecycle()
     var showEPGChannel by remember { mutableStateOf<Channel?>(null) }
@@ -232,18 +263,10 @@ fun ChannelsScreen(
                     item {
                         val content = emptyListContent(
                             searchQuery, loadError ?: error, providerGroupCount,
-                            hasPullToRefresh = true, errorShownAbove = error,
+                            hasPullToRefresh = true, errorShownAbove = error, hasAccounts = hasChannelAccounts,
                         )
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            listOfNotNull(content.message, content.hint).forEach {
-                                Text(
-                                    text = it,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                )
-                            }
+                            EmptyListText(content, Modifier.padding(horizontal = 16.dp))
                         }
                     }
                 }
@@ -403,9 +426,8 @@ private fun PinnedFavoritesHeader(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun GroupHeaderWithMenu(
+internal fun GroupHeaderWithMenu(
     name: String,
     count: Int,
     isExpanded: Boolean,
@@ -422,18 +444,16 @@ private fun GroupHeaderWithMenu(
             count = count,
             isExpanded = isExpanded,
             onToggle = onToggle,
-            modifier = Modifier.combinedClickable(
-                onClick = onToggle,
-                onLongClickLabel = "Group options",
-                onLongClick = { showMenu = true },
-            ),
+            showStar = isFavorite,
+            onLongClickLabel = "Group options",
+            onLongClick = { showMenu = true },
         )
         DropdownMenu(
             expanded = showMenu,
             onDismissRequest = { showMenu = false },
         ) {
             DropdownMenuItem(
-                text = { Text(if (isFavorite) "Unfavorite" else "Favorite") },
+                text = { Text(if (isFavorite) "Unfavorite Group" else "Favorite Group") },
                 onClick = {
                     showMenu = false
                     onToggleFavorite()
@@ -441,7 +461,7 @@ private fun GroupHeaderWithMenu(
             )
             if (onHide != null) {
                 DropdownMenuItem(
-                    text = { Text("Hide") },
+                    text = { Text("Hide Group") },
                     onClick = {
                         showMenu = false
                         onHide()

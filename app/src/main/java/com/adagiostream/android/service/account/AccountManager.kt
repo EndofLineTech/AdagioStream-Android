@@ -805,9 +805,12 @@ class AccountManager @Inject constructor(
         if (fresh != _feedMetadata.value) _feedMetadata.value = fresh
     }
 
+    /** [channelCount] is the added account's own; [newGroupsHidden] says whether its new groups start hidden (iOS "Account Ready"). */
     data class AddAccountResult(
         val channelCount: Int,
         val newGroupCount: Int,
+        val accountName: String = "",
+        val newGroupsHidden: Boolean = false,
     )
 
     /**
@@ -848,10 +851,12 @@ class AccountManager @Inject constructor(
             rebuildGroups()
         }
 
-        val newChannelCount = _channels.value.count { it.group in _allGroupNames.value }
         return AddAccountResult(
-            channelCount = newChannelCount,
+            channelCount = _channels.value.count { it.accountId == account.id },
             newGroupCount = newGroups.size,
+            accountName = account.name,
+            // False at setup, or when no account's groups came before (custom playlists only): nothing was hidden.
+            newGroupsHidden = newGroups.any { !isGroupEnabled(it) },
         )
     }
 

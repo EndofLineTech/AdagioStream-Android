@@ -225,7 +225,7 @@ class CarBrowseCallbackTest {
             name = "Mine",
             groups = listOf(CustomPlaylistGroup(name = "G", entries = listOf(CustomPlaylistEntry(name = "Cam", streamURL = "http://h/1.ts")))),
         )
-        assertEquals(listOf("Favorites" to "No favorites yet", "Mine" to "1 streams"), root(problem, shownPlaylists = listOf(playlist)))
+        assertEquals(listOf("Favorites" to "No favorites yet", "Mine" to "1 channels"), root(problem, shownPlaylists = listOf(playlist)))
         val group = ChannelGroup(name = "News", channels = listOf(makeChannel()))
         assertEquals(listOf("Favorites" to "No favorites yet", "News" to "1 channels"), root(problem, shownGroups = listOf(group)))
     }

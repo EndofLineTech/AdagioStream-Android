@@ -13,6 +13,7 @@ import com.adagiostream.android.service.persistence.SettingsLoadResult
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
 import com.adagiostream.android.testutil.MainDispatcherRule
 import com.adagiostream.android.testutil.testHttpClient
+import com.adagiostream.android.ui.screens.accounts.accountReadyMessage
 import com.adagiostream.android.ui.screens.groups.GroupManagementViewModel
 import com.adagiostream.android.ui.screens.guide.GuideViewModel
 import io.mockk.coEvery
@@ -212,6 +213,24 @@ class CustomGroupMergeTest {
         val manager = manager()
         assertEquals(1, manager.addAccount(account("b")).newGroupCount) // Extra; Mine is not new
         assertEquals(listOf("Mine", "News", "Sport"), live(manager).map { it.name })
+    }
+
+    /** parity-0qn: iOS "Account Ready", with the added account's own channels, only when its groups start hidden. */
+    @Test
+    fun `an added account's message counts its own channels and says its groups start hidden`() = runBlocking {
+        val result = manager().addAccount(account("b"))
+        assertEquals(AccountManager.AddAccountResult(2, 1, "b", newGroupsHidden = true), result)
+        assertEquals(
+            "\"b\" loaded 2 channels in 1 groups. New groups start hidden — enable the ones you want in Settings → Manage Groups.",
+            accountReadyMessage(result),
+        )
+    }
+
+    @Test
+    fun `no message when only custom playlists came before, as nothing is hidden`() = runBlocking {
+        coEvery { persistence.loadAccounts() } returns emptyList()
+        val result = manager().addAccount(account("b"))
+        assertEquals(false, result.newGroupsHidden)
     }
 
     @Test
