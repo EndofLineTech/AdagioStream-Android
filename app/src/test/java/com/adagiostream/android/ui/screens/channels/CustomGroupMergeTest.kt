@@ -3,6 +3,7 @@ package com.adagiostream.android.ui.screens.channels
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AppSettings
+import com.adagiostream.android.model.SortMode
 import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.model.CustomPlaylistEntry
 import com.adagiostream.android.model.CustomPlaylistGroup
@@ -43,6 +44,7 @@ class CustomGroupMergeTest {
 
     private val server = MockWebServer()
     private val persistence = mockk<PersistenceService>(relaxed = true)
+    private val aToZ = AppSettings(sortMode = SortMode.ALPHABETICAL, groupSortMode = SortMode.ALPHABETICAL)
     /** Added to a.m3u on its next download. */
     @Volatile private var extraEntries = emptyList<Pair<String, String>>()
     private val playlists = MutableStateFlow(
@@ -83,8 +85,8 @@ class CustomGroupMergeTest {
         coEvery { persistence.loadFavoriteIds() } returns listOf("Beta|https://c.example/Beta")
         coEvery { persistence.convertFavorites(any()) } answers { firstArg() }
         coEvery { persistence.loadLovedTracks() } returns emptyList()
-        coEvery { persistence.loadSettings() } returns AppSettings()
-        coEvery { persistence.loadSettingsResult() } returns SettingsLoadResult.MigrationUninitialized(AppSettings())
+        coEvery { persistence.loadSettings() } returns aToZ
+        coEvery { persistence.loadSettingsResult() } returns SettingsLoadResult.MigrationUninitialized(aToZ)
         coEvery { persistence.loadAccounts() } returns listOf(account("a"))
     }
 
@@ -101,7 +103,7 @@ class CustomGroupMergeTest {
     }
 
     private suspend fun live(manager: AccountManager) = withTimeout(10_000) {
-        mainDispatcherRule.track(ChannelsViewModel(manager, mockk(relaxed = true), custom, persistence))
+        mainDispatcherRule.track(ChannelsViewModel(manager, mockk(relaxed = true), custom))
             .filteredGroups.first { it.isNotEmpty() }
     }
 
@@ -158,7 +160,7 @@ class CustomGroupMergeTest {
         assertGroups(manager, "Mine" to listOf("Own 1", "Own 2"), "News" to listOf("Beta"))
         groups.setAllEnabled(true)
 
-        val live = mainDispatcherRule.track(ChannelsViewModel(manager, mockk(relaxed = true), custom, persistence))
+        val live = mainDispatcherRule.track(ChannelsViewModel(manager, mockk(relaxed = true), custom))
         withTimeout(10_000) { live.filteredGroups.first { it.isNotEmpty() } }
         assertEquals(listOf("Mine" to false, "News" to true, "Sport" to true), live.filteredGroups.value.map { it.name to live.canHideGroup(it.name) })
         live.hideGroup("Mine")
@@ -175,7 +177,7 @@ class CustomGroupMergeTest {
 
     private fun savedGroups(vararg enabled: String) {
         coEvery { persistence.loadSettingsResult() } returns
-            SettingsLoadResult.MigrationUninitialized(AppSettings(enabledGroups = enabled.toSet()))
+            SettingsLoadResult.MigrationUninitialized(aToZ.copy(enabledGroups = enabled.toSet()))
     }
 
     @Test

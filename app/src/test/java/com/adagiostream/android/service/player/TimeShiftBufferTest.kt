@@ -511,11 +511,11 @@ class TimeShiftBufferTest {
         }
         assertTrue(firstEvent("rtsp://127.0.0.1/x") is TimeShiftBuffer.Event.Direct)
         assertEquals(TimeShiftBuffer.Event.Playable, firstEvent(server.url("/live.mp3").toString()))
-        assertEquals(TimeShiftBuffer.Event.Failed(icecastFull = false), firstEvent(server.url("/403").toString()))
-        assertEquals(TimeShiftBuffer.Event.Failed(icecastFull = false), firstEvent(server.url("/empty").toString()))
-        assertEquals(TimeShiftBuffer.Event.Failed(icecastFull = true), firstEvent(server.url("/full").toString()))
+        assertEquals(TimeShiftBuffer.Event.Failed, firstEvent(server.url("/403").toString()))
+        assertEquals(TimeShiftBuffer.Event.Failed, firstEvent(server.url("/empty").toString()))
+        assertEquals(TimeShiftBuffer.Event.Failed, firstEvent(server.url("/full").toString()))
         server.close()
-        assertEquals(TimeShiftBuffer.Event.Failed(icecastFull = false), firstEvent(server.url("/live.mp3").toString()))
+        assertEquals(TimeShiftBuffer.Event.Failed, firstEvent(server.url("/live.mp3").toString()))
     }
 
     @Test
@@ -553,8 +553,42 @@ class TimeShiftBufferTest {
         assertEquals("*/*", headers["Accept"])
         assertEquals("en_US", headers["Accept-Language"])
         assertEquals("bytes=0-", headers["Range"])
+        assertEquals("1", headers["Icy-MetaData"]) // as iOS: the station's titles come with its audio (parity-6kw)
         assertNull(headers["Accept-Encoding"])
         assertEquals("sid=abc", headers["Cookie"])
+    }
+
+    /** beads_adagio-ang7 (parity-6kw): as iOS ICYFilter, the player gets the audio alone and the app the titles. */
+    @Test
+    fun `an Icecast station's titles are taken out of its audio and reported`() {
+        val audio = mp3Frames(10)
+        fun meta(text: String) = text.toByteArray().let { byteArrayOf(((it.size + 15) / 16).toByte()) + it.copyOf((it.size + 15) / 16 * 16) }
+        val blocks = listOf(meta("StreamTitle='A - One';StreamUrl='http://x';"), byteArrayOf(0), meta("StreamTitle='B - Two';"), byteArrayOf(0))
+        val body = audio.toList().chunked(1_000).flatMapIndexed { i, chunk -> chunk + (blocks.getOrNull(i)?.toList() ?: emptyList()) }.toByteArray()
+        var first = true
+        val server = serve {
+            if (first.also { first = false }) endless(body).setHeader("icy-metaint", "1000") else MockResponse.Builder().code(404)
+        }
+        val buf = buffer(server.url("/live").toString()).apply { start() }
+        eventually("ended") { buf.snapshot().ended }
+        assertArrayEquals(audio, drain(buf))
+        assertEquals(listOf("A - One", "B - Two"), events.filterIsInstance<TimeShiftBuffer.Event.Title>().map { it.text })
+    }
+
+    /** As iOS LiveCaptureTests: a SHOUTcast v1 server answers ICY 200 OK, which OkHttp takes as HTTP/1.0. */
+    @Test
+    fun `an ICY 200 OK station is captured, with its titles`() {
+        val live = live("ICY 200 OK\r\nicy-name: Test\r\nicy-metaint: 1000\r\nContent-Type: audio/mpeg\r\n\r\n")
+        val buf = buffer(live.url).apply { start() }
+        live.connected()
+        val audio = mp3Frames(10)
+        val title = "StreamTitle='A - One';".toByteArray().let { byteArrayOf(2) + it.copyOf(32) }
+        // A length byte after every 1000 bytes of audio: the title, then empty blocks.
+        live.send(audio.toList().chunked(1_000).flatMapIndexed { i, chunk -> chunk + if (chunk.size < 1_000) emptyList() else if (i == 0) title.toList() else listOf(0.toByte()) }.toByteArray())
+        eventually("captured") { buf.end == audio.size.toLong() }
+        eventually("title") { TimeShiftBuffer.Event.Title("A - One") in events }
+        assertEquals(TimeShiftBuffer.Event.Playable, events.first { it !is TimeShiftBuffer.Event.Title })
+        assertArrayEquals(audio, drainNow(buf))
     }
 
     @Test

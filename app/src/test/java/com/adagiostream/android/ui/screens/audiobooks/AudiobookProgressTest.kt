@@ -9,7 +9,7 @@ import org.junit.Test
 
 /**
  * Pure helper tests (beads_adagio-59p.1.4): Continue Listening filtering
- * (episode exclusion, started-not-finished, 0.99 boundary) and progress
+ * (episode exclusion, started-not-finished, 10 s boundary) and progress
  * badge formatting.
  */
 class AudiobookProgressTest {
@@ -19,10 +19,11 @@ class AudiobookProgressTest {
         progress: Double? = null,
         isFinished: Boolean? = null,
         episode: Boolean = false,
+        currentTime: Double? = null,
     ): AbsLibraryItem = AbsLibraryItem(
         id = id,
         userMediaProgress = if (progress != null || isFinished != null) {
-            AbsMediaProgress(progress = progress, isFinished = isFinished)
+            AbsMediaProgress(progress = progress, isFinished = isFinished, currentTime = currentTime)
         } else {
             null
         },
@@ -68,13 +69,14 @@ class AudiobookProgressTest {
     }
 
     @Test
-    fun `epsilon boundary - 0_99 is finished, just below is not`() {
+    fun `10 s boundary - within 10 s of the end is finished, 30 s left is not`() {
         val items = listOf(
-            book("at-threshold", progress = 0.99),
-            book("above", progress = 0.995),
-            book("below", progress = 0.989),
+            book("at-threshold", progress = 3590.0 / 3600.0, currentTime = 3590.0),
+            book("ended", progress = 1.0),
+            book("thirty-left", progress = 3570.0 / 3600.0, currentTime = 3570.0),
+            book("no-place", progress = 0.995),
         )
-        assertEquals(listOf("below"), continueListeningBooks(items).map { it.id })
+        assertEquals(listOf("thirty-left", "no-place"), continueListeningBooks(items).map { it.id })
     }
 
     // -------------------------------------------------------------------------
@@ -91,12 +93,13 @@ class AudiobookProgressTest {
     fun `badge shows percent listened for in-progress books`() {
         assertEquals("45% listened", progressBadge(book("a", progress = 0.45)))
         assertEquals("1% listened", progressBadge(book("b", progress = 0.011)))
+        assertEquals("46% listened", progressBadge(book("c", progress = 0.456))) // rounds like iOS
     }
 
     @Test
-    fun `badge shows Finished at the flag or the 0_99 threshold`() {
+    fun `badge shows Finished at the flag or within 10 s of the end`() {
         assertEquals("Finished", progressBadge(book("a", progress = 0.4, isFinished = true)))
-        assertEquals("Finished", progressBadge(book("b", progress = 0.99)))
+        assertEquals("Finished", progressBadge(book("b", progress = 0.999, currentTime = 3596.4)))
         assertEquals("Finished", progressBadge(book("c", progress = 1.0)))
     }
 

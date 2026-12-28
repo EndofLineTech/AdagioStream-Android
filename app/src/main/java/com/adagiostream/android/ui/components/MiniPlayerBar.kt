@@ -55,6 +55,7 @@ import com.adagiostream.android.model.TrackMetadata
 import com.adagiostream.android.service.player.JUMP_TO_LIVE
 import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.service.player.STARTS_AFTER_CALL
+import com.adagiostream.android.service.player.StreamTitle
 import com.adagiostream.android.service.player.TimeShiftStatus
 import com.adagiostream.android.service.player.radioStatusText
 import com.adagiostream.android.ui.theme.glassBackground
@@ -73,6 +74,7 @@ fun MiniPlayerBar(
     listeningSegmentStartMs: Long = 0L,
     trackMetadata: TrackMetadata? = null,
     espnGame: ESPNGameInfo? = null,
+    streamTitle: StreamTitle? = null,
     artworkDisplayMode: ArtworkDisplayMode = ArtworkDisplayMode.COVER_ART,
     timeShift: TimeShiftStatus? = null,
     isCasting: Boolean = false,
@@ -178,6 +180,15 @@ fun MiniPlayerBar(
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        } else if (streamTitle != null) {
+                            // As iOS: "Artist – Title", or the title alone.
+                            Text(
+                                text = streamTitle.artist?.let { "$it \u2013 ${streamTitle.title}" } ?: streamTitle.title,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )

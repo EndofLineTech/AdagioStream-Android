@@ -3,6 +3,7 @@ package com.adagiostream.android.service.account
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AppSettings
+import com.adagiostream.android.model.sortedByName
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.epgFor
 import com.adagiostream.android.model.epgKey
@@ -81,7 +82,7 @@ class AccountManager @Inject constructor(
 ) : AccountRepository {
     companion object {
         /** How a favourite was saved before beads_adagio-bxtw. The address can hold the login. */
-        private fun oldFavoriteKey(channel: Channel) = "${channel.name}|${channel.streamURL}"
+        private fun oldFavoriteKey(channel: Channel) = "${channel.storedName}|${channel.streamURL}"
 
         /**
          * What an old key of [channel] can be, as written: its address as it is, or decoded, as the login was typed
@@ -89,7 +90,7 @@ class AccountManager @Inject constructor(
          */
         private fun oldKeys(channel: Channel): Set<String> {
             val decoded = runCatching { java.net.URLDecoder.decode(channel.streamURL.replace("+", "%2B"), "UTF-8") }
-            return setOfNotNull(oldFavoriteKey(channel), decoded.getOrNull()?.let { "${channel.name}|$it" })
+            return setOfNotNull(oldFavoriteKey(channel), decoded.getOrNull()?.let { "${channel.storedName}|$it" })
         }
 
         /**
@@ -105,7 +106,7 @@ class AccountManager @Inject constructor(
             val account = channel.accountId ?: return null
             val host = channel.streamURL.toHttpUrlOrNull()?.host.orEmpty()
             val user = login?.let { hash(host, it) }.orEmpty()
-            return listOf(host, user, channel.id.removePrefix("$account:"), channel.name.replace('\n', ' ')).joinToString("\n")
+            return listOf(host, user, channel.id.removePrefix("$account:"), channel.storedName.replace('\n', ' ')).joinToString("\n")
         }
 
         private fun loginHash(host: String, login: String): String {
@@ -373,6 +374,16 @@ class AccountManager @Inject constructor(
     private val _loadError = MutableStateFlow<String?>(null)
     val loadError: StateFlow<String?> = _loadError.asStateFlow()
 
+    /**
+     * parity-2mr: every enabled account whose load failed, after its retry, as "<name>: <fixed wording>" (no address,
+     * login or server text), in list order. For the banner above Live when others loaded.
+     */
+    private val _failedAccountErrors = MutableStateFlow<List<String>>(emptyList())
+    val failedAccountErrors: StateFlow<List<String>> = _failedAccountErrors.asStateFlow()
+
+    /** The pause before an account's failed load is tried again (iOS: 2 s). Tests shorten it. */
+    @Volatile internal var channelRetryDelayMs = 2_000L
+
     private val _epgEntries = MutableStateFlow<Map<String, List<EPGEntry>>>(emptyMap())
     val epgEntries: StateFlow<Map<String, List<EPGEntry>>> = _epgEntries.asStateFlow()
 
@@ -461,9 +472,9 @@ class AccountManager @Inject constructor(
     val favoriteKeys: StateFlow<Set<String>> = _favoriteKeys.asStateFlow()
     var sortPrefixes: List<String> = listOf("Radio: ", "TV: ")
         private set
-    var sortMode: SortMode = SortMode.ALPHABETICAL
+    var sortMode: SortMode = SortMode.ACCOUNT_ORDER
         private set
-    var groupSortMode: SortMode = SortMode.ALPHABETICAL
+    var groupSortMode: SortMode = SortMode.ACCOUNT_ORDER
         private set
     var groupingMode: ChannelGroupingMode = ChannelGroupingMode.ALL_GROUPS
         private set
@@ -532,6 +543,7 @@ class AccountManager @Inject constructor(
         _groupChannelCounts.value = emptyMap()
         _customGroupChannelCounts.value = emptyMap()
         _loadError.value = null
+        _failedAccountErrors.value = emptyList()
         _allGroupNames.value = emptySet()
         _lovedTracks.value = emptyList()
         _trackMetadata.value = emptyMap()
@@ -556,8 +568,9 @@ class AccountManager @Inject constructor(
         favoriteGroupOrder = mutableListOf()
         _favoriteGroupNames.value = emptyList()
         sortPrefixes = listOf("Radio: ", "TV: ")
-        sortMode = SortMode.ALPHABETICAL
-        groupSortMode = SortMode.ALPHABETICAL
+        // As iOS Delete All: a new install's sort (parity-74c).
+        sortMode = SortMode.ACCOUNT_ORDER
+        groupSortMode = SortMode.ACCOUNT_ORDER
         groupingMode = ChannelGroupingMode.ALL_GROUPS
         channelAccountCount = 0
         channelLoadErrors = emptyList()
@@ -718,7 +731,9 @@ class AccountManager @Inject constructor(
         }
         scope.launch {
             val settingsResult = persistenceService.loadSettingsResult()
-            val settings = settingsResult.settings ?: AppSettings(sxmChannelGroups = null)
+            // Not read, so an existing install: it keeps the A-Z it had (parity-74c).
+            val settings = settingsResult.settings
+                ?: AppSettings(sxmChannelGroups = null, sortMode = SortMode.ALPHABETICAL, groupSortMode = SortMode.ALPHABETICAL)
             groupSettingsUnread = settingsResult is SettingsLoadResult.Failure
             settingsReadyForMigration = settingsResult !is SettingsLoadResult.Failure
             if (!settingsReadyForMigration) {
@@ -1032,6 +1047,30 @@ class AccountManager @Inject constructor(
         }
     }
 
+    /** One try at [account]'s channels, with their IDs and names as listed. Only cancellation is thrown. */
+    private suspend fun loadAccountChannels(account: Account): Result<List<Channel>> = try {
+        val channels = when (account.type) {
+            is AccountType.M3U -> m3uParser.parse(account.type.url)
+            is AccountType.XtreamCodes -> xtreamApi.getChannels(account.type)
+            else -> emptyList()
+        }
+        val strip = (account.type as? AccountType.XtreamCodes)?.stripStreamIDs == true
+        Result.success(
+            channels.map {
+                it.copy(
+                    id = "${account.id}:${it.id}",
+                    accountName = account.name,
+                    accountId = account.id,
+                    name = if (strip) it.name.replace(Regex("""^\d+\s*[|:\-.]+\s*"""), "") else it.name,
+                )
+            },
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
     private suspend fun loadChannelsAndGuide() {
         val generation = channelLoadGeneration.incrementAndGet()
         _isLoading.value = true
@@ -1051,32 +1090,36 @@ class AccountManager @Inject constructor(
             val channelAccounts = _accounts.value.filter {
                 it.type is AccountType.M3U || it.type is AccountType.XtreamCodes
             }
-            for (account in channelAccounts) {
+            val results = MutableList<Result<List<Channel>>?>(channelAccounts.size) { null }
+            for ((i, account) in channelAccounts.withIndex()) {
                 if (generation != channelLoadGeneration.get()) return // replaced by a newer load
-                try {
-                    val channels = when (account.type) {
-                        is AccountType.M3U -> m3uParser.parse(account.type.url)
-                        is AccountType.XtreamCodes -> xtreamApi.getChannels(account.type)
-                        else -> emptyList()
-                    }
-                    val strip = (account.type as? AccountType.XtreamCodes)?.stripStreamIDs == true
-                    val accountChannels = channels.map {
-                        it.copy(
-                            id = "${account.id}:${it.id}",
-                            accountName = account.name,
-                            accountId = account.id,
-                            name = if (strip) it.name.replace(Regex("""^\d+\s*[|:\-.]+\s*"""), "") else it.name,
-                        )
-                    }
+                results[i] = loadAccountChannels(account)
+            }
+            // parity-409, as iOS loadChannelsWithRetry: an account that is on and failed is tried once more after a pause.
+            // One pause for all of them, so a car cold start with several down waits it once.
+            val retry = channelAccounts.indices.filter { channelAccounts[it].isEnabled && results[it]!!.isFailure }
+            if (retry.isNotEmpty()) {
+                DebugLogger.log("Channel load: retrying ${retry.size} account(s)", DebugLogger.Category.GENERAL)
+                delay(channelRetryDelayMs)
+                for (i in retry) {
+                    if (generation != channelLoadGeneration.get()) return // replaced, or Delete All: no retry
+                    results[i] = loadAccountChannels(channelAccounts[i])
+                }
+            }
+            val failedErrors = mutableListOf<String>()
+            for ((i, account) in channelAccounts.withIndex()) {
+                results[i]!!.onSuccess { accountChannels ->
                     inventoryChannels.addAll(accountChannels)
                     if (account.isEnabled) visibleChannels.addAll(accountChannels)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    val message = "Failed to load ${account.name}: ${channelLoadErrorMessage(e)}"
+                }.onFailure { e ->
+                    val reason = channelLoadErrorMessage(e)
+                    val message = "Failed to load ${account.name}: $reason"
                     loadErrors.add(message)
                     failed += account
-                    if (account.isEnabled && enabledError == null) enabledError = message
+                    if (account.isEnabled) {
+                        failedErrors += "${account.name}: $reason"
+                        if (enabledError == null) enabledError = message
+                    }
                 }
             }
             if (generation != channelLoadGeneration.get()) return
@@ -1101,6 +1144,7 @@ class AccountManager @Inject constructor(
             channelAccountCount = channelAccounts.size
             channelLoadErrors = loadErrors.toList()
             _loadError.value = enabledError
+            _failedAccountErrors.value = failedErrors
             providerInventoryLoaded = true
             refreshRawInventoryAndSxm(generation)
             if (groupsReturned) saveGroupSettings()
@@ -1914,10 +1958,8 @@ class AccountManager @Inject constructor(
     private fun orderGroups(groups: List<ChannelGroup>): List<ChannelGroup> {
         val sorted = when (groupSortMode) {
             SortMode.ACCOUNT_ORDER -> groups
-            SortMode.NATURAL -> groups.sortedWith(
-                Comparator { a, b -> naturalCompare(a.name.lowercase(), b.name.lowercase()) },
-            )
-            SortMode.ALPHABETICAL -> groups.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+            SortMode.NATURAL -> groups.sortedByName(natural = true) { it.name }
+            SortMode.ALPHABETICAL -> groups.sortedByName { it.name }
         }
         val (favorites, rest) = sorted.partition { it.name in favoriteGroupOrder }
         return favorites.sortedBy { favoriteGroupOrder.indexOf(it.name) } + rest
@@ -1925,10 +1967,8 @@ class AccountManager @Inject constructor(
 
     private fun sortChannels(channels: List<Channel>): List<Channel> = when (sortMode) {
         SortMode.ACCOUNT_ORDER -> channels
-        SortMode.NATURAL -> channels.sortedWith(
-            Comparator { a, b -> naturalCompare(strippedName(a.name), strippedName(b.name)) },
-        )
-        SortMode.ALPHABETICAL -> channels.sortedBy { strippedName(it.name) }
+        SortMode.NATURAL -> channels.sortedByName(natural = true) { strippedName(it.name) }
+        SortMode.ALPHABETICAL -> channels.sortedByName { strippedName(it.name) }
     }
 
     private fun customChannels(): List<Channel> = rawCustomChannels(customPlaylistManager.playlists.value)
@@ -2008,46 +2048,11 @@ class AccountManager @Inject constructor(
         var result = name
         for (prefix in sortPrefixes) {
             if (result.startsWith(prefix, ignoreCase = true)) {
-                result = result.removePrefix(prefix)
+                result = result.substring(prefix.length)
                 break
             }
         }
-        return result.lowercase()
-    }
-
-    private fun naturalCompare(a: String, b: String): Int {
-        val chunksA = naturalChunks(a)
-        val chunksB = naturalChunks(b)
-        for (i in 0 until minOf(chunksA.size, chunksB.size)) {
-            val ca = chunksA[i]
-            val cb = chunksB[i]
-            val numA = ca.toBigIntegerOrNull()
-            val numB = cb.toBigIntegerOrNull()
-            val cmp = if (numA != null && numB != null) {
-                numA.compareTo(numB)
-            } else {
-                ca.compareTo(cb)
-            }
-            if (cmp != 0) return cmp
-        }
-        return chunksA.size - chunksB.size
-    }
-
-    private fun naturalChunks(s: String): List<String> {
-        val chunks = mutableListOf<String>()
-        val current = StringBuilder()
-        var inDigit = false
-        for (c in s) {
-            val isDigit = c.isDigit()
-            if (current.isNotEmpty() && isDigit != inDigit) {
-                chunks.add(current.toString())
-                current.clear()
-            }
-            current.append(c)
-            inDigit = isDigit
-        }
-        if (current.isNotEmpty()) chunks.add(current.toString())
-        return chunks
+        return result
     }
 
     /**

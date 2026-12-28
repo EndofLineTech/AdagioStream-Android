@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.network.loadErrorMessage
 import com.adagiostream.android.service.account.AccountRepository
+import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
 import com.adagiostream.android.service.audiobookshelf.AbsLibraryItem
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApi
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiException
@@ -31,6 +32,7 @@ import javax.inject.Inject
 class AudiobookListViewModel @Inject constructor(
     accountRepository: AccountRepository,
     private val apiProvider: AudiobookshelfApiProvider,
+    private val playback: AudiobookPlaybackCoordinator,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -66,6 +68,18 @@ class AudiobookListViewModel @Inject constructor(
 
         viewModelScope.launch {
             _booksState.value = AbsLoadState.Loading
+            playback.sendAllQueuedPlaces() // first, so the list and the shelf show them sent (beads_adagio-xgsk)
+            // The shelf is intentionally SERVER-WIDE (items-in-progress spans all
+            // libraries), matching iOS's merged-library Continue Listening shelf.
+            launch {
+                _continueListening.value = try {
+                    continueListeningBooks(api.getItemsInProgress())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList() // Best-effort: shelf failure never blocks the list.
+                }
+            }
             try {
                 val items = api.getLibraryItems(libraryId)
                 _books.value = items
@@ -74,17 +88,6 @@ class AudiobookListViewModel @Inject constructor(
                 _booksState.value = AbsLoadState.Error(e.userMessage)
             } catch (e: Exception) {
                 _booksState.value = AbsLoadState.Error(loadErrorMessage(e))
-            }
-        }
-        // The shelf is intentionally SERVER-WIDE (items-in-progress spans all
-        // libraries), matching iOS's merged-library Continue Listening shelf.
-        viewModelScope.launch {
-            _continueListening.value = try {
-                continueListeningBooks(api.getItemsInProgress())
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                emptyList() // Best-effort: shelf failure never blocks the list.
             }
         }
     }

@@ -37,6 +37,10 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.adagiostream.android.service.audiobookshelf.AbsLibraryItem
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApi
+import com.adagiostream.android.service.audiobookshelf.EpisodeProgressState
+import com.adagiostream.android.service.audiobookshelf.episodeProgressState
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.heading
 
@@ -226,13 +230,28 @@ private fun AudiobookRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            progressBadge(book)?.let { badge ->
-                Text(
-                    text = badge,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
+            // As on iOS (AudiobookLibraryView.swift BookRow, parity-x75): a bar while started, a green
+            // "Finished" when done, nothing when unstarted. Same rule as episode rows.
+            when (val state = episodeProgressState(book.userMediaProgress)) {
+                is EpisodeProgressState.InProgress -> LinearProgressIndicator(
+                    progress = { state.fraction.toFloat() },
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                 )
+                EpisodeProgressState.Finished -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Filled.CheckCircle,
+                        contentDescription = null,
+                        tint = FinishedGreen,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(text = "Finished", style = MaterialTheme.typography.labelSmall, color = FinishedGreen)
+                }
+                EpisodeProgressState.Unplayed -> Unit
             }
         }
     }
 }
+
+/** iOS's system green (`Color.green`, light-mode value), for the Finished label. */
+private val FinishedGreen = Color(0xFF34C759)

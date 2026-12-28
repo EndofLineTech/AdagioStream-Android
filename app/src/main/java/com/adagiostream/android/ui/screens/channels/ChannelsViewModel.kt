@@ -9,12 +9,9 @@ import com.adagiostream.android.model.ESPNGameInfo
 import com.adagiostream.android.model.TrackMetadata
 import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.service.account.AccountManager
-import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.player.VLCPlayerWrapper
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
-import com.adagiostream.android.util.DebugLogger
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.CancellationException
 import com.adagiostream.android.model.AccountType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -58,7 +55,6 @@ class ChannelsViewModel @Inject constructor(
     private val accountManager: AccountManager,
     private val vlcPlayer: VLCPlayerWrapper,
     val playlistManager: CustomPlaylistManager,
-    private val persistenceService: PersistenceService,
 ) : ViewModel() {
 
     val customPlaylists: StateFlow<List<CustomPlaylist>> = playlistManager.playlists
@@ -73,6 +69,9 @@ class ChannelsViewModel @Inject constructor(
     val epgEntries: StateFlow<Map<String, List<EPGEntry>>> = accountManager.epgEntries
 
     val loadError: StateFlow<String?> = accountManager.loadError
+
+    /** parity-2mr: "<name>: <error>" of each account that failed to load, for the banner. */
+    val failedAccountErrors: StateFlow<List<String>> = accountManager.failedAccountErrors
 
     /** Real provider groups, hidden ones included: non-zero with an empty list means all are hidden. */
     val providerGroupCount: StateFlow<Int> = accountManager.groupChannelCounts
@@ -111,23 +110,14 @@ class ChannelsViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /**
-     * Expand-keys of the currently expanded sections (beads_adagio-59p.4.1).
-     * Empty by default so a fresh install shows only collapsed headers;
-     * persisted in [com.adagiostream.android.model.AppSettings.expandedGroups].
+     * Expand-keys of the currently expanded sections (beads_adagio-59p.4.1). Session-only, as iOS
+     * `ProviderManager.expandedGroups` (parity-uua): every group starts closed on each launch.
      */
     private val _expandedGroups = MutableStateFlow<Set<String>>(emptySet())
     val expandedGroups: StateFlow<Set<String>> = _expandedGroups.asStateFlow()
 
-    init {
-        viewModelScope.launch {
-            _expandedGroups.value = persistenceService.loadSettings().expandedGroups
-        }
-    }
-
     fun toggleGroupExpanded(key: String) {
-        // By what is shown: the stored groups can differ when they could not be read.
-        val expanded = key in _expandedGroups.value
-        setExpandedGroups { if ((key in it) == expanded) toggleExpandKey(it, key) else it }
+        setExpandedGroups { toggleExpandKey(it, key) }
     }
 
     fun expandAllGroups() {
@@ -139,29 +129,11 @@ class ChannelsViewModel @Inject constructor(
         setExpandedGroups { emptySet() }
     }
 
-    private var lastExpandChange: Any? = null
-
-    /** [change] is made on the stored groups, so that defaults shown after a failed read never replace them. */
     private fun setExpandedGroups(change: (Set<String>) -> Set<String>) {
-        // While searching, every section renders expanded regardless of stored
-        // state, so any expand-state mutation would silently corrupt it: a
-        // header toggle or Collapse All changes nothing visibly yet rewrites
-        // the persisted set, and Expand All would persist only the
-        // search-filtered subset of groups. Guarded here so every mutation
-        // path is a no-op mid-search.
+        // While searching, every section renders expanded regardless of stored state, so a toggle or
+        // Collapse All would change nothing visibly, and Expand All would keep only the filtered groups.
         if (_searchQuery.value.isNotBlank()) return
         _expandedGroups.value = change(_expandedGroups.value)
-        lastExpandChange = change
-        viewModelScope.launch {
-            try {
-                val stored = persistenceService.updateSettings { it.copy(expandedGroups = change(it.expandedGroups)) }
-                if (lastExpandChange === change) _expandedGroups.value = stored.expandedGroups
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                DebugLogger.log("Could not persist expanded channel groups", DebugLogger.Category.GENERAL)
-            }
-        }
     }
 
     fun updateSearch(query: String) {

@@ -181,8 +181,8 @@ class AccountManagerProviderInventoryTest {
         val releaseOld = CountDownLatch(1)
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (requestNumber.incrementAndGet()) {
-                1 -> MockResponse.Builder().code(500).build()
-                2 -> {
+                1, 2 -> MockResponse.Builder().code(500).build() // the first load and its retry (parity-409)
+                3 -> {
                     oldStarted.countDown()
                     releaseOld.await(5, TimeUnit.SECONDS)
                     response(m3u("SiriusXM Stale"))

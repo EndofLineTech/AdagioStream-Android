@@ -170,4 +170,70 @@ class CustomOnlyGroupOrderTest {
         )
         assertEquals(listOf("D", "Z Mine", "C Mine", "B"), launchApp().order())
     }
+
+    /**
+     * parity-efn: names compare in the device language's order, as iOS. A-Z is localizedCaseInsensitiveCompare
+     * ("Télé" between "Tango" and "Zulu", "Channel 10" before "Channel 2"); Natural is localizedStandardCompare
+     * ("Channel 2" before "Channel 10"). The sort prefix is still skipped.
+     */
+    @Test
+    fun `channel sorts follow the device language`() = runBlocking {
+        val names = listOf("Zulu", "Télé", "Radio: Channel 2", "Tango", "Channel 10", "éclair", "Echo")
+        playlists.value = listOf(
+            CustomPlaylist(name = "L", groups = listOf(CustomPlaylistGroup(name = "Mine", entries = names.map(::entry)))),
+        )
+        val expected = mapOf(
+            SortMode.ALPHABETICAL to listOf("Channel 10", "Radio: Channel 2", "Echo", "éclair", "Tango", "Télé", "Zulu"),
+            SortMode.NATURAL to listOf("Radio: Channel 2", "Channel 10", "Echo", "éclair", "Tango", "Télé", "Zulu"),
+        )
+        for ((mode, order) in expected) {
+            storedSettings = AppSettings(sortMode = mode)
+            assertEquals("$mode", order, launchApp().groupsWithCustom.value.single { it.name == "Mine" }.channels.map { it.name })
+        }
+    }
+
+    @Test
+    fun `group sorts follow the device language`() = runBlocking {
+        val names = listOf("Zulu", "Télé", "Group 2", "Tango", "Group 10")
+        playlists.value = listOf(
+            CustomPlaylist(name = "L", groups = names.map { CustomPlaylistGroup(name = it, entries = listOf(entry(it))) }),
+        )
+        val expected = mapOf(
+            SortMode.ALPHABETICAL to listOf("B", "D", "Group 10", "Group 2", "Tango", "Télé", "Zulu"),
+            SortMode.NATURAL to listOf("B", "D", "Group 2", "Group 10", "Tango", "Télé", "Zulu"),
+        )
+        for ((mode, order) in expected) {
+            storedSettings = AppSettings(groupSortMode = mode)
+            assertEquals("$mode", order, launchApp().order())
+        }
+    }
+
+    /** The sort prefix is skipped whatever its case. */
+    @Test
+    fun `a sort prefix in another case is skipped`() = runBlocking {
+        playlists.value = listOf(
+            CustomPlaylist(name = "P", groups = listOf(CustomPlaylistGroup(name = "Mine", entries = listOf(entry("Bravo"), entry("radio: Alpha"))))),
+        )
+        storedSettings = AppSettings(sortMode = SortMode.ALPHABETICAL)
+        assertEquals(listOf("radio: Alpha", "Bravo"), launchApp().groupsWithCustom.value.single { it.name == "Mine" }.channels.map { it.name })
+    }
+
+    /** parity-74c: settings that could not be read are an existing install's, so A-Z as before. */
+    @Test
+    fun `settings that can't be read sort A-Z`() = runBlocking {
+        coEvery { persistence.loadSettingsResult() } returns SettingsLoadResult.Failure(java.io.IOException("busy"))
+        val manager = launchApp()
+        assertEquals(SortMode.ALPHABETICAL, manager.sortMode)
+        assertEquals(SortMode.ALPHABETICAL, manager.groupSortMode)
+    }
+
+    /** parity-74c: as iOS Delete All, a new install's sort. */
+    @Test
+    fun `Delete All resets both sorts to provider order`() = runBlocking {
+        storedSettings = AppSettings(sortMode = SortMode.ALPHABETICAL, groupSortMode = SortMode.NATURAL)
+        val manager = launchApp()
+        manager.deleteAllData()
+        assertEquals(SortMode.ACCOUNT_ORDER, manager.sortMode)
+        assertEquals(SortMode.ACCOUNT_ORDER, manager.groupSortMode)
+    }
 }

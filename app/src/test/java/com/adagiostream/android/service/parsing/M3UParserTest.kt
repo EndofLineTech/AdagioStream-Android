@@ -33,10 +33,10 @@ class M3UParserTest {
     }
 
     @Test
-    fun `parseContent extracts tvg-name as channel name`() {
+    fun `parseContent names a channel from the text after the comma, not tvg-name (c56r)`() {
         val channels = parser.parseContent(TestFixtures.FULL_ATTRIBUTES_M3U)
-        assertEquals("Channel One", channels[0].name)
-        assertEquals("Channel Two", channels[1].name)
+        assertEquals("Channel 1", channels[0].name)
+        assertEquals("Channel 2", channels[1].name)
     }
 
     @Test
@@ -256,5 +256,78 @@ class M3UParserTest {
         val channels = parser.parseContent(m3u)
         assertEquals(listOf("D"), channels.map { it.name })
         assertNull(channels[0].logoURL)
+    }
+
+    // c56r (parity-ycv, parity-gzi): cases ported from iOS M3UParserTests.
+
+    @Test
+    fun `display name is the comma text even with a tvg-name (c56r)`() {
+        val channels = parser.parseContent("#EXTINF:-1 tvg-name=\"BBC1.uk\",  BBC One HD \nhttp://tv.example.com/live/u/p/1.ts")
+        assertEquals("BBC One HD", channels.single().name)
+    }
+
+    @Test
+    fun `EXTINF with no comma is kept and named from tvg-name, else Unknown Channel (c56r)`() {
+        val m3u = "#EXTM3U\n#EXTINF:-1 tvg-name=\"Fallback Name\"\nhttp://h/1\n#EXTINF:-1\nhttp://h/2"
+        assertEquals(listOf("Fallback Name", "Unknown Channel"), parser.parseContent(m3u).map { it.name })
+    }
+
+    @Test
+    fun `EXTGRP is the group when group-title is missing (c56r)`() {
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="ch1",Station One
+            #EXTGRP:Radio
+            http://stream.example.com/1
+            #EXTINF:-1 tvg-id="ch2" group-title="Music",Station Two
+            #EXTGRP:Radio
+            http://stream.example.com/2
+            #EXTINF:-1 tvg-id="ch3" group-title="",Station Three
+            #EXTGRP: Talk
+            http://stream.example.com/3
+            #EXTINF:-1 tvg-id="ch4",Station Four
+            http://stream.example.com/4
+        """.trimIndent()
+        assertEquals(listOf("Radio", "Music", "Talk", "Uncategorized"), parser.parseContent(m3u).map { it.group })
+    }
+
+    @Test
+    fun `rtsp, rtmp and mms streams are kept, ftp is not (c56r)`() {
+        val m3u = "#EXTM3U\n#EXTINF:-1,A\nrtsp://h/3\n#EXTINF:-1,B\nRTMP://h/1\n#EXTINF:-1,C\nmms://h/2\n#EXTINF:-1,D\nftp://h/4"
+        assertEquals(listOf("A", "B", "C"), parser.parseContent(m3u).map { it.name })
+    }
+
+    /** IDs (favourites, custom playlists, startup stream) stay as the release before c56r gave them: tvg-name first. */
+    @Test
+    fun `channel IDs do not change with the new display name (c56r)`() {
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 tvg-name="BBC1.uk",BBC One HD
+            http://tv.example.com/live/u/p/1.ts
+            #EXTINF:-1 tvg-id="",Beta
+            http://tv.example.com/live/u/p/2.ts
+            #EXTINF:-1 tvg-id="espn" tvg-name="ESPN.us",ESPN
+            http://tv.example.com/live/u/p/3.ts
+        """.trimIndent()
+        val channels = parser.parseContent(m3u)
+        assertEquals(
+            listOf("m3u2-b8ab0721d3ec1da7339b53d1ad3b70e5", "m3u2-1f5039ed020f7e5f08703fd07f8fdeae", "espn"),
+            channels.map { it.id },
+        )
+        assertEquals(M3UParser.legacyId("BBC1.uk", "http://tv.example.com/live/u/p/1.ts"), channels[0].legacyId)
+        assertEquals(listOf("BBC One HD", "Beta", "ESPN"), channels.map { it.name })
+    }
+
+    /** Same vectors as iOS testOldIDsWithoutTvgIDMatchAndroid / testOldIDMatchesTheSharedTestVector. */
+    @Test
+    fun `IDs match the iOS test vectors (c56r)`() {
+        val m3u = "#EXTM3U\n#EXTINF:-1 tvg-name=\"Alpha HD\",Alpha\nhttp://tv.example.com/live/alice/sesame/1.ts\n" +
+            "#EXTINF:-1 tvg-id=\"\",Beta\nhttp://tv.example.com/live/alice/sesame/2.ts"
+        val channels = parser.parseContent(m3u)
+        assertEquals(listOf("33e3be96-f039-3963-a10e-bd50ec74d245", "2fc5c77c-c623-3771-bc25-fab49968ec0d"), channels.map { it.legacyId })
+        assertEquals(listOf("m3u2-9c97f95779c8e0154fc7af462fabb2fa", "m3u2-1f5039ed020f7e5f08703fd07f8fdeae"), channels.map { it.id })
+        assertEquals(listOf("Alpha", "Beta"), channels.map { it.name })
+        val shared = parser.parseContent("#EXTINF:-1 tvg-name=\" \",Radio One\nhttp://example.com/live/1.ts")
+        assertEquals("e6bef2a8-a143-30bf-8fe3-626ff1d65062", shared.single().legacyId)
     }
 }

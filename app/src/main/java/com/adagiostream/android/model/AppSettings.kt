@@ -11,6 +11,9 @@ import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import java.math.BigInteger
+import java.text.CollationKey
+import java.text.Collator
 
 @Serializable
 data class AppSettings(
@@ -23,8 +26,9 @@ data class AppSettings(
     val saveAudioWhenPaused: Boolean = true,
     val appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
     val textSizeMode: TextSizeMode = TextSizeMode.M,
-    val sortMode: SortMode = SortMode.ALPHABETICAL,
-    val groupSortMode: SortMode = SortMode.ALPHABETICAL,
+    /** Provider order on a new install, as iOS (parity-74c). Settings saved without one read as A-Z: see PersistenceService. */
+    val sortMode: SortMode = SortMode.ACCOUNT_ORDER,
+    val groupSortMode: SortMode = SortMode.ACCOUNT_ORDER,
     val sortPrefixes: List<String> = listOf("Radio: ", "TV: "),
     val debugLoggingEnabled: Boolean = false,
     val startupStreamID: String? = null,
@@ -71,14 +75,6 @@ data class AppSettings(
      * is shown once to everyone — PO-accepted per beads_adagio-15x.4.
      */
     val hasSeenTabReorgTip: Boolean = false,
-    /**
-     * Expand-keys of channel-list groups the user has opened (beads_adagio-59p.4.1,
-     * iOS parity: `ProviderManager.expandedGroups` — persisted here so it survives
-     * restart). Empty = everything collapsed, which is the fresh-install default.
-     * The Favorites section uses the NUL-prefixed sentinel key
-     * (`"\u0000favorites"`) so a real M3U group named "Favorites" can't collide.
-     */
-    val expandedGroups: Set<String> = emptySet(),
     /**
      * Which third-party API supplies SiriusXM now-playing metadata
      * (beads_adagio-59p.3.1, iOS parity: `SXMMetadataSource`). Defaults to
@@ -210,6 +206,33 @@ enum class SortMode(val displayName: String) {
     ACCOUNT_ORDER("Account Order"),
     NATURAL("Natural"),
     ALPHABETICAL("A-Z"),
+}
+
+/**
+ * Sorted by [name] in the device language's order, case ignored, "é" next to "e" (parity-efn): as iOS
+ * `localizedCaseInsensitiveCompare`, or with [natural] `localizedStandardCompare`, where runs of digits compare as
+ * numbers ("2" before "10"). Stable. Each name is keyed once, not on every compare: lists run to 10k+ channels.
+ */
+fun <T> List<T>.sortedByName(natural: Boolean = false, name: (T) -> String): List<T> {
+    val collator = Collator.getInstance().apply { strength = Collator.SECONDARY }
+    if (!natural) return map { it to collator.getCollationKey(name(it)) }.sortedBy { it.second }.map { it.first }
+    val keyed = map { item ->
+        item to digitRuns.findAll(name(item)).map { NameChunk(it.value.toBigIntegerOrNull(), collator.getCollationKey(it.value)) }.toList()
+    }
+    return keyed.sortedWith { (_, a), (_, b) ->
+        for (i in 0 until minOf(a.size, b.size)) {
+            val cmp = a[i].compareTo(b[i])
+            if (cmp != 0) return@sortedWith cmp
+        }
+        a.size - b.size
+    }.map { it.first }
+}
+
+private val digitRuns = Regex("\\d+|\\D+")
+
+private class NameChunk(val number: BigInteger?, val text: CollationKey) : Comparable<NameChunk> {
+    override fun compareTo(other: NameChunk): Int =
+        if (number != null && other.number != null) number.compareTo(other.number) else text.compareTo(other.text)
 }
 
 @Serializable

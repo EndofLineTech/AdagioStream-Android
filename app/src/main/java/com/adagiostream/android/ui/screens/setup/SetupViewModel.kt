@@ -1,5 +1,6 @@
 package com.adagiostream.android.ui.screens.setup
 
+import com.adagiostream.android.model.sortedByName
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.model.Account
@@ -109,7 +110,7 @@ class SetupViewModel @Inject constructor(
                 isEnabled = accountManager.isGroupEnabled(name),
                 channelCount = channelCounts[name] ?: 0,
             )
-        }.sortedBy { it.name }
+        }.sortedByName { it.name } // as iOS WelcomeSetupView
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     fun setIsXtream(value: Boolean) { _isXtream.value = value }

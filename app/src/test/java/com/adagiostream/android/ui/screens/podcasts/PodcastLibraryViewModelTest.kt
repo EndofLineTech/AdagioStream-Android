@@ -1,5 +1,7 @@
 package com.adagiostream.android.ui.screens.podcasts
 
+import io.mockk.coVerify
+import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
 import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
 import kotlin.time.Duration.Companion.seconds
@@ -33,6 +35,7 @@ import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -49,6 +52,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * concurrently.
  */
 class PodcastLibraryViewModelTest {
+
+    private val playback = mockk<AudiobookPlaybackCoordinator>(relaxed = true)
 
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
@@ -140,6 +145,7 @@ class PodcastLibraryViewModelTest {
 
         viewModel = PodcastLibraryViewModel(
             accountRepository = fakeAccountRepository,
+            playback = playback,
             apiProvider = AudiobookshelfApiProvider(
                 accountManager = accountManager,
                 factory = factory,
@@ -254,6 +260,33 @@ class PodcastLibraryViewModelTest {
             listOf("showA", "showA", "showB"),
             viewModel.recentEpisodes.value.map { it.showLibraryItemId },
         )
+    }
+
+    @Test
+    fun `loading the recent episodes first sends the queued places, then fetches them (beads_adagio-xgsk)`() = runTest {
+        setAbsAccount()
+        viewModel.showsState.test(timeout = 10.seconds) {
+            assertEquals(AbsLoadState.Idle, awaitItem())
+            viewModel.load()
+            assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
+            cancelAndIgnoreRemainingEvents()
+        }
+        coVerify(exactly = 0) { playback.sendAllQueuedPlaces(any()) }
+        val requestsBefore = server.requestCount
+        val sent = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coEvery { playback.sendAllQueuedPlaces(any()) } coAnswers { sent.await() }
+        viewModel.recentState.test(timeout = 10.seconds) {
+            assertEquals(AbsLoadState.Idle, awaitItem())
+            viewModel.setBrowseMode(PodcastLibraryViewModel.BrowseMode.RECENT)
+            assertEquals(AbsLoadState.Loading, awaitItem())
+            Thread.sleep(300) // a fetch run alongside the send would reach the server meanwhile
+            assertEquals("the fetch waits for the send", requestsBefore, server.requestCount)
+            sent.complete(Unit)
+            assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
+            cancelAndIgnoreRemainingEvents()
+        }
+        coVerify(exactly = 1) { playback.sendAllQueuedPlaces(any()) }
+        assertTrue("then fetched", server.requestCount > requestsBefore)
     }
 
     @Test

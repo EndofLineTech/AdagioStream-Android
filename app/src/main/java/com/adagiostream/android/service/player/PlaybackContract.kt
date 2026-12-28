@@ -310,7 +310,7 @@ enum class TerminalAction {
     /** On-demand error after audio played: halt with [PLAYBACK_ERROR_MESSAGE]; never auto-advance. */
     FailPlaybackError,
 
-    /** Radio closed with 0 bytes (e.g. Icecast at its listener cap): retry via retryConnection. */
+    /** Radio closed with 0 bytes (e.g. Icecast at its listener cap): retry via retryOrFail. */
     RetryZeroBytes,
 
     /** The input was a playlist libVLC expanded into sub-items (te9): play the first one. */
@@ -322,9 +322,6 @@ const val MAX_PLAYLIST_EXPANSIONS = 3
 
 const val NEVER_PLAYED_MESSAGE = "This stream couldn't be played."
 const val PLAYBACK_ERROR_MESSAGE = "Playback error"
-
-/** Radio 0-byte retries exhausted (e.g. Icecast at its listener cap). */
-const val ZERO_BYTES_MESSAGE = "Station isn't accepting connections"
 
 /** Outcome of [PlaybackContract.terminalGuard]. */
 enum class TerminalGuard {

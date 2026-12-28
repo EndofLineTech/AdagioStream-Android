@@ -95,7 +95,8 @@ class AccountCheckServerErrorTest {
     @Test
     fun `Xtream stream list HTTP error is a server error after one retry`() = runTest {
         assertEquals("Mine: Server error (HTTP 500)", manager().checkError(xtream))
-        assertEquals(2, streamRequests.get())
+        // As iOS: two account attempts, each request retried once on a 5xx (parity-409).
+        assertEquals(4, streamRequests.get())
     }
 
     @Test

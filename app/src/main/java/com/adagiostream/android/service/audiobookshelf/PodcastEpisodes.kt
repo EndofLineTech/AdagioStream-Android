@@ -1,5 +1,6 @@
 package com.adagiostream.android.service.audiobookshelf
 
+import com.adagiostream.android.service.player.isItemEnd
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -165,21 +166,20 @@ suspend fun selectNextEpisode(
 }
 
 /**
- * Threshold above which a progress record counts as finished even without the
- * server's `isFinished` flag — a sync can land a hair under 1.0 (the last
- * report before the file's end event) without the flag ever being set. Shared
- * with the audiobooks UI (`isFinishedBook`) so books and episodes agree.
- */
-const val FINISHED_PROGRESS = 0.99
-
-/**
  * Whether a hydrated progress record counts as finished: the server's own
- * flag, OR progress >= [FINISHED_PROGRESS]. `null` (never started, or a 404'd
- * fetch) is unplayed — never finished. Pure.
+ * flag, OR within 10 s of the end ([isItemEnd]), as the last sync may come just
+ * before it (parity-plk, iOS `PodcastPlaybackContext.isFinished`). Not a
+ * percentage: 1% of a long episode is minutes. The record has no length, but
+ * place / fraction gives it. `null` (never started, or a 404'd fetch) is
+ * unplayed — never finished. Shared by books and episodes. Pure.
  */
-fun isFinishedProgress(progress: AbsMediaProgress?): Boolean =
-    progress != null &&
-        (progress.isFinished == true || (progress.progress ?: 0.0) >= FINISHED_PROGRESS)
+fun isFinishedProgress(progress: AbsMediaProgress?): Boolean {
+    if (progress == null) return false
+    if (progress.isFinished == true) return true
+    val fraction = progress.progress?.takeIf { it > 0.0 } ?: return false
+    val place = progress.currentTime ?: 0.0
+    return fraction >= 1.0 || (place > 0.0 && isItemEnd(place, place / fraction))
+}
 
 /**
  * Parses an ABS `pubDate` (RFC-2822, "Mon, 02 Jan 2006 15:04:05 GMT") to
@@ -281,7 +281,7 @@ sealed class EpisodeProgressState {
     /** Started, unfinished — drives the progress bar. */
     data class InProgress(val fraction: Double) : EpisodeProgressState()
 
-    /** Finished (flag or >= [FINISHED_PROGRESS]) — drives the Played badge. */
+    /** Finished ([isFinishedProgress]) — drives the Played badge. */
     data object Finished : EpisodeProgressState()
 }
 

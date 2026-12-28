@@ -11,6 +11,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okio.BufferedSource
+import okio.buffer
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -63,11 +64,11 @@ class TimeShiftBuffer(
         /** Nothing we can buffer. Our connection is closed: libVLC must open the URL itself. */
         data class Direct(val reason: String) : Event
 
-        /**
-         * No connection, an error status or an empty body, before any audio. [icecastFull]: an Icecast
-         * station answered without sending anything, as at its listener cap.
-         */
-        data class Failed(val icecastFull: Boolean) : Event
+        /** No connection, an error status or an empty body, before any audio. */
+        data object Failed : Event
+
+        /** An Icecast/Shoutcast station's in-band StreamTitle, taken out of the audio (parity-6kw). */
+        data class Title(val text: String) : Event
     }
 
     /**
@@ -131,7 +132,6 @@ class TimeShiftBuffer(
     private var breakNext = false
     private var wentBack = false // the playlist ended before hlsNext
     private var expectedClockMs: Long? = null // MPEG-TS: where the next segment should start
-    private var isIcecast = false
     private var starvedAt = -1L // reader thread only, as is the next one
     private var starvations = 0
 
@@ -190,7 +190,6 @@ class TimeShiftBuffer(
         try {
             while (!closed) {
                 val startedMs = clock()
-                var icecastFull = false
                 try {
                     captureOnce()
                     log("stream ended")
@@ -199,7 +198,6 @@ class TimeShiftBuffer(
                     log("capture error: ${e.javaClass.simpleName}") // OkHttp messages can quote the address
                     // libVLC may still cope with this server.
                     if (demux == null && !moved && (e is SSLHandshakeException || e is SSLPeerUnverifiedException || e is ProtocolException)) throw NotBufferable(e.javaClass.simpleName)
-                    icecastFull = isIcecast && e is EmptyBody
                 }
                 receiving = false
                 val onPurpose = moved
@@ -207,7 +205,7 @@ class TimeShiftBuffer(
                 if (onPurpose) {
                     client.connectionPool.evictAll() // on the old network
                 } else if (demux == null) {
-                    event = Event.Failed(icecastFull)
+                    event = Event.Failed
                     break
                 }
                 // One retry per drop. One that went on to receive real audio earns the next drop its own.
@@ -248,8 +246,10 @@ class TimeShiftBuffer(
     }
 
     private fun receive(response: Response) {
-        isIcecast = response.headers.names().any { it.startsWith("icy-", ignoreCase = true) }
-        val source = response.body.source()
+        val body = response.body.source()
+        // As iOS: the player gets the audio alone, the titles come to us.
+        val interval = response.header("icy-metaint")?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+        val source = interval?.let { IcyFilter(body, it) { title -> if (!closed) onEvent(Event.Title(title)) }.buffer() } ?: body
         if (identify(source, response.header("Content-Type"))) {
             captureHls(response.request.url, readPlaylist(source))
         } else {
@@ -267,6 +267,7 @@ class TimeShiftBuffer(
             .header("Accept", "*/*")
             .header("Accept-Language", "en_US")
         if (first) request.header("Range", "bytes=0-") // also stops OkHttp from asking for gzip
+        if (first) request.header("Icy-MetaData", "1") // the station's titles, as iOS and libVLC's own http access
         // OkHttp ignores user:pass@ in a URL; libVLC sends it without waiting to be asked.
         if (parsed.username.isNotEmpty()) request.header("Authorization", Credentials.basic(parsed.username, parsed.password))
         val newCall = (if (demux == null) firstClient else client).newCall(request.build())
