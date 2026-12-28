@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.adagiostream.android.network.loadErrorMessage
 import com.adagiostream.android.service.account.AccountRepository
+import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
 import com.adagiostream.android.service.audiobookshelf.AbsLibraryItem
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApi
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiException
@@ -31,6 +32,7 @@ import javax.inject.Inject
 class AudiobookListViewModel @Inject constructor(
     accountRepository: AccountRepository,
     private val apiProvider: AudiobookshelfApiProvider,
+    private val playback: AudiobookPlaybackCoordinator,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -63,6 +65,7 @@ class AudiobookListViewModel @Inject constructor(
     fun load() {
         val api = _api.value ?: return
         if (_booksState.value is AbsLoadState.Loading) return
+        playback.sendQueuedPlaces() // a list loads: places queued offline go out (beads_adagio-xgsk)
 
         viewModelScope.launch {
             _booksState.value = AbsLoadState.Loading

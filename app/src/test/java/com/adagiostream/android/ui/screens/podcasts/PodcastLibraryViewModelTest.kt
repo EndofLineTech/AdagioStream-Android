@@ -1,5 +1,7 @@
 package com.adagiostream.android.ui.screens.podcasts
 
+import io.mockk.verify
+import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
 import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
 import kotlin.time.Duration.Companion.seconds
@@ -49,6 +51,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * concurrently.
  */
 class PodcastLibraryViewModelTest {
+
+    private val playback = mockk<AudiobookPlaybackCoordinator>(relaxed = true)
 
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
@@ -140,6 +144,7 @@ class PodcastLibraryViewModelTest {
 
         viewModel = PodcastLibraryViewModel(
             accountRepository = fakeAccountRepository,
+            playback = playback,
             apiProvider = AudiobookshelfApiProvider(
                 accountManager = accountManager,
                 factory = factory,
@@ -254,6 +259,20 @@ class PodcastLibraryViewModelTest {
             listOf("showA", "showA", "showB"),
             viewModel.recentEpisodes.value.map { it.showLibraryItemId },
         )
+    }
+
+    @Test
+    fun `loading the recent episodes sends the queued places (beads_adagio-xgsk)`() = runTest {
+        setAbsAccount()
+        viewModel.showsState.test(timeout = 10.seconds) {
+            assertEquals(AbsLoadState.Idle, awaitItem())
+            viewModel.load()
+            assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
+            cancelAndIgnoreRemainingEvents()
+        }
+        verify(exactly = 0) { playback.sendQueuedPlaces() }
+        viewModel.setBrowseMode(PodcastLibraryViewModel.BrowseMode.RECENT)
+        verify(exactly = 1) { playback.sendQueuedPlaces() }
     }
 
     @Test

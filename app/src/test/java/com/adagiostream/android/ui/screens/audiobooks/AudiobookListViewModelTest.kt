@@ -1,5 +1,7 @@
 package com.adagiostream.android.ui.screens.audiobooks
 
+import io.mockk.verify
+import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
 import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
 import kotlin.time.Duration.Companion.seconds
@@ -39,6 +41,8 @@ import org.junit.Test
  * run concurrently — enqueue order can't be trusted.
  */
 class AudiobookListViewModelTest {
+
+    private val playback = mockk<AudiobookPlaybackCoordinator>(relaxed = true)
 
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
@@ -101,6 +105,7 @@ class AudiobookListViewModelTest {
 
         viewModel = AudiobookListViewModel(
             accountRepository = fakeAccountRepository,
+            playback = playback,
             apiProvider = AudiobookshelfApiProvider(
                 accountManager = accountManager,
                 factory = factory,
@@ -131,6 +136,13 @@ class AudiobookListViewModelTest {
                 ),
             ),
         )
+    }
+
+    @Test
+    fun `loading the list sends the queued places (beads_adagio-xgsk)`() = runTest {
+        setAbsAccount()
+        viewModel.load()
+        verify(exactly = 1) { playback.sendQueuedPlaces() }
     }
 
     @Test

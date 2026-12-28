@@ -219,6 +219,7 @@ class AudiobookPlaybackCoordinatorTest {
         persistenceService: PersistenceService? = null,
         scope: CoroutineScope = testScope,
         mainDispatcher: CoroutineDispatcher = main,
+        accounts: List<Account> = listOf(account),
     ) = AudiobookPlaybackCoordinator(
         player = player,
         queue = queue,
@@ -231,6 +232,7 @@ class AudiobookPlaybackCoordinatorTest {
             storedFor = (account.type as AccountType.Audiobookshelf).refreshToken
         },
         currentAccount = { stored0 ?: it },
+        accounts = { accounts },
         persistenceService = persistenceService,
         playerState = playerState,
         playbackSource = sourceFlow,
@@ -2598,7 +2600,6 @@ class AudiobookPlaybackCoordinatorTest {
 
         c.stop()
         c.playAudiobook(account.copy(id = "acct2"), "book2")
-        c.onAppBackground()
         coVerify(exactly = 0) { api.batchUpdateProgress(any()) }
 
         c.playAudiobook(account, "book3")
@@ -3138,6 +3139,65 @@ class AudiobookPlaybackCoordinatorTest {
         assertTrue(player.lastPlay!!.paused)
         assertEquals(20_000L, player.lastPlay!!.startPositionMs)
         assertEquals(120.0, c.globalPositionSeconds(), 1e-9)
+    }
+
+    // ---- List loads and background moves send the queued places (beads_adagio-xgsk) ----
+
+    private fun absAccount(id: String, user: String, enabled: Boolean = true) = Account(
+        id = id, name = "ABS", isEnabled = enabled,
+        type = AccountType.Audiobookshelf(host = "https://abs.example", username = user, accessToken = "at-$user", refreshToken = "rt-$user"),
+    )
+
+    @Test
+    fun `with no book loaded, the background sends the queued places of every enabled account, and stores refreshed tokens`() = runTest {
+        val second = absAccount("acct2", "v")
+        val disabled = absAccount("acct3", "w", enabled = false)
+        val deleted = absAccount("acct4", "x")
+        for ((who, item) in listOf(account to "book1", second to "book2", disabled to "book3", deleted to "book4")) {
+            queue.enqueue(AbsProgressUpdate.of(item, currentTime = 200.0, duration = 400.0, lastUpdate = 1L), who)
+        }
+        val c = coordinator(accounts = listOf(account, second, disabled))
+        c.onAppBackground()
+
+        coVerify(exactly = 1) { api.batchUpdateProgress(match { it.single().libraryItemId == "book1" }) }
+        coVerify(exactly = 1) { api.batchUpdateProgress(match { it.single().libraryItemId == "book2" }) }
+        coVerify(exactly = 0) { api.batchUpdateProgress(match { it.any { u -> u.libraryItemId in setOf("book3", "book4") } }) }
+        assertEquals(setOf("book3", "book4"), queue.snapshot().map { it.libraryItemId }.toSet())
+        // The server replaces the refresh token on each refresh: dropping it would sign the account out.
+        opens.first().second(AudiobookshelfAuth.Tokens("at-new", "rt-new"))
+        assertEquals(listOf(AudiobookshelfAuth.Tokens("at-new", "rt-new")), stored)
+    }
+
+    @Test
+    fun `a list load sends the queued places, and offline nothing goes and they stay queued`() = runTest {
+        queue.enqueue(AbsProgressUpdate.of("book1", currentTime = 200.0, duration = 400.0, lastUpdate = 1L), account)
+        val offline = coordinator(persistenceService = fakePersistence(AppSettings(offlineMode = true)))
+        offline.sendQueuedPlaces()
+        offline.onAppBackground()
+        assertTrue("offline", opens.isEmpty())
+        assertEquals(1, queue.snapshot().size)
+
+        coordinator().sendQueuedPlaces()
+        coVerify(exactly = 1) { api.batchUpdateProgress(match { it.single().libraryItemId == "book1" }) }
+        assertTrue(queue.isEmpty)
+
+        opens.clear()
+        coordinator().sendQueuedPlaces()
+        assertTrue("nothing queued", opens.isEmpty())
+    }
+
+    @Test
+    fun `a list load send racing the send of an open sends the place once`() = runTest {
+        queue.enqueue(AbsProgressUpdate.of("book1", currentTime = 200.0, duration = 400.0, lastUpdate = 1L), account)
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.batchUpdateProgress(any()) } coAnswers { gate.await() }
+        val c = coordinator()
+        c.sendQueuedPlaces() // hangs on its way
+        launch(UnconfinedTestDispatcher(testScheduler)) { c.playAudiobook(account, "book2") }
+        gate.complete(Unit)
+
+        coVerify(exactly = 1) { api.batchUpdateProgress(any()) }
+        assertTrue(queue.isEmpty)
     }
 
     // ---- Delete All My Data (beads_adagio-6qq5) ----------------------------

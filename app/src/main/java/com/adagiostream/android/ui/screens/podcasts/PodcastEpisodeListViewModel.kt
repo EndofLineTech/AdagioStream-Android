@@ -7,6 +7,7 @@ import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.network.loadErrorMessage
 import com.adagiostream.android.service.account.AccountRepository
+import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
 import com.adagiostream.android.service.audiobookshelf.AbsEpisode
 import com.adagiostream.android.service.audiobookshelf.AbsMediaProgress
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApi
@@ -52,6 +53,7 @@ import javax.inject.Inject
 class PodcastEpisodeListViewModel @Inject constructor(
     accountRepository: AccountRepository,
     private val apiProvider: AudiobookshelfApiProvider,
+    private val playback: AudiobookPlaybackCoordinator,
     private val persistenceService: PersistenceService,
     private val playbackLauncher: PodcastPlaybackLauncher,
     private val downloadActions: AudiobookDownloadActions,
@@ -128,6 +130,7 @@ class PodcastEpisodeListViewModel @Inject constructor(
     fun load() {
         val api = _api.value ?: return
         if (_episodesState.value is AbsLoadState.Loading) return
+        playback.sendQueuedPlaces() // a list loads: places queued offline go out (beads_adagio-xgsk)
 
         viewModelScope.launch {
             _episodesState.value = AbsLoadState.Loading

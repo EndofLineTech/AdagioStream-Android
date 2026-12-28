@@ -1,5 +1,7 @@
 package com.adagiostream.android.ui.screens.podcasts
 
+import io.mockk.verify
+import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
 import com.adagiostream.android.service.download.AudiobookDownloadActions
 import com.adagiostream.android.service.download.AudiobookDownloadManager
 import com.adagiostream.android.service.library.db.AudiobookDownloadEntity
@@ -53,6 +55,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * (fetch-once caching, 404 → hydrated-unplayed).
  */
 class PodcastEpisodeListViewModelTest {
+
+    private val playback = mockk<AudiobookPlaybackCoordinator>(relaxed = true)
 
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
@@ -158,6 +162,7 @@ class PodcastEpisodeListViewModelTest {
 
         return PodcastEpisodeListViewModel(
             accountRepository = fakeAccountRepository,
+            playback = playback,
             apiProvider = AudiobookshelfApiProvider(
                 accountManager = accountManager,
                 factory = factory,
@@ -184,6 +189,14 @@ class PodcastEpisodeListViewModelTest {
                 ),
             ),
         )
+    }
+
+    @Test
+    fun `loading the episodes sends the queued places (beads_adagio-xgsk)`() = runTest {
+        val viewModel = buildViewModel()
+        setAbsAccount()
+        viewModel.load()
+        verify(exactly = 1) { playback.sendQueuedPlaces() }
     }
 
     @Test

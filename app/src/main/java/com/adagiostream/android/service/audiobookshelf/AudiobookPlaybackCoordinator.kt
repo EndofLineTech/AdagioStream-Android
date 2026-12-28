@@ -82,6 +82,8 @@ class AudiobookPlaybackCoordinator(
     private val listenerPause: () -> Int = { 0 },
     /** The stored account: its tokens may have been refreshed since it was chosen. */
     private val currentAccount: (Account) -> Account = { it },
+    /** The stored accounts: list loads and background moves send their queued places. */
+    private val accounts: () -> List<Account> = { emptyList() },
     /** Persists rotated JWTs back to the encrypted account store (production). */
     private val onTokensRotated: (Account, AudiobookshelfAuth.Tokens) -> Unit = { _, _ -> },
     /** Downloaded-book manifests for the offline path (beads_adagio-59p.1.6); null = streaming only. */
@@ -524,17 +526,8 @@ class AudiobookPlaybackCoordinator(
         }
     }
 
-    private suspend fun open(
-        abs: AccountType.Audiobookshelf,
-        account: Account,
-        libraryItemId: String,
-        episodeId: String?,
-        context: PodcastPlaybackContext?,
-        resumeOverride: Double?,
-        request: Request,
-    ): Boolean {
-        syncPrevious() // switching books/episodes: sync + close the previous session first
-
+    /** An api for [account] that uses its newest tokens and stores the ones it refreshes. */
+    private fun apiFor(abs: AccountType.Audiobookshelf, account: Account): AudiobookshelfApi {
         var signIn = abs
         fun newestTokens(): AudiobookshelfAuth.Tokens? {
             (currentAccount(account).type as? AccountType.Audiobookshelf)
@@ -551,6 +544,21 @@ class AudiobookPlaybackCoordinator(
             }
         }
         api.auth.storedTokens = { newestTokens()?.also { tokens = it } }
+        return api
+    }
+
+    private suspend fun open(
+        abs: AccountType.Audiobookshelf,
+        account: Account,
+        libraryItemId: String,
+        episodeId: String?,
+        context: PodcastPlaybackContext?,
+        resumeOverride: Double?,
+        request: Request,
+    ): Boolean {
+        syncPrevious() // switching books/episodes: sync + close the previous session first
+
+        val api = apiFor(abs, account)
 
         // Offline-first (iOS ymf.6): push queued progress BEFORE asking the
         // server for a resume position, so reconnecting never rewinds.
@@ -948,11 +956,24 @@ class AudiobookPlaybackCoordinator(
      * offline queue (bead .1.5 flush triggers). Safe to call when idle.
      */
     fun onAppBackground() {
-        val api = this.api
-        val account = this.account
         scope.launch {
             if (active) syncNow() // first: it takes older places out of the queue
-            if (api != null && account != null) runCatching { queue.flush(api, account) }
+            sendQueuedPlaces()
+        }
+    }
+
+    /**
+     * A list loaded or the app went to the background (beads_adagio-xgsk): sends the queued places of every enabled
+     * account, without waiting. A failure keeps them queued; the queue sends one at a time per account.
+     */
+    fun sendQueuedPlaces() {
+        if (offlineMode()) return
+        scope.launch {
+            if (queue.isEmpty) return@launch
+            accounts().filter { it.isEnabled }.forEach { account ->
+                val abs = account.type as? AccountType.Audiobookshelf ?: return@forEach
+                launch { runCatching { queue.flush(apiFor(abs, account), account) } }
+            }
         }
     }
 
