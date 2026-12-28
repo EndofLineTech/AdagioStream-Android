@@ -53,6 +53,11 @@ class PlaylistDetailViewModel @Inject constructor(
 
     fun removeEntry(entryId: String, groupId: String) = playlistManager.removeEntry(entryId, groupId, playlistId)
 
+    /** Reorders, as iOS edit mode (aeie). These answer null once stored, else why not. */
+    suspend fun moveGroups(from: Int, to: Int): String? = playlistManager.moveGroups(from, to, playlistId).await()
+    suspend fun moveEntries(from: Int, to: Int, groupId: String): String? =
+        playlistManager.moveEntries(from, to, groupId, playlistId).await()
+
     fun playEntry(entry: CustomPlaylistEntry) {
         val groupName = playlist.value?.groups?.find { group -> group.entries.any { it.id == entry.id } }?.name ?: "Custom"
         val channel = entry.asChannel(groupName)
