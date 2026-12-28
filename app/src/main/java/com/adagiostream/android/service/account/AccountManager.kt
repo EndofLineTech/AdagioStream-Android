@@ -149,6 +149,12 @@ class AccountManager @Inject constructor(
          * [channelFinder] (by [finderOf]), keeping their old ID as a former one, of an account added since theirs
          * went ([notFor]). Never a guess between two: else they stay, hidden. Nothing is worked out while every
          * entry's account is there, which is the usual case: this runs on Main.
+         *
+         * parity-z8d, as iOS: an account takes back the favourites of one deleted account only. The one it took
+         * before (its entries' former IDs), else the earliest deleted of those no account has taken: one deleted
+         * while another was there is marked "!" for it ([keepFavoritesFromAccountsHere]). The others' get "!" for
+         * it, so they stay for a later re-add. ponytail: with no marks between them (deleted before B1), the first
+         * in the list goes first; iOS goes by when the accounts were made, which Android does not keep.
          */
         internal fun rematchFavorites(
             entries: List<String>,
@@ -157,16 +163,40 @@ class AccountManager @Inject constructor(
             finderOf: (Channel) -> String?,
             unsure: (Channel) -> Boolean = { false },
         ): List<String> {
-            fun isGone(entry: String) = entryFinder(entry) != null && favoriteId(entry).substringBefore(':') !in accountIds
+            fun accountOf(entry: String) = favoriteId(entry).substringBefore(':')
+            fun isGone(entry: String) = entryFinder(entry) != null && accountOf(entry) !in accountIds
             if (entries.none(::isGone)) return entries
             val byFinder = channels.mapNotNull { channel -> finderOf(channel)?.let { it to channel } }.groupBy({ it.first }, { it.second })
-            return entries.map { entry ->
-                if (!isGone(entry)) return@map entry
-                val id = favoriteId(entry)
-                val finder = entryFinder(entry) ?: return@map entry
+            val targets = entries.map { entry ->
+                if (!isGone(entry)) return@map null
                 val before = accountsBefore(entry)
-                val channel = byFinder[finder]?.filter { it.accountId !in before }?.singleOrNull()?.takeUnless(unsure) ?: return@map entry
-                favoriteEntry(channel.id, finder, formerIds(entry) + id)
+                byFinder[entryFinder(entry)]?.filter { it.accountId !in before }?.singleOrNull()?.takeUnless(unsure)
+            }
+            // Deleted account → the account here that took its favourites back.
+            val takenBy = HashMap<String, String>()
+            entries.filterNot(::isGone).forEach { entry -> formerIds(entry).forEach { takenBy[it.substringBefore(':')] = accountOf(entry) } }
+            val goneAccounts = entries.filter(::isGone).groupBy(::accountOf).mapValues { (_, own) -> own.flatMapTo(HashSet(), ::accountsBefore) }
+            val firstAt = entries.withIndex().reversed().associate { (i, entry) -> accountOf(entry) to i }
+            val takes = HashMap<String, Set<String>>() // account here → the deleted accounts it may take from
+            val sought = entries.indices.groupBy({ targets[it]?.accountId }, { accountOf(entries[it]) })
+            sought.forEach { (here, from) ->
+                if (here == null) return@forEach
+                val taken = takenBy.filterValues { it == here }.keys
+                takes[here] = taken.ifEmpty {
+                    val free = from.distinct().filter { it !in takenBy }
+                    setOfNotNull(free.minWithOrNull(compareBy({ gone -> free.count { gone in goneAccounts[it].orEmpty() } }, { firstAt[it] })))
+                }
+            }
+            return entries.mapIndexed { i, entry ->
+                val channel = targets[i]
+                val gone = accountOf(entry)
+                when {
+                    channel != null && gone in takes[channel.accountId].orEmpty() ->
+                        favoriteEntry(channel.id, entryFinder(entry), formerIds(entry) + favoriteId(entry))
+                    // Not for the accounts that took another deleted account's.
+                    isGone(entry) -> notFor(entry, takes.filter { (here, from) -> gone !in from && gone in sought[here].orEmpty() }.keys)
+                    else -> entry
+                }
             }.distinctBy(::favoriteId)
         }
 
@@ -1283,7 +1313,8 @@ class AccountManager @Inject constructor(
         return favoriteIds.filterNot { entry ->
             val id = favoriteId(entry)
             id == key ||
-                (finder != null && id.substringBefore(':') !in accountIds && entryFinder(entry) == finder) ||
+                (finder != null && id.substringBefore(':') !in accountIds && entryFinder(entry) == finder &&
+                    target.accountId !in accountsBefore(entry)) ||
                 oldFavoriteIndex(entry)?.let(old::getOrNull)?.ifEmpty { null }?.let { oldFavoriteHash(it) in itsOldKeys } == true
         }
     }
