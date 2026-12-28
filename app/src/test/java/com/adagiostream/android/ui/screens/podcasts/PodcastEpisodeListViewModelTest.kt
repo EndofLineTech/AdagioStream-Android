@@ -1,5 +1,6 @@
 package com.adagiostream.android.ui.screens.podcasts
 
+import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
 import com.adagiostream.android.service.download.AudiobookDownloadActions
 import com.adagiostream.android.service.download.AudiobookDownloadManager
 import com.adagiostream.android.service.library.db.AudiobookDownloadEntity
@@ -53,6 +54,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * (fetch-once caching, 404 → hydrated-unplayed).
  */
 class PodcastEpisodeListViewModelTest {
+
+    private val playback = mockk<AudiobookPlaybackCoordinator>(relaxed = true)
 
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
@@ -158,6 +161,7 @@ class PodcastEpisodeListViewModelTest {
 
         return PodcastEpisodeListViewModel(
             accountRepository = fakeAccountRepository,
+            playback = playback,
             apiProvider = AudiobookshelfApiProvider(
                 accountManager = accountManager,
                 factory = factory,
@@ -184,6 +188,27 @@ class PodcastEpisodeListViewModelTest {
                 ),
             ),
         )
+    }
+
+    @Test
+    fun `loading the episodes first sends the queued places, then fetches them (beads_adagio-xgsk)`() = runTest {
+        val viewModel = buildViewModel()
+        setAbsAccount()
+        val requestsBefore = 0
+        val sent = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coEvery { playback.sendAllQueuedPlaces(any()) } coAnswers { sent.await() }
+        viewModel.episodesState.test(timeout = 10.seconds) {
+            assertEquals(AbsLoadState.Idle, awaitItem())
+            viewModel.load()
+            assertEquals(AbsLoadState.Loading, awaitItem())
+            Thread.sleep(300) // a fetch run alongside the send would reach the server meanwhile
+            assertEquals("the fetch waits for the send", requestsBefore, server.requestCount)
+            sent.complete(Unit)
+            assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
+            cancelAndIgnoreRemainingEvents()
+        }
+        coVerify(exactly = 1) { playback.sendAllQueuedPlaces(any()) }
+        assertTrue("then fetched", server.requestCount > requestsBefore)
     }
 
     @Test

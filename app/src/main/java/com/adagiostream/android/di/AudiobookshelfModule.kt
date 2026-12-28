@@ -97,6 +97,7 @@ object AudiobookshelfModule {
             listenerChoices = { wrapper.listenerChoices },
             listenerPause = { wrapper.listenerPause },
             currentAccount = { chosen -> accountManager.get().accounts.value.find { it.id == chosen.id } ?: chosen },
+            accounts = { accountManager.get().accounts.value },
             onTokensRotated = { account, tokens ->
                 val abs = account.type as? AccountType.Audiobookshelf
                 if (abs != null) {
