@@ -82,6 +82,9 @@ fun PlaylistDetailScreen(
     }
     val addEntryToGroup = currentPlaylist.groups.find { it.id == addEntryToGroupId }
     val renameGroupTarget = currentPlaylist.groups.find { it.id == renameGroupTargetId }
+    // Nothing is deleted until confirmed, as on iOS (parity-ve8).
+    var deleteGroupTargetId by rememberSaveable { mutableStateOf<String?>(null) }
+    val deleteGroupTarget = currentPlaylist.groups.find { it.id == deleteGroupTargetId }
     // While a dialog that saves is open, its failure shows in it alone (z1na).
     val shownError = saveError.takeIf { !showAddGroupDialog && addEntryToGroup == null && renameGroupTarget == null }
     // A file with a login goes to another app only after Share here (parity-ycn).
@@ -154,7 +157,7 @@ fun PlaylistDetailScreen(
                             group = group,
                             onAddEntry = { addEntryToGroupId = group.id },
                             onRename = { renameGroupTargetId = group.id },
-                            onDelete = { viewModel.deleteGroup(group.id) },
+                            onDelete = { deleteGroupTargetId = group.id },
                         )
                     }
                     items(group.entries, key = { it.id }) { entry ->
@@ -187,6 +190,30 @@ fun PlaylistDetailScreen(
             confirmText = "Rename",
             onConfirm = { name -> viewModel.renameGroup(group.id, name) },
             onDismiss = { renameGroupTargetId = null },
+        )
+    }
+
+    deleteGroupTarget?.let { group ->
+        AlertDialog(
+            onDismissRequest = { deleteGroupTargetId = null },
+            title = { Text("Delete Group") },
+            text = {
+                Text(
+                    "Are you sure you want to delete \"${group.name}\"? Its channels will be removed.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.deleteGroup(group.id)
+                    deleteGroupTargetId = null
+                }) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteGroupTargetId = null }) { Text("Cancel") }
+            },
         )
     }
 
