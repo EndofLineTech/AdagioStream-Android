@@ -207,12 +207,12 @@ class AudiobookshelfOidcTest {
         // A long body is cleaned whole, so a login split at a space and a line break past 4096 chars is joined and hidden.
         val split = oidc.safeErrorDetail("password=" + "z".repeat(4_063) + " http://alice:s3cr \n et@h/x" + " tail".repeat(1_000))!!
         assertFalse(split, split.contains("alice") || split.contains("s3cr"))
-        assertTrue(split, split.startsWith("password=**** http://****@h/x tail"))
+        assertTrue(split, split.startsWith("password=*** http://***@h/x tail"))
         // A long body with spaces gives its first 200 chars.
         assertEquals("word ".repeat(40) + "…", oidc.safeErrorDetail("word ".repeat(2_000)))
         // A long body without spaces still gives a detail.
         assertEquals("e".repeat(200) + "…", oidc.safeErrorDetail("e".repeat(5_000)))
-        assertEquals("(hidden)", oidc.safeErrorDetail("e".repeat(9_000)))
+        assertEquals("***", oidc.safeErrorDetail("e".repeat(9_000)))
     }
 
     @Test
@@ -235,7 +235,7 @@ class AudiobookshelfOidcTest {
             oidc.startAuthorization(host, "chal", "state")
             fail("Expected OidcFailed")
         } catch (e: AudiobookshelfApiException.OidcFailed) {
-            assertTrue(e.message, e.message!!.endsWith("Bad request  (hidden)"))
+            assertTrue(e.message, e.message!!.endsWith("Bad request  ***"))
         }
         assertTrue("read $read bytes", read <= 64 * 1024 + 8 * 1024)
         read = 0
@@ -243,7 +243,7 @@ class AudiobookshelfOidcTest {
             oidc.exchange(host, "adagiostream://oauth?code=c&state=s", "s", "v", "")
             fail("Expected OidcFailed")
         } catch (e: AudiobookshelfApiException.OidcFailed) {
-            assertTrue(e.message, e.message!!.endsWith("Bad request  (hidden)"))
+            assertTrue(e.message, e.message!!.endsWith("Bad request  ***"))
         }
         assertTrue("read $read bytes", read <= 64 * 1024 + 8 * 1024)
     }
@@ -256,9 +256,9 @@ class AudiobookshelfOidcTest {
         server.enqueue(MockResponse.Builder().code(500).body(full + "e").build())
 
         val whole = try { oidc.startAuthorization(host, "chal", "state"); null } catch (e: AudiobookshelfApiException.OidcFailed) { e.message }
-        assertTrue(whole, whole!!.contains("Bad request. e e e") && !whole.contains("(hidden)"))
+        assertTrue(whole, whole!!.contains("Bad request. e e e") && !whole.contains("***"))
         val cut = try { oidc.startAuthorization(host, "chal", "state"); null } catch (e: AudiobookshelfApiException.OidcFailed) { e.message }
-        assertTrue(cut, cut!!.endsWith("(hidden)") && !cut.contains("Bad request"))
+        assertTrue(cut, cut!!.endsWith("***") && !cut.contains("Bad request"))
     }
 
     @Test
@@ -292,7 +292,7 @@ class AudiobookshelfOidcTest {
             fail("Expected OidcFailed")
         } catch (e: AudiobookshelfApiException.OidcFailed) {
             assertFalse(e.message, e.message!!.contains("alice") || e.message!!.contains("s3"))
-            assertTrue(e.message, e.message!!.endsWith("Bad request  (hidden)"))
+            assertTrue(e.message, e.message!!.endsWith("Bad request  ***"))
         }
     }
 

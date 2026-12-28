@@ -47,7 +47,7 @@ class FavoritesConversionPersistenceTest {
         assertEquals(oldFavoriteHash(GONE), oldFavoriteHash(kept[1]))
         val exported = service.loadForExport().favorites
         assertEquals("a:1", exported[0])
-        assertEquals("Gone|http://h.example (ts)", exportedFavorite(exported[1]))
+        assertEquals("Gone|http://h.example (.ts)", exportedFavorite(exported[1]))
 
         // Every entry converted: the copy goes.
         service.saveFavoriteIds(listOf("a:1", "a:9"))

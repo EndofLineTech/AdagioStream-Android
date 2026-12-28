@@ -135,8 +135,8 @@ class SafeStorageTest {
 
         service.saveAccounts(listOf(kept.copy(type = AccountType.XtreamCodes("http://k.example", "keptUsr1", "newPw111"))))
 
-        assertEquals("[t] test **** **** ****\n", com.adagiostream.android.util.DebugLogger.shareableLogFile()!!.readText())
-        assertEquals("goneUsr1 keptPw11 **** ****", sanitizer.redactLog("goneUsr1 keptPw11 keptUsr1 newPw111"))
+        assertEquals("[t] test *** *** ***\n", com.adagiostream.android.util.DebugLogger.shareableLogFile()!!.readText())
+        assertEquals("goneUsr1 keptPw11 *** ***", sanitizer.redactLog("goneUsr1 keptPw11 keptUsr1 newPw111"))
         logFile.delete()
     }
 
@@ -150,26 +150,26 @@ class SafeStorageTest {
         }
         saving.cancel() // the write is waiting for its thread
         saving.join()
-        assertEquals("oldPw111 ****", sanitizer.redactLog("oldPw111 newPw111"))
+        assertEquals("oldPw111 ***", sanitizer.redactLog("oldPw111 newPw111"))
     }
 
     @Test
     fun `a login with a raw slash, hash or question mark in a host is remembered (i950)`() = runTest {
         service.saveAccounts(listOf(Account("x", "X", AccountType.XtreamCodes("http://hostUsr9:pa/ss#9?@xt.example", "u", "xtPass77"))))
-        assertEquals("a **** ****", sanitizer.redactLog("a hostUsr9 pa/ss#9?"))
+        assertEquals("a *** ***", sanitizer.redactLog("a hostUsr9 pa/ss#9?"))
     }
 
     @Test
     fun `a parameter that only ends in a login name keeps a short value out of the secrets (i950)`() = runTest {
         service.saveAccounts(listOf(Account("m", "M", AccountType.M3U("http://tv.example/get.php?bypass=true&sortkey=name&apikey=apiKey55&x_sid=sid9"))))
-        assertEquals("true name **** ****", sanitizer.redactLog("true name apiKey55 sid9"))
+        assertEquals("true name *** ***", sanitizer.redactLog("true name apiKey55 sid9"))
     }
 
     @Test
     fun `the stored accounts' secrets are known before the first load (i950)`() {
         writeAccountsFile(json.encodeToString(listOf(Account("x", "X", AccountType.XtreamCodes("http://x.example", "earlyUsr", "earlyPw1")))))
         service.rememberStoredSecrets()
-        assertEquals("**** ****", sanitizer.redactLog("earlyUsr earlyPw1"))
+        assertEquals("*** ***", sanitizer.redactLog("earlyUsr earlyPw1"))
     }
 
     @Test
