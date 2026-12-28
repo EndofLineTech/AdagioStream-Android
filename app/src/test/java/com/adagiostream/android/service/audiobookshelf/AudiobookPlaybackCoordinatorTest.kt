@@ -385,6 +385,56 @@ class AudiobookPlaybackCoordinatorTest {
         coVerify(exactly = 1) { api.syncSession("sess1", currentTime = 5.0, timeListened = 0.0, duration = 400.0) }
     }
 
+    // ---- timeListened is real time (parity-eic, beads_adagio-tsh5) ---------
+
+    @Test
+    fun `at 2x, 60s of book in 30s reports 30s listened`() = runTest {
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        c.setSpeed(2f)
+
+        nowMs = 30_000; player.positionMs = 60_000
+        c.onTick()
+        coVerify(exactly = 1) { api.syncSession("sess1", currentTime = 60.0, timeListened = 30.0, duration = 400.0) }
+    }
+
+    @Test
+    fun `timeListened never exceeds the wall clock since the last sync`() = runTest {
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+
+        // Speed raised just before the sync: 40s of book in 20s at "1x" would say 40.
+        nowMs = 20_000; player.positionMs = 40_000
+        c.onTick()
+        coVerify(exactly = 1) { api.syncSession("sess1", currentTime = 40.0, timeListened = 20.0, duration = 400.0) }
+    }
+
+    @Test
+    fun `a pause doesn't count as listened`() = runTest {
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        nowMs = 10_000; player.positionMs = 10_000
+        playerState.value = PlaybackState.Paused // forced sync, 10s
+
+        // Paused 10 minutes, then 20s more listening.
+        nowMs = 610_000
+        playerState.value = PlaybackState.Playing
+        nowMs = 630_000; player.positionMs = 30_000
+        c.onTick()
+        coVerify(exactly = 1) { api.syncSession("sess1", currentTime = 30.0, timeListened = 20.0, duration = 400.0) }
+    }
+
+    @Test
+    fun `at 2x a forward seek reports only real time before it`() = runTest {
+        val c = coordinator()
+        c.playAudiobook(account, "book1")
+        c.setSpeed(2f)
+        nowMs = 10_000; player.positionMs = 20_000 // 20s of book in 10s
+
+        c.seekTo(300.0)
+        coVerify(exactly = 1) { api.syncSession("sess1", currentTime = 300.0, timeListened = 10.0, duration = 400.0) }
+    }
+
     // ---- seek --------------------------------------------------------------
 
     @Test
@@ -465,7 +515,7 @@ class AudiobookPlaybackCoordinatorTest {
     fun `end of file syncs the boundary and chains the next file`() = runTest {
         val c = coordinator()
         c.playAudiobook(account, "book1")
-        player.positionMs = 100_000
+        nowMs = 100_000; player.positionMs = 100_000
 
         c.onFileEnded()
         coVerify { api.syncSession("sess1", currentTime = 100.0, timeListened = 100.0, duration = 400.0) }
@@ -551,7 +601,7 @@ class AudiobookPlaybackCoordinatorTest {
     fun `forward seek reports only pre-seek listened time, never the skipped span`() = runTest {
         val c = coordinator()
         c.playAudiobook(account, "book1")
-        player.positionMs = 10_000 // 10s actually listened
+        nowMs = 10_000; player.positionMs = 10_000 // 10s actually listened
 
         c.seekTo(300.0) // scrub far forward
         coVerify(exactly = 1) {
