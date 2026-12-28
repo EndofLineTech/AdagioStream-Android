@@ -799,4 +799,34 @@ class FavoritesByAccountTest {
 
         assertEquals(listOf("old:0", "old:1"), stored)
     }
+
+    /** c56r: channels the parser gives now, for account [account], as AccountManager keeps them. */
+    private fun parsedNow(account: String): List<Channel> =
+        com.adagiostream.android.service.parsing.M3UParser(OkHttpClient())
+            .parseContent("#EXTINF:-1 tvg-name=\"BBC1.uk\",BBC One HD\nhttp://h/live/fan/pw/1.ts")
+            .map { it.copy(id = "$account:${it.id}", accountId = account) }
+
+    /** c56r: a favourite saved before the shown name became the comma text still comes back after a re-add. */
+    @Test
+    fun `a favourite with a finder made by the old parser still rematches (c56r)`() {
+        val now = parsedNow("z").single()
+        assertEquals("BBC One HD", now.name)
+        // The old parser named it by tvg-name.
+        val old = now.copy(id = "gone:" + now.id.removePrefix("z:"), accountId = "gone", name = "BBC1.uk", keyName = null)
+        val entry = old.id + "\n" + AccountManager.channelFinder(old, "fan")
+        assertEquals(
+            listOf(now.id),
+            AccountManager.rematchFavorites(listOf(entry), setOf("z"), listOf(now), { AccountManager.channelFinder(it, "fan") }).map(::favoriteId),
+        )
+    }
+
+    /** c56r: an old `name|stream address` key, written with the tvg-name, still migrates. */
+    @Test
+    fun `an old-format key of a tvg-name channel still migrates (c56r)`() {
+        val channels = parsedNow("z")
+        assertEquals(
+            listOf(channels.single().id),
+            AccountManager.matchOldFavorites(listOf("old:0"), listOf("BBC1.uk|http://h/live/fan/pw/1.ts"), channels).map(::favoriteId),
+        )
+    }
 }
