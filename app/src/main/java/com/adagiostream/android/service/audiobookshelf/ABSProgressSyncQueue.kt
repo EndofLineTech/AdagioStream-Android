@@ -42,8 +42,9 @@ import javax.crypto.spec.SecretKeySpec
  *    server has. The rest wait: an account that is off, signed out or deleted loses nothing.
  *  - [flush] clears ONLY the exact snapshot it sent: entries enqueued while
  *    the batch request is in flight survive for the next flush.
- *  - [flush] first reads the server's progress for each place left from an earlier run and drops it when the server's
- *    is newer: that is later progress from another device (beads_adagio-u5bp, parity-d0a). A failed read keeps it.
+ *  - [flush] first reads the server's progress for each place and drops it when the server's is newer and not one this
+ *    app sent this run: that is later progress from another device (beads_adagio-u5bp, parity-d0a, beads_adagio-buy2).
+ *    A failed read keeps it.
  *  - [pendingPosition] seeds resume so reconnecting never rewinds behind a
  *    position reached offline.
  *
@@ -88,6 +89,13 @@ class ABSProgressSyncQueue(
     private val sent = mutableMapOf<Triple<String?, String, String?>, AbsProgressUpdate>()
 
     /**
+     * Every place, by the key of [sent], that a server took from this app this run: when the server's progress is one
+     * of them, it is not another device's, however late it landed (beads_adagio-kpl5, beads_adagio-buy2).
+     * ponytail: one number per sync of an item, held for the run; cap it if runs ever last weeks of syncing.
+     */
+    private val ownPlaces = mutableMapOf<Triple<String?, String, String?>, MutableSet<Double>>()
+
+    /**
      * One flush at a time per user, see [flushKey]: two would send the same places, or an older one last
      * (beads_adagio-e9h7), also one to an account's old address and one to its new one (beads_adagio-h0fp).
      */
@@ -127,6 +135,7 @@ class ABSProgressSyncQueue(
         deletedUpTo = reads.get()
         pending = emptyList()
         sent.clear()
+        ownPlaces.clear()
         inMeanwhile = null
         key = null
         itemsThere.clear()
@@ -146,7 +155,27 @@ class ABSProgressSyncQueue(
     private fun sentKey(update: AbsProgressUpdate) =
         Triple(update.owner?.user ?: update.owner?.accountId, update.libraryItemId, update.episodeId)
 
-    private fun noteSent(update: AbsProgressUpdate) = sent.merge(sentKey(update), update, ::maxOf)
+    private fun noteSent(update: AbsProgressUpdate) {
+        sent.merge(sentKey(update), update, ::maxOf)
+        ownPlaces.getOrPut(sentKey(update)) { mutableSetOf() } += update.currentTime
+    }
+
+    /** Whether [account]'s server has progress for [place] newer than it from another device, see [ownPlaces]. */
+    private fun AbsMediaProgress.newerThan(place: AbsProgressUpdate, account: Account): Boolean {
+        if ((lastUpdate ?: 0) <= place.lastUpdate) return false
+        return synchronized(lock) {
+            ownPlaces[sentKey(place.copy(owner = owner(account, place.libraryItemId)))]?.contains(currentTime) != true
+        }
+    }
+
+    /**
+     * [update] is about to go to [account]'s server: from now on, the server's progress at it is this app's, also when
+     * the answer is lost or still on its way. One the server never gets is harmless here (beads_adagio-buy2).
+     */
+    fun sending(update: AbsProgressUpdate, account: Account) = synchronized(lock) {
+        val own = update.copy(owner = owner(current(account), update.libraryItemId))
+        ownPlaces.getOrPut(sentKey(own)) { mutableSetOf() } += own.currentTime
+    }
 
     /**
      * Reads what was not read yet (beads_adagio-2y9). Call before every use of [pending], with [lock] held. A file
@@ -570,16 +599,16 @@ class ABSProgressSyncQueue(
                 }
             }
             if (done.isEmpty()) return false
-            // A place left from an earlier run (readOrder 0, or -1 once merged) that the server has newer progress for,
-            // from another device, is dropped, not sent (beads_adagio-u5bp). Not one read in this run: a session sync is
-            // stamped with the server's clock, so an older one landing late looks newer (kpl5). A failed read throws, as
-            // [hasItem] does: the flush stops and every place is kept.
+            // A place the server has newer progress for, from another device, is dropped, not sent (beads_adagio-u5bp),
+            // whichever run saved it (beads_adagio-buy2, parity-4vw). A session sync is stamped with the server's clock,
+            // so this app's own older one landing late looks newer (kpl5): one this app sent this run doesn't count.
+            // A failed read throws, as [hasItem] does: the flush stops and every place is kept.
             val (batch, older) = done.groupBy { it.libraryItemId to it.episodeId }.map { (_, places) -> places.max() }
-                .partition { place ->
-                    place.readOrder > 0 ||
-                        (api.getProgress(place.libraryItemId, place.episodeId)?.lastUpdate ?: 0) <= place.lastUpdate
-                }
-            if (batch.isNotEmpty()) api.batchUpdateProgress(batch)
+                .partition { place -> api.getProgress(place.libraryItemId, place.episodeId)?.newerThan(place, account) != true }
+            if (batch.isNotEmpty()) {
+                batch.forEach { sending(it, account) }
+                api.batchUpdateProgress(batch)
+            }
             if (older.isNotEmpty()) {
                 DebugLogger.log("Audiobook places: ${older.size} dropped, the server has newer progress", DebugLogger.Category.PLAYER)
             }

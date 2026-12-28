@@ -1249,6 +1249,7 @@ class AudiobookPlaybackCoordinator(
     )
 
     private suspend fun FinalState.sync(session: String) {
+        queue.sending(update(), account) // before: its answer may be lost after the server took it
         api.syncSession(session, currentTime = global, timeListened = timeListened, duration = duration)
         queue.synced(update(), account)
     }

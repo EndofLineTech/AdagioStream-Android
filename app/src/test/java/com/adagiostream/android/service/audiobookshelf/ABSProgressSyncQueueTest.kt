@@ -186,15 +186,50 @@ class ABSProgressSyncQueueTest {
     }
 
     @Test
-    fun `a place read in this run is sent even when the server's progress is stamped later`() = runTest {
+    fun `a place read in this run is dropped, not sent, when the server has newer progress (buy2)`() = runTest {
         val queue = queue()
         queue.enqueue(update("book1", 50.0, 1_000, readOrder = queue.nextReadOrder()), ann)
         val api = server()
-        coEvery { api.getProgress("book1", null) } returns progress(lastUpdate = 5_000) // an older sync landing late
+        coEvery { api.getProgress("book1", null) } returns progress(lastUpdate = 5_000) // from another device
+
+        assertTrue(queue.flush(api, ann))
+        coVerify(exactly = 0) { api.batchUpdateProgress(any()) }
+        assertTrue(queue.isEmpty)
+    }
+
+    @Test
+    fun `a place is sent when the server's later-stamped progress is one this app sent this run (kpl5, buy2)`() = runTest {
+        val queue = queue()
+        queue.synced(update("book1", 20.0, 900, readOrder = queue.nextReadOrder()), ann) // landed late, stamped 5_000
+        queue.enqueue(update("book1", 50.0, 1_000, readOrder = queue.nextReadOrder()), ann)
+        val api = server()
+        coEvery { api.getProgress("book1", null) } returns AbsMediaProgress(currentTime = 20.0, lastUpdate = 5_000)
 
         assertTrue(queue.flush(api, ann))
         assertEquals(50.0, sent.single().currentTime, 0.0)
-        coVerify(exactly = 0) { api.getProgress(any(), any()) }
+    }
+
+    @Test
+    fun `a place read in this run is sent when it is newer than the server's (buy2)`() = runTest {
+        val queue = queue()
+        queue.enqueue(update("book1", 50.0, 5_000, readOrder = queue.nextReadOrder()), ann)
+        val api = server()
+        coEvery { api.getProgress("book1", null) } returns progress(lastUpdate = 1_000)
+
+        assertTrue(queue.flush(api, ann))
+        assertEquals(50.0, sent.single().currentTime, 0.0)
+    }
+
+    @Test
+    fun `a place read in this run is kept when the server's progress can't be read (buy2)`() = runTest {
+        val queue = queue()
+        queue.enqueue(update("book1", 50.0, 1_000, readOrder = queue.nextReadOrder()), ann)
+        val api = server()
+        coEvery { api.getProgress(any(), any()) } throws java.io.IOException("offline")
+
+        assertFalse(queue.flush(api, ann))
+        assertEquals(emptyList<Any>(), sent)
+        assertEquals(50.0, queue.pendingPosition(ann, "book1")!!, 0.0)
     }
 
     @Test
