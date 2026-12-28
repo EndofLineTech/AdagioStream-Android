@@ -58,7 +58,7 @@ class TimeShiftWrapperTest : FakeVlcTest() {
     fun `the log names a station's server, never the rest of its address (hgd)`() {
         val server = live.url.removeSuffix("/live")
         val log = logged { playLive(channel("a", "$server/live/../alice/s3cret/radio.ts")) }
-        assertTrue(log, log.contains("url=$server (ts)"))
+        assertTrue(log, log.contains("url=$server (.ts)"))
         assertFalse(log, log.contains("alice") || log.contains("s3cret"))
     }
 

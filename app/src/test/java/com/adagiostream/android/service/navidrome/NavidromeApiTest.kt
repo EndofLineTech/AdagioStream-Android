@@ -183,7 +183,7 @@ class NavidromeApiTest {
             ),
         )
         val e = runCatching { api.ping() }.exceptionOrNull() as NavidromeApiException.SubsonicError
-        assertEquals("bad request http://h/rest/ping.view?u=****&t=****&s=****", e.message)
+        assertEquals("bad request http://h/rest/ping.view?u=***&t=***&s=***", e.message)
     }
 
     // -------------------------------------------------------------------------

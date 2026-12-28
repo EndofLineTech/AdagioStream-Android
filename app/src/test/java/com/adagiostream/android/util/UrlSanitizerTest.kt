@@ -16,49 +16,49 @@ class UrlSanitizerTest {
     fun `redact replaces username query param`() {
         val input = "http://example.com?username=admin&action=get"
         val result = UrlSanitizer.redact(input)
-        assertEquals("http://example.com?username=****&action=get", result)
+        assertEquals("http://example.com?username=***&action=get", result)
     }
 
     @Test
     fun `redact replaces password query param`() {
         val input = "http://example.com?password=secret123"
         val result = UrlSanitizer.redact(input)
-        assertEquals("http://example.com?password=****", result)
+        assertEquals("http://example.com?password=***", result)
     }
 
     @Test
     fun `redact replaces token query param`() {
         val input = "http://example.com?token=abc123"
         val result = UrlSanitizer.redact(input)
-        assertEquals("http://example.com?token=****", result)
+        assertEquals("http://example.com?token=***", result)
     }
 
     @Test
     fun `redact replaces key query param`() {
         val input = "http://example.com?key=myapikey"
         val result = UrlSanitizer.redact(input)
-        assertEquals("http://example.com?key=****", result)
+        assertEquals("http://example.com?key=***", result)
     }
 
     @Test
     fun `redact replaces multiple sensitive params`() {
         val input = "http://example.com?username=admin&password=secret"
         val result = UrlSanitizer.redact(input)
-        assertEquals("http://example.com?username=****&password=****", result)
+        assertEquals("http://example.com?username=***&password=***", result)
     }
 
     @Test
     fun `redact replaces path credentials`() {
         val input = "http://example.com/live/user1/pass1/12345.ts"
         val result = UrlSanitizer.redact(input)
-        assertEquals("http://example.com/live/****/****/12345.ts", result)
+        assertEquals("http://example.com/live/***/***/12345.ts", result)
     }
 
     @Test
     fun `redact is case insensitive for query params`() {
         val input = "http://example.com?USERNAME=admin&Password=secret"
         val result = UrlSanitizer.redact(input)
-        assertEquals("http://example.com?USERNAME=****&Password=****", result)
+        assertEquals("http://example.com?USERNAME=***&Password=***", result)
     }
 
     @Test
@@ -72,7 +72,7 @@ class UrlSanitizerTest {
     fun `redact handles pass query param`() {
         val input = "http://example.com?user=admin&pass=secret"
         val result = UrlSanitizer.redact(input)
-        assertEquals("http://example.com?user=****&pass=****", result)
+        assertEquals("http://example.com?user=***&pass=***", result)
     }
 
     @Test
@@ -90,7 +90,7 @@ class UrlSanitizerTest {
         val input = "http://navidrome.example.com/rest/ping.view?u=alice&t=abc123&s=def456&id=42"
         val result = UrlSanitizer.redact(input)
         assertEquals(
-            "http://navidrome.example.com/rest/ping.view?u=****&t=****&s=****&id=42",
+            "http://navidrome.example.com/rest/ping.view?u=***&t=***&s=***&id=42",
             result,
         )
     }
@@ -100,7 +100,7 @@ class UrlSanitizerTest {
         val input = "http://example.com/rest/stream.view?c=AdagioStream&u=bob&t=tokenXYZ&s=saltABC&f=json"
         val result = UrlSanitizer.redact(input)
         assertEquals(
-            "http://example.com/rest/stream.view?c=AdagioStream&u=****&t=****&s=****&f=json",
+            "http://example.com/rest/stream.view?c=AdagioStream&u=***&t=***&s=***&f=json",
             result,
         )
     }
@@ -118,7 +118,7 @@ class UrlSanitizerTest {
         val input = "http://example.com/rest/ping.view?u=alice&v=1.16.1"
         val result = UrlSanitizer.redact(input)
         assertEquals(
-            "http://example.com/rest/ping.view?u=****&v=1.16.1",
+            "http://example.com/rest/ping.view?u=***&v=1.16.1",
             result,
         )
     }
@@ -195,7 +195,7 @@ class UrlSanitizerTest {
     @Test
     fun `redact strips bare Xtream path credentials but keeps host and stream id`() {
         val r = UrlSanitizer.redact("url=http://tv.example.com:8080/alice/sesame/12345.ts ok")
-        assertEquals("url=http://tv.example.com:8080/****/****/12345.ts ok", r)
+        assertEquals("url=http://tv.example.com:8080/***/***/12345.ts ok", r)
         assertNoSecrets(UrlSanitizer.redact("http://tv.example.com/alice/sesame/12345"), "alice", "sesame")
         assertNoSecrets(UrlSanitizer.redact("open failed: http://h/alice/sesame/7.m3u8: 403"), "alice", "sesame")
         assertNoSecrets(UrlSanitizer.redact("[http://h/alice/sesame/1,http://h/alice/sesame/2]"), "alice", "sesame")
@@ -205,7 +205,7 @@ class UrlSanitizerTest {
     fun `redact strips live movie and series path credentials`() {
         for (kind in listOf("live", "movie", "series")) {
             val r = UrlSanitizer.redact("http://tv.example.com:8080/$kind/alice/sesame/99.mkv")
-            assertEquals("http://tv.example.com:8080/$kind/****/****/99.mkv", r)
+            assertEquals("http://tv.example.com:8080/$kind/***/***/99.mkv", r)
         }
     }
 
@@ -221,13 +221,13 @@ class UrlSanitizerTest {
             assertNoSecrets(r, "alice", "hunter2")
             assertTrue(r, r.contains("@"))
         }
-        assertEquals("rtsp://****@cam.example/stream", UrlSanitizer.redact("rtsp://alice:hunter2@cam.example/stream"))
+        assertEquals("rtsp://***@cam.example/stream", UrlSanitizer.redact("rtsp://alice:hunter2@cam.example/stream"))
     }
 
     @Test
     fun `redact strips Subsonic p param`() {
         assertEquals(
-            "http://nd.example/rest/ping.view?u=****&p=****&v=1.16.1",
+            "http://nd.example/rest/ping.view?u=***&p=***&v=1.16.1",
             UrlSanitizer.redact("http://nd.example/rest/ping.view?u=alice&p=enc:736573616d65&v=1.16.1"),
         )
     }
@@ -243,7 +243,7 @@ class UrlSanitizerTest {
         val stack = UrlSanitizer.redactLog(ex.stackTraceToString())
         assertTrue(stack.contains("java.io.IOException"))
         assertTrue(stack.contains("tv.example.com:8080"))
-        assertTrue(stack.contains("123.ts"))
+        assertTrue(stack.contains("tv.example.com:8080 (.ts)"))
         assertNoSecrets(stack, "alice", "sesame", "bob", "hunter2", "carol", "tok1", "salt1", "pw9", "dave", "pw2", "pw3")
     }
 
@@ -282,7 +282,7 @@ class UrlSanitizerTest {
         )) {
             assertNoSecrets(UrlSanitizer.redact(input), "alice", "SECRET")
         }
-        assertEquals("ok http://h:8080/****/****/123.", UrlSanitizer.redact("ok http://h:8080/alice/SECRET/123."))
+        assertEquals("ok http://h:8080/***/***/123.", UrlSanitizer.redact("ok http://h:8080/alice/SECRET/123."))
     }
 
     @Test
@@ -300,10 +300,10 @@ class UrlSanitizerTest {
 
     @Test
     fun `redact strips userinfo when the password contains at-signs`() {
-        assertEquals("rtsp://****@h/s", UrlSanitizer.redact("rtsp://alice:p@ss@h/s"))
+        assertEquals("rtsp://***@h/s", UrlSanitizer.redact("rtsp://alice:p@ss@h/s"))
         assertNoSecrets(UrlSanitizer.redact("x https://alice:a@b@c@h.example/list.m3u y"), "alice", "a@b", "b@c")
         // a later @ in the path must not be swallowed
-        assertEquals("http://****@h/x@y", UrlSanitizer.redact("http://alice:pw@h/x@y"))
+        assertEquals("http://***@h/x@y", UrlSanitizer.redact("http://alice:pw@h/x@y"))
         assertEquals("http://h?q=a@b", UrlSanitizer.redact("http://h?q=a@b"))
     }
 
@@ -317,21 +317,21 @@ class UrlSanitizerTest {
 
     @Test
     fun `redact strips bearer tokens and pwd params`() {
-        assertEquals("Authorization: Bearer ****", UrlSanitizer.redact("Authorization: Bearer eyJabc.def-ghi"))
+        assertEquals("Authorization: Bearer ***", UrlSanitizer.redact("Authorization: Bearer eyJabc.def-ghi"))
         assertNoSecrets(UrlSanitizer.redact("header bearer tok123 sent"), "tok123")
-        assertEquals("http://h/x?pwd=****&passwd=****&a=1", UrlSanitizer.redact("http://h/x?pwd=s1&passwd=s2&a=1"))
+        assertEquals("http://h/x?pwd=***&passwd=***&a=1", UrlSanitizer.redact("http://h/x?pwd=s1&passwd=s2&a=1"))
     }
 
     // --- n12 hardening: probes from the PR #40 review ---
 
     @Test
     fun `redact strips Xtream path credentials cut off before the stream id`() {
-        assertEquals("http://h/live/****/****", UrlSanitizer.redact("http://h/live/alice/s3cret"))
-        assertEquals("open http://h:8080/movie/****/**** failed", UrlSanitizer.redact("open http://h:8080/movie/alice/s3cret failed"))
-        assertEquals("http://h/series/****/****?x=1", UrlSanitizer.redact("http://h/series/alice/s3cret?x=1"))
+        assertEquals("http://h/live/***/***", UrlSanitizer.redact("http://h/live/alice/s3cret"))
+        assertEquals("open http://h:8080/movie/***/*** failed", UrlSanitizer.redact("open http://h:8080/movie/alice/s3cret failed"))
+        assertEquals("http://h/series/***/***?x=1", UrlSanitizer.redact("http://h/series/alice/s3cret?x=1"))
         // timeshift uses the same user/pass layout; the rest of the path stays visible
         assertEquals(
-            "http://h/timeshift/****/****/120/2024-01-01:10-00/77.ts",
+            "http://h/timeshift/***/***/120/2024-01-01:10-00/77.ts",
             UrlSanitizer.redact("http://h/timeshift/alice/s3cret/120/2024-01-01:10-00/77.ts"),
         )
     }
@@ -340,7 +340,7 @@ class UrlSanitizerTest {
     fun `redact strips credentials from a fully percent-encoded URL`() {
         val r = UrlSanitizer.redact("http%3A%2F%2Fh%2Flive%2Falice%2Fs3cret%2F1.ts")
         assertNoSecrets(r, "alice", "s3cret")
-        assertEquals("http://h/live/****/****/1.ts", r)
+        assertEquals("http://h/live/***/***/1.ts", r)
         // lowercase hex, embedded as a query value, and userinfo
         assertNoSecrets(
             UrlSanitizer.redact("GET http://proxy/x?url=http%3a%2f%2fh%2flive%2falice%2fs3cret%2f1.ts&b=2"),
@@ -376,7 +376,7 @@ class UrlSanitizerTest {
             assertNoSecrets(UrlSanitizer.redact(s), "alice", "s3cret", "hunter2")
         }
         assertEquals(
-            "http://h/live/****/****/1.ts&pct=50%",
+            "http://h/live/***/***/1.ts&pct=50%",
             UrlSanitizer.redact("http%3A%2F%2Fh%2Flive%2Falice%2Fs3cret%2F1.ts&pct=50%"),
         )
     }
@@ -384,74 +384,74 @@ class UrlSanitizerTest {
     @Test
     fun `redact never writes decoded control characters into the log`() {
         val r = UrlSanitizer.redact("x%0Aforged%3Ftoken%3Dz")
-        assertEquals("x\\nforged?token=****", r)
+        assertEquals("x\\nforged?token=***", r)
         val r2 = UrlSanitizer.redact("a%0D%00%1B%C2%85%7F%FF?token%3Dz")
         assertFalse(r2, r2.any { it.isISOControl() })
-        assertEquals("a\\r\\u0000\\u001b\\u0085\\u007f\uFFFD?token=****", r2)
+        assertEquals("a\\r\\u0000\\u001b\\u0085\\u007f\uFFFD?token=***", r2)
     }
 
     // Neutralised bytes must not become a pattern delimiter (`?` used to), or the match stops short and leaks.
     @Test
     fun `redact strips Xtream path with an invalid byte before the password`() {
-        assertEquals("/live/****/****/1.ts", UrlSanitizer.redact("%2Flive%2Falice%2F%FFs3cret%2F1.ts"))
+        assertEquals("/live/***/***/1.ts", UrlSanitizer.redact("%2Flive%2Falice%2F%FFs3cret%2F1.ts"))
     }
 
     @Test
     fun `redact strips Xtream path with a NUL before the password`() {
-        assertEquals("/live/****/****", UrlSanitizer.redact("%2Flive%2Falice%2F%00s3cret"))
+        assertEquals("/live/***/***", UrlSanitizer.redact("%2Flive%2Falice%2F%00s3cret"))
     }
 
     @Test
     fun `redact strips Xtream path with a C1 control before the password`() {
-        assertEquals("/live/****/****", UrlSanitizer.redact("%2Flive%2Falice%2F%C2%85s3cret"))
+        assertEquals("/live/***/***", UrlSanitizer.redact("%2Flive%2Falice%2F%C2%85s3cret"))
     }
 
     @Test
     fun `redact strips userinfo with a NUL before the user`() {
-        assertEquals("http://****@h/x", UrlSanitizer.redact("http%3A%2F%2F%00alice%3Apw%40h%2Fx"))
+        assertEquals("http://***@h/x", UrlSanitizer.redact("http%3A%2F%2F%00alice%3Apw%40h%2Fx"))
     }
 
     @Test
     fun `redact strips userinfo with an invalid byte in the password`() {
-        assertEquals("http://****@h/x", UrlSanitizer.redact("http%3A%2F%2Falice%3Apw%FF%40h%2Fx"))
+        assertEquals("http://***@h/x", UrlSanitizer.redact("http%3A%2F%2Falice%3Apw%FF%40h%2Fx"))
     }
 
     @Test
     fun `redact strips userinfo with a truncated multi-byte sequence`() {
-        assertEquals("http://****@h/x", UrlSanitizer.redact("http%3A%2F%2F%E2alice%3Apw%40h%2Fx"))
+        assertEquals("http://***@h/x", UrlSanitizer.redact("http%3A%2F%2F%E2alice%3Apw%40h%2Fx"))
     }
 
     @Test
     fun `redact strips credentials holding multi-byte UTF-8`() {
         val r = UrlSanitizer.redact("http%3A%2F%2Fh%2Flive%2Fal%C3%A9x%2Fs3cr%C3%A9t%2F1.ts")
-        assertEquals("http://h/live/****/****/1.ts", r)
-        assertEquals("http://****@h/x", UrlSanitizer.redact("http%3A%2F%2Fal%C3%A9x%3Apw%C3%A9%40h%2Fx"))
+        assertEquals("http://h/live/***/***/1.ts", r)
+        assertEquals("http://***@h/x", UrlSanitizer.redact("http%3A%2F%2Fal%C3%A9x%3Apw%C3%A9%40h%2Fx"))
     }
 
     @Test
     fun `redact strips credentials holding a multi-byte sequence split by a literal char`() {
-        assertEquals("/live/****/****/1.ts", UrlSanitizer.redact("%2Flive%2Falice%2Fs3%C3x%A9cret%2F1.ts"))
-        assertEquals("http://****@h/x", UrlSanitizer.redact("http%3A%2F%2Falice%3Apw%C3x%A9%40h%2Fx"))
+        assertEquals("/live/***/***/1.ts", UrlSanitizer.redact("%2Flive%2Falice%2Fs3%C3x%A9cret%2F1.ts"))
+        assertEquals("http://***@h/x", UrlSanitizer.redact("http%3A%2F%2Falice%3Apw%C3x%A9%40h%2Fx"))
     }
 
     @Test
     fun `redact strips Xtream path credentials in any case and with repeated slashes`() {
-        assertEquals("http://h/LIVE/****/****/1.ts", UrlSanitizer.redact("http://h/LIVE/alice/s3cret/1.ts"))
-        assertEquals("http://h/Movie/****/****/2.mkv", UrlSanitizer.redact("http://h/Movie/alice/s3cret/2.mkv"))
+        assertEquals("http://h/LIVE/***/***/1.ts", UrlSanitizer.redact("http://h/LIVE/alice/s3cret/1.ts"))
+        assertEquals("http://h/Movie/***/***/2.mkv", UrlSanitizer.redact("http://h/Movie/alice/s3cret/2.mkv"))
         assertNoSecrets(UrlSanitizer.redact("http://h//live//alice//s3cret//1.ts"), "alice", "s3cret")
     }
 
     @Test
     fun `redact strips uppercase Subsonic auth params`() {
-        assertEquals("http://h/rest/ping.view?U=****&P=****", UrlSanitizer.redact("http://h/rest/ping.view?U=alice&P=pw"))
-        assertEquals("?U=****&T=****&S=****&v=1", UrlSanitizer.redact("?U=alice&T=tok&S=salt&v=1"))
+        assertEquals("http://h/rest/ping.view?U=***&P=***", UrlSanitizer.redact("http://h/rest/ping.view?U=alice&P=pw"))
+        assertEquals("?U=***&T=***&S=***&v=1", UrlSanitizer.redact("?U=alice&T=tok&S=salt&v=1"))
     }
 
     @Test
     fun `redact strips scheme-less userinfo`() {
-        assertEquals("****@h/stream", UrlSanitizer.redact("alice:s3cret@h/stream"))
-        assertEquals("connect ****@h.example:554/stream now", UrlSanitizer.redact("connect alice:s3cret@h.example:554/stream now"))
-        assertEquals("url=****@h/x", UrlSanitizer.redact("url=alice:p@ss@h/x"))
+        assertEquals("***@h/stream", UrlSanitizer.redact("alice:s3cret@h/stream"))
+        assertEquals("connect ***@h.example:554/stream now", UrlSanitizer.redact("connect alice:s3cret@h.example:554/stream now"))
+        assertEquals("url=***@h/x", UrlSanitizer.redact("url=alice:p@ss@h/x"))
         assertNoSecrets(UrlSanitizer.redact("(alice:s3cret@h)"), "alice", "s3cret")
     }
 
@@ -470,10 +470,10 @@ class UrlSanitizerTest {
 
     @Test
     fun `redact strips sig and jsessionid tokens`() {
-        assertEquals("http://h/x.m3u8?sig=****&e=1", UrlSanitizer.redact("http://h/x.m3u8?sig=abc123&e=1"))
-        assertEquals("http://h/x?signature=****", UrlSanitizer.redact("http://h/x?signature=abc123"))
-        assertEquals("http://h/x;jsessionid=****", UrlSanitizer.redact("http://h/x;jsessionid=0A1B2C3D"))
-        assertEquals("JSESSIONID=****", UrlSanitizer.redact("JSESSIONID=0A1B2C3D"))
+        assertEquals("http://h/x.m3u8?sig=***&e=1", UrlSanitizer.redact("http://h/x.m3u8?sig=abc123&e=1"))
+        assertEquals("http://h/x?signature=***", UrlSanitizer.redact("http://h/x?signature=abc123"))
+        assertEquals("http://h/x;jsessionid=***", UrlSanitizer.redact("http://h/x;jsessionid=0A1B2C3D"))
+        assertEquals("JSESSIONID=***", UrlSanitizer.redact("JSESSIONID=0A1B2C3D"))
     }
 
     /**
@@ -496,17 +496,17 @@ class UrlSanitizerTest {
 
     @Test
     fun `redact keeps handling Xtream URLs in prose parens quotes and punctuation`() {
-        assertEquals("see (http://h/live/****/****/1.ts).", UrlSanitizer.redact("see (http://h/live/alice/s3cret/1.ts)."))
-        assertEquals("url=\"http://h/****/****/12.ts\",", UrlSanitizer.redact("url=\"http://h/alice/s3cret/12.ts\","))
+        assertEquals("see (http://h/live/***/***/1.ts).", UrlSanitizer.redact("see (http://h/live/alice/s3cret/1.ts)."))
+        assertEquals("url=\"http://h/***/***/12.ts\",", UrlSanitizer.redact("url=\"http://h/alice/s3cret/12.ts\","))
         assertNoSecrets(UrlSanitizer.redact("'http://h/live/alice/s3cret/1.ts'"), "alice", "s3cret")
         assertNoSecrets(UrlSanitizer.redact("(http://h/alice/s3cret/12)"), "alice", "s3cret")
     }
 
     @Test
     fun `redact keeps handling userinfo with percent-encoded at and access_token`() {
-        assertEquals("http://****@h/x", UrlSanitizer.redact("http://alice%40corp.com:pw@h/x"))
-        assertEquals("https://h/cb?access_token=****&x=1", UrlSanitizer.redact("https://h/cb?access_token=eyJ.abc&x=1"))
-        assertEquals("HTTP://****@h/x", UrlSanitizer.redact("HTTP://alice:pw@h/x"))
+        assertEquals("http://***@h/x", UrlSanitizer.redact("http://alice%40corp.com:pw@h/x"))
+        assertEquals("https://h/cb?access_token=***&x=1", UrlSanitizer.redact("https://h/cb?access_token=eyJ.abc&x=1"))
+        assertEquals("HTTP://***@h/x", UrlSanitizer.redact("HTTP://alice:pw@h/x"))
     }
 
     @Test
@@ -538,8 +538,8 @@ class UrlSanitizerTest {
 
     @Test
     fun `redact strips logins from JSON-escaped addresses (hgd)`() {
-        assertEquals("http://h/live/****/****/1.ts", UrlSanitizer.redact("""http:\/\/h\/live\/alice\/s3cret\/1.ts"""))
-        assertEquals("http://h:8080/****/****/123", UrlSanitizer.redact("""http:\/\/h:8080\/alice\/s3cret\/123"""))
+        assertEquals("http://h/live/***/***/1.ts", UrlSanitizer.redact("""http:\/\/h\/live\/alice\/s3cret\/1.ts"""))
+        assertEquals("http://h:8080/***/***/123", UrlSanitizer.redact("""http:\/\/h:8080\/alice\/s3cret\/123"""))
         assertHidden(
             """{"a":"http:\/\/h:8080\/alice\/s3cret\/123","b":"x\/y"}""",
             """{"a":"http:\/\/h:8080\/alice\/s3cret\/123\/","b":"x\/y"}""",
@@ -555,7 +555,7 @@ class UrlSanitizerTest {
     @Test
     fun `redact strips login fields from a JSON body (hgd)`() {
         assertEquals(
-            """{"username":"****","password":"****","port":"80"}""",
+            """{"username":"***","password":"***","port":"80"}""",
             UrlSanitizer.redact("""{"username":"alice","password":"s3cret","port":"80"}"""),
         )
         assertHidden(
@@ -564,13 +564,13 @@ class UrlSanitizerTest {
             """{"password":"x\"s3cret"}""",
             """{"Password":"a b s3cret""",
         )
-        assertEquals("""{"password":****}""", UrlSanitizer.redact("""{"password":12345}"""))
+        assertEquals("""{"password":***}""", UrlSanitizer.redact("""{"password":12345}"""))
         assertEquals("""{"user":{"id":1}}""", UrlSanitizer.redact("""{"user":{"id":1}}"""))
     }
 
     @Test
     fun `redact strips logins split over a line break (hgd)`() {
-        assertEquals("/live/****/****", UrlSanitizer.redact("/live/alice\n/s3cret"))
+        assertEquals("/live/***/***", UrlSanitizer.redact("/live/alice\n/s3cret"))
         assertHidden(
             "http://h/live/\r\nalice/s3cret/1.ts",
             "http://h/live/al\nice/s3cret/1.ts",
@@ -593,23 +593,23 @@ class UrlSanitizerTest {
             "{\n  \"host\": \"h\",\n  \"path\": \"/a/b\"\n}",
         )) assertEquals(s, UrlSanitizer.redact(s))
         assertEquals(
-            "[12:00] http://h/x?token=****\n[12:01] next",
+            "[12:00] http://h/x?token=***\n[12:01] next",
             UrlSanitizer.redact("[12:00] http://h/x?token=abc\n[12:01] next"),
         )
         assertEquals(
-            "E: http://h/x?token=****\n\tat a.b(C.kt:1)\nCaused by: x",
+            "E: http://h/x?token=***\n\tat a.b(C.kt:1)\nCaused by: x",
             UrlSanitizer.redact("E: http://h/x?token=abc\n\tat a.b(C.kt:1)\nCaused by: x"),
         )
     }
 
     @Test
     fun `redact strips more bare-path forms (hgd)`() {
-        assertEquals("http://h/****/****/123/", UrlSanitizer.redact("http://h/alice/s3cret/123/"))
-        assertEquals("http://h/****/****/123-hd", UrlSanitizer.redact("http://h/alice/s3cret/123-hd"))
-        assertEquals("http://h/****/****/123.ts.m3u8?x=1", UrlSanitizer.redact("http://h/alice/s3cret/123.ts.m3u8?x=1"))
-        assertEquals("rtmp://h:1935/****/****/123", UrlSanitizer.redact("rtmp://h:1935/alice/s3cret/123"))
-        assertEquals("h:8080/****/****/123.ts", UrlSanitizer.redact("h:8080/alice/s3cret/123.ts"))
-        assertEquals("http://h/tv/****/****/123.ts", UrlSanitizer.redact("http://h/tv/alice/s3cret/123.ts"))
+        assertEquals("http://h/***/***/123/", UrlSanitizer.redact("http://h/alice/s3cret/123/"))
+        assertEquals("http://h/***/***/123-hd", UrlSanitizer.redact("http://h/alice/s3cret/123-hd"))
+        assertEquals("http://h/***/***/123.ts.m3u8?x=1", UrlSanitizer.redact("http://h/alice/s3cret/123.ts.m3u8?x=1"))
+        assertEquals("rtmp://h:1935/***/***/123", UrlSanitizer.redact("rtmp://h:1935/alice/s3cret/123"))
+        assertEquals("h:8080/***/***/123.ts", UrlSanitizer.redact("h:8080/alice/s3cret/123.ts"))
+        assertEquals("http://h/tv/***/***/123.ts", UrlSanitizer.redact("http://h/tv/alice/s3cret/123.ts"))
         assertHidden(
             "RTSP://h/ALICE/S3CRET/123.TS",
             "mms://h/alice/s3cret/123",
@@ -624,7 +624,7 @@ class UrlSanitizerTest {
             "http://h/al%69ce/s3cret/123-hd",
         )
         // Numeric user name and password: the last number is the stream id.
-        assertEquals("http://h/****/****/789.ts", UrlSanitizer.redact("http://h/123/456/789.ts"))
+        assertEquals("http://h/***/***/789.ts", UrlSanitizer.redact("http://h/123/456/789.ts"))
     }
 
     @Test
@@ -684,9 +684,9 @@ class UrlSanitizerTest {
 
     @Test
     fun `redact strips a bare path with a hash in the login (hgd)`() {
-        assertEquals("http://h:8080/****/****/123.ts", UrlSanitizer.redact("http://h:8080/alice/s3#cret/123.ts"))
-        assertEquals("http://h:8080/****/****/123.ts", UrlSanitizer.redact("http://h:8080/al#ice/s3cret/123.ts"))
-        assertEquals("http://h:8080/****/****/123.ts#t=1", UrlSanitizer.redact("http://h:8080/alice/s3cret/123.ts#t=1"))
+        assertEquals("http://h:8080/***/***/123.ts", UrlSanitizer.redact("http://h:8080/alice/s3#cret/123.ts"))
+        assertEquals("http://h:8080/***/***/123.ts", UrlSanitizer.redact("http://h:8080/al#ice/s3cret/123.ts"))
+        assertEquals("http://h:8080/***/***/123.ts#t=1", UrlSanitizer.redact("http://h:8080/alice/s3cret/123.ts#t=1"))
         assertEquals("http://h/a/radio.mp3#x", UrlSanitizer.redact("http://h/a/radio.mp3#x"))
     }
 
@@ -694,24 +694,24 @@ class UrlSanitizerTest {
     fun `redact strips all of a live, movie or series password with a special character (hgd)`() {
         for (kind in listOf("live", "movie", "series")) {
             for (password in listOf("s3?cret", "s3#cret", "s3 cret", "s3 c?r#et s3cret")) {
-                assertEquals("open http://h:8080/$kind/****/****/12.ts failed", UrlSanitizer.redact("open http://h:8080/$kind/alice/$password/12.ts failed"))
+                assertEquals("open http://h:8080/$kind/***/***/12.ts failed", UrlSanitizer.redact("open http://h:8080/$kind/alice/$password/12.ts failed"))
             }
         }
-        assertEquals("/live/****/****/12", UrlSanitizer.redact("/live/al ice/s3cret/12"))
-        assertEquals("http://h/live/****/****", UrlSanitizer.redact("http://h/live/alice/s3#cret"))
-        assertEquals("http://h/live/****/****/12.ts", UrlSanitizer.redact("http%3A%2F%2Fh%2Flive%2Falice%2Fs3%20cret%2F12.ts"))
+        assertEquals("/live/***/***/12", UrlSanitizer.redact("/live/al ice/s3cret/12"))
+        assertEquals("http://h/live/***/***", UrlSanitizer.redact("http://h/live/alice/s3#cret"))
+        assertEquals("http://h/live/***/***/12.ts", UrlSanitizer.redact("http%3A%2F%2Fh%2Flive%2Falice%2Fs3%20cret%2F12.ts"))
         // Two addresses on a line: neither login shields the other.
         assertEquals(
-            "http://h/live/****/**** http://h/live/****/****/1.ts",
+            "http://h/live/***/*** http://h/live/***/***/1.ts",
             UrlSanitizer.redact("http://h/live/alice/s3cret http://h/live/bob/s3cret/1.ts"),
         )
     }
 
     @Test
     fun `redact strips a password that starts with digits like a port (fy56)`() {
-        assertEquals("http://****@h/get.php?type=m3u", UrlSanitizer.redact("http://alice:1234#s3cret@h/get.php?type=m3u"))
-        assertEquals("http://****@h/x", UrlSanitizer.redact("http://alice:123/s3cret@h/x"))
-        assertEquals("http://****@h:8080/x", UrlSanitizer.redact("http://alice:123?s3cret@h:8080/x"))
+        assertEquals("http://***@h/get.php?type=m3u", UrlSanitizer.redact("http://alice:1234#s3cret@h/get.php?type=m3u"))
+        assertEquals("http://***@h/x", UrlSanitizer.redact("http://alice:123/s3cret@h/x"))
+        assertEquals("http://***@h:8080/x", UrlSanitizer.redact("http://alice:123?s3cret@h:8080/x"))
         // A real port with an '@' later in the path or query stays.
         for (text in listOf("http://h:8080/x@y", "http://h:8080/get.php?email=a@b.example", "http://h:8080?email=a@b.example&x=1")) {
             assertEquals(text, UrlSanitizer.redact(text))
@@ -732,11 +732,11 @@ class UrlSanitizerTest {
 
     @Test
     fun `redact fails closed when cleaning throws (fy56)`() {
-        assertEquals("(hidden)", UrlSanitizer.hideOnFailure { throw RuntimeException("regex stack overflow") })
-        assertEquals("(hidden)", UrlSanitizer.hideOnFailure { throw StackOverflowError() })
+        assertEquals("***", UrlSanitizer.hideOnFailure { throw RuntimeException("regex stack overflow") })
+        assertEquals("***", UrlSanitizer.hideOnFailure { throw StackOverflowError() })
         assertEquals("ok", UrlSanitizer.hideOnFailure { "ok" })
-        assertEquals("(hidden)", UrlSanitizer.hideOnFailure { throw OutOfMemoryError() })
-        assertEquals("(hidden)", UrlSanitizer.hideOnFailure { throw Error("any other failure") })
+        assertEquals("***", UrlSanitizer.hideOnFailure { throw OutOfMemoryError() })
+        assertEquals("***", UrlSanitizer.hideOnFailure { throw Error("any other failure") })
     }
 
     @Test
@@ -746,21 +746,21 @@ class UrlSanitizerTest {
         val result = UrlSanitizer.redact(long)
         assertTrue(result.length.toString(), result.length <= 70_000)
         assertTrue(result, result.startsWith("keep"))
-        assertTrue(result, result.endsWith("(hidden)"))
+        assertTrue(result, result.endsWith("***"))
     }
 
     @Test
     fun `redact hides a run without spaces that is too long to clean, and the rest of the text from its line group (fy56)`() {
         val long = "http://h/" + "a/".repeat(10_000) + "alice/s3cret/1.ts"
-        assertEquals("(hidden)", UrlSanitizer.redact("before $long after"))
+        assertEquals("***", UrlSanitizer.redact("before $long after"))
         // A login split over lines is hidden with the long run it is joined to (fy56 F1).
         val x = "x".repeat(9_000)
-        assertEquals("(hidden)", UrlSanitizer.redact("open http://alice:s3cr\net@h/$x failed"))
-        assertEquals("(hidden)", UrlSanitizer.redact("open http://alice:s3cr \n et@h/x\n$x failed"))
+        assertEquals("***", UrlSanitizer.redact("open http://alice:s3cr\net@h/$x failed"))
+        assertEquals("***", UrlSanitizer.redact("open http://alice:s3cr \n et@h/x\n$x failed"))
         // Lines the cleaner never joins to the one above stay: after a blank line, a new log entry or a stack frame.
-        assertEquals("keep http://h/a.mp3\n\n(hidden)", UrlSanitizer.redact("keep http://h/a.mp3\n\nopen $x\nnext"))
-        assertEquals("[1] ok\n(hidden)", UrlSanitizer.redact("[1] ok\n[2] open $x\n[3] next"))
-        assertEquals("E: boom\n\tat a.B(C.kt:1)\n(hidden)", UrlSanitizer.redact("E: boom\n\tat a.B(C.kt:1)\n\tat $x\n\tat d.E"))
+        assertEquals("keep http://h/a.mp3\n\n***", UrlSanitizer.redact("keep http://h/a.mp3\n\nopen $x\nnext"))
+        assertEquals("[1] ok\n***", UrlSanitizer.redact("[1] ok\n[2] open $x\n[3] next"))
+        assertEquals("E: boom\n\tat a.B(C.kt:1)\n***", UrlSanitizer.redact("E: boom\n\tat a.B(C.kt:1)\n\tat $x\n\tat d.E"))
     }
 
     @Test
@@ -777,28 +777,28 @@ class UrlSanitizerTest {
             pad + "\"password\"\n\n:\n\n\"correct horse\"}",
         )) {
             val out = UrlSanitizer.redact(text)
-            assertEquals(text.take(40), "(hidden)", out)
+            assertEquals(text.take(40), "***", out)
         }
         // U+00A0 doesn't end a run: one run of 10,001 characters.
-        assertEquals("(hidden)", UrlSanitizer.redact("y".repeat(5_000) + "\u00A0" + "z".repeat(5_000)))
+        assertEquals("***", UrlSanitizer.redact("y".repeat(5_000) + "\u00A0" + "z".repeat(5_000)))
     }
 
     @Test
     fun `redact counts a CRLF as one line break when hiding a long run (fy56 review 4)`() {
         val x = "x".repeat(9_000)
         // The login's halves are joined over the CRLF, so both go with the long run; the blank line before stays.
-        assertEquals("keep\r\n\r\n(hidden)", UrlSanitizer.redact("keep\r\n\r\nopen http://alice:s3cr\r\net@h/x $x"))
-        assertEquals("keep\r\n\r\n(hidden)", UrlSanitizer.redact("keep\r\n\r\nhttp://alice:s3cr\r\n$x"))
+        assertEquals("keep\r\n\r\n***", UrlSanitizer.redact("keep\r\n\r\nopen http://alice:s3cr\r\net@h/x $x"))
+        assertEquals("keep\r\n\r\n***", UrlSanitizer.redact("keep\r\n\r\nhttp://alice:s3cr\r\n$x"))
         // A CR alone is a line break too.
-        assertEquals("keep\r\r(hidden)", UrlSanitizer.redact("keep\r\ropen http://alice:s3cr\ret@h/x $x"))
-        assertEquals("[1] ok\r(hidden)", UrlSanitizer.redact("[1] ok\r[2] open $x\r[3] next"))
+        assertEquals("keep\r\r***", UrlSanitizer.redact("keep\r\ropen http://alice:s3cr\ret@h/x $x"))
+        assertEquals("[1] ok\r***", UrlSanitizer.redact("[1] ok\r[2] open $x\r[3] next"))
     }
 
     @Test
     fun `redact strips more login params (hgd)`() {
         for (name in listOf("mac", "pw", "login", "usr", "user_name", "sid", "session", "hash", "st", "jwt", "JWT")) {
-            assertEquals("http://h/x?a=1&$name=****&b=2", UrlSanitizer.redact("http://h/x?a=1&$name=00:1A:79:s3cret&b=2"))
-            assertEquals("http://h/x?$name=****", UrlSanitizer.redact("http://h/x?$name=s3cret"))
+            assertEquals("http://h/x?a=1&$name=***&b=2", UrlSanitizer.redact("http://h/x?a=1&$name=00:1A:79:s3cret&b=2"))
+            assertEquals("http://h/x?$name=***", UrlSanitizer.redact("http://h/x?$name=s3cret"))
         }
         // Only as whole names.
         val harmless = "http://h/x?host=a&list=b&latest=c&request=d&inside=e"
@@ -810,17 +810,17 @@ class UrlSanitizerTest {
     @Test
     fun `address gives scheme, host, port and a known extension (hgd)`() {
         for ((url, expected) in mapOf(
-            "http://h.example:8080/live/alice/s3cret/12.ts" to "http://h.example:8080 (ts)",
-            "https://h.example/alice/s3cret/index.M3U8?token=s3cret" to "https://h.example (m3u8)",
-            "HTTP://h/alice/radio.mp3#s3cret" to "http://h (mp3)",
-            "https://h/s3cret.aac" to "https://h (aac)",
+            "http://h.example:8080/live/alice/s3cret/12.ts" to "http://h.example:8080 (.ts)",
+            "https://h.example/alice/s3cret/index.M3U8?token=s3cret" to "https://h.example (.m3u8)",
+            "HTTP://h/alice/radio.mp3#s3cret" to "HTTP://h (.mp3)",
+            "https://h/s3cret.aac" to "https://h (.aac)",
             "rtsp://alice:s3cret@cam.example:554/s3cret" to "rtsp://cam.example:554",
             "http://alice@corp.example:s3@cret@h:80/x" to "http://h:80",
-            "http://[2001:db8::1]:8080/alice/12.ts" to "http://[2001:db8::1]:8080 (ts)",
+            "http://[2001:db8::1]:8080/alice/12.ts" to "http://[2001:db8::1]:8080 (.ts)",
             "http://h" to "http://h",
             "http://h:8080?u=alice" to "http://h:8080",
             "http://h/alice/12.s3cret" to "http://h",
-            "file:///sdcard/alice/a.mp3" to "file:// (mp3)",
+            "file:///sdcard/alice/a.mp3" to "file:// (.mp3)",
         )) assertEquals(url, expected, UrlSanitizer.address(url))
     }
 
@@ -829,9 +829,9 @@ class UrlSanitizerTest {
         for (url in listOf(
             "http://alice:s3cret/x", "http://alice:12/s3cret@h/x", "http://alice:s3/cret@h/x", "http://alice:s3?cret@h/x",
             "http://alice:s3#cret@h/x", "http://alice:12#s3cret@h", "http://alice%3As3cret%40h/x", "http://alice s3cret/x",
-        )) assertEquals(url, "http://(hidden)", UrlSanitizer.address(url))
+        )) assertEquals(url, "http://***", UrlSanitizer.address(url))
         for (text in listOf("alice:s3cret@h/x", "h:8080/alice/s3cret/12", "/live/alice/s3cret/12.ts", "", " ")) {
-            assertEquals(text, "(hidden)", UrlSanitizer.address(text))
+            assertEquals(text, "***", UrlSanitizer.address(text))
         }
         assertEquals("none", UrlSanitizer.address(null))
     }
@@ -1380,20 +1380,20 @@ class UrlSanitizerTest {
                 assertFalse("'$secret' in $out", out.contains(secret))
             }
         }
-        assertEquals("http://h/****/x.ts", UrlSanitizer.redactLog("http://h/al%20ice/x.ts"))
+        assertEquals("http://h (.ts)", UrlSanitizer.redactLog("http://h/al%20ice/x.ts"))
     }
 
     @Test
     fun `a saved secret is hidden only as a whole word, and short ones are left to the patterns (w002)`() {
         UrlSanitizer.rememberSecrets(listOf("tune", "ab", ""))
-        assertEquals("tunes /****/ fortune ab", UrlSanitizer.redactLog("tunes /tune/ fortune ab"))
+        assertEquals("tunes /***/ fortune ab", UrlSanitizer.redactLog("tunes /tune/ fortune ab"))
     }
 
     @Test
     fun `a saved secret with regex characters is matched as it is written (PR 112)`() {
         val secret = "a(b).*\$\\E[c]+?"
         UrlSanitizer.rememberSecrets(listOf(secret))
-        assertEquals("pw ****", UrlSanitizer.redactLog("pw $secret"))
+        assertEquals("pw ***", UrlSanitizer.redactLog("pw $secret"))
         assertEquals("pw ab.*", UrlSanitizer.redactLog("pw ab.*"))
     }
 
@@ -1401,7 +1401,7 @@ class UrlSanitizerTest {
     fun `a saved secret is hidden by value in a log only, not in what a screen or export shows (i950)`() {
         UrlSanitizer.rememberSecrets(listOf("john", "hunter22"))
         assertEquals("https://john.example/x hunter22", UrlSanitizer.redact("https://john.example/x hunter22"))
-        assertEquals("https://****.example/x ****", UrlSanitizer.redactLog("https://john.example/x hunter22"))
+        assertEquals("https://***.example ***", UrlSanitizer.redactLog("https://john.example/x hunter22"))
     }
 
     @Test
@@ -1459,9 +1459,9 @@ class UrlSanitizerTest {
     fun `a cleaner for given secrets hides them and leaves the remembered ones as they are (i950)`() {
         UrlSanitizer.rememberSecrets(listOf("kept1234"))
         val clean = UrlSanitizer.logCleaner(listOf("gone1234", "live"))
-        assertEquals("a **** kept1234", clean("a gone1234 kept1234"))
-        assertEquals("http://h/****/****/****/1.ts", clean("http://h/live/alice/s3cret/1.ts"))
-        assertEquals("a gone1234 ****", UrlSanitizer.redactLog("a gone1234 kept1234"))
+        assertEquals("a *** kept1234", clean("a gone1234 kept1234"))
+        assertEquals("http://h (.ts)", clean("http://h/live/alice/s3cret/1.ts"))
+        assertEquals("a gone1234 ***", UrlSanitizer.redactLog("a gone1234 kept1234"))
     }
 
     @Test
@@ -1488,7 +1488,7 @@ class UrlSanitizerTest {
             val out = UrlSanitizer.redactLog(text)
             for (part in listOf("p@ss", "p%40ss", "hunter2", "!", "%21")) assertFalse("'$part' in $out", out.contains(part))
         }
-        assertEquals("note **** end", UrlSanitizer.redactLog("note p@ss-hunter2! end"))
+        assertEquals("note *** end", UrlSanitizer.redactLog("note p@ss-hunter2! end"))
     }
 
     /** The by-value pattern as it was before cc8y: a word check on every alternative. The reference for the test below. */
@@ -1541,7 +1541,7 @@ class UrlSanitizerTest {
                 val old = oneCheckPerSecret(list)
                 val new = UrlSanitizer.secretAlternation(list)!!
                 for (text in texts) {
-                    assertEquals("$list over '$text'", old.replace(text, "****"), new.replace(text, "****"))
+                    assertEquals("$list over '$text'", old.replace(text, "***"), new.replace(text, "***"))
                     cases++
                 }
             }
@@ -1558,9 +1558,9 @@ class UrlSanitizerTest {
         }.distinct().sortedByDescending { it.length }
         val pattern = UrlSanitizer.secretAlternation(forms)!!
         val text = buildString { while (length < 2_000_000) append("GET /live/alice/x?token=abc123 HTTP/1.1 \"ok\" 200\n") }
-        pattern.replace(text.take(10_000), "****") // warm up
+        pattern.replace(text.take(10_000), "***") // warm up
         val start = System.nanoTime()
-        pattern.replace(text, "****")
+        pattern.replace(text, "***")
         val ms = (System.nanoTime() - start) / 1_000_000
         assertTrue("took $ms ms", ms < 3_000) // ~13.9 s before cc8y; generous for slow CI
     }

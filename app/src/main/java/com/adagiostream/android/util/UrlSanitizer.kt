@@ -147,8 +147,12 @@ object UrlSanitizer {
      */
     fun redact(text: String, cutOff: Boolean = false): String = clean(text, cutOff, null)
 
-    /** As [redact], and the saved secrets hidden by value too: for a log only, never for what a screen or export shows. */
-    fun redactLog(text: String, cutOff: Boolean = false): String = clean(text, cutOff, secrets)
+    /**
+     * For the log: as [redact], and the saved secrets hidden by value too, never for what a screen or export shows. Then
+     * iOS's log rules on top (parity-k31): an address keeps only scheme, host, port and a known extension, and a long
+     * line is cut. Android's rules run first, so the log never shows more than they leave.
+     */
+    fun redactLog(text: String, cutOff: Boolean = false): String = logRules(clean(text, cutOff, secrets))
 
     /**
      * A log line cleaner for [values] alone, which leaves what [redactLog] hides as it is: a line with none of them is
@@ -156,7 +160,7 @@ object UrlSanitizer {
      */
     fun logCleaner(values: Collection<String>): (String) -> String {
         val given = Secrets.of(values) ?: return { it }
-        return { line -> if (given.foundIn(line)) clean(line, false, given) else line }
+        return { line -> if (given.foundIn(line)) logRules(clean(line, false, given)) else line }
     }
 
     private fun clean(text: String, cutOff: Boolean, secrets: Secrets?): String = hideOnFailure {
@@ -180,7 +184,7 @@ object UrlSanitizer {
         HIDDEN
     }
 
-    private const val HIDDEN = "(hidden)"
+    private const val HIDDEN = "***"
 
     /** The saved accounts' secrets; null if none. Set by the account store, read by every log clean. */
     @Volatile
@@ -296,7 +300,7 @@ object UrlSanitizer {
         }
     }
 
-    private fun hide(secret: Regex?, text: String): String = secret?.replace(text, "****") ?: text
+    private fun hide(secret: Regex?, text: String): String = secret?.replace(text, HIDDEN) ?: text
 
     private fun unescapeJson(text: String): String {
         if ('\\' !in text) return text
@@ -334,8 +338,8 @@ object UrlSanitizer {
                 continue
             }
             if (dirs.size >= 2 && endsAddress(segments, i) && !isHiddenTimeshift(segments, dirs)) {
-                segments[dirs[dirs.size - 2]] = "****"
-                segments[dirs[dirs.size - 1]] = "****"
+                segments[dirs[dirs.size - 2]] = HIDDEN
+                segments[dirs[dirs.size - 1]] = HIDDEN
             }
             dirs += i
         }
@@ -353,14 +357,14 @@ object UrlSanitizer {
 
     /** `/timeshift/<user>/<pass>/<minutes>/<start>/<id>`, done by [pathCredentialPattern]: the rest stays visible. */
     private fun isHiddenTimeshift(segments: List<String>, dirs: List<Int>): Boolean =
-        segments[dirs[0]].equals("timeshift", ignoreCase = true) && segments[dirs[1]] == "****"
+        segments[dirs[0]].equals("timeshift", ignoreCase = true) && segments[dirs[1]] == HIDDEN
 
     /**
      * Lenient: valid `%XX` runs are UTF-8 decoded, anything else (a stray `%`, `%zz`, a cut-off `%2`) stays
      * literal, so one bad escape cannot shield the rest of the token. `+` is kept literal: these are URLs, not
      * form bodies. Never throws. Decoded control chars are escaped so a `%0A` cannot forge a log line.
      */
-    private fun percentDecode(s: String): String {
+    private fun percentDecode(s: String, neutralise: (Char) -> String = ::neutralise): String {
         val out = StringBuilder(s.length)
         val bytes = ByteArrayOutputStream()
         fun flush() {
@@ -402,22 +406,22 @@ object UrlSanitizer {
 
     private fun redactPlain(text: String): String {
         var result = text
-        result = userInfoPattern.replace(result) { "${it.groupValues[1]}****@" }
-        result = looseUserInfoPattern.replace(result, "****@")
-        result = bareUserInfoPattern.replace(result, "****@")
-        result = jsonFieldPattern.replace(result) { "${it.groupValues[1]}${it.groupValues[2]}****" }
-        result = queryParamPattern.replace(result) { "${it.groupValues[1]}****" }
-        result = pathCredentialWithIdPattern.replace(result) { "/${it.groupValues[1]}/****/****" }
-        result = pathCredentialPattern.replace(result) { "/${it.groupValues[1]}/****/****" }
+        result = userInfoPattern.replace(result) { "${it.groupValues[1]}***@" }
+        result = looseUserInfoPattern.replace(result, "***@")
+        result = bareUserInfoPattern.replace(result, "***@")
+        result = jsonFieldPattern.replace(result) { "${it.groupValues[1]}${it.groupValues[2]}***" }
+        result = queryParamPattern.replace(result) { "${it.groupValues[1]}***" }
+        result = pathCredentialWithIdPattern.replace(result) { "/${it.groupValues[1]}/***/***" }
+        result = pathCredentialPattern.replace(result) { "/${it.groupValues[1]}/***/***" }
         val beforePaths = result
         result = pathPattern.replace(result) {
             hideBarePath(it.value, afterScheme = it.value.startsWith("//") && beforePaths.getOrNull(it.range.first - 1) == ':')
         }
-        result = basicAuthHeaderPattern.replace(result) { "${it.groupValues[1]}****" }
-        result = bearerPattern.replace(result) { "${it.groupValues[1]}****" }
+        result = basicAuthHeaderPattern.replace(result) { "${it.groupValues[1]}***" }
+        result = bearerPattern.replace(result) { "${it.groupValues[1]}***" }
         // Redact Subsonic short-form auth params: u=, t=, s=, p=
         result = subsonicAuthParamPattern.replace(result) {
-            "${it.groupValues[1]}${it.groupValues[2]}=****"
+            "${it.groupValues[1]}${it.groupValues[2]}=***"
         }
         return result
     }
@@ -428,28 +432,121 @@ object UrlSanitizer {
         RegexOption.IGNORE_CASE,
     )
 
-    private val loggedExtensions =
-        setOf("ts", "m3u8", "m3u", "pls", "mp3", "aac", "m4a", "ogg", "opus", "flac", "mp4", "mkv", "png", "jpg", "jpeg", "webp")
-
     /** [addressPattern]'s match, or null if an `@` follows it: then the host may be a user name, with a `/ ? # \` in the password. */
     private fun addressMatch(url: String): MatchResult? =
         addressPattern.find(url)?.takeIf { '@' !in url.substring(it.range.last + 1) }
 
     /**
-     * What the log may say of an address: `http://host:8080 (ts)`. Never its user name, path, query or fragment, as
-     * a login can be in any of them. No host either if an `@` follows it: it may be the user name, with a `/`, `?`
-     * or `#` in the password.
+     * What the log may say of an address, as iOS's `loggedAddress`: `http://host:8080 (.ts)`. Never its user name, path,
+     * query or fragment, as a login can be in any of them. No host either if an `@` follows it, or a space is in it: it
+     * may be the user name, with a `/`, `?` or `#` in the password.
      */
     fun address(url: String?): String {
         if (url == null) return "none"
-        val scheme = url.substringBefore("://", "").lowercase()
-        val match = addressMatch(url) ?: return if (scheme in sharableStreamSchemes) "$scheme://(hidden)" else "(hidden)"
-        val extension = url.substringBefore('?').substringBefore('#').substringAfterLast('/').substringAfterLast('.', "").lowercase()
-        return "$scheme://${match.groupValues[2]}" + if (extension in loggedExtensions) " ($extension)" else ""
+        val parts = logAddressParts.find(url)?.takeIf { url.none(Char::isWhitespace) }
+            ?: return if ("://" in url) "http://$HIDDEN" else HIDDEN
+        val (scheme, _, host, path) = parts.destructured
+        if ('@' in url.substring(parts.groups[4]!!.range.first)) return "$scheme://$HIDDEN"
+        val name = path.split('/').lastOrNull { it.isNotEmpty() }.orEmpty()
+        return "$scheme://$host" + (knownExtensionPattern.find(name)?.let { " (${it.value.lowercase()})" } ?: "")
     }
 
+    // --- iOS's log rules (DebugLogger.hideLogins, beads_mobilemusic-1l6h), for [redactLog] ---
+
+    /** iOS's `AddressParts`: scheme, login, host and port, path; unclear where a password ends, no match. */
+    private val logAddressParts = Regex(
+        """^([a-z][a-z0-9+.-]*)://((?>[^/?#\s]*@)?+)((?:\[[0-9a-f:.]+]|[\w.*-]*+)(?::\d{1,5})?+)(?![\w@%]|:.)([^?#]*)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val knownExtensionPattern = Regex(
+        """\.(ts|m3u8?|mp[34]|mpd|aac|m4[abv]|mkv|ogg|opus|flac|wav|pls|xspf|asx|xml|json|php|png|jpe?g|gif|webp|svg)(?![a-z0-9])""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private const val LOG_NAMES = "username|user_name|password|passwd|pass|pwd|pw|user|usr|login|token|auth|secret|jwt"
+    private const val LOG_SHORT_NAMES = "u|t|s|p|st|code|code_verifier|mac|sid|session|hash"
+
+    private fun logPattern(pattern: String) = Regex(pattern, RegexOption.IGNORE_CASE)
+
+    private val logParameterPattern =
+        logPattern("""((?:(?:$LOG_NAMES|key|sig|signature|jsessionid)|[?&;](?:$LOG_SHORT_NAMES))=)[^&\s]+""")
+    private val logJsonFieldPattern = logPattern(
+        """((?:$LOG_NAMES|api_?key|mac|sid|session|hash)\\*+"\s*+:\s*+)""" +
+            """(?:(\\*+")[^"\r\n]*+(?:(?<=\\)"[^"\r\n]*+){0,20}|[^"\s,{\[\]}\\]+)""",
+    )
+
+    /** Xtream's `/<kind>/<user>/<pass>/<id>`, up to the id also past spaces in the password; else the rest of the word. */
+    private val logXtreamPathPattern = logPattern("""(/(?:live|movie|series|timeshift)/)(?:[^\r\n]{1,256}?/\d+(?![a-z0-9]))?\S*""")
+    private val logAddressPattern = logPattern("""(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*://\S*""")
+    private val logBarePathPattern = logPattern("""(?<![^\s/])[^\s/]+/+[^\s/]+/+\d+(?![a-z0-9])\S*""")
+    private val logUserInfoPattern = logPattern("""(?<![^\s=,;|("'<\[])[\w.%~+@-]+:\S{0,256}@(?=[\w\[])""")
+    private val logHeaderPattern = logPattern("""((?:Authorization\W{1,10}Basic|Bearer)\s+)\S+""")
+
+    /** iOS cuts a longer line: its regex engine gives up on some patterns past it. */
+    private const val MAX_LINE = 16_000
+
+    private fun logRules(text: String): String = hideOnFailure { cutLines(text) }
+
     /**
-     * What a screen may show of an address: its host alone (`tv.example.com`), as [address] reads it, without scheme
+     * As iOS's `redactCredentials`: a text longer than [MAX_LINE] is cleaned in pieces that end at a line break, or at a
+     * space with the rest of that line dropped (`… (cut)`), or the whole line dropped if it has no space.
+     */
+    private fun cutLines(text: String): String {
+        if (text.length <= MAX_LINE) return hideLogins(text)
+        fun isLineBreak(c: Char) = c == '\r' || c == '\n'
+        val out = StringBuilder()
+        var start = 0
+        while (start < text.length) {
+            val windowEnd = minOf(start + MAX_LINE, text.length)
+            var end = windowEnd
+            var next = end
+            if (end < text.length) {
+                val lineBreak = (windowEnd - 1 downTo start).firstOrNull { isLineBreak(text[it]) }
+                if (lineBreak != null) {
+                    end = lineBreak + 1
+                    next = end
+                } else {
+                    val space = (windowEnd - 1 downTo start).firstOrNull {
+                        text[it] == '\t' || Character.getType(text[it]) == Character.SPACE_SEPARATOR.toInt()
+                    }
+                    end = space ?: start
+                    next = (windowEnd until text.length).firstOrNull { isLineBreak(text[it]) } ?: text.length
+                }
+            }
+            out.append(hideLogins(text.substring(start, end)))
+            if (next != end) out.append(" … (cut)")
+            start = next
+        }
+        return out.toString()
+    }
+
+    /** iOS's `hideLogins`: a token with a `%` is decoded and looked at again, and replaced only if that hid something. */
+    private fun hideLogins(text: String, depth: Int = 0): String {
+        var result = unescapeJson(text)
+        // First the fields, whose values can hold spaces: the patterns after it take the rest of a word.
+        result = logJsonFieldPattern.replace(result) { "${it.groupValues[1]}${it.groupValues[2]}$HIDDEN" }
+        result = logXtreamPathPattern.replace(result) { "${it.groupValues[1]}$HIDDEN" }
+        result = logAddressPattern.replace(result) { address(it.value) }
+        result = logUserInfoPattern.replace(result, "$HIDDEN@")
+        result = logBarePathPattern.replace(result, HIDDEN)
+        result = logParameterPattern.replace(result) { "${it.groupValues[1]}$HIDDEN" }
+        result = logHeaderPattern.replace(result) { "${it.groupValues[1]}$HIDDEN" }
+        if (depth >= MAX_DECODE_DEPTH || '%' !in result) return result
+        return tokenPattern.replace(result) { token ->
+            if ('%' !in token.value) return@replace token.value
+            val decoded = logPercentDecode(token.value)
+            val hidden = hideLogins(decoded, depth + 1)
+            if (hidden == decoded) token.value else hidden
+        }
+    }
+
+    /** iOS's percent-decoding: spaces and control characters written as `\u0020`. */
+    private fun logPercentDecode(text: String): String =
+        percentDecode(text) { c -> if (c.isISOControl() || c.isWhitespace()) "\\u%04x".format(c.code) else c.toString() }
+
+    /**
+     * What a screen may show of an address: its host alone (`tv.example.com`), as [addressPattern] reads it, without scheme
      * or port. Null if it has no host, or if an `@` after the host makes it unclear where a password ends.
      */
     fun host(url: String?): String? {

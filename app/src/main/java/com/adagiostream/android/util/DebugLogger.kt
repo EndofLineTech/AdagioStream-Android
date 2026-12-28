@@ -124,7 +124,7 @@ object DebugLogger {
             val safe = try {
                 withoutLogins(throwable)
             } catch (_: Throwable) {
-                Throwable("(hidden)").also { runCatching { it.stackTrace = throwable.stackTrace } } // no text could be read safely
+                Throwable("***").also { runCatching { it.stackTrace = throwable.stackTrace } } // no text could be read safely
             }
             previous?.uncaughtException(thread, safe)
         }
@@ -181,7 +181,7 @@ object DebugLogger {
             t.suppressed.forEach { if (next(it)) addSuppressed(RedactedCrash(it, seen)) }
         }
 
-        /** The original toString(), cleaned: the class name first, or only "(hidden)" if it held a run too long to clean. */
+        /** The original toString(), cleaned: the class name first, or only "***" if it held a run too long to clean. */
         override fun toString(): String = message.orEmpty()
     }
 

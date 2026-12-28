@@ -32,7 +32,7 @@ class DebugLoggerTest {
         for (secret in listOf("alice", "SECRET", "bob", "p@ss", "tok999")) {
             assertFalse("leaked '$secret' in: $text", text.contains(secret))
         }
-        assertTrue(text.contains("h:8080/****/****/123."))
+        assertTrue(text.contains("open http://h:8080\n"))
         assertEquals(raw, source.readText())
     }
 
@@ -45,7 +45,7 @@ class DebugLoggerTest {
 
         val text = DebugLogger.shareableLogFile()!!.readText()
 
-        assertEquals("line http://h/a.mp3 ok\n".repeat(100_000) + "(hidden)\nlast /live/****/****/1.ts\n", text)
+        assertEquals("line http://h (.mp3) ok\n".repeat(100_000) + "***\nlast /live/***\n", text)
     }
 
     @Test
@@ -57,7 +57,7 @@ class DebugLoggerTest {
 
         val text = java.io.StringWriter().also { safe.printStackTrace(java.io.PrintWriter(it)) }.toString()
         for (secret in listOf("alice", "s3cret", "tok999")) assertFalse(text, text.contains(secret))
-        assertTrue(text, text.contains("java.lang.IllegalStateException: http://h/live/****/****/1.ts"))
+        assertTrue(text, text.contains("java.lang.IllegalStateException: http://h\n"))
         assertEquals(crash.stackTrace.toList(), safe.stackTrace.toList())
         assertEquals(cause.stackTrace.toList(), safe.cause!!.stackTrace.toList())
 
@@ -73,7 +73,7 @@ class DebugLoggerTest {
         val safe = DebugLogger.withoutLogins(crash)
 
         assertEquals(1, safe.suppressed.size)
-        assertEquals("java.lang.IllegalStateException: submitted from http://h/live/****/****/1.ts", safe.suppressed[0].toString())
+        assertEquals("java.lang.IllegalStateException: submitted from http://h", safe.suppressed[0].toString())
         assertEquals(crash.suppressed[0].stackTrace.toList(), safe.suppressed[0].stackTrace.toList())
     }
 
@@ -166,7 +166,7 @@ class DebugLoggerTest {
         var level: Throwable = IllegalStateException("bottom")
         repeat(10) { val up = IllegalStateException("level $it"); repeat(10) { up.addSuppressed(level) }; level = up }
         val top = RuntimeException("token=tok999").apply { addSuppressed(level) }
-        assertEquals("java.lang.RuntimeException: token=****", DebugLogger.withoutLogins(top).toString())
+        assertEquals("java.lang.RuntimeException: token=***", DebugLogger.withoutLogins(top).toString())
 
         // Many distinct ones: kept within a budget.
         val wide = RuntimeException("token=tok999").apply { repeat(500) { addSuppressed(IllegalStateException("s$it")) } }
@@ -248,9 +248,9 @@ class DebugLoggerTest {
         DebugLogger.cleanFiles(UrlSanitizer.logCleaner(listOf("gone1234")))
         val shared = DebugLogger.shareableLogFile()!!.readText()
 
-        assertEquals("[t] test **** ok\n[t] /live/****/****/1.ts\n", shared)
-        assertEquals("[t] test **** ok\n[t] /live/alice/s3cret/1.ts\n", log.readText())
-        assertEquals("[t] older ****\n", prev.readText())
+        assertEquals("[t] test *** ok\n[t] /live/***\n", shared)
+        assertEquals("[t] test *** ok\n[t] /live/alice/s3cret/1.ts\n", log.readText())
+        assertEquals("[t] older ***\n", prev.readText())
         prev.delete()
     }
 
