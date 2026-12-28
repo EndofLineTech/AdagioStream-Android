@@ -239,14 +239,14 @@ class AudioPlaybackService : MediaLibraryService() {
         serviceScope.launch {
             var shown = emptyMap<String, List<Any>>()
             combine(
-                accountManager.groups,
-                accountManager.channels,
+                accountManager.carGroups,
+                accountManager.favorites,
                 customPlaylistManager.playlists,
                 ::Triple,
             )
                 .debounce(500L)
-                .map { (groups, channels, playlists) ->
-                    val lists = carLists(groups, channels, playlists)
+                .map { (groups, favorites, playlists) ->
+                    val lists = carLists(groups, favorites, playlists)
                     changedLists(shown, lists).also { shown = lists }
                 }
                 .flowOn(Dispatchers.Default)
@@ -276,8 +276,8 @@ class AudioPlaybackService : MediaLibraryService() {
                     val controllers = mediaLibrarySession?.connectedControllers ?: emptyList()
                     if (controllers.isNotEmpty() && (feedCount > 0 || espnCount > 0 || epgCount > 0)) {
                         DebugLogger.log("Dynamic subtitle data changed: feed=$feedCount, espn=$espnCount, epg=$epgCount — refreshing browse tree", AUTO)
-                        val groups = accountManager.groups.value
-                        val favorites = accountManager.channels.value.filter { it.isFavorite }
+                        val groups = accountManager.carGroups.value
+                        val favorites = accountManager.favoriteChannels()
                         controllers.forEach { controller ->
                             groups.forEach { group ->
                                 mediaLibrarySession?.notifyChildrenChanged(controller, group.name, group.channels.size, null)
@@ -878,19 +878,20 @@ class AudioPlaybackService : MediaLibraryService() {
 
     /**
      * Root browse child count, computed the same way [onGetChildren]'s ROOT_ID
-     * branch builds the list: Favorites (always shown) + non-empty custom
-     * playlists + IPTV groups + the Music node when a Subsonic account is
+     * branch builds the list: Favorites (when there are any) + IPTV groups + custom
+     * playlists + the Music node when a Subsonic account is
      * configured (baw.13 MINOR-5). Shared by every `notifyChildrenChanged(ROOT_ID, ...)`
      * call site so the reported count is never a stale/placeholder guess.
      */
     private fun currentRootChildCount(): Int {
         val hasSubsonic = accountManager.accounts.value.any { it.isEnabled && it.type is AccountType.Subsonic }
         val hasAudiobookshelf = accountManager.accounts.value.any { it.isEnabled && it.type is AccountType.Audiobookshelf }
-        val nonEmptyPlaylistCount = customPlaylistManager.playlists.value
-            .count { playlist -> playlist.groups.sumOf { it.entries.size } > 0 }
-        val groupCount = accountManager.groups.value.size
-        return 1 + nonEmptyPlaylistCount + groupCount + (if (hasSubsonic) 1 else 0) +
+        val favoritesRow = if (accountManager.favoriteChannels().isNotEmpty()) 1 else 0
+        val playlistCount = customPlaylistManager.playlists.value.size
+        val groupCount = accountManager.carGroups.value.size
+        val count = favoritesRow + playlistCount + groupCount + (if (hasSubsonic) 1 else 0) +
             (if (hasAudiobookshelf) 1 else 0) + (if (hasPodcastLibrary()) 1 else 0) + (if (hasCarDownloads) 1 else 0)
+        return count.coerceAtLeast(1) // an empty root shows its placeholder row
     }
 
     /**
@@ -906,9 +907,10 @@ class AudioPlaybackService : MediaLibraryService() {
         val result = channelListFor(
             channel,
             fromFavorites,
-            accountManager.groups.value,
+            accountManager.carGroups.value,
             accountManager.channels.value,
             customPlaylistManager.playlists.value,
+            accountManager.favoriteChannels(),
         )
         DebugLogger.log("channelListForContext() - fromFavorites=$fromFavorites, channelId=${channel.id}, resultSize=${result.size}", AUTO)
         return result
@@ -1169,9 +1171,9 @@ class AudioPlaybackService : MediaLibraryService() {
                 // Wait for initial channel load so browse tree isn't empty
                 accountManager.awaitInitialLoad()
 
-                val groups = accountManager.groups.value
+                val groups = accountManager.carGroups.value
                 val channels = accountManager.channels.value
-                val favorites = channels.filter { it.isFavorite }
+                val favorites = accountManager.favoriteChannels()
                 DebugLogger.log("onGetChildren() - ${groups.size} groups, ${channels.size} channels, ${favorites.size} favorites", AUTO)
 
                 val lovedTracks = accountManager.lovedTracks.value
@@ -1201,30 +1203,14 @@ class AudioPlaybackService : MediaLibraryService() {
                             (if (hasAudiobookshelf) listOf(AudiobookAutoMediaMapper.audiobooksRootItem()) else emptyList()) +
                             (if (hasPodcastLibrary()) listOf(PodcastAutoMediaMapper.podcastsRootItem()) else emptyList())
 
+                        // parity-c9i, as CarPlay buildRootSections: Favorites only when there are any, then the
+                        // groups (real groups, same-name playlist channels in), then every playlist, empty ones too.
                         val channelItems = mutableListOf<MediaItem>()
-                        channelItems.add(
-                            buildBrowsableItem(
-                                FAVORITES_ID,
-                                "Favorites",
-                                if (favorites.isNotEmpty()) "${favorites.size} channels" else "No favorites yet",
-                            )
-                        )
+                        if (favorites.isNotEmpty()) {
+                            channelItems.add(buildBrowsableItem(FAVORITES_ID, "Favorites", "${favorites.size} channels"))
+                        }
                         // Loved Songs intentionally excluded from AA browse tree —
                         // it's a reference list, not playable channels.
-                        // Custom playlists
-                        val playlists = customPlaylistManager.playlists.value
-                        playlists.forEach { playlist ->
-                            val entryCount = playlist.groups.sumOf { it.entries.size }
-                            if (entryCount > 0) {
-                                channelItems.add(
-                                    buildBrowsableItem(
-                                        "$CUSTOM_PLAYLIST_PREFIX${playlist.id}",
-                                        playlist.name,
-                                        "$entryCount channels",
-                                    )
-                                )
-                            }
-                        }
                         channelItems.addAll(groups.map {
                             buildBrowsableItem(
                                 it.name,
@@ -1232,6 +1218,15 @@ class AudioPlaybackService : MediaLibraryService() {
                                 "${it.channels.size} channels",
                             )
                         })
+                        customPlaylistManager.playlists.value.forEach { playlist ->
+                            channelItems.add(
+                                buildBrowsableItem(
+                                    "$CUSTOM_PLAYLIST_PREFIX${playlist.id}",
+                                    playlist.name,
+                                    "${playlist.groups.sumOf { it.entries.size }} channels",
+                                )
+                            )
+                        }
 
                         val order = if (hasSubsonic) {
                             persistenceService.loadSettings().autoSourceOrder
@@ -1239,15 +1234,24 @@ class AudioPlaybackService : MediaLibraryService() {
                             AutoSourceOrder.STREAMING_FIRST
                         }
                         val accountsProblem = accountManager.storedAccountsProblem()
-                        if (accountsProblem != null && accountManager.accounts.value.isEmpty() &&
-                            favorites.isEmpty() && channelItems.size == 1 && mediaItems.isEmpty()
-                        ) {
-                            // CarPlay's rootPlaceholderState(.unreadable), not an ordinary empty list (beads_adagio-4gk).
-                            listOf(messageItem("Can't read your accounts", "Open Adagio Stream on your phone"))
+                        // Last, from the phone's database: there offline from a cold start too (beads_adagio-97s8).
+                        val downloads = if (carDownloads().isNotEmpty()) listOf(AudiobookAutoMediaMapper.downloadsRootItem()) else emptyList()
+                        if (channelItems.isEmpty() && mediaItems.isEmpty() && downloads.isEmpty()) {
+                            // CarPlay's rootPlaceholderState, not an ordinary empty list (beads_adagio-4gk, parity-c9i).
+                            val noAccounts = accountManager.accounts.value.isEmpty()
+                            listOf(
+                                when {
+                                    noAccounts && accountsProblem != null -> messageItem("Can't read your accounts", "Open Adagio Stream on your phone")
+                                    noAccounts -> messageItem("No Channels", "Add an account on your phone")
+                                    accountManager.isLoading.value -> messageItem("Loading channels\u2026")
+                                    accountManager.loadError.value != null -> messageItem("Couldn't load channels", "Check your connection")
+                                    else -> messageItem("No Channels Available")
+                                }
+                            )
+                        } else if (order == AutoSourceOrder.MUSIC_FIRST) {
+                            mediaItems + downloads + channelItems
                         } else {
-                            // Last, from the phone's database: there offline from a cold start too (beads_adagio-97s8).
-                            val downloads = if (carDownloads().isNotEmpty()) listOf(AudiobookAutoMediaMapper.downloadsRootItem()) else emptyList()
-                            if (order == AutoSourceOrder.MUSIC_FIRST) mediaItems + downloads + channelItems else channelItems + mediaItems + downloads
+                            channelItems + mediaItems + downloads
                         }
                     }
                     DOWNLOADS_ID -> {
@@ -1894,7 +1898,16 @@ class AudioPlaybackService : MediaLibraryService() {
     /** The root says when the saved accounts can't be read, and stops saying it once they can (beads_adagio-4gk). */
     @VisibleForTesting internal fun refreshRootWhenAccountsProblemChanges() {
         serviceScope.launch {
-            accountManager.unreadableAccountsError.drop(1).collect { notifyChildrenChangedAll(ROOT_ID, currentRootChildCount()) }
+            // Also loading and failing, for the root's placeholder (parity-c9i).
+            combine(
+                accountManager.unreadableAccountsError,
+                accountManager.isLoading,
+                accountManager.loadError,
+                accountManager.accounts.map { it.isEmpty() },
+            ) { problem, loading, error, none -> listOf(problem, loading, error, none) }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { notifyChildrenChangedAll(ROOT_ID, currentRootChildCount()) }
         }
     }
 
@@ -2023,7 +2036,7 @@ class AudioPlaybackService : MediaLibraryService() {
     }
 
     /** A row that only says something: neither opens nor plays. Its id is its title, so a tap finds nothing. */
-    private fun messageItem(title: String, subtitle: String): MediaItem = MediaItem.Builder()
+    private fun messageItem(title: String, subtitle: String? = null): MediaItem = MediaItem.Builder()
         .setMediaId(title)
         .setMediaMetadata(
             MediaMetadata.Builder()

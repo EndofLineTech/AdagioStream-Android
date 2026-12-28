@@ -43,9 +43,10 @@ internal fun channelListFor(
     groups: List<ChannelGroup>,
     channels: List<Channel>,
     playlists: List<CustomPlaylist>,
+    favorites: List<Channel> = channels.filter { it.isFavorite },
 ): List<Channel> {
     fun List<Channel>.hasChannel() = any { it.id == channel.id }
-    return channels.filter { it.isFavorite }.takeIf { fromFavorites && it.hasChannel() }
+    return favorites.takeIf { fromFavorites && it.hasChannel() }
         ?: playlists.flatMap { it.groups }.map { it.asChannels() }.find { it.hasChannel() }
         ?: groups.map { it.channels }.find { it.hasChannel() }
         ?: channels.filter { it.group == channel.group } // in a hidden group
@@ -55,11 +56,12 @@ private fun CustomPlaylistGroup.asChannels() = entries.map { it.asChannel(name) 
 
 /**
  * What each radio list in the car shows, by the id it is browsed under (beads_adagio-aoq). The second line
- * of a channel (song, score, programme) is left out: it has its own, slower refresh.
+ * of a channel (song, score, programme) is left out: it has its own, slower refresh. [groups] are
+ * AccountManager.carGroups, [favorites] AccountManager.favoriteChannels.
  */
 internal fun carLists(
     groups: List<ChannelGroup>,
-    channels: List<Channel>,
+    favorites: List<Channel>,
     playlists: List<CustomPlaylist>,
 ): Map<String, List<Any>> = buildMap {
     // The car doesn't mark favorites, so a new one must not refresh the group it is in.
@@ -73,13 +75,13 @@ internal fun carLists(
             playlist.groups.singleOrNull()?.asChannels() ?: playlist.groups.filter { it.entries.isNotEmpty() },
         )
     }
-    val favorites = channels.filter { it.isFavorite }
     put(FAVORITES_ID, shown(favorites))
+    // As onGetChildren's root, in CarPlay's order: Favorites, groups, playlists.
     put(
         ROOT_ID,
         listOf(favorites.size) +
-            playlists.map { playlist -> Triple(playlist.id, playlist.name, playlist.groups.sumOf { it.entries.size }) } +
-            groups.map { it.name to it.channels.size },
+            groups.map { it.name to it.channels.size } +
+            playlists.map { playlist -> Triple(playlist.id, playlist.name, playlist.groups.sumOf { it.entries.size }) },
     )
 }
 
