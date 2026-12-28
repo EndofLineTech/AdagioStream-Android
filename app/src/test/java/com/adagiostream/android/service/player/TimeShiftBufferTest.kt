@@ -575,6 +575,22 @@ class TimeShiftBufferTest {
         assertEquals(listOf("A - One", "B - Two"), events.filterIsInstance<TimeShiftBuffer.Event.Title>().map { it.text })
     }
 
+    /** As iOS LiveCaptureTests: a SHOUTcast v1 server answers ICY 200 OK, which OkHttp takes as HTTP/1.0. */
+    @Test
+    fun `an ICY 200 OK station is captured, with its titles`() {
+        val live = live("ICY 200 OK\r\nicy-name: Test\r\nicy-metaint: 1000\r\nContent-Type: audio/mpeg\r\n\r\n")
+        val buf = buffer(live.url).apply { start() }
+        live.connected()
+        val audio = mp3Frames(10)
+        val title = "StreamTitle='A - One';".toByteArray().let { byteArrayOf(2) + it.copyOf(32) }
+        // A length byte after every 1000 bytes of audio: the title, then empty blocks.
+        live.send(audio.toList().chunked(1_000).flatMapIndexed { i, chunk -> chunk + if (chunk.size < 1_000) emptyList() else if (i == 0) title.toList() else listOf(0.toByte()) }.toByteArray())
+        eventually("captured") { buf.end == audio.size.toLong() }
+        eventually("title") { TimeShiftBuffer.Event.Title("A - One") in events }
+        assertEquals(TimeShiftBuffer.Event.Playable, events.first { it !is TimeShiftBuffer.Event.Title })
+        assertArrayEquals(audio, drainNow(buf))
+    }
+
     @Test
     fun `characters libVLC accepts unencoded are captured too`() {
         val server = serve { endless(mp3Frames(10)) }

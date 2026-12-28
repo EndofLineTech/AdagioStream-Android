@@ -1,5 +1,10 @@
 package com.adagiostream.android.service.player
 
+import okio.Buffer
+import okio.Source
+import okio.Timeout
+import okio.buffer
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -60,5 +65,37 @@ class StreamTitlesTest {
         assertNull(icy("StreamUrl='http://x';"))
         assertNull(icy("StreamTitle=bare;"))
         assertEquals("Café", StreamTitles.icyTitle("StreamTitle='Café';".toByteArray(Charsets.ISO_8859_1)))
+    }
+
+    /** Hands over one byte per read, so every block boundary falls on a read edge somewhere. */
+    private class Trickle(bytes: ByteArray) : Source {
+        private val left = Buffer().write(bytes)
+        override fun read(sink: Buffer, byteCount: Long) = if (left.exhausted()) -1L else { sink.writeByte(left.readByte().toInt()); 1L }
+        override fun timeout() = Timeout.NONE
+        override fun close() = Unit
+    }
+
+    @Test
+    fun `IcyFilter keeps the audio whole however the body is cut into reads`() {
+        val long = "StreamTitle='" + "x".repeat(255 * 16 - 15) + "';"
+        fun meta(text: String) = text.toByteArray().let { byteArrayOf(((it.size + 15) / 16).toByte()) + it.copyOf((it.size + 15) / 16 * 16) }
+        assertEquals(255 * 16, meta(long).size - 1)
+        val blocks = listOf(meta("StreamTitle='A - One';"), byteArrayOf(0), meta(long), byteArrayOf(0), meta("StreamTitle='B - Two';"))
+        val audio = ByteArray(5 * 7 + 3) { it.toByte() }
+        val body = audio.toList().chunked(7).flatMapIndexed { i, chunk -> chunk + (blocks.getOrNull(i)?.toList() ?: emptyList()) }.toByteArray()
+        val expected = listOf("A - One", long.removePrefix("StreamTitle='").removeSuffix("';"), "B - Two")
+
+        // One byte per read below the filter, and one asked for per read above it.
+        val titles = mutableListOf<String>()
+        val filter = IcyFilter(Trickle(body).buffer(), 7) { titles += it }
+        val out = Buffer()
+        while (filter.read(out, 1) != -1L) Unit
+        assertArrayEquals(audio, out.readByteArray())
+        assertEquals(expected, titles)
+
+        // Large reads above a trickling body.
+        val again = mutableListOf<String>()
+        assertArrayEquals(audio, IcyFilter(Trickle(body).buffer(), 7) { again += it }.buffer().readByteArray())
+        assertEquals(expected, again)
     }
 }

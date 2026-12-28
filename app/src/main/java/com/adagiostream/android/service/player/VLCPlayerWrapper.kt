@@ -1154,13 +1154,15 @@ class VLCPlayerWrapper(
     /** As iOS mediaMetaDataDidChange: the title libVLC finds in [media], e.g. an Icecast station's on the direct path. */
     private fun followTitles(media: IMedia, gen: Int, fileName: String?) {
         media.setEventListener { event ->
-            if (event.type == IMedia.Event.MetaChanged) scope.launch {
+            if (event.type != IMedia.Event.MetaChanged) return@setEventListener
+            // Read in the callback, before the hop: by then a newer open may have released the medium.
+            val nowPlaying = media.getMeta(IMedia.Meta.NowPlaying)
+            val metaTitle = media.getMeta(IMedia.Meta.Title)
+            val metaArtist = media.getMeta(IMedia.Meta.Artist)
+            scope.launch {
                 // Another medium since, or behind live: what is on air isn't what is heard (iOS radioDelay).
                 if (gens.isStale || !gens.isLatest(gen) || isBehind) return@launch
-                val title = StreamTitles.fromMeta(
-                    media.getMeta(IMedia.Meta.NowPlaying), media.getMeta(IMedia.Meta.Title), media.getMeta(IMedia.Meta.Artist),
-                    _currentChannel.value?.name, fileName,
-                )
+                val title = StreamTitles.fromMeta(nowPlaying, metaTitle, metaArtist, _currentChannel.value?.name, fileName)
                 // On the buffered path the titles come from the capture, and "nothing in the pipe" must not clear them.
                 if (title == null && capture != null) return@launch
                 _streamTitle.value = title
