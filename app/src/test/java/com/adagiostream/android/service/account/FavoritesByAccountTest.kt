@@ -616,6 +616,59 @@ class FavoritesByAccountTest {
         assertNoLogin(stored)
     }
 
+    /** Two deleted accounts with one login, [first] deleted first, while [existing] was there all along. */
+    private suspend fun deletedTwins(first: String, then: String): AccountManager {
+        needsConversion = false
+        accounts = listOf(xtream("d"), xtream("e"), xtream("x"))
+        val manager = manager()
+        manager.awaitInitialLoad()
+        manager.toggleFavorite(manager.channels.value.single { it.id == "d:1" })
+        manager.toggleFavorite(manager.channels.value.single { it.id == "e:1" })
+        manager.toggleFavorite(manager.channels.value.single { it.id == "e:2" })
+        manager.deleteAccount(first)
+        manager.deleteAccount(then)
+        assertEquals(emptySet<String>(), manager.favoriteIds())
+        return manager
+    }
+
+    /** parity-z8d, as iOS: each re-added account takes back one deleted account's favourites, the earliest deleted. */
+    @Test
+    fun `re-added accounts with one login each take back one deleted account's favourites`() = runTest {
+        val manager = deletedTwins("d", "e")
+        manager.addAccount(xtream("f"))
+        assertEquals(setOf("f:1"), manager.favoriteIds())
+        assertEquals(3, stored.size) // e's stay, hidden
+        manager.loadAllChannels()
+        assertEquals(setOf("f:1"), manager.favoriteIds())
+
+        manager.addAccount(xtream("g"))
+        assertEquals(setOf("f:1", "g:1", "g:2"), manager.favoriteIds())
+        assertEquals(listOf("f:1", "g:1", "g:2"), stored.map(::favoriteId))
+        assertNoLogin(stored)
+    }
+
+    @Test
+    fun `the account deleted first is taken back first, not the one favourited first`() = runTest {
+        val manager = deletedTwins("e", "d")
+        manager.addAccount(xtream("f"))
+        assertEquals(setOf("f:1", "f:2"), manager.favoriteIds())
+        manager.addAccount(xtream("g"))
+        assertEquals(setOf("f:1", "f:2", "g:1"), manager.favoriteIds())
+    }
+
+    @Test
+    fun `removing a taken-back favourite keeps the other deleted account's for a later re-add`() = runTest {
+        val manager = deletedTwins("d", "e")
+        manager.addAccount(xtream("f"))
+        manager.toggleFavorite(manager.channels.value.single { it.id == "f:1" })
+        assertEquals(emptySet<String>(), manager.favoriteIds())
+        manager.loadAllChannels()
+        assertEquals(emptySet<String>(), manager.favoriteIds())
+
+        manager.addAccount(xtream("g"))
+        assertEquals(setOf("g:1", "g:2"), manager.favoriteIds())
+    }
+
     /** A shared stream saved under its login before tkxx, as `user:pass@host` (fake login). */
     private val sharedURL = "http://user:pass@example.com/live/1.ts"
     private val sharedOldKey = "user:pass@example.com|$sharedURL"
