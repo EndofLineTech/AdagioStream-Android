@@ -896,7 +896,9 @@ class AudiobookPlaybackCoordinatorTest {
     private fun book1Server(slow: Double, gate: CompletableDeferred<Unit>): List<Double> {
         val server = mutableListOf<Double>()
         var stamp: Long? = null
-        coEvery { api.getProgress("book1", null) } answers { stamp?.let { AbsMediaProgress(lastUpdate = it) } }
+        coEvery { api.getProgress("book1", null) } answers {
+            stamp?.let { AbsMediaProgress(currentTime = server.last(), lastUpdate = it) }
+        }
         coEvery { api.syncSession(match { it != "sess2" }, any(), any(), any()) } coAnswers {
             val place = arg<Double>(1)
             if (place == slow) gate.await()
