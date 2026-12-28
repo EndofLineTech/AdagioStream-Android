@@ -128,4 +128,18 @@ class HiddenGroupFavoritesTest {
         assertEquals(listOf("My News"), app.favoriteNames())
         assertEquals(news.id, favoriteId(stored.single()))
     }
+
+    /** The only way to remove a hidden favourite without un-hiding: unstar its playlist copy. */
+    @Test
+    fun `unstarring the copy of a hidden favourite removes it`() = runBlocking {
+        val app = launchApp()
+        val news = app.channel("News 1")
+        playlists.value = listOf(
+            CustomPlaylist(name = "Mine", groups = listOf(CustomPlaylistGroup(name = "Picks", entries = listOf(CustomPlaylistEntry(news))))),
+        )
+        app.toggleFavorite(news)
+        app.toggleGroupEnabled("News")
+        app.toggleFavorite(app.favoriteChannels().single())
+        assertEquals(emptyList<String>(), stored)
+    }
 }
