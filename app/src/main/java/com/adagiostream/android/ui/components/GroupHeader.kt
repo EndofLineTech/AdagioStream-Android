@@ -1,7 +1,8 @@
 package com.adagiostream.android.ui.components
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,6 +28,7 @@ import androidx.compose.ui.semantics.stateDescription
 
 internal const val FAVORITE_GROUP_STAR_TAG = "favoriteGroupStar"
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun GroupHeader(
     name: String,
@@ -35,6 +37,8 @@ fun GroupHeader(
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
     showStar: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
 ) {
     val rotation by animateFloatAsState(
         targetValue = if (isExpanded) 180f else 0f,
@@ -49,7 +53,8 @@ fun GroupHeader(
                 contentDescription = A11yLabels.groupHeader(name, count)
                 stateDescription = A11yLabels.expandedState(isExpanded)
             }
-            .clickable(onClick = onToggle)
+            // One detector for tap and long-press: a second one outside never sees the press.
+            .combinedClickable(onClickLabel = null, onLongClickLabel = onLongClickLabel, onLongClick = onLongClick, onClick = onToggle)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

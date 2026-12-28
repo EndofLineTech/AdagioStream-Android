@@ -60,10 +60,10 @@ class ChannelGroupExpansionTest {
     }
 
     private val failed = "Failed to load Bad: Network error: The request failed."
-    private val hidden = EmptyListContent("All Groups Hidden", "Enable groups in Settings → Manage Groups to see channels here.")
+    private val hidden = EmptyListContent("All Groups Hidden", "Enable groups in Settings → Manage Groups to see channels here.", isTitle = true)
     private val none = "No channels available"
-    private val noAccounts = EmptyListContent("No Accounts", "Add an account in Settings → Manage Accounts to get started.")
-    private val noChannels = EmptyListContent("No Channels", "No channels loaded from your accounts.")
+    private val noAccounts = EmptyListContent("No Accounts", "Add an account in Settings → Manage Accounts to get started.", isTitle = true)
+    private val noChannels = EmptyListContent("No Channels", "No channels loaded from your accounts.", isTitle = true)
 
     private fun live(search: String = "", error: String? = null, groups: Int = 0, above: String? = null, accounts: Boolean = true) =
         emptyListContent(search, error, groups, hasPullToRefresh = true, errorShownAbove = above, hasAccounts = accounts)

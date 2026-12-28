@@ -7,9 +7,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,12 +69,39 @@ import com.adagiostream.android.service.playlist.CustomPlaylistManager
 internal fun shouldShowPinnedFavorites(searchQuery: String, favoritesCount: Int): Boolean =
     searchQuery.isBlank() && favoritesCount > 0
 
-/** What an empty Live or Guide list says: [message] (null if already shown above), a [hint], or a Retry button. */
+/**
+ * What an empty Live or Guide list says: [message] (null if already shown above), a [hint], or a Retry button.
+ * [isTitle]: [message] is a heading (as iOS's empty-state titles), not a sentence.
+ */
 internal data class EmptyListContent(
     val message: String?,
     val hint: String? = null,
     val showRetry: Boolean = false,
+    val isTitle: Boolean = false,
 )
+
+/** Title, then hint, as on iOS: the title in a heading style when [EmptyListContent.isTitle]. */
+@Composable
+internal fun EmptyListText(content: EmptyListContent, modifier: Modifier = Modifier) {
+    content.message?.let {
+        Text(
+            text = it,
+            style = if (content.isTitle) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = if (content.isTitle) modifier.semantics { heading() } else modifier,
+        )
+    }
+    content.hint?.let {
+        Text(
+            text = it,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = modifier,
+        )
+    }
+}
 
 /**
  * Shared by Live and the Guide once loading is over. Order: a search with no match is plain empty; then a
@@ -100,9 +125,9 @@ internal fun emptyListContent(
         showRetry = !hasPullToRefresh,
     )
     providerGroupCount > 0 ->
-        EmptyListContent("All Groups Hidden", "Enable groups in Settings → Manage Groups to see channels here.")
-    hasAccounts == false -> EmptyListContent("No Accounts", "Add an account in Settings → Manage Accounts to get started.")
-    hasAccounts == true -> EmptyListContent("No Channels", "No channels loaded from your accounts.")
+        EmptyListContent("All Groups Hidden", "Enable groups in Settings → Manage Groups to see channels here.", isTitle = true)
+    hasAccounts == false -> EmptyListContent("No Accounts", "Add an account in Settings → Manage Accounts to get started.", isTitle = true)
+    hasAccounts == true -> EmptyListContent("No Channels", "No channels loaded from your accounts.", isTitle = true)
     else -> EmptyListContent("No channels available")
 }
 
@@ -214,15 +239,7 @@ fun ChannelsScreen(
                             hasPullToRefresh = true, errorShownAbove = error, hasAccounts = hasChannelAccounts,
                         )
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            listOfNotNull(content.message, content.hint).forEach {
-                                Text(
-                                    text = it,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                )
-                            }
+                            EmptyListText(content, Modifier.padding(horizontal = 16.dp))
                         }
                     }
                 }
@@ -382,7 +399,6 @@ private fun PinnedFavoritesHeader(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun GroupHeaderWithMenu(
     name: String,
@@ -402,11 +418,8 @@ internal fun GroupHeaderWithMenu(
             isExpanded = isExpanded,
             onToggle = onToggle,
             showStar = isFavorite,
-            modifier = Modifier.combinedClickable(
-                onClick = onToggle,
-                onLongClickLabel = "Group options",
-                onLongClick = { showMenu = true },
-            ),
+            onLongClickLabel = "Group options",
+            onLongClick = { showMenu = true },
         )
         DropdownMenu(
             expanded = showMenu,
