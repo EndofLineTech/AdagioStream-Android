@@ -3,6 +3,7 @@ package com.adagiostream.android.service.persistence
 import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.model.CustomPlaylistGroup
+import com.adagiostream.android.model.SortMode
 import com.adagiostream.android.service.account.AccountManager
 import com.adagiostream.android.service.account.RawChannelGroupInventory
 import com.adagiostream.android.service.metadata.ESPNScoreService
@@ -193,5 +194,44 @@ class SxmGroupSelectionPersistenceTest {
 
         assertEquals(setOf("Satellite"), service.loadSettings().sxmChannelGroups)
         assertTrue(service.loadSettings().debugLoggingEnabled)
+    }
+
+    /** parity-74c: only a new install starts in provider order; an existing one keeps the A-Z it had. */
+    @Test
+    fun `a new install sorts in provider order`() {
+        val settings = PersistenceService(context, json, isUpgradeInstall = { false }).loadSettingsSync()
+        assertEquals(SortMode.ACCOUNT_ORDER, settings.sortMode)
+        assertEquals(SortMode.ACCOUNT_ORDER, settings.groupSortMode)
+    }
+
+    @Test
+    fun `settings saved before a sort was stored keep A-Z`() {
+        settingsFile.writeText("""{"setupCompleted":true,"sortMode":"NATURAL"}""")
+        val settings = PersistenceService(context, json, isUpgradeInstall = { false }).loadSettingsSync()
+        assertEquals(SortMode.NATURAL, settings.sortMode)
+        assertEquals(SortMode.ALPHABETICAL, settings.groupSortMode)
+    }
+
+    @Test
+    fun `a saved sort choice is kept`() {
+        settingsFile.writeText("""{"sortMode":"ALPHABETICAL","groupSortMode":"PROVIDER_ORDER"}""")
+        val settings = PersistenceService(context, json, isUpgradeInstall = { false }).loadSettingsSync()
+        assertEquals(SortMode.ALPHABETICAL, settings.sortMode)
+        assertEquals(SortMode.ACCOUNT_ORDER, settings.groupSortMode)
+    }
+
+    @Test
+    fun `an existing install without settings keeps A-Z`() {
+        val settings = PersistenceService(context, json, isUpgradeInstall = { true }).loadSettingsSync()
+        assertEquals(SortMode.ALPHABETICAL, settings.sortMode)
+        assertEquals(SortMode.ALPHABETICAL, settings.groupSortMode)
+    }
+
+    @Test
+    fun `settings that can't be used keep A-Z`() {
+        settingsFile.writeText("not json")
+        val settings = PersistenceService(context, json, isUpgradeInstall = { false }).loadSettingsSync()
+        assertEquals(SortMode.ALPHABETICAL, settings.sortMode)
+        assertEquals(SortMode.ALPHABETICAL, settings.groupSortMode)
     }
 }

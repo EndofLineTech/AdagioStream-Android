@@ -1,14 +1,11 @@
 package com.adagiostream.android.ui.screens.channels
 
-import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.ChannelGroup
 import com.adagiostream.android.service.account.AccountManager
-import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.player.VLCPlayerWrapper
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
 import com.adagiostream.android.testutil.MainDispatcherRule
-import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
@@ -24,21 +21,14 @@ import org.junit.Rule
 import org.junit.Test
 
 /**
- * Expand-state mutation guard (beads_adagio-59p.4.1): while a search is
- * active every section renders expanded regardless of stored state, so
- * toggle / Expand All / Collapse All must all be no-ops — otherwise
- * Collapse All would invisibly wipe the persisted set and Expand All would
- * persist only the search-filtered subset of groups.
+ * Expand state (beads_adagio-59p.4.1, parity-uua): session-only as iOS `ProviderManager.expandedGroups`.
+ * While a search is active every section renders expanded, so toggle / Expand All / Collapse All are no-ops.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChannelsViewModelTest {
 
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
-
-    private val savedSettings = mutableListOf<AppSettings>()
-    private var stored = AppSettings()
-    private var readable = true
 
     private fun buildViewModel(
         player: VLCPlayerWrapper = mockk(relaxed = true),
@@ -65,36 +55,25 @@ class ChannelsViewModelTest {
         val playlistManager = mockk<CustomPlaylistManager> {
             every { playlists } returns MutableStateFlow(emptyList())
         }
-        val persistenceService = mockk<PersistenceService> {
-            // As the real one: defaults when the stored settings can't be read.
-            coEvery { loadSettings() } answers { if (readable) stored else AppSettings() }
-            coEvery { updateSettings(any()) } coAnswers {
-                if (!readable) throw java.io.IOException("busy")
-                firstArg<(AppSettings) -> AppSettings>().invoke(stored).also { stored = it; savedSettings += it }
-            }
-        }
         return ChannelsViewModel(
             accountManager = accountManager,
             vlcPlayer = player,
             playlistManager = playlistManager,
-            persistenceService = persistenceService,
         )
     }
 
     @Test
-    fun `toggle expands, persists, and round-trips back`() = runTest {
+    fun `toggle expands and collapses again`() = runTest {
         val viewModel = buildViewModel()
         advanceUntilIdle()
 
         viewModel.toggleGroupExpanded("Rock")
         advanceUntilIdle()
         assertEquals(setOf("Rock"), viewModel.expandedGroups.value)
-        assertEquals(setOf("Rock"), savedSettings.last().expandedGroups)
 
         viewModel.toggleGroupExpanded("Rock")
         advanceUntilIdle()
         assertTrue(viewModel.expandedGroups.value.isEmpty())
-        assertTrue(savedSettings.last().expandedGroups.isEmpty())
     }
 
     @Test
@@ -104,7 +83,6 @@ class ChannelsViewModelTest {
         viewModel.toggleGroupExpanded("Rock")
         advanceUntilIdle()
         val before = viewModel.expandedGroups.value
-        val savedCount = savedSettings.size
 
         viewModel.updateSearch("jazz")
         viewModel.toggleGroupExpanded("Jazz")
@@ -113,7 +91,6 @@ class ChannelsViewModelTest {
         advanceUntilIdle()
 
         assertEquals(before, viewModel.expandedGroups.value)
-        assertEquals(savedCount, savedSettings.size)
     }
 
     @Test
@@ -128,7 +105,6 @@ class ChannelsViewModelTest {
         advanceUntilIdle()
 
         assertEquals(setOf(FAVORITES_EXPAND_KEY, "Rock", "Jazz"), viewModel.expandedGroups.value)
-        assertEquals(setOf(FAVORITES_EXPAND_KEY, "Rock", "Jazz"), savedSettings.last().expandedGroups)
     }
 
     // parity-t68.38: next/previous must use the tapped group (By Provider / By Source / custom
@@ -155,21 +131,17 @@ class ChannelsViewModelTest {
         verify { player.play(b) }
     }
 
-    /** beads_adagio-8c9 */
+    /** parity-uua: as iOS, every group starts closed on each launch; nothing is remembered across restarts. */
     @Test
-    fun `expanding a group after a failed settings read keeps the stored ones`() = runTest {
-        stored = AppSettings(expandedGroups = setOf("Rock", "Blues"))
-        readable = false
-        val viewModel = buildViewModel()
+    fun `groups start closed in a new session`() = runTest {
+        val first = buildViewModel()
         advanceUntilIdle()
-        viewModel.toggleGroupExpanded("Jazz") // can't be stored, but opens
+        first.toggleGroupExpanded("Rock")
         advanceUntilIdle()
-        assertEquals(setOf("Jazz"), viewModel.expandedGroups.value)
+        assertEquals(setOf("Rock"), first.expandedGroups.value)
 
-        readable = true
-        viewModel.toggleGroupExpanded("Rock") // shown closed, so this opens it
+        val next = buildViewModel()
         advanceUntilIdle()
-        assertEquals(setOf("Rock", "Blues"), stored.expandedGroups)
-        assertEquals(stored.expandedGroups, viewModel.expandedGroups.value)
+        assertTrue(next.expandedGroups.value.isEmpty())
     }
 }
