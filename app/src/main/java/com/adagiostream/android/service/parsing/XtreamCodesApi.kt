@@ -11,7 +11,9 @@ import com.adagiostream.android.network.fetch
 import com.adagiostream.android.util.UrlSanitizer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -23,6 +25,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromStream
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 
 /** The server rejected the login, or the account is expired, banned or disabled. Fixed text; the server's own is never shown. */
 internal class XtreamAuthException(status: String?) : Exception(
@@ -63,7 +66,10 @@ private fun String.takeCharacters(max: Int): String {
 private fun JsonElement?.text(decode: (String) -> String): String? =
     (this as? JsonPrimitive)?.takeIf { it.isString }?.content?.let { decode(it).trim() }
 
-class XtreamCodesApi(private val client: OkHttpClient) {
+/** A 5xx on a first try: retried. */
+private class RetryableServerError : Exception()
+
+class XtreamCodesApi(private val client: OkHttpClient, private val retryDelayMs: Long = 2_000) {
 
     // Lenient: some panels send ids, ports and names as bare numbers (parity-t68.51).
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -168,6 +174,21 @@ class XtreamCodesApi(private val client: OkHttpClient) {
         }
     }
 
+    /**
+     * As iOS XtreamCodesAPI.fetch: a 5xx or a reply that does not decode is tried once more after [retryDelayMs].
+     * A 4xx or a network error is not.
+     */
+    private suspend fun <T> fetchRetrying(url: String, read: (Response) -> T): T {
+        val request = Request.Builder().url(url).build()
+        try {
+            return client.fetch(request) { if (it.code in 500..599) throw RetryableServerError() else read(it) }
+        } catch (e: Exception) {
+            if (e !is RetryableServerError && e !is SerializationException) throw e // cancellation too
+        }
+        delay(retryDelayMs)
+        return client.fetch(request, read)
+    }
+
     private fun pathSegment(value: String) = java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
     private suspend fun authenticate(
@@ -176,8 +197,7 @@ class XtreamCodesApi(private val client: OkHttpClient) {
         password: String,
     ): AuthResponse {
         val url = "$baseUrl/player_api.php?username=$username&password=$password"
-        val request = Request.Builder().url(url).build()
-        return client.fetch(request) { response ->
+        return fetchRetrying(url) { response ->
             if (!response.isSuccessful) throw HttpStatusException(response.code)
             json.decodeFromStream<AuthResponse>(response.body.byteStream())
         }
@@ -190,8 +210,7 @@ class XtreamCodesApi(private val client: OkHttpClient) {
         failOnHttpError: Boolean,
     ): List<XtreamCategory> {
         val url = "$baseUrl/player_api.php?username=$username&password=$password&action=get_live_categories"
-        val request = Request.Builder().url(url).build()
-        return client.fetch(request) { response ->
+        return fetchRetrying(url) { response ->
             when {
                 response.isSuccessful -> json.decodeFromStream<List<XtreamCategory>>(response.body.byteStream())
                 failOnHttpError -> throw HttpStatusException(response.code)
@@ -207,8 +226,7 @@ class XtreamCodesApi(private val client: OkHttpClient) {
         failOnHttpError: Boolean,
     ): List<XtreamStream> {
         val url = "$baseUrl/player_api.php?username=$username&password=$password&action=get_live_streams"
-        val request = Request.Builder().url(url).build()
-        return client.fetch(request) { response ->
+        return fetchRetrying(url) { response ->
             when {
                 response.isSuccessful -> json.decodeFromStream<List<XtreamStream>>(response.body.byteStream())
                 failOnHttpError -> throw HttpStatusException(response.code)

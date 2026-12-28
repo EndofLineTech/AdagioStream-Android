@@ -26,6 +26,9 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -131,6 +134,24 @@ internal fun emptyListContent(
     else -> EmptyListContent("No channels available")
 }
 
+/** As iOS ChannelListView: an orange warning listing "<name>: <error>" for each failed account, with Retry. */
+@Composable
+internal fun FailedAccountsBanner(errors: List<String>, onRetry: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFFF9800))
+        Text(
+            text = errors.joinToString("\n"),
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+        )
+        TextButton(onClick = onRetry, modifier = Modifier.heightIn(min = 48.dp)) { Text("Retry") }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChannelsScreen(
@@ -152,6 +173,7 @@ fun ChannelsScreen(
     val providerGroupCount by viewModel.providerGroupCount.collectAsStateWithLifecycle()
     val hasChannelAccounts by viewModel.hasChannelAccounts.collectAsStateWithLifecycle()
     val loadError by viewModel.loadError.collectAsStateWithLifecycle()
+    val failedAccountErrors by viewModel.failedAccountErrors.collectAsStateWithLifecycle()
     var showEPGChannel by remember { mutableStateOf<Channel?>(null) }
     var addToPlaylistChannel by remember { mutableStateOf<Channel?>(null) }
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -220,6 +242,11 @@ fun ChannelsScreen(
                     .padding(horizontal = 16.dp, vertical = 4.dp)
                     .semantics { liveRegion = LiveRegionMode.Polite },
             )
+        }
+
+        // parity-2mr: some accounts loaded and others failed (when none loaded, the red error above says so).
+        if (error == null && failedAccountErrors.isNotEmpty()) {
+            FailedAccountsBanner(failedAccountErrors, onRetry = { viewModel.refresh() })
         }
 
         PullToRefreshBox(

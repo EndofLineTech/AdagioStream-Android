@@ -368,6 +368,16 @@ class AccountManager @Inject constructor(
     private val _loadError = MutableStateFlow<String?>(null)
     val loadError: StateFlow<String?> = _loadError.asStateFlow()
 
+    /**
+     * parity-2mr: every enabled account whose load failed, after its retry, as "<name>: <fixed wording>" (no address,
+     * login or server text), in list order. For the banner above Live when others loaded.
+     */
+    private val _failedAccountErrors = MutableStateFlow<List<String>>(emptyList())
+    val failedAccountErrors: StateFlow<List<String>> = _failedAccountErrors.asStateFlow()
+
+    /** The pause before an account's failed load is tried again (iOS: 2 s). Tests shorten it. */
+    @Volatile internal var channelRetryDelayMs = 2_000L
+
     private val _epgEntries = MutableStateFlow<Map<String, List<EPGEntry>>>(emptyMap())
     val epgEntries: StateFlow<Map<String, List<EPGEntry>>> = _epgEntries.asStateFlow()
 
@@ -526,6 +536,7 @@ class AccountManager @Inject constructor(
         _groupChannelCounts.value = emptyMap()
         _customGroupChannelCounts.value = emptyMap()
         _loadError.value = null
+        _failedAccountErrors.value = emptyList()
         _allGroupNames.value = emptySet()
         _lovedTracks.value = emptyList()
         _trackMetadata.value = emptyMap()
@@ -1026,6 +1037,30 @@ class AccountManager @Inject constructor(
         }
     }
 
+    /** One try at [account]'s channels, with their IDs and names as listed. Only cancellation is thrown. */
+    private suspend fun loadAccountChannels(account: Account): Result<List<Channel>> = try {
+        val channels = when (account.type) {
+            is AccountType.M3U -> m3uParser.parse(account.type.url)
+            is AccountType.XtreamCodes -> xtreamApi.getChannels(account.type)
+            else -> emptyList()
+        }
+        val strip = (account.type as? AccountType.XtreamCodes)?.stripStreamIDs == true
+        Result.success(
+            channels.map {
+                it.copy(
+                    id = "${account.id}:${it.id}",
+                    accountName = account.name,
+                    accountId = account.id,
+                    name = if (strip) it.name.replace(Regex("""^\d+\s*[|:\-.]+\s*"""), "") else it.name,
+                )
+            },
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
     private suspend fun loadChannelsAndGuide() {
         val generation = channelLoadGeneration.incrementAndGet()
         _isLoading.value = true
@@ -1045,32 +1080,36 @@ class AccountManager @Inject constructor(
             val channelAccounts = _accounts.value.filter {
                 it.type is AccountType.M3U || it.type is AccountType.XtreamCodes
             }
-            for (account in channelAccounts) {
+            val results = MutableList<Result<List<Channel>>?>(channelAccounts.size) { null }
+            for ((i, account) in channelAccounts.withIndex()) {
                 if (generation != channelLoadGeneration.get()) return // replaced by a newer load
-                try {
-                    val channels = when (account.type) {
-                        is AccountType.M3U -> m3uParser.parse(account.type.url)
-                        is AccountType.XtreamCodes -> xtreamApi.getChannels(account.type)
-                        else -> emptyList()
-                    }
-                    val strip = (account.type as? AccountType.XtreamCodes)?.stripStreamIDs == true
-                    val accountChannels = channels.map {
-                        it.copy(
-                            id = "${account.id}:${it.id}",
-                            accountName = account.name,
-                            accountId = account.id,
-                            name = if (strip) it.name.replace(Regex("""^\d+\s*[|:\-.]+\s*"""), "") else it.name,
-                        )
-                    }
+                results[i] = loadAccountChannels(account)
+            }
+            // parity-409, as iOS loadChannelsWithRetry: an account that is on and failed is tried once more after a pause.
+            // One pause for all of them, so a car cold start with several down waits it once.
+            val retry = channelAccounts.indices.filter { channelAccounts[it].isEnabled && results[it]!!.isFailure }
+            if (retry.isNotEmpty()) {
+                DebugLogger.log("Channel load: retrying ${retry.size} account(s)", DebugLogger.Category.GENERAL)
+                delay(channelRetryDelayMs)
+                for (i in retry) {
+                    if (generation != channelLoadGeneration.get()) return // replaced, or Delete All: no retry
+                    results[i] = loadAccountChannels(channelAccounts[i])
+                }
+            }
+            val failedErrors = mutableListOf<String>()
+            for ((i, account) in channelAccounts.withIndex()) {
+                results[i]!!.onSuccess { accountChannels ->
                     inventoryChannels.addAll(accountChannels)
                     if (account.isEnabled) visibleChannels.addAll(accountChannels)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    val message = "Failed to load ${account.name}: ${channelLoadErrorMessage(e)}"
+                }.onFailure { e ->
+                    val reason = channelLoadErrorMessage(e)
+                    val message = "Failed to load ${account.name}: $reason"
                     loadErrors.add(message)
                     failed += account
-                    if (account.isEnabled && enabledError == null) enabledError = message
+                    if (account.isEnabled) {
+                        failedErrors += "${account.name}: $reason"
+                        if (enabledError == null) enabledError = message
+                    }
                 }
             }
             if (generation != channelLoadGeneration.get()) return
@@ -1095,6 +1134,7 @@ class AccountManager @Inject constructor(
             channelAccountCount = channelAccounts.size
             channelLoadErrors = loadErrors.toList()
             _loadError.value = enabledError
+            _failedAccountErrors.value = failedErrors
             providerInventoryLoaded = true
             refreshRawInventoryAndSxm(generation)
             if (groupsReturned) saveGroupSettings()
