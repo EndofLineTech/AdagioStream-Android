@@ -778,10 +778,9 @@ class AudiobookPlaybackCoordinator(
         val tl = timeline ?: return
         // Review B2: timeListened accrues only up to the PRE-seek position —
         // the jumped span must never count as listening (a 10s→3600s scrub is
-        // 10s listened, not 3590s). Deliberate divergence from iOS, which
-        // syncs at the target and counts a forward scrub as listened.
+        // 10s listened, not 3590s), as iOS (`listenedTo`, parity-b0w).
         val preSeek = globalPositionSeconds()
-        val listened = (preSeek - lastSyncedGlobal).coerceAtLeast(0.0)
+        val listened = listenedTo(preSeek)
         val target = globalSeconds.coerceIn(0.0, tl.totalDuration)
         if (ended) { // back into this item, instead of the next one
             requests.incrementAndGet()
@@ -1006,6 +1005,13 @@ class AudiobookPlaybackCoordinator(
         }
     }
 
+    /**
+     * `timeListened` up to [place]: the place moved since the last sync over the speed, at most the
+     * wall clock since it, never below 0 (parity-eic, iOS `AudioPlayerService.timeListened`).
+     */
+    private fun listenedTo(place: Double): Double =
+        ((place - lastSyncedGlobal) / speed).coerceAtMost((clock() - lastSyncAtMs) / 1000.0).coerceAtLeast(0.0)
+
     /** Syncs the current position, see [syncAt]. Kept as the last observed one: a stop before the next tick sends it (beads_adagio-2uv8). */
     internal suspend fun syncNow() {
         val (global, playing, order) = withContext(mainDispatcher) {
@@ -1016,11 +1022,8 @@ class AudiobookPlaybackCoordinator(
 
     /**
      * Reports position [global] on [playing] to the live session, unless another play has taken over since:
-     * every play has its own timeline. `timeListened` is by default the (never
-     * negative) MEDIA-position delta since the last sync — exact iOS parity
-     * with `AudioPlayerService.timeListened(sinceLastSynced:currentGlobal:)`:
-     * iOS reports media seconds, not wall clock, so at 2x speed 20s of real
-     * time reports 40s listened. Seeks pass the pre-seek delta (review B2).
+     * every play has its own timeline. `timeListened` is by default [listenedTo] [global]:
+     * real time, not book seconds. Seeks pass the pre-seek one (review B2).
      *
      * On `SessionNotFound` (expired/foreign session) reopens via `/play` at the
      * current position and retries once. The place is in the offline queue before it is sent, and [FinalState.sync]
@@ -1033,7 +1036,7 @@ class AudiobookPlaybackCoordinator(
     private suspend fun syncAt(global: Double, playing: AudiobookTimeline?, readOrder: Long, timeListened: Double? = null) {
         val now = withContext(mainDispatcher) {
             if (timeline !== playing) return@withContext null
-            finalState()?.copy(global = global, timeListened = timeListened ?: (global - lastSyncedGlobal).coerceAtLeast(0.0), readOrder = readOrder)
+            finalState()?.copy(global = global, timeListened = timeListened ?: listenedTo(global), readOrder = readOrder)
                 ?.takeIf { sends.take(it.placeKey, readOrder) }?.also {
                 lastSyncedGlobal = global
                 lastSyncAtMs = clock()
@@ -1289,7 +1292,7 @@ class AudiobookPlaybackCoordinator(
             libraryItemId = libraryItemId ?: return null,
             episodeId = episodeId,
             global = lastObservedGlobal,
-            timeListened = (lastObservedGlobal - lastSyncedGlobal).coerceAtLeast(0.0),
+            timeListened = listenedTo(lastObservedGlobal),
             duration = totalDuration,
             readAt = clock(),
             readOrder = queue.nextReadOrder(),
