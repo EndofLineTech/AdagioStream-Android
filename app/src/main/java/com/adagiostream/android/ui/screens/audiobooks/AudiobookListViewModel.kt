@@ -65,10 +65,21 @@ class AudiobookListViewModel @Inject constructor(
     fun load() {
         val api = _api.value ?: return
         if (_booksState.value is AbsLoadState.Loading) return
-        playback.sendQueuedPlaces() // a list loads: places queued offline go out (beads_adagio-xgsk)
 
         viewModelScope.launch {
             _booksState.value = AbsLoadState.Loading
+            playback.sendAllQueuedPlaces() // first, so the list and the shelf show them sent (beads_adagio-xgsk)
+            // The shelf is intentionally SERVER-WIDE (items-in-progress spans all
+            // libraries), matching iOS's merged-library Continue Listening shelf.
+            launch {
+                _continueListening.value = try {
+                    continueListeningBooks(api.getItemsInProgress())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList() // Best-effort: shelf failure never blocks the list.
+                }
+            }
             try {
                 val items = api.getLibraryItems(libraryId)
                 _books.value = items
@@ -77,17 +88,6 @@ class AudiobookListViewModel @Inject constructor(
                 _booksState.value = AbsLoadState.Error(e.userMessage)
             } catch (e: Exception) {
                 _booksState.value = AbsLoadState.Error(loadErrorMessage(e))
-            }
-        }
-        // The shelf is intentionally SERVER-WIDE (items-in-progress spans all
-        // libraries), matching iOS's merged-library Continue Listening shelf.
-        viewModelScope.launch {
-            _continueListening.value = try {
-                continueListeningBooks(api.getItemsInProgress())
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                emptyList() // Best-effort: shelf failure never blocks the list.
             }
         }
     }

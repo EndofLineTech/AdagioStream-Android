@@ -185,10 +185,10 @@ class PodcastLibraryViewModel @Inject constructor(
     fun loadRecentEpisodes() {
         val api = _api.value ?: return
         if (_recentState.value is AbsLoadState.Loading) return
-        playback.sendQueuedPlaces() // a list loads: places queued offline go out (beads_adagio-xgsk)
 
         viewModelScope.launch {
             _recentState.value = AbsLoadState.Loading
+            playback.sendAllQueuedPlaces() // first, so the list shows them sent (beads_adagio-xgsk)
             try {
                 // Shows may still be loading on a fast mode switch — reuse
                 // the already-fetched list or fetch it here.

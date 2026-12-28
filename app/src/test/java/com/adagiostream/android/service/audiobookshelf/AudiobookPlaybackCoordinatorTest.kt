@@ -2589,7 +2589,7 @@ class AudiobookPlaybackCoordinatorTest {
     }
 
     @Test
-    fun `a place from one account waits while another one is used, and goes out with its own`() = runTest {
+    fun `opening a book on one account doesn't send another account's place, opening one on that account does`() = runTest {
         coEvery { api.syncSession("sess1", any(), any(), any()) } throws IOException("offline")
         coEvery { api.openPlaybackSession("book2", any(), any(), any()) } returns session("sess2")
         coEvery { api.openPlaybackSession("book3", any(), any(), any()) } returns session("sess3")
@@ -3172,18 +3172,32 @@ class AudiobookPlaybackCoordinatorTest {
     fun `a list load sends the queued places, and offline nothing goes and they stay queued`() = runTest {
         queue.enqueue(AbsProgressUpdate.of("book1", currentTime = 200.0, duration = 400.0, lastUpdate = 1L), account)
         val offline = coordinator(persistenceService = fakePersistence(AppSettings(offlineMode = true)))
-        offline.sendQueuedPlaces()
+        offline.sendAllQueuedPlaces()
         offline.onAppBackground()
         assertTrue("offline", opens.isEmpty())
         assertEquals(1, queue.snapshot().size)
 
-        coordinator().sendQueuedPlaces()
+        coordinator().sendAllQueuedPlaces()
         coVerify(exactly = 1) { api.batchUpdateProgress(match { it.single().libraryItemId == "book1" }) }
         assertTrue(queue.isEmpty)
 
         opens.clear()
-        coordinator().sendQueuedPlaces()
+        coordinator().sendAllQueuedPlaces()
         assertTrue("nothing queued", opens.isEmpty())
+    }
+
+    @Test
+    fun `a list waits for the send only so long, and the send goes on`() = runTest {
+        queue.enqueue(AbsProgressUpdate.of("book1", currentTime = 200.0, duration = 400.0, lastUpdate = 1L), account)
+        val gate = CompletableDeferred<Unit>()
+        coEvery { api.batchUpdateProgress(any()) } coAnswers { gate.await() }
+        val c = coordinator()
+        val start = testScheduler.currentTime
+        c.sendAllQueuedPlaces() // runTest's clock: returns after the wait, not never
+        assertEquals(AudiobookPlaybackCoordinator.SEND_BEFORE_LIST_MS, testScheduler.currentTime - start)
+        assertEquals(1, queue.snapshot().size)
+        gate.complete(Unit)
+        assertTrue("sent once it got through", queue.isEmpty)
     }
 
     @Test
@@ -3192,7 +3206,7 @@ class AudiobookPlaybackCoordinatorTest {
         val gate = CompletableDeferred<Unit>()
         coEvery { api.batchUpdateProgress(any()) } coAnswers { gate.await() }
         val c = coordinator()
-        c.sendQueuedPlaces() // hangs on its way
+        c.sendAllQueuedPlaces() // hangs on its way
         launch(UnconfinedTestDispatcher(testScheduler)) { c.playAudiobook(account, "book2") }
         gate.complete(Unit)
 

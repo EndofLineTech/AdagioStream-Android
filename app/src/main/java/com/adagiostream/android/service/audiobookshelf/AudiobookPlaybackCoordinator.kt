@@ -107,6 +107,9 @@ class AudiobookPlaybackCoordinator(
         /** How long Delete All My Data waits for the queued places to be sent. */
         const val SEND_BEFORE_DELETE_MS = 5_000L
 
+        /** How long a list waits for the queued places to be sent before it loads: a slow server doesn't hold it up. */
+        const val SEND_BEFORE_LIST_MS = 2_000L
+
         /** Throttle between periodic session syncs while playing. */
         const val SYNC_INTERVAL_MS = 20_000L
 
@@ -958,23 +961,25 @@ class AudiobookPlaybackCoordinator(
     fun onAppBackground() {
         scope.launch {
             if (active) syncNow() // first: it takes older places out of the queue
-            sendQueuedPlaces()
+            sendAllQueuedPlaces(waitMs = 0)
         }
     }
 
     /**
-     * A list loaded or the app went to the background (beads_adagio-xgsk): sends the queued places of every enabled
-     * account, without waiting. A failure keeps them queued; the queue sends one at a time per account.
+     * A list loads or the app went to the background (beads_adagio-xgsk): sends the queued places of every enabled
+     * account, waited for at most [waitMs] so the list shows them sent (iOS awaits its flush). A send still on its way
+     * then goes on. A failure keeps them queued; the queue sends one at a time per account.
      */
-    fun sendQueuedPlaces() {
+    suspend fun sendAllQueuedPlaces(waitMs: Long = SEND_BEFORE_LIST_MS) {
         if (offlineMode()) return
-        scope.launch {
+        val sending = scope.launch {
             if (queue.isEmpty) return@launch
             accounts().filter { it.isEnabled }.forEach { account ->
                 val abs = account.type as? AccountType.Audiobookshelf ?: return@forEach
                 launch { runCatching { queue.flush(apiFor(abs, account), account) } }
             }
         }
+        withTimeoutOrNull(waitMs) { sending.join() }
     }
 
     // ---- Tick + sync ---------------------------------------------------------

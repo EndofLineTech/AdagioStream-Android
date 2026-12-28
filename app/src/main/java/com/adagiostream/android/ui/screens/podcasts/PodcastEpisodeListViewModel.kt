@@ -130,10 +130,10 @@ class PodcastEpisodeListViewModel @Inject constructor(
     fun load() {
         val api = _api.value ?: return
         if (_episodesState.value is AbsLoadState.Loading) return
-        playback.sendQueuedPlaces() // a list loads: places queued offline go out (beads_adagio-xgsk)
 
         viewModelScope.launch {
             _episodesState.value = AbsLoadState.Loading
+            playback.sendAllQueuedPlaces() // first, so the list shows them sent (beads_adagio-xgsk)
             try {
                 val order = persistenceService.loadSettings().podcastEpisodeSortOrder
                 loadedOrder = order

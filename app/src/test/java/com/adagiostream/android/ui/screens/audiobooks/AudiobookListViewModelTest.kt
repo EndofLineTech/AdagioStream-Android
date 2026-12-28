@@ -1,6 +1,7 @@
 package com.adagiostream.android.ui.screens.audiobooks
 
-import io.mockk.verify
+import io.mockk.coVerify
+import io.mockk.coEvery
 import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
 import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
@@ -27,6 +28,7 @@ import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -139,10 +141,23 @@ class AudiobookListViewModelTest {
     }
 
     @Test
-    fun `loading the list sends the queued places (beads_adagio-xgsk)`() = runTest {
+    fun `loading the list first sends the queued places, then fetches the books and the shelf (beads_adagio-xgsk)`() = runTest {
         setAbsAccount()
-        viewModel.load()
-        verify(exactly = 1) { playback.sendQueuedPlaces() }
+        val requestsBefore = 0
+        val sent = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coEvery { playback.sendAllQueuedPlaces(any()) } coAnswers { sent.await() }
+        viewModel.booksState.test(timeout = 10.seconds) {
+            assertEquals(AbsLoadState.Idle, awaitItem())
+            viewModel.load()
+            assertEquals(AbsLoadState.Loading, awaitItem())
+            Thread.sleep(300) // a fetch run alongside the send would reach the server meanwhile
+            assertEquals("the fetch waits for the send", requestsBefore, server.requestCount)
+            sent.complete(Unit)
+            assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
+            cancelAndIgnoreRemainingEvents()
+        }
+        coVerify(exactly = 1) { playback.sendAllQueuedPlaces(any()) }
+        assertTrue("then fetched", server.requestCount > requestsBefore)
     }
 
     @Test
