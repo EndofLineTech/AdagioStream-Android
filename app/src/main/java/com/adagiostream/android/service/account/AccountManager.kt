@@ -1833,7 +1833,7 @@ class AccountManager @Inject constructor(
             SortMode.NATURAL -> groups.sortedWith(
                 Comparator { a, b -> naturalCompare(a.name.lowercase(), b.name.lowercase()) },
             )
-            SortMode.ALPHABETICAL -> groups.sortedBy { it.name }
+            SortMode.ALPHABETICAL -> groups.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
         }
         val (favorites, rest) = sorted.partition { it.name in favoriteGroupOrder }
         return favorites.sortedBy { favoriteGroupOrder.indexOf(it.name) } + rest

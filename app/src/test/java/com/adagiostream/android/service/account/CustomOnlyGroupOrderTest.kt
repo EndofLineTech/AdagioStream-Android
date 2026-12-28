@@ -125,6 +125,24 @@ class CustomOnlyGroupOrderTest {
         assertEquals(listOf("B", "C Mine", "D", "Z Mine"), launchApp().order())
     }
 
+    /** parity-k7r: as iOS (localizedCaseInsensitiveCompare / localizedStandardCompare), case never decides. */
+    @Test
+    fun `group sorts ignore case`() = runBlocking {
+        playlists.value = listOf(
+            CustomPlaylist(
+                name = "Case",
+                groups = listOf(
+                    CustomPlaylistGroup(name = "Zee TV", entries = listOf(entry("Z1"))),
+                    CustomPlaylistGroup(name = "movies", entries = listOf(entry("M1"))),
+                ),
+            ),
+        )
+        for (mode in listOf(SortMode.ALPHABETICAL, SortMode.NATURAL)) {
+            storedSettings = AppSettings(groupSortMode = mode)
+            assertEquals("$mode", listOf("B", "D", "movies", "Zee TV"), launchApp().order())
+        }
+    }
+
     @Test
     fun `the channel sort applies inside a custom-only group`() = runBlocking {
         storedSettings = AppSettings(sortMode = SortMode.ALPHABETICAL)
