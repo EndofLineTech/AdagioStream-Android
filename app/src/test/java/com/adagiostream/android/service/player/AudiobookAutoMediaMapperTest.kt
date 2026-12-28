@@ -43,11 +43,12 @@ class AudiobookAutoMediaMapperTest {
         author: String? = "Author $id",
         progress: Double? = null,
         isFinished: Boolean? = null,
+        currentTime: Double? = null,
     ) = AbsLibraryItem(
         id = id,
         media = AbsMedia(metadata = AbsMetadata(title = title, authorName = author)),
         userMediaProgress = if (progress != null || isFinished != null) {
-            AbsMediaProgress(progress = progress, isFinished = isFinished)
+            AbsMediaProgress(progress = progress, isFinished = isFinished, currentTime = currentTime)
         } else {
             null
         },
@@ -253,10 +254,22 @@ class AudiobookAutoMediaMapperTest {
     }
 
     @Test
-    fun `subtitle is author plus Finished at 99 percent progress without the flag`() {
+    fun `subtitle is author plus Finished within 10 s of the end without the flag`() {
         assertEquals(
             "Frank Herbert · Finished",
-            AudiobookAutoMediaMapper.bookSubtitle(book("b1", author = "Frank Herbert", progress = 0.995)),
+            AudiobookAutoMediaMapper.bookSubtitle(book("b1", author = "Frank Herbert", progress = 0.999, currentTime = 3596.4)),
+        )
+    }
+
+    @Test
+    fun `subtitle percent rounds like iOS and 30 s left is not finished`() {
+        assertEquals(
+            "Frank Herbert · 46% listened",
+            AudiobookAutoMediaMapper.bookSubtitle(book("b1", author = "Frank Herbert", progress = 0.456)),
+        )
+        assertEquals(
+            "Frank Herbert · 99% listened",
+            AudiobookAutoMediaMapper.bookSubtitle(book("b1", author = "Frank Herbert", progress = 3570.0 / 3600.0, currentTime = 3570.0)),
         )
     }
 

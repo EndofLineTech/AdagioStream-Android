@@ -4,6 +4,7 @@ import com.adagiostream.android.service.audiobookshelf.AbsLibraryItem
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiException
 import com.adagiostream.android.service.audiobookshelf.isFinishedProgress
 import com.adagiostream.android.service.audiobookshelf.partitionItemsInProgress
+import kotlin.math.roundToInt
 
 /**
  * Pure progress/state helpers for the Audiobookshelf browsing UI
@@ -39,9 +40,8 @@ val AbsLibraryItem.bookProgress: Double
 
 /**
  * Whether the user has finished this book: the server's `isFinished` flag OR
- * progress >= 0.99 (epsilon per the iOS port — a book parked in the last
- * credits roll reads as finished). One shared epsilon with podcast episodes
- * ([isFinishedProgress], beads_adagio-59p.2.1).
+ * within 10 s of the end — one shared rule with podcast episodes
+ * ([isFinishedProgress], parity-plk).
  */
 val AbsLibraryItem.isFinishedBook: Boolean
     get() = isFinishedProgress(userMediaProgress)
@@ -58,11 +58,12 @@ fun continueListeningBooks(items: List<AbsLibraryItem>): List<AbsLibraryItem> =
 
 /**
  * The progress badge for a book row: `null` when unstarted, "Finished" when
- * [AbsLibraryItem.isFinishedBook], otherwise "N% listened".
+ * [AbsLibraryItem.isFinishedBook], otherwise "N% listened", rounded like iOS
+ * (CarPlayTemplateManager+Audiobooks.swift `audiobookRowDetail`, parity-x75).
  */
 fun progressBadge(item: AbsLibraryItem): String? = when {
     item.isFinishedBook -> "Finished"
-    item.bookProgress > 0.0 -> "${(item.bookProgress * 100).toInt()}% listened"
+    item.bookProgress > 0.0 -> "${(item.bookProgress.coerceAtMost(1.0) * 100).roundToInt()}% listened"
     else -> null
 }
 
