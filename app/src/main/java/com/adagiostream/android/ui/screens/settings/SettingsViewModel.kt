@@ -422,9 +422,18 @@ class SettingsViewModel @Inject constructor(
     private fun exportedChannelName(name: String): String =
         if ("://" in name || '@' in name || hostShape.matches(name.trim())) SHARED_STREAM else name
 
-    /** A group name for the export: By Provider groups are account names ([exportedAccountName]), else [exportedChannelName]. */
-    private fun exportedGroupName(name: String, accounts: List<Account>): String =
-        accounts.firstOrNull { it.name == name }?.let(::exportedAccountName) ?: exportedChannelName(name)
+    /**
+     * A group name for the export: By Provider groups are account names, By Source ones `account — group`
+     * (AccountManager.groupKey), each account name as [exportedAccountName]; else [exportedChannelName]. As iOS
+     * DataExportService.exportedGroupName.
+     */
+    private fun exportedGroupName(name: String, accounts: List<Account>): String {
+        accounts.firstOrNull { it.name == name }?.let { return exportedAccountName(it) }
+        // The longest, as one account's name can start another's.
+        val source = accounts.filter { name.startsWith(it.name + SOURCE_SEPARATOR) }.maxByOrNull { it.name.length }
+            ?: return exportedChannelName(name)
+        return exportedAccountName(source) + SOURCE_SEPARATOR + exportedChannelName(name.drop(source.name.length + SOURCE_SEPARATOR.length))
+    }
 
     /** A favourite for the export: its channel's name and its account's [exportedAccountName], never an ID or address. */
     private fun exportedFavoriteOf(entry: String, channels: Map<String, Channel>, accounts: Map<String, Account>): JsonObject {
@@ -692,6 +701,7 @@ internal fun stationSearch(groups: List<ChannelGroup>, query: String): List<Chan
 
 /** What the export calls a channel whose name is an address, as a share with no host is named (defaultStreamName). */
 private const val SHARED_STREAM = "Shared Stream"
+private const val SOURCE_SEPARATOR = " \u2014 "
 
 /** A name shaped like a host, IPs included: `example.tv`, `10.0.0.5:8000` (63ba). */
 private val hostShape = Regex("""^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?$""", RegexOption.IGNORE_CASE)

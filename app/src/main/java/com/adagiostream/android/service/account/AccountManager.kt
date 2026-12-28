@@ -1827,23 +1827,22 @@ class AccountManager @Inject constructor(
         } else {
             _channels.value
         }
-        val filteredGrouped = when (groupingMode) {
-            ChannelGroupingMode.ALL_GROUPS -> visible.groupBy { it.group }
-            ChannelGroupingMode.BY_PROVIDER -> visible.groupBy { it.accountName ?: "Unknown" }
-            ChannelGroupingMode.BY_SOURCE -> visible.groupBy {
-                when {
-                    it.xtreamStreamId != null -> "Xtream Codes"
-                    else -> "M3U"
-                }
-            }
-        }
+        val filteredGrouped = visible.groupBy { groupKey(it, it.accountName) }
 
         val providerGroups = filteredGrouped.map { (name, channels) -> ChannelGroup(name, sortChannels(channels)) }
         _groups.value = orderGroups(providerGroups)
 
-        val custom = customChannels().map { it.copy(isFavorite = favoriteKey(it) in _favoriteKeys.value) }.groupBy { it.group }
+        // As on iOS, a custom channel's provider is its playlist (CustomPlaylistEntry.asChannel).
+        val custom = customPlaylistManager.playlists.value.flatMap { playlist ->
+            playlist.groups.flatMap { group ->
+                group.entries.map { entry ->
+                    val channel = entry.asChannel(group.name)
+                    groupKey(channel, playlist.name) to channel.copy(isFavorite = favoriteKey(channel) in _favoriteKeys.value)
+                }
+            }
+        }.groupBy({ it.first }, { it.second })
         _groupChannelCounts.value = allGrouped.mapValues { (_, channels) -> channels.size }
-        _customGroupChannelCounts.value = custom.mapValues { (_, channels) -> channels.size }
+        _customGroupChannelCounts.value = customChannels().groupingBy { it.group }.eachCount()
         // As on iOS: a custom-only group is ordered like any other (favourites, then the group
         // sort; playlist order after the provider's in account order). Only a hidden group's
         // custom part goes after everything, in playlist order.
@@ -1855,6 +1854,13 @@ class AccountManager @Inject constructor(
                 custom[group.name]?.let { group.copy(channels = sortChannels(group.channels + it)) } ?: group
             } + customOnly,
         ) + hiddenParts
+    }
+
+    /** The list group of a channel, as iOS `Channel.providerGroupKey` / `sourceGroupKey`. */
+    private fun groupKey(channel: Channel, provider: String?): String = when (groupingMode) {
+        ChannelGroupingMode.ALL_GROUPS -> channel.group
+        ChannelGroupingMode.BY_PROVIDER -> provider ?: "Unknown Provider"
+        ChannelGroupingMode.BY_SOURCE -> "${provider ?: "Unknown"} \u2014 ${channel.group}"
     }
 
     /** Favourite groups first in their saved order, then the rest by the group sort (stable). */
