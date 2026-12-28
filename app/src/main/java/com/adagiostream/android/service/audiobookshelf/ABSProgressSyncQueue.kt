@@ -603,8 +603,13 @@ class ABSProgressSyncQueue(
             // whichever run saved it (beads_adagio-buy2, parity-4vw). A session sync is stamped with the server's clock,
             // so this app's own older one landing late looks newer (kpl5): one this app sent this run doesn't count.
             // A failed read throws, as [hasItem] does: the flush stops and every place is kept.
-            val (batch, older) = done.groupBy { it.libraryItemId to it.episodeId }.map { (_, places) -> places.max() }
+            val (checked, older) = done.groupBy { it.libraryItemId to it.episodeId }.map { (_, places) -> places.max() }
                 .partition { place -> api.getProgress(place.libraryItemId, place.episodeId)?.newerThan(place, account) != true }
+            // A newer place the server took during the checks, from a live sync: an older one must not set it back
+            // (beads_adagio-o5c3, as enqueue checks [sent]).
+            val batch = synchronized(lock) {
+                checked.filterNot { place -> sent[sentKey(place.copy(owner = owner(current(account), place.libraryItemId)))]?.let { place < it } == true }
+            }
             if (batch.isNotEmpty()) {
                 batch.forEach { sending(it, account) }
                 api.batchUpdateProgress(batch)

@@ -11,6 +11,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okio.BufferedSource
+import okio.buffer
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -65,6 +66,9 @@ class TimeShiftBuffer(
 
         /** No connection, an error status or an empty body, before any audio. */
         data object Failed : Event
+
+        /** An Icecast/Shoutcast station's in-band StreamTitle, taken out of the audio (parity-6kw). */
+        data class Title(val text: String) : Event
     }
 
     /**
@@ -242,7 +246,10 @@ class TimeShiftBuffer(
     }
 
     private fun receive(response: Response) {
-        val source = response.body.source()
+        val body = response.body.source()
+        // As iOS: the player gets the audio alone, the titles come to us.
+        val interval = response.header("icy-metaint")?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+        val source = interval?.let { IcyFilter(body, it) { title -> if (!closed) onEvent(Event.Title(title)) }.buffer() } ?: body
         if (identify(source, response.header("Content-Type"))) {
             captureHls(response.request.url, readPlaylist(source))
         } else {
@@ -260,6 +267,7 @@ class TimeShiftBuffer(
             .header("Accept", "*/*")
             .header("Accept-Language", "en_US")
         if (first) request.header("Range", "bytes=0-") // also stops OkHttp from asking for gzip
+        if (first) request.header("Icy-MetaData", "1") // the station's titles, as iOS and libVLC's own http access
         // OkHttp ignores user:pass@ in a URL; libVLC sends it without waiting to be asked.
         if (parsed.username.isNotEmpty()) request.header("Authorization", Credentials.basic(parsed.username, parsed.password))
         val newCall = (if (demux == null) firstClient else client).newCall(request.build())

@@ -294,6 +294,23 @@ class ABSProgressSyncQueueTest {
     }
 
     @Test
+    fun `a newer place synced while the progress is read stops the older queued one (o5c3)`() = runTest {
+        val queue = queue()
+        queue.enqueue(update("book1", 10.0, 1_000), ann)
+        queue.enqueue(update("book2", 20.0, 1_000), ann)
+        val api = server()
+        // The check is held open; a live session sync lands meanwhile.
+        coEvery { api.getProgress("book1", null) } answers {
+            queue.synced(update("book1", 30.0, 9_000), ann)
+            null
+        }
+
+        assertTrue(queue.flush(api, ann))
+        assertEquals(listOf("book2"), sent.map { it.libraryItemId }) // the still-newest one goes
+        assertNull(queue.pendingPosition(ann, "book1"))
+    }
+
+    @Test
     fun `flush of an empty queue is a successful no-op`() = runTest {
         val queue = ABSProgressSyncQueue(queueFile())
         val api = server()

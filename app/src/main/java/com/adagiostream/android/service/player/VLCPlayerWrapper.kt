@@ -62,6 +62,13 @@ class VLCPlayerWrapper(
     /** Why it is paused, shown where an error would be: a book or episode cut off (parity-gyw). Any new state clears it. */
     val pausedMessage: kotlinx.coroutines.flow.StateFlow<String?> = _pausedMessage
 
+    private val _streamTitle = kotlinx.coroutines.flow.MutableStateFlow<StreamTitle?>(null)
+    /**
+     * The song the station sends in its stream, as iOS streamTitle (parity-6kw). Followed only while live: behind
+     * live it is cleared, and every new station starts without one.
+     */
+    val streamTitle: kotlinx.coroutines.flow.StateFlow<StreamTitle?> = _streamTitle
+
     // Every write goes through the setter, so any transition out of a playing state
     // (error, retry pending, pause, stop) folds the listening segment in one place (beads_adagio-5p5).
     private val _playbackState = object {
@@ -1178,7 +1185,27 @@ class VLCPlayerWrapper(
     private fun openDirect(gen: Int, url: String) {
         val media = Media(libVLC, Uri.parse(url))
         applyLiveOptions(media)
+        followTitles(media, gen, Uri.parse(url).lastPathSegment)
         openMedia(gen, media)
+    }
+
+    /** As iOS mediaMetaDataDidChange: the title libVLC finds in [media], e.g. an Icecast station's on the direct path. */
+    private fun followTitles(media: IMedia, gen: Int, fileName: String?) {
+        media.setEventListener { event ->
+            if (event.type != IMedia.Event.MetaChanged) return@setEventListener
+            // Read in the callback, before the hop: by then a newer open may have released the medium.
+            val nowPlaying = media.getMeta(IMedia.Meta.NowPlaying)
+            val metaTitle = media.getMeta(IMedia.Meta.Title)
+            val metaArtist = media.getMeta(IMedia.Meta.Artist)
+            scope.launch {
+                // Another medium since, or behind live: what is on air isn't what is heard (iOS radioDelay).
+                if (gens.isStale || !gens.isLatest(gen) || isBehind) return@launch
+                val title = StreamTitles.fromMeta(nowPlaying, metaTitle, metaArtist, _currentChannel.value?.name, fileName)
+                // On the buffered path the titles come from the capture, and "nothing in the pipe" must not clear them.
+                if (title == null && capture != null) return@launch
+                _streamTitle.value = title
+            }
+        }
     }
 
     private fun handleCapture(buffer: TimeShiftBuffer, event: TimeShiftBuffer.Event, gen: Int, url: String) {
@@ -1195,6 +1222,8 @@ class VLCPlayerWrapper(
                     timeShift == null -> playDirect(event.reason)
                 }
             }
+            // As iOS: followed only while live, not paused or behind.
+            is TimeShiftBuffer.Event.Title -> if (timeShift?.isPaused != true && !isBehind) _streamTitle.value = StreamTitles.split(event.text)
             TimeShiftBuffer.Event.Failed -> {
                 endCapture()
                 isSwitchingChannels = false // the station has been tried: libVLC's Opening says so on the direct path
@@ -1236,6 +1265,7 @@ class VLCPlayerWrapper(
         val media = Media(libVLC, readEnd.fileDescriptor)
         applyLiveOptions(media)
         media.addOption(":demux=${buffer.demux}")
+        followTitles(media, gen, null)
         openMedia(gen, media)
         silentStartJob?.cancel()
         silentStartJob = scope.launch {
@@ -1370,6 +1400,7 @@ class VLCPlayerWrapper(
             return
         }
         val delayMs = TimeShiftPolicy.delayMs(shift.heardAtMs, now)
+        _streamTitle.value = null // titles aren't followed while behind, so this one would go stale (as iOS)
         _playbackState.value = PlaybackState.CatchingUp
         _timeShiftStatus.value = TimeShiftStatus(TimeShiftStatus.Mode.Behind, delayMs)
         _timeShiftEvents.tryEmit(TimeShiftEvent.Resumed(delayMs))
@@ -1585,6 +1616,7 @@ class VLCPlayerWrapper(
     private fun load(channel: Channel) {
         val source = PlaybackSource.Radio(channel)
         startListeningSession(PlaybackContract.resetsListeningTime(_playbackSource.value, source))
+        _streamTitle.value = null // never the last station's song on this one
         _currentChannel.value = channel
         _playbackSource.value = source
     }
@@ -2046,6 +2078,7 @@ class VLCPlayerWrapper(
         hasReceivedPlayingEvent = false
         lastTeardownTime = System.currentTimeMillis()
         _currentChannel.value = null  // Clear before stop so async events are ignored
+        _streamTitle.value = null
         _playbackSource.value = null
         stopPlayer()
         endCapture() // after the stop: this waits for our connection

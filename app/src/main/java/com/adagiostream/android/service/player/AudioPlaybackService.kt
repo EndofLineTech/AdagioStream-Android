@@ -1220,7 +1220,7 @@ class AudioPlaybackService : MediaLibraryService() {
                                     buildBrowsableItem(
                                         "$CUSTOM_PLAYLIST_PREFIX${playlist.id}",
                                         playlist.name,
-                                        "$entryCount streams",
+                                        "$entryCount channels",
                                     )
                                 )
                             }
@@ -1307,7 +1307,7 @@ class AudioPlaybackService : MediaLibraryService() {
                                     buildBrowsableItem(
                                         "$CUSTOM_GROUP_PREFIX${group.id}",
                                         group.name,
-                                        "${group.entries.size} streams",
+                                        "${group.entries.size} channels",
                                     )
                                 } ?: emptyList()
                             }

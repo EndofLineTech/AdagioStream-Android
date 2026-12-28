@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import com.adagiostream.android.service.account.AccountManager
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -109,13 +110,8 @@ fun AddAccountScreen(
     addAccountResult?.let { result ->
         AlertDialog(
             onDismissRequest = { viewModel.dismissResult() },
-            title = { Text("Account Added") },
-            text = {
-                Text(
-                    "Loaded ${result.channelCount} channels in ${result.newGroupCount} new groups. " +
-                        "New groups are hidden by default — enable them in Settings → Groups."
-                )
-            },
+            title = { Text("Account Ready") },
+            text = { Text(accountReadyMessage(result)) },
             confirmButton = {
                 TextButton(onClick = { viewModel.dismissResult() }) {
                     Text("OK")
@@ -705,3 +701,8 @@ internal fun CleartextHttpWarning() {
         )
     }
 }
+
+/** iOS "Account Ready" copy; the path is Android's own (Settings → Manage Groups). */
+internal fun accountReadyMessage(result: AccountManager.AddAccountResult): String =
+    "\"${result.accountName}\" loaded ${result.channelCount} channels in ${result.newGroupCount} groups. " +
+        "New groups start hidden — enable the ones you want in Settings → Manage Groups."

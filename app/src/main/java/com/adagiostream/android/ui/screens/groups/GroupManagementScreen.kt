@@ -57,6 +57,7 @@ fun GroupManagementScreen(
     val groupItems by viewModel.groupItems.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val accountsError by viewModel.accountsError.collectAsStateWithLifecycle()
+    val enabledNames by viewModel.enabledGroupNames.collectAsStateWithLifecycle()
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
@@ -90,6 +91,7 @@ fun GroupManagementScreen(
 
             Button(
                 onClick = { viewModel.setAllEnabled(true) },
+                enabled = enabledNames != null,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text("Enable All")
@@ -99,6 +101,7 @@ fun GroupManagementScreen(
 
             Button(
                 onClick = { viewModel.setAllEnabled(false) },
+                enabled = enabledNames?.isEmpty() != true,
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.error,
@@ -118,7 +121,7 @@ fun GroupManagementScreen(
         val otherGroups = groupItems.filter { !it.isFavorite }
         val lazyListState = rememberLazyListState()
         val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
-            // Map by key, not lazy-list index: the "Favorites" header takes index 0.
+            // Map by key, not lazy-list index: the "Favorite Groups" header takes index 0.
             val fromIndex = favoriteIndexOfKey(favoriteGroups, from.key)
             val toIndex = favoriteIndexOfKey(favoriteGroups, to.key)
             if (fromIndex >= 0 && toIndex >= 0) viewModel.onReorder(fromIndex, toIndex)
@@ -131,7 +134,7 @@ fun GroupManagementScreen(
             if (favoriteGroups.isNotEmpty()) {
                 item(key = "favorites_header") {
                     Text(
-                        text = "Favorites",
+                        text = "Favorite Groups",
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp).semantics { heading() },
                     )

@@ -7,6 +7,7 @@ import com.adagiostream.android.model.EPGEntry
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.service.navidrome.Track
 import com.adagiostream.android.service.player.PlaybackSource
+import com.adagiostream.android.service.player.StreamTitle
 import com.adagiostream.android.service.player.TimeShiftStatus
 import com.adagiostream.android.service.player.VLCPlayerWrapper
 import io.mockk.every
@@ -171,6 +172,7 @@ object TestFixtures {
         playbackSource: StateFlow<PlaybackSource?> = MutableStateFlow(null),
         timeShiftStatus: StateFlow<TimeShiftStatus?> = MutableStateFlow(null),
         pausedMessage: StateFlow<String?> = MutableStateFlow(null),
+        streamTitle: StateFlow<StreamTitle?> = MutableStateFlow(null),
         block: VLCPlayerWrapper.() -> Unit = {},
     ): VLCPlayerWrapper = mockk(relaxed = true) {
         every { this@mockk.playbackState } returns playbackState
@@ -179,6 +181,7 @@ object TestFixtures {
         every { this@mockk.playbackSource } returns playbackSource
         every { this@mockk.timeShiftStatus } returns timeShiftStatus
         every { this@mockk.pausedMessage } returns pausedMessage
+        every { this@mockk.streamTitle } returns streamTitle
         block()
     }
 }

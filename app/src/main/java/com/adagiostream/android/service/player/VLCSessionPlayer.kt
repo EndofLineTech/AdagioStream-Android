@@ -136,6 +136,7 @@ class VLCSessionPlayer(
                 accountManager?.appSettings ?: MutableStateFlow(com.adagiostream.android.model.AppSettings()),
                 // In 5 s steps, so a pause doesn't re-post the notification every second.
                 vlcWrapper.timeShiftStatus.map { it?.coarse }.distinctUntilChanged(),
+                vlcWrapper.streamTitle,
             ) { values ->
                 @Suppress("UNCHECKED_CAST")
                 Triple(values[0] as PlaybackState, values[1] as Channel?, values[6] as TimeShiftStatus?)
@@ -179,10 +180,11 @@ class VLCSessionPlayer(
                         }
                     }
 
-                    // Resolve dynamic artist text: SXM track > ESPN game > EPG program > channel name.
+                    // Resolve dynamic artist text: SXM track > ESPN game > stream title > EPG program > channel name (iOS, parity-6kw).
                     // Behind live it is still what's airing, not what's heard (time-shift spec E19).
                     val trackMeta = accountManager?.trackMetadata?.value?.get(channel.name)
                     val espnGame = espnScoreService?.gamesByChannel?.value?.get(channel.id)
+                    val streamTitle = vlcWrapper.streamTitle.value
                     // beads_adagio-59p.3.3: an in-progress game outranks the SXM
                     // track when the user prefers live scores (default on).
                     val liveGameWins = espnGame?.state == com.adagiostream.android.model.ESPNGameInfo.GameState.LIVE &&
@@ -211,6 +213,11 @@ class VLCSessionPlayer(
                                 displayArtist = espnGame.nowPlayingSubtitle
                                 artworkUri = channel.logoURL?.let(CoverProvider::uriFor)
                             }
+                            streamTitle != null -> {
+                                displayTitle = streamTitle.title
+                                displayArtist = streamTitle.artist ?: channel.name
+                                artworkUri = channel.logoURL?.let(CoverProvider::uriFor)
+                            }
                             epgEntry != null -> {
                                 displayTitle = epgEntry.title
                                 displayArtist = channel.name
@@ -218,7 +225,8 @@ class VLCSessionPlayer(
                             }
                             else -> {
                                 displayTitle = channel.name
-                                displayArtist = channel.group
+                                // iOS: "Loading..." while the station connects, then the group.
+                                displayArtist = if (state is PlaybackState.Buffering) "Loading..." else channel.group
                                 artworkUri = channel.logoURL?.let(CoverProvider::uriFor)
                             }
                         }

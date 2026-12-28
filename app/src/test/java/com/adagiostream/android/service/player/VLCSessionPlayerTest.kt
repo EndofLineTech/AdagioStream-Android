@@ -267,6 +267,26 @@ class VLCSessionPlayerTest {
         assertEquals(true, player.playWhenReady)
     }
 
+    /** parity-7ur: while a station connects with nothing to show, the subtitle says so, as on iOS. */
+    @Test
+    fun `a connecting station's subtitle is Loading, then its group`() {
+        val channel = Channel(id = "a", name = "Jazz FM", streamURL = "http://a", group = "Jazz")
+        val state = MutableStateFlow<PlaybackState>(PlaybackState.Buffering)
+        val wrapper = TestFixtures.vlcWrapper(
+            playbackSource = MutableStateFlow(PlaybackSource.Radio(channel)),
+            playbackState = state,
+            currentChannel = MutableStateFlow<Channel?>(channel),
+            channelList = MutableStateFlow(listOf(channel)),
+        )
+        val player = VLCSessionPlayer(wrapper)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("Loading...", player.mediaMetadata.artist.toString())
+        assertEquals("Jazz FM", player.mediaMetadata.title.toString())
+        state.value = PlaybackState.Playing
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("Jazz", player.mediaMetadata.artist.toString())
+    }
+
     /** parity-gyw: a book cut off is paused, not failed; the car and lock screen say why in the subtitle. */
     @Test
     fun `a paused book's reason is the session subtitle, with no player error`() {
@@ -309,6 +329,43 @@ class VLCSessionPlayerTest {
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals("Late Night Jazz", player.mediaMetadata.title.toString())
         assertEquals("Jazz FM", player.mediaMetadata.artist.toString())
+    }
+
+    /** beads_adagio-ang7 (parity-6kw): as iOS NowPlayingInfo, SiriusXM, then scores, then the stream's own title, then the guide. */
+    @Test
+    fun `the session shows the stream's title over the guide, and SiriusXM over both`() {
+        val channel = Channel(id = "x:7", name = "Jazz FM", streamURL = "http://a", group = "Jazz", xtreamStreamId = 7, accountId = "x")
+        val now = System.currentTimeMillis()
+        val show = EPGEntry("stream:7", "Late Night Jazz", null, now - 60_000, now + 600_000)
+        val tracks = MutableStateFlow<Map<String, TrackMetadata>>(emptyMap())
+        val accounts = mockk<AccountManager>(relaxed = true) {
+            every { epgEntries } returns MutableStateFlow(mapOf(channel.epgKey() to listOf(show)))
+            every { trackMetadata } returns tracks
+            every { appSettings } returns MutableStateFlow(AppSettings())
+        }
+        val streamTitle = MutableStateFlow<StreamTitle?>(StreamTitle("Song", "Artist"))
+        val player = VLCSessionPlayer(
+            TestFixtures.vlcWrapper(
+                playbackSource = MutableStateFlow(PlaybackSource.Radio(channel)),
+                playbackState = MutableStateFlow<PlaybackState>(PlaybackState.Playing),
+                currentChannel = MutableStateFlow<Channel?>(channel),
+                channelList = MutableStateFlow(listOf(channel)),
+                streamTitle = streamTitle,
+            ),
+            accountManager = accounts,
+        )
+        fun shown(): Pair<String, String> {
+            shadowOf(Looper.getMainLooper()).idle()
+            return player.mediaMetadata.title.toString() to player.mediaMetadata.artist.toString()
+        }
+        assertEquals("Song" to "Artist", shown())
+        streamTitle.value = StreamTitle("Show", null)
+        assertEquals("the station stands in for a missing artist", "Show" to "Jazz FM", shown())
+        tracks.value = mapOf(channel.name to TrackMetadata(title = "SXM Song", artist = "SXM Artist"))
+        assertEquals("SXM Song" to "SXM Artist", shown())
+        tracks.value = emptyMap()
+        streamTitle.value = null
+        assertEquals("Late Night Jazz" to "Jazz FM", shown())
     }
 
     /** beads_adagio-b1va: the system logs the session's cover address, and every controller gets it. */

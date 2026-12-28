@@ -97,6 +97,7 @@ fun NowPlayingSheet(
     val timeShift by viewModel.timeShift.collectAsStateWithLifecycle()
     val isTrackLoved by viewModel.isTrackLoved.collectAsStateWithLifecycle()
     val espnGame by viewModel.currentESPNGame.collectAsStateWithLifecycle()
+    val streamTitle by viewModel.streamTitle.collectAsStateWithLifecycle()
     val epgEntries by viewModel.currentEPGEntries.collectAsStateWithLifecycle()
     val isCasting by viewModel.isCasting.collectAsStateWithLifecycle()
     val castDeviceName by viewModel.castDeviceName.collectAsStateWithLifecycle()
@@ -225,6 +226,22 @@ fun NowPlayingSheet(
                     }
                     Text(
                         text = espnGame!!.nowPlayingSubtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            } else if (trackMetadata == null && streamTitle != null) {
+                // As iOS: the stream's own title outranks the guide.
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = streamTitle!!.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    textAlign = TextAlign.Center,
+                )
+                streamTitle!!.artist?.let {
+                    Text(
+                        text = it,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
