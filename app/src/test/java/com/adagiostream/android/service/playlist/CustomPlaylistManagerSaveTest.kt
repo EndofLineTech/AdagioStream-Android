@@ -244,7 +244,7 @@ class CustomPlaylistManagerSaveTest {
         manager.deleteGroup("g", "gone")
         manager.moveGroups(0, 1, "gone")
         manager.removeEntry("e", "g", "gone")
-        manager.moveEntries(0, 1, "g", "gone")
+        manager.orderEntries(listOf("e"), "g", "gone")
         assertNull(manager.saveError.value)
         assertEquals(listOf(old), onDisk)
 

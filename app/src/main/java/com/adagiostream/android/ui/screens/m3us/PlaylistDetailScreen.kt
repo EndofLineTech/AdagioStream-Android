@@ -12,13 +12,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Share
@@ -39,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,11 +60,15 @@ import com.adagiostream.android.model.CustomPlaylistEntry
 import com.adagiostream.android.model.CustomPlaylistGroup
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
 import com.adagiostream.android.ui.components.RetryableAsyncImage
+import com.adagiostream.android.ui.components.reorderActions
 import com.adagiostream.android.ui.screens.accounts.AccountsErrorText
 import com.adagiostream.android.util.UrlSanitizer
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import kotlinx.coroutines.launch
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyListState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -69,6 +78,8 @@ fun PlaylistDetailScreen(
 ) {
     val playlist by viewModel.playlist.collectAsStateWithLifecycle()
     val saveError by viewModel.saveError.collectAsStateWithLifecycle()
+    // A drag is shown from the view model and stored once, on drop (aeie).
+    val groups by viewModel.groups.collectAsStateWithLifecycle()
     val context = LocalContext.current
     // Saveable, so a rotation keeps an open dialog (z1na); groups by id, read from the stored playlist.
     var showAddGroupDialog by rememberSaveable { mutableStateOf(false) }
@@ -87,6 +98,9 @@ fun PlaylistDetailScreen(
     val deleteGroupTarget = currentPlaylist.groups.find { it.id == deleteGroupTargetId }
     // While a dialog that saves is open, its failure shows in it alone (z1na).
     val shownError = saveError.takeIf { !showAddGroupDialog && addEntryToGroup == null && renameGroupTarget == null }
+    val scope = rememberCoroutineScope()
+    val lazyListState = rememberLazyListState()
+    val reorderState = rememberReorderableLazyListState(lazyListState) { from, to -> viewModel.dragEntry(from.key, to.key) }
     // A file with a login goes to another app only after Share here (parity-ycn).
     var showShareLoginsDialog by rememberSaveable { mutableStateOf(false) }
     fun share(m3u: String) {
@@ -142,6 +156,7 @@ fun PlaylistDetailScreen(
             }
         } else {
             LazyColumn(
+                state = lazyListState,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding),
@@ -151,21 +166,34 @@ fun PlaylistDetailScreen(
                         AccountsErrorText(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                     }
                 }
-                for (group in currentPlaylist.groups) {
+                groups.forEachIndexed { groupIndex, group ->
                     item(key = "header_${group.id}") {
+                        // As the playlists on My M3Us: Move Up / Move Down in the group's menu.
+                        fun moveTo(to: Int) { scope.launch { viewModel.moveGroups(groupIndex, to) } }
                         GroupHeader(
                             group = group,
                             onAddEntry = { addEntryToGroupId = group.id },
                             onRename = { renameGroupTargetId = group.id },
                             onDelete = { deleteGroupTargetId = group.id },
+                            onMoveUp = if (groupIndex > 0) { { moveTo(groupIndex - 1) } } else null,
+                            onMoveDown = if (groupIndex < groups.lastIndex) { { moveTo(groupIndex + 1) } } else null,
                         )
                     }
-                    items(group.entries, key = { it.id }) { entry ->
-                        EntryRow(
-                            entry = entry,
-                            onPlay = { viewModel.playEntry(entry) },
-                            onDelete = { viewModel.removeEntry(entry.id, group.id) },
-                        )
+                    itemsIndexed(group.entries, key = { _, e -> e.id }) { index, entry ->
+                        ReorderableItem(reorderState, key = entry.id) {
+                            EntryRow(
+                                entry = entry,
+                                onPlay = { viewModel.playEntry(entry) },
+                                onDelete = { viewModel.removeEntry(entry.id, group.id) },
+                                handle = Modifier.draggableHandle(
+                                    onDragStarted = { viewModel.startDrag() },
+                                    onDragStopped = { viewModel.endDrag(group.id) },
+                                ),
+                                modifier = Modifier.reorderActions(index, group.entries.lastIndex, { _, to ->
+                                    viewModel.moveEntry(entry.id, to, group.id)
+                                }),
+                            )
+                        }
                     }
                 }
             }
@@ -249,6 +277,8 @@ private fun GroupHeader(
     onAddEntry: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
+    onMoveUp: (() -> Unit)?,
+    onMoveDown: (() -> Unit)?,
 ) {
     var showMenu by remember { mutableStateOf(false) }
 
@@ -281,6 +311,20 @@ private fun GroupHeader(
                     text = { Text("Rename") },
                     onClick = { showMenu = false; onRename() },
                 )
+                if (onMoveUp != null) {
+                    DropdownMenuItem(
+                        text = { Text("Move Up") },
+                        onClick = { showMenu = false; onMoveUp() },
+                        leadingIcon = { Icon(Icons.Default.KeyboardArrowUp, contentDescription = null) },
+                    )
+                }
+                if (onMoveDown != null) {
+                    DropdownMenuItem(
+                        text = { Text("Move Down") },
+                        onClick = { showMenu = false; onMoveDown() },
+                        leadingIcon = { Icon(Icons.Default.KeyboardArrowDown, contentDescription = null) },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text("Delete Group") },
                     onClick = { showMenu = false; onDelete() },
@@ -295,10 +339,13 @@ private fun EntryRow(
     entry: CustomPlaylistEntry,
     onPlay: () -> Unit,
     onDelete: () -> Unit,
+    /** Drags the row; TalkBack gets Move Up / Move Down on the row ([modifier]) instead. */
+    handle: Modifier,
+    modifier: Modifier,
 ) {
     Card(
         onClick = onPlay,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 2.dp),
     ) {
@@ -308,6 +355,9 @@ private fun EntryRow(
                 .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            IconButton(onClick = {}, modifier = handle.clearAndSetSemantics { }) {
+                Icon(Icons.Default.DragHandle, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             if (entry.logoURL != null) {
                 RetryableAsyncImage(
                     model = entry.logoURL,
