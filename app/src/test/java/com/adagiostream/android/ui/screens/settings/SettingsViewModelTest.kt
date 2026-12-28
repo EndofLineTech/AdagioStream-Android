@@ -623,6 +623,30 @@ class SettingsViewModelTest {
         }
     }
 
+    /** parity-0l4 (a3ev): an account that is off is not loaded; its favourite is exported by its stored name and account. */
+    @Test
+    fun `a favourite of an account that is off is exported by its stored name`() = runTest {
+        every { persistenceService.loadSettingsSync() } returns AppSettings()
+        coEvery { persistenceService.loadForExport() } returns StoredForExport(
+            emptyList(), emptyList(), AppSettings(),
+            favorites = listOf("b:7\nbob.sesame.cdn.example\nhash2\n7\nOff Air"),
+        )
+        val tv = com.adagiostream.android.model.AccountType.XtreamCodes("http://bob.sesame.cdn.example", "fan", "made-up-pw")
+        every { accountManager.accounts } returns MutableStateFlow(
+            listOf(com.adagiostream.android.model.Account("b", "Kitchen TV", tv, isEnabled = false)),
+        )
+        every { accountManager.channelsOfEveryAccount } returns emptyList()
+        val vm = createViewModel()
+        advanceUntilIdle()
+
+        vm.exportMyData()
+        advanceUntilIdle()
+
+        val json = requireNotNull(vm.exportJson.value)
+        assertEquals(listOf("Off Air" to "Kitchen TV"), favoritesOf(json))
+        assertFalse(json.contains("b:7"))
+    }
+
     /** beads_adagio-lqf4: also those of accounts that are off or failed to load; never a login or host of their address. */
     @Test
     fun `the export lists the stored favourites, not those in memory, without logins`() = runTest {

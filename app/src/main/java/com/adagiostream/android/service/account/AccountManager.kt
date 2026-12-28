@@ -1354,7 +1354,12 @@ class AccountManager @Inject constructor(
     }
 
     /** [channel], or the channel it is a copy of, for its [favoriteKey] [key]. */
-    private fun keyChannel(channel: Channel, key: String) = if (channel.id == key) channel else rawProviderChannels.find { it.id == key }
+    private fun keyChannel(channel: Channel, key: String) = if (channel.id == key) channel else
+        rawProviderChannels.find { it.id == key }
+            // parity-0l4: its account is off, so not loaded; the copy, with that channel's name and address, stands in.
+            // ponytail: a copy renamed by the user gives a finder with its own name; matched again only by that name.
+            ?: key.substringBefore(':').takeIf { id -> _accounts.value.any { it.id == id } }
+                ?.let { channel.copy(id = key, accountId = it) }
 
     /**
      * The favourites without [channel]'s ([key]), and without what would bring it back: an entry of an account that
