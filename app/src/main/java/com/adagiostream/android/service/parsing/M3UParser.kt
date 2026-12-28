@@ -61,6 +61,7 @@ class M3UParser(private val client: OkHttpClient) {
         val seenIds = HashSet<String>()
         val seenLegacyIds = HashSet<String>()
         var pendingExtInf: String? = null
+        var pendingGroup: String? = null
 
         reader.lineSequence().forEach { rawLine ->
             val line = rawLine.trim()
@@ -71,6 +72,11 @@ class M3UParser(private val client: OkHttpClient) {
                 line.startsWith("#EXTINF:") -> {
                     // A new EXTINF replaces any previously unmatched EXTINF
                     pendingExtInf = line
+                    pendingGroup = null
+                }
+                line.startsWith("#EXTGRP:") -> {
+                    // c56r: as iOS, the group when the EXTINF has no group-title
+                    if (pendingExtInf != null) pendingGroup = line.removePrefix("#EXTGRP:").trim()
                 }
                 line.startsWith("#") -> {
                     // Other comment / directive lines (e.g. #EXTM3U, #EXTVLCOPT) — ignore
@@ -78,7 +84,7 @@ class M3UParser(private val client: OkHttpClient) {
                 else -> {
                     val infoLine = pendingExtInf
                     if (infoLine != null) {
-                        parseExtInf(infoLine, line)?.let { ch ->
+                        parseExtInf(infoLine, line, pendingGroup)?.let { ch ->
                             // beads_adagio-hid: a repeated tvg-id (or name+URL) would give two
                             // channels one id. The first keeps it (favorites/last-played saved
                             // under it still resolve); later ones get "<id>#2", "#3"…
@@ -100,23 +106,27 @@ class M3UParser(private val client: OkHttpClient) {
     private fun unique(id: String, seen: HashSet<String>): String =
         if (seen.add(id)) id else generateSequence(2) { it + 1 }.map { "$id#$it" }.first(seen::add)
 
-    private fun parseExtInf(line: String, streamUrl: String): Channel? {
-        if (!UrlSanitizer.isHttpUrl(streamUrl)) return null
-        val name = extractDisplayName(line) ?: return null
+    private fun parseExtInf(line: String, streamUrl: String, extGrp: String?): Channel? {
+        // c56r: rtsp/rtmp/mms too, as iOS; libVLC plays them, as it does for shared streams
+        if (!UrlSanitizer.isSharableStreamUrl(streamUrl)) return null
         val tvgId = extractAttribute(line, "tvg-id")
         val tvgName = extractAttribute(line, "tvg-name")
         val tvgLogo = extractAttribute(line, "tvg-logo")
-        val groupTitle = extractAttribute(line, "group-title") ?: "Uncategorized"
+        val groupTitle = extractAttribute(line, "group-title")?.ifBlank { null } ?: extGrp
 
+        // c56r: shown name as iOS: text after the last comma, else tvg-name, else "Unknown Channel".
+        val comma = line.lastIndexOf(',')
+        val name = if (comma >= 0) line.substring(comma + 1).trim() else tvgName?.ifEmpty { null } ?: "Unknown Channel"
+        // The ID keeps tvg-name first (as iOS idName), so saved IDs do not change.
         val channelName = tvgName?.ifBlank { null } ?: name
         val guideId = tvgId?.ifBlank { null }
         return Channel(
             id = guideId ?: channelId(channelName, streamUrl),
             legacyId = if (guideId == null) legacyId(channelName, streamUrl) else null,
-            name = channelName,
+            name = name,
             streamURL = streamUrl,
             logoURL = tvgLogo?.ifBlank { null }?.takeIf { UrlSanitizer.isHttpUrl(it) },
-            group = groupTitle.ifBlank { "Uncategorized" },
+            group = groupTitle?.ifBlank { null } ?: "Uncategorized",
             epgChannelID = tvgId?.ifBlank { null },
         )
     }
@@ -124,12 +134,5 @@ class M3UParser(private val client: OkHttpClient) {
     private fun extractAttribute(line: String, attr: String): String? {
         val pattern = Regex("""$attr="([^"]*)"""")
         return pattern.find(line)?.groupValues?.get(1)
-    }
-
-    private fun extractDisplayName(line: String): String? {
-        val commaIndex = line.lastIndexOf(',')
-        if (commaIndex == -1) return null
-        val name = line.substring(commaIndex + 1).trim()
-        return name.ifEmpty { null }
     }
 }
