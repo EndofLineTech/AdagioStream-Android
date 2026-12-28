@@ -112,7 +112,7 @@ class CustomGroupMergeTest {
     fun `Live shows one group per name, sorted together, with favourites marked`() = runBlocking {
         val groups = live(manager())
         assertEquals(
-            listOf("News" to listOf("Alpha", "Beta", "Gamma"), "Sport" to listOf("Goal"), "Mine" to listOf("Own 1", "Own 2")),
+            listOf("Mine" to listOf("Own 1", "Own 2"), "News" to listOf("Alpha", "Beta", "Gamma"), "Sport" to listOf("Goal")),
             groups.map { g -> g.name to g.channels.map { it.name } },
         )
         assertEquals(listOf("Beta"), groups.flatMap { it.channels }.filter { it.isFavorite }.map { it.name })
@@ -136,9 +136,9 @@ class CustomGroupMergeTest {
         assertEquals(listOf("Mine" to 2, "News" to 2, "Sport" to 1), items.map { it.name to it.channelCount })
 
         manager.toggleGroupEnabled("News")
-        assertGroups(manager, "Sport" to listOf("Goal"), "News" to listOf("Beta"), "Mine" to listOf("Own 1", "Own 2"))
+        assertGroups(manager, "Mine" to listOf("Own 1", "Own 2"), "Sport" to listOf("Goal"), "News" to listOf("Beta"))
         manager.toggleGroupEnabled("News")
-        assertEquals(listOf("News", "Sport", "Mine"), live(manager).map { it.name })
+        assertEquals(listOf("Mine", "News", "Sport"), live(manager).map { it.name })
     }
 
     // beads_adagio-hma, PO decision parity-t68.49: hiding hides only the provider's channels, so a custom-only group has no Hide.
@@ -154,16 +154,16 @@ class CustomGroupMergeTest {
         assertEquals(true, items.first { it.name == "Mine" }.isEnabled) // shown, and nothing can hide it
         groups.toggleEnabled("Mine")
         groups.setAllEnabled(false) // Disable All
-        assertGroups(manager, "News" to listOf("Beta"), "Mine" to listOf("Own 1", "Own 2"))
+        assertGroups(manager, "Mine" to listOf("Own 1", "Own 2"), "News" to listOf("Beta"))
         groups.setAllEnabled(true)
 
         val live = mainDispatcherRule.track(ChannelsViewModel(manager, mockk(relaxed = true), custom, persistence))
         withTimeout(10_000) { live.filteredGroups.first { it.isNotEmpty() } }
-        assertEquals(listOf("News" to true, "Sport" to true, "Mine" to false), live.filteredGroups.value.map { it.name to live.canHideGroup(it.name) })
+        assertEquals(listOf("Mine" to false, "News" to true, "Sport" to true), live.filteredGroups.value.map { it.name to live.canHideGroup(it.name) })
         live.hideGroup("Mine")
         manager.toggleGroupEnabled("News") // only its custom channel is left, which Hide can't hide
         assertEquals(false, live.canHideGroup("News"))
-        assertGroups(manager, "Sport" to listOf("Goal"), "News" to listOf("Beta"), "Mine" to listOf("Own 1", "Own 2"))
+        assertGroups(manager, "Mine" to listOf("Own 1", "Own 2"), "Sport" to listOf("Goal"), "News" to listOf("Beta"))
     }
 
     /** Live and the Guide show exactly [expected], in this order, with each name once. */
@@ -181,7 +181,7 @@ class CustomGroupMergeTest {
     fun `a custom group stays when the provider group was already hidden`() = runBlocking {
         savedGroups("Sport")
         val manager = manager()
-        val expected = arrayOf("Sport" to listOf("Goal"), "News" to listOf("Beta"), "Mine" to listOf("Own 1", "Own 2"))
+        val expected = arrayOf("Mine" to listOf("Own 1", "Own 2"), "Sport" to listOf("Goal"), "News" to listOf("Beta"))
         assertGroups(manager, *expected)
         manager.loadAllChannels()
         assertGroups(manager, *expected)
