@@ -51,7 +51,7 @@ class CustomPlaylistReorderTest {
 
     @Test
     fun `moving entries keeps their order after a restart, with the same ids and channels`() = runTest {
-        seeded().moveEntries(0, 2, a.id, playlist.id).await()
+        seeded().orderEntries(listOf(a.entries[1].id, a.entries[2].id, a.entries[0].id), a.id, playlist.id).await()
 
         val reread = reread().playlists.value.single()
         assertEquals(listOf(a.entries[1], a.entries[2], a.entries[0]), reread.groups[0].entries)
@@ -62,26 +62,41 @@ class CustomPlaylistReorderTest {
     fun `the export lists groups and entries in the new order`() = runTest {
         val manager = seeded()
         manager.moveGroups(1, 0, playlist.id).await()
-        manager.moveEntries(2, 0, a.id, playlist.id).await()
+        manager.orderEntries(listOf(a.entries[2].id, a.entries[0].id, a.entries[1].id), a.id, playlist.id).await()
 
         val names = manager.exportAsM3U(playlist.id).lines().filter { it.startsWith("#EXTINF") }.map { it.substringAfterLast(',') }
         assertEquals(listOf("E4", "E3", "E1", "E2"), names)
     }
 
     @Test
-    fun `a move past either end, or to the same place, stores nothing and is not an error`() = runTest {
+    fun `a group move past either end, to the same place, or the same entry order stores nothing and is not an error`() = runTest {
         val manager = seeded()
-        val before = manager.playlists.value
+        // The groups: a timestamp written in the same millisecond as its default is read back as a new one.
+        val before = manager.playlists.value.single().groups
 
         manager.moveGroups(0, 3, playlist.id).await()
         manager.moveGroups(-1, 0, playlist.id).await()
         manager.moveGroups(1, 1, playlist.id).await()
-        manager.moveEntries(0, 3, a.id, playlist.id).await()
-        manager.moveEntries(0, 0, a.id, playlist.id).await()
-        manager.moveEntries(0, 1, "gone", playlist.id).await()
+        manager.orderEntries(a.entries.map { it.id }, a.id, playlist.id).await()
+        manager.orderEntries(listOf(a.entries[1].id), "gone", playlist.id).await()
 
         assertNull(manager.saveError.value)
-        assertEquals(before, manager.playlists.value)
-        assertEquals(before, reread().playlists.value)
+        assertEquals(before, manager.playlists.value.single().groups)
+        assertEquals(before, reread().playlists.value.single().groups)
+    }
+
+    @Test
+    fun `an entry order from before a change stored meanwhile loses and brings back nothing`() = runTest {
+        val manager = seeded()
+        val (e1, e2, e3) = a.entries
+        // The order dragged, from the list as it was: then, before it is stored, E2 is removed and E5 added.
+        val dragged = listOf(e3.id, e2.id, e1.id)
+        manager.removeEntry(e2.id, a.id, playlist.id) // changes run in call order
+        val e5 = entry(5)
+        manager.addEntry(e5, a.id, playlist.id).await()
+
+        manager.orderEntries(dragged, a.id, playlist.id).await()
+
+        assertEquals(listOf(e3, e1, e5), reread().playlists.value.single().groups[0].entries)
     }
 }

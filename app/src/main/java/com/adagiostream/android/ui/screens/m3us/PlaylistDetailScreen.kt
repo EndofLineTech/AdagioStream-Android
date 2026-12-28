@@ -78,6 +78,8 @@ fun PlaylistDetailScreen(
 ) {
     val playlist by viewModel.playlist.collectAsStateWithLifecycle()
     val saveError by viewModel.saveError.collectAsStateWithLifecycle()
+    // A drag is shown from the view model and stored once, on drop (aeie).
+    val groups by viewModel.groups.collectAsStateWithLifecycle()
     val context = LocalContext.current
     // Saveable, so a rotation keeps an open dialog (z1na); groups by id, read from the stored playlist.
     var showAddGroupDialog by rememberSaveable { mutableStateOf(false) }
@@ -96,22 +98,9 @@ fun PlaylistDetailScreen(
     val deleteGroupTarget = currentPlaylist.groups.find { it.id == deleteGroupTargetId }
     // While a dialog that saves is open, its failure shows in it alone (z1na).
     val shownError = saveError.takeIf { !showAddGroupDialog && addEntryToGroup == null && renameGroupTarget == null }
-    // Shown at once while a drag stores each step, as Favorites; put back if a step could not be stored (aeie).
-    var groups by remember(currentPlaylist.groups) { mutableStateOf(currentPlaylist.groups) }
     val scope = rememberCoroutineScope()
-    fun moveEntry(groupId: String, from: Int, to: Int) {
-        groups = groups.map { g ->
-            if (g.id == groupId) g.copy(entries = g.entries.toMutableList().apply { add(to, removeAt(from)) }) else g
-        }
-        scope.launch { if (viewModel.moveEntries(from, to, groupId) != null) viewModel.playlist.value?.let { groups = it.groups } }
-    }
     val lazyListState = rememberLazyListState()
-    // Entries move within their own group only, as on iOS.
-    val reorderState = rememberReorderableLazyListState(lazyListState) { from, to ->
-        val group = groups.find { g -> g.entries.any { it.id == from.key } } ?: return@rememberReorderableLazyListState
-        val toIndex = group.entries.indexOfFirst { it.id == to.key }
-        if (toIndex >= 0) moveEntry(group.id, group.entries.indexOfFirst { it.id == from.key }, toIndex)
-    }
+    val reorderState = rememberReorderableLazyListState(lazyListState) { from, to -> viewModel.dragEntry(from.key, to.key) }
     // A file with a login goes to another app only after Share here (parity-ycn).
     var showShareLoginsDialog by rememberSaveable { mutableStateOf(false) }
     fun share(m3u: String) {
@@ -196,9 +185,12 @@ fun PlaylistDetailScreen(
                                 entry = entry,
                                 onPlay = { viewModel.playEntry(entry) },
                                 onDelete = { viewModel.removeEntry(entry.id, group.id) },
-                                handle = Modifier.draggableHandle(),
-                                modifier = Modifier.reorderActions(index, group.entries.lastIndex, { from, to ->
-                                    moveEntry(group.id, from, to)
+                                handle = Modifier.draggableHandle(
+                                    onDragStarted = { viewModel.startDrag() },
+                                    onDragStopped = { viewModel.endDrag(group.id) },
+                                ),
+                                modifier = Modifier.reorderActions(index, group.entries.lastIndex, { _, to ->
+                                    viewModel.moveEntry(entry.id, to, group.id)
                                 }),
                             )
                         }

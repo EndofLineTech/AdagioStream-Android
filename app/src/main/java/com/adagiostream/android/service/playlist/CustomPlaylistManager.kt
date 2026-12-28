@@ -239,12 +239,19 @@ class CustomPlaylistManager @Inject constructor(
         }
     }
 
-    /** As iOS moveEntries: within one group, keeping each entry as it is. Out of range, or no such group: nothing. */
-    fun moveEntries(fromIndex: Int, toIndex: Int, groupId: String, playlistId: String): Deferred<String?> =
+    /**
+     * Puts the group's entries in the order of [ids], as iOS moveEntries does in one step (aeie). By ID, so a change
+     * stored meanwhile is kept: an entry not in [ids] (added since) goes last, an ID no longer there is ignored, and
+     * nothing is dropped. Each entry stays as it is. Same order, or no such group: nothing is stored.
+     */
+    fun orderEntries(ids: List<String>, groupId: String, playlistId: String): Deferred<String?> =
         mutatePlaylist(playlistId) { playlist ->
             val gi = playlist.groups.indexOfFirst { it.id == groupId }
             val group = playlist.groups.getOrNull(gi) ?: return@mutatePlaylist playlist
-            val entries = group.entries.moved(fromIndex, toIndex) ?: return@mutatePlaylist playlist
+            val rank = ids.withIndex().associate { (i, id) -> id to i }
+            // Stable, so entries not in [ids] keep their order among themselves.
+            val entries = group.entries.sortedBy { rank[it.id] ?: Int.MAX_VALUE }
+            if (entries == group.entries) return@mutatePlaylist playlist
             playlist.copy(groups = playlist.groups.toMutableList().apply { this[gi] = group.copy(entries = entries) })
         }
 
