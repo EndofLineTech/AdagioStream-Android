@@ -150,6 +150,17 @@ class CustomOnlyGroupOrderTest {
         assertEquals(listOf("Alpha", "Zed"), group.channels.map { it.name })
     }
 
+    /** As iOS (localizedCaseInsensitiveCompare): the alphabetical channel sort ignores case. */
+    @Test
+    fun `the alphabetical channel sort ignores case`() = runBlocking {
+        playlists.value = listOf(
+            CustomPlaylist(name = "Case", groups = listOf(CustomPlaylistGroup(name = "Mine", entries = listOf(entry("Zee TV"), entry("movies"))))),
+        )
+        storedSettings = AppSettings(sortMode = SortMode.ALPHABETICAL)
+        val group = launchApp().groupsWithCustom.value.single { it.name == "Mine" }
+        assertEquals(listOf("movies", "Zee TV"), group.channels.map { it.name })
+    }
+
     @Test
     fun `a hidden group's custom part stays last even when starred`() = runBlocking {
         storedSettings = AppSettings(
