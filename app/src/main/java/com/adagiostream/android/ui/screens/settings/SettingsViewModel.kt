@@ -482,7 +482,6 @@ class SettingsViewModel @Inject constructor(
                         enabledGroups = saved.enabledGroups?.filterNot { it.startsWith('\u0000') }?.let(::groups)?.toSet(),
                         favoriteGroupOrder = groups(saved.favoriteGroupOrder).distinct(),
                         sxmChannelGroups = saved.sxmChannelGroups?.let(::groups)?.toSet(),
-                        expandedGroups = emptySet(),
                         // Q1 (beads_adagio-fgnl, as iOS #98): an old M3U ID that could not be moved is left out.
                         startupStreamID = saved.startupStreamID?.takeUnless(::isOldM3UId),
                         carResumeStation = saved.carResumeStation?.takeUnless { isOldM3UId(it.id) }

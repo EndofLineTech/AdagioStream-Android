@@ -37,8 +37,9 @@ class AppSettingsTest {
         assertEquals(true, defaults.saveAudioWhenPaused)
         assertEquals(AppearanceMode.SYSTEM, defaults.appearanceMode)
         assertEquals(TextSizeMode.M, defaults.textSizeMode)
-        assertEquals(SortMode.ALPHABETICAL, defaults.sortMode)
-        assertEquals(SortMode.ALPHABETICAL, defaults.groupSortMode)
+        // parity-74c: a new install starts in provider order, as iOS AppSettings.
+        assertEquals(SortMode.ACCOUNT_ORDER, defaults.sortMode)
+        assertEquals(SortMode.ACCOUNT_ORDER, defaults.groupSortMode)
         assertEquals(AutoSourceOrder.STREAMING_FIRST, defaults.autoSourceOrder)
     }
 
@@ -56,22 +57,11 @@ class AppSettingsTest {
         assertEquals(false, json.decodeFromString<AppSettings>("{}").offlineMode)
     }
 
+    /** parity-uua: open groups are no longer stored. An old file with them still reads. */
     @Test
-    fun `expandedGroups defaults empty and survives a JSON round-trip`() {
+    fun `settings with stored open groups still decode`() {
         val json = Json { ignoreUnknownKeys = true }
-        assertTrue(AppSettings().expandedGroups.isEmpty())
-
-        // Includes the NUL-sentinel Favorites key alongside a real group named
-        // "Favorites" — both must survive serialization as distinct entries.
-        val keys = setOf("\u0000favorites", "Favorites", "Rock")
-        val decoded = json.decodeFromString<AppSettings>(
-            json.encodeToString(AppSettings.serializer(), AppSettings(expandedGroups = keys)),
-        )
-        assertEquals(keys, decoded.expandedGroups)
-
-        // Settings blobs written before beads_adagio-59p.4.1 have no
-        // expandedGroups key — must decode to empty (all collapsed).
-        assertTrue(json.decodeFromString<AppSettings>("{}").expandedGroups.isEmpty())
+        assertTrue(json.decodeFromString<AppSettings>("""{"expandedGroups":["Rock"],"debugLoggingEnabled":true}""").debugLoggingEnabled)
     }
 
     @Test

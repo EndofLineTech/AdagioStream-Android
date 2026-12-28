@@ -886,7 +886,6 @@ class SettingsViewModelTest {
             carResumeStation = CarResumeStation("c1", "10.0.0.5:8000"),
             startupStreamID = "a:1",
             favoriteGroupOrder = listOf("radio.example.net", "example.tv", "News", "radio.example.net \u2014 News"),
-            expandedGroups = setOf("radio.example.net", "\u0000favorites"),
             enabledGroups = setOf("radio.example.net", "News"),
             sxmChannelGroups = setOf("example.tv", "SiriusXM"),
         )
@@ -932,7 +931,7 @@ class SettingsViewModelTest {
     @Test
     fun `a change writes only that setting`() = runTest {
         var stored = AppSettings(
-            enabledGroups = setOf("News"), favoriteGroupOrder = listOf("News"), expandedGroups = setOf("News"),
+            enabledGroups = setOf("News"), favoriteGroupOrder = listOf("News"),
             appearanceMode = AppearanceMode.DARK, shuffleEnabled = true,
         )
         coEvery { persistenceService.updateSettings(any()) } answers {

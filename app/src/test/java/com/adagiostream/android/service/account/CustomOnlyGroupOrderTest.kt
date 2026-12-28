@@ -170,4 +170,41 @@ class CustomOnlyGroupOrderTest {
         )
         assertEquals(listOf("D", "Z Mine", "C Mine", "B"), launchApp().order())
     }
+
+    /**
+     * parity-efn: names compare in the device language's order, as iOS. A-Z is localizedCaseInsensitiveCompare
+     * ("Télé" between "Tango" and "Zulu", "Channel 10" before "Channel 2"); Natural is localizedStandardCompare
+     * ("Channel 2" before "Channel 10"). The sort prefix is still skipped.
+     */
+    @Test
+    fun `channel sorts follow the device language`() = runBlocking {
+        val names = listOf("Zulu", "Télé", "Radio: Channel 2", "Tango", "Channel 10", "éclair", "Echo")
+        playlists.value = listOf(
+            CustomPlaylist(name = "L", groups = listOf(CustomPlaylistGroup(name = "Mine", entries = names.map(::entry)))),
+        )
+        val expected = mapOf(
+            SortMode.ALPHABETICAL to listOf("Channel 10", "Radio: Channel 2", "Echo", "éclair", "Tango", "Télé", "Zulu"),
+            SortMode.NATURAL to listOf("Radio: Channel 2", "Channel 10", "Echo", "éclair", "Tango", "Télé", "Zulu"),
+        )
+        for ((mode, order) in expected) {
+            storedSettings = AppSettings(sortMode = mode)
+            assertEquals("$mode", order, launchApp().groupsWithCustom.value.single { it.name == "Mine" }.channels.map { it.name })
+        }
+    }
+
+    @Test
+    fun `group sorts follow the device language`() = runBlocking {
+        val names = listOf("Zulu", "Télé", "Group 2", "Tango", "Group 10")
+        playlists.value = listOf(
+            CustomPlaylist(name = "L", groups = names.map { CustomPlaylistGroup(name = it, entries = listOf(entry(it))) }),
+        )
+        val expected = mapOf(
+            SortMode.ALPHABETICAL to listOf("B", "D", "Group 10", "Group 2", "Tango", "Télé", "Zulu"),
+            SortMode.NATURAL to listOf("B", "D", "Group 2", "Group 10", "Tango", "Télé", "Zulu"),
+        )
+        for ((mode, order) in expected) {
+            storedSettings = AppSettings(groupSortMode = mode)
+            assertEquals("$mode", order, launchApp().order())
+        }
+    }
 }

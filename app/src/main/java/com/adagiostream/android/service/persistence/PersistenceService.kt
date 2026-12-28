@@ -10,6 +10,7 @@ import com.adagiostream.android.util.UrlSanitizer
 import com.adagiostream.android.model.AppSettings
 import com.adagiostream.android.model.CustomPlaylist
 import com.adagiostream.android.model.LovedTrack
+import com.adagiostream.android.model.SortMode
 import com.adagiostream.android.service.download.downloadRoots
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -642,11 +643,17 @@ class PersistenceService(
                     // Read, but broken for good: go on with defaults. The next save keeps a copy of the file.
                     return SettingsLoadResult.ExistingInstallWithoutSettings(standIn())
                 }
-                if ("sxmChannelGroups" in json.parseToJsonElement(raw).jsonObject) {
-                    SettingsLoadResult.Loaded(decoded)
+                val keys = json.parseToJsonElement(raw).jsonObject
+                // parity-74c: settings are saved with every field, so a missing sort was A-Z, the default then.
+                val kept = decoded.copy(
+                    sortMode = if ("sortMode" in keys) decoded.sortMode else SortMode.ALPHABETICAL,
+                    groupSortMode = if ("groupSortMode" in keys) decoded.groupSortMode else SortMode.ALPHABETICAL,
+                )
+                if ("sxmChannelGroups" in keys) {
+                    SettingsLoadResult.Loaded(kept)
                 } else {
                     // Existing settings predate explicit group selection.
-                    SettingsLoadResult.MigrationUninitialized(decoded.copy(sxmChannelGroups = null))
+                    SettingsLoadResult.MigrationUninitialized(kept.copy(sxmChannelGroups = null))
                 }
             } else {
                 val existingInstall = isUpgradeInstall() || listOf(
@@ -657,9 +664,12 @@ class PersistenceService(
                     lastPlayedFile,
                     customPlaylistsFile,
                 ).any { it.exists() }
-                val initial = AppSettings(
-                    sxmChannelGroups = if (existingInstall) null else emptySet(),
-                )
+                val initial = if (existingInstall) {
+                    // It sorted A-Z before; only a new install starts in provider order (parity-74c).
+                    AppSettings(sxmChannelGroups = null, sortMode = SortMode.ALPHABETICAL, groupSortMode = SortMode.ALPHABETICAL)
+                } else {
+                    AppSettings(sxmChannelGroups = emptySet())
+                }
                 // Persist install classification before account/setup writes can
                 // make a fresh install look like an upgrade on the next launch.
                 writeSafely(settingsFile, json.encodeToString(initial).toByteArray())

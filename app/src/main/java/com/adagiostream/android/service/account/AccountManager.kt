@@ -3,6 +3,8 @@ package com.adagiostream.android.service.account
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AppSettings
+import com.adagiostream.android.model.nameOrder
+import com.adagiostream.android.model.naturalNameOrder
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.epgFor
 import com.adagiostream.android.model.epgKey
@@ -466,9 +468,9 @@ class AccountManager @Inject constructor(
     val favoriteKeys: StateFlow<Set<String>> = _favoriteKeys.asStateFlow()
     var sortPrefixes: List<String> = listOf("Radio: ", "TV: ")
         private set
-    var sortMode: SortMode = SortMode.ALPHABETICAL
+    var sortMode: SortMode = SortMode.ACCOUNT_ORDER
         private set
-    var groupSortMode: SortMode = SortMode.ALPHABETICAL
+    var groupSortMode: SortMode = SortMode.ACCOUNT_ORDER
         private set
     var groupingMode: ChannelGroupingMode = ChannelGroupingMode.ALL_GROUPS
         private set
@@ -561,8 +563,9 @@ class AccountManager @Inject constructor(
         favoriteGroupOrder = mutableListOf()
         _favoriteGroupNames.value = emptyList()
         sortPrefixes = listOf("Radio: ", "TV: ")
-        sortMode = SortMode.ALPHABETICAL
-        groupSortMode = SortMode.ALPHABETICAL
+        // As iOS Delete All: a new install's sort (parity-74c).
+        sortMode = SortMode.ACCOUNT_ORDER
+        groupSortMode = SortMode.ACCOUNT_ORDER
         groupingMode = ChannelGroupingMode.ALL_GROUPS
         channelAccountCount = 0
         channelLoadErrors = emptyList()
@@ -1912,10 +1915,8 @@ class AccountManager @Inject constructor(
     private fun orderGroups(groups: List<ChannelGroup>): List<ChannelGroup> {
         val sorted = when (groupSortMode) {
             SortMode.ACCOUNT_ORDER -> groups
-            SortMode.NATURAL -> groups.sortedWith(
-                Comparator { a, b -> naturalCompare(a.name.lowercase(), b.name.lowercase()) },
-            )
-            SortMode.ALPHABETICAL -> groups.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+            SortMode.NATURAL -> groups.sortedWith(compareBy(naturalNameOrder()) { it.name })
+            SortMode.ALPHABETICAL -> groups.sortedWith(compareBy(nameOrder()) { it.name })
         }
         val (favorites, rest) = sorted.partition { it.name in favoriteGroupOrder }
         return favorites.sortedBy { favoriteGroupOrder.indexOf(it.name) } + rest
@@ -1923,10 +1924,8 @@ class AccountManager @Inject constructor(
 
     private fun sortChannels(channels: List<Channel>): List<Channel> = when (sortMode) {
         SortMode.ACCOUNT_ORDER -> channels
-        SortMode.NATURAL -> channels.sortedWith(
-            Comparator { a, b -> naturalCompare(strippedName(a.name), strippedName(b.name)) },
-        )
-        SortMode.ALPHABETICAL -> channels.sortedBy { strippedName(it.name) }
+        SortMode.NATURAL -> channels.sortedWith(compareBy(naturalNameOrder()) { strippedName(it.name) })
+        SortMode.ALPHABETICAL -> channels.sortedWith(compareBy(nameOrder()) { strippedName(it.name) })
     }
 
     private fun customChannels(): List<Channel> = rawCustomChannels(customPlaylistManager.playlists.value)
@@ -2010,42 +2009,7 @@ class AccountManager @Inject constructor(
                 break
             }
         }
-        return result.lowercase()
-    }
-
-    private fun naturalCompare(a: String, b: String): Int {
-        val chunksA = naturalChunks(a)
-        val chunksB = naturalChunks(b)
-        for (i in 0 until minOf(chunksA.size, chunksB.size)) {
-            val ca = chunksA[i]
-            val cb = chunksB[i]
-            val numA = ca.toBigIntegerOrNull()
-            val numB = cb.toBigIntegerOrNull()
-            val cmp = if (numA != null && numB != null) {
-                numA.compareTo(numB)
-            } else {
-                ca.compareTo(cb)
-            }
-            if (cmp != 0) return cmp
-        }
-        return chunksA.size - chunksB.size
-    }
-
-    private fun naturalChunks(s: String): List<String> {
-        val chunks = mutableListOf<String>()
-        val current = StringBuilder()
-        var inDigit = false
-        for (c in s) {
-            val isDigit = c.isDigit()
-            if (current.isNotEmpty() && isDigit != inDigit) {
-                chunks.add(current.toString())
-                current.clear()
-            }
-            current.append(c)
-            inDigit = isDigit
-        }
-        if (current.isNotEmpty()) chunks.add(current.toString())
-        return chunks
+        return result
     }
 
     /**

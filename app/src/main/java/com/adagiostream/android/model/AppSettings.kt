@@ -11,6 +11,7 @@ import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import java.text.Collator
 
 @Serializable
 data class AppSettings(
@@ -23,8 +24,9 @@ data class AppSettings(
     val saveAudioWhenPaused: Boolean = true,
     val appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
     val textSizeMode: TextSizeMode = TextSizeMode.M,
-    val sortMode: SortMode = SortMode.ALPHABETICAL,
-    val groupSortMode: SortMode = SortMode.ALPHABETICAL,
+    /** Provider order on a new install, as iOS (parity-74c). Settings saved without one read as A-Z: see PersistenceService. */
+    val sortMode: SortMode = SortMode.ACCOUNT_ORDER,
+    val groupSortMode: SortMode = SortMode.ACCOUNT_ORDER,
     val sortPrefixes: List<String> = listOf("Radio: ", "TV: "),
     val debugLoggingEnabled: Boolean = false,
     val startupStreamID: String? = null,
@@ -71,14 +73,6 @@ data class AppSettings(
      * is shown once to everyone — PO-accepted per beads_adagio-15x.4.
      */
     val hasSeenTabReorgTip: Boolean = false,
-    /**
-     * Expand-keys of channel-list groups the user has opened (beads_adagio-59p.4.1,
-     * iOS parity: `ProviderManager.expandedGroups` — persisted here so it survives
-     * restart). Empty = everything collapsed, which is the fresh-install default.
-     * The Favorites section uses the NUL-prefixed sentinel key
-     * (`"\u0000favorites"`) so a real M3U group named "Favorites" can't collide.
-     */
-    val expandedGroups: Set<String> = emptySet(),
     /**
      * Which third-party API supplies SiriusXM now-playing metadata
      * (beads_adagio-59p.3.1, iOS parity: `SXMMetadataSource`). Defaults to
@@ -210,6 +204,31 @@ enum class SortMode(val displayName: String) {
     ACCOUNT_ORDER("Account Order"),
     NATURAL("Natural"),
     ALPHABETICAL("A-Z"),
+}
+
+/** As iOS `localizedCaseInsensitiveCompare` (parity-efn): the device language's order, case ignored, "é" next to "e". */
+fun nameOrder(): Comparator<String> {
+    val collator = Collator.getInstance().apply { strength = Collator.SECONDARY }
+    return Comparator { a, b -> collator.compare(a, b) }
+}
+
+private val digitRuns = Regex("\\d+|\\D+")
+
+/** As iOS `localizedStandardCompare`: [nameOrder], with runs of digits compared as numbers ("2" before "10"). */
+fun naturalNameOrder(): Comparator<String> {
+    val text = nameOrder()
+    fun chunks(s: String) = digitRuns.findAll(s).map { it.value }.toList()
+    return Comparator { a, b ->
+        val ca = chunks(a)
+        val cb = chunks(b)
+        for (i in 0 until minOf(ca.size, cb.size)) {
+            val na = ca[i].toBigIntegerOrNull()
+            val nb = cb[i].toBigIntegerOrNull()
+            val cmp = if (na != null && nb != null) na.compareTo(nb) else text.compare(ca[i], cb[i])
+            if (cmp != 0) return@Comparator cmp
+        }
+        ca.size - cb.size
+    }
 }
 
 @Serializable
