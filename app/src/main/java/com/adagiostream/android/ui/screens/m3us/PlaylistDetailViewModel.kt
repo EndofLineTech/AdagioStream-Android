@@ -72,7 +72,8 @@ class PlaylistDetailViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), playlist.value?.groups.orEmpty())
 
     init {
-        viewModelScope.launch { playlistManager.playlists.collect { if (!dragging) dragged.value = null } }
+        // [playlist], not the manager's list: cleared once what is shown holds the stored order, so it doesn't flash back.
+        viewModelScope.launch { playlist.collect { if (!dragging) dragged.value = null } }
     }
 
     fun startDrag() {
@@ -99,9 +100,12 @@ class PlaylistDetailViewModel @Inject constructor(
             dragged.value = null
             return
         }
+        val before = playlistManager.playlists.value
         viewModelScope.launch {
-            // Once stored, the playlists update clears the drag (init), so the new order shows without a jump back.
-            if (playlistManager.orderEntries(ids, groupId, playlistId).await() != null) dragged.value = null
+            val error = playlistManager.orderEntries(ids, groupId, playlistId).await()
+            // Stored: the update clears the drag (init). Failed, or nothing stored (the group deleted meanwhile): no
+            // update comes, so clear it here. Either way not a drag started since.
+            if (!dragging && (error != null || playlistManager.playlists.value === before)) dragged.value = null
         }
     }
 

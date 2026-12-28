@@ -98,4 +98,17 @@ class PlaylistDetailDragTest {
         assertEquals("Renamed", stored.name)
         assertEquals(listOf("E2", "E1", "E3"), stored.entries.map { it.name })
     }
+
+    @Test
+    fun `a drop in a group deleted during the drag shows the stored groups`() = runTest {
+        val (vm, manager) = viewModel()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.groups.collect {} }
+
+        vm.startDrag()
+        vm.dragEntry(e[0].id, e[1].id)
+        manager.deleteGroup(group.id, playlist.id)
+        vm.endDrag(group.id)
+
+        assertEquals(emptyList<CustomPlaylistGroup>(), vm.groups.value)
+    }
 }

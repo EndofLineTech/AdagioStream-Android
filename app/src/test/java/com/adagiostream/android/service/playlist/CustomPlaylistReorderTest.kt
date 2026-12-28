@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -71,8 +72,7 @@ class CustomPlaylistReorderTest {
     @Test
     fun `a group move past either end, to the same place, or the same entry order stores nothing and is not an error`() = runTest {
         val manager = seeded()
-        // The groups: a timestamp written in the same millisecond as its default is read back as a new one.
-        val before = manager.playlists.value.single().groups
+        val before = manager.playlists.value
 
         manager.moveGroups(0, 3, playlist.id).await()
         manager.moveGroups(-1, 0, playlist.id).await()
@@ -81,8 +81,9 @@ class CustomPlaylistReorderTest {
         manager.orderEntries(listOf(a.entries[1].id), "gone", playlist.id).await()
 
         assertNull(manager.saveError.value)
-        assertEquals(before, manager.playlists.value.single().groups)
-        assertEquals(before, reread().playlists.value.single().groups)
+        assertSame(before, manager.playlists.value)
+        // The groups: a timestamp written in the same millisecond as its default is read back as a new one.
+        assertEquals(before.single().groups, reread().playlists.value.single().groups)
     }
 
     @Test
