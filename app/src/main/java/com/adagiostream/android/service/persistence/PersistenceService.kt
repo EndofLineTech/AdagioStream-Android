@@ -684,8 +684,16 @@ class PersistenceService(
         }
     }
 
-    /** For settings that exist but can't be used. Setup was done, or at least begun: never start with it again. */
-    private fun standIn() = AppSettings(sxmChannelGroups = null, setupCompleted = settingsFile.exists())
+    /**
+     * For settings that exist but can't be used. Setup was done, or at least begun: never start with it again.
+     * An existing install, so it keeps the A-Z it had (parity-74c).
+     */
+    private fun standIn() = AppSettings(
+        sxmChannelGroups = null,
+        setupCompleted = settingsFile.exists(),
+        sortMode = SortMode.ALPHABETICAL,
+        groupSortMode = SortMode.ALPHABETICAL,
+    )
 
     fun loadSettingsSync(): AppSettings = loadSettingsResultSync().settings ?: standIn()
 

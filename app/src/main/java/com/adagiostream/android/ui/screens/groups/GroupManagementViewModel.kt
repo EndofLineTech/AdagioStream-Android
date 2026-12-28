@@ -1,6 +1,6 @@
 package com.adagiostream.android.ui.screens.groups
 
-import com.adagiostream.android.model.nameOrder
+import com.adagiostream.android.model.sortedByName
 import com.adagiostream.android.util.moveWithin
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -58,7 +58,7 @@ class GroupManagementViewModel @Inject constructor(
         fun matches(name: String) = query.isBlank() || name.contains(query, ignoreCase = true)
         // iOS: favourites in their saved order (new ones last), then the rest alphabetically.
         favoriteNames.filter { it in allGroups && matches(it) }.map(::item) +
-            allGroups.filter { it !in favoriteNames && matches(it) }.sortedWith(nameOrder()).map(::item)
+            allGroups.filter { it !in favoriteNames && matches(it) }.sortedByName { it }.map(::item)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     fun updateSearchQuery(query: String) {

@@ -3,8 +3,7 @@ package com.adagiostream.android.service.account
 import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.model.AppSettings
-import com.adagiostream.android.model.nameOrder
-import com.adagiostream.android.model.naturalNameOrder
+import com.adagiostream.android.model.sortedByName
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.epgFor
 import com.adagiostream.android.model.epgKey
@@ -726,7 +725,9 @@ class AccountManager @Inject constructor(
         }
         scope.launch {
             val settingsResult = persistenceService.loadSettingsResult()
-            val settings = settingsResult.settings ?: AppSettings(sxmChannelGroups = null)
+            // Not read, so an existing install: it keeps the A-Z it had (parity-74c).
+            val settings = settingsResult.settings
+                ?: AppSettings(sxmChannelGroups = null, sortMode = SortMode.ALPHABETICAL, groupSortMode = SortMode.ALPHABETICAL)
             groupSettingsUnread = settingsResult is SettingsLoadResult.Failure
             settingsReadyForMigration = settingsResult !is SettingsLoadResult.Failure
             if (!settingsReadyForMigration) {
@@ -1915,8 +1916,8 @@ class AccountManager @Inject constructor(
     private fun orderGroups(groups: List<ChannelGroup>): List<ChannelGroup> {
         val sorted = when (groupSortMode) {
             SortMode.ACCOUNT_ORDER -> groups
-            SortMode.NATURAL -> groups.sortedWith(compareBy(naturalNameOrder()) { it.name })
-            SortMode.ALPHABETICAL -> groups.sortedWith(compareBy(nameOrder()) { it.name })
+            SortMode.NATURAL -> groups.sortedByName(natural = true) { it.name }
+            SortMode.ALPHABETICAL -> groups.sortedByName { it.name }
         }
         val (favorites, rest) = sorted.partition { it.name in favoriteGroupOrder }
         return favorites.sortedBy { favoriteGroupOrder.indexOf(it.name) } + rest
@@ -1924,8 +1925,8 @@ class AccountManager @Inject constructor(
 
     private fun sortChannels(channels: List<Channel>): List<Channel> = when (sortMode) {
         SortMode.ACCOUNT_ORDER -> channels
-        SortMode.NATURAL -> channels.sortedWith(compareBy(naturalNameOrder()) { strippedName(it.name) })
-        SortMode.ALPHABETICAL -> channels.sortedWith(compareBy(nameOrder()) { strippedName(it.name) })
+        SortMode.NATURAL -> channels.sortedByName(natural = true) { strippedName(it.name) }
+        SortMode.ALPHABETICAL -> channels.sortedByName { strippedName(it.name) }
     }
 
     private fun customChannels(): List<Channel> = rawCustomChannels(customPlaylistManager.playlists.value)
@@ -2005,7 +2006,7 @@ class AccountManager @Inject constructor(
         var result = name
         for (prefix in sortPrefixes) {
             if (result.startsWith(prefix, ignoreCase = true)) {
-                result = result.removePrefix(prefix)
+                result = result.substring(prefix.length)
                 break
             }
         }

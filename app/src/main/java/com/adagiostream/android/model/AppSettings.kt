@@ -11,6 +11,8 @@ import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import java.math.BigInteger
+import java.text.CollationKey
 import java.text.Collator
 
 @Serializable
@@ -206,29 +208,31 @@ enum class SortMode(val displayName: String) {
     ALPHABETICAL("A-Z"),
 }
 
-/** As iOS `localizedCaseInsensitiveCompare` (parity-efn): the device language's order, case ignored, "é" next to "e". */
-fun nameOrder(): Comparator<String> {
+/**
+ * Sorted by [name] in the device language's order, case ignored, "é" next to "e" (parity-efn): as iOS
+ * `localizedCaseInsensitiveCompare`, or with [natural] `localizedStandardCompare`, where runs of digits compare as
+ * numbers ("2" before "10"). Stable. Each name is keyed once, not on every compare: lists run to 10k+ channels.
+ */
+fun <T> List<T>.sortedByName(natural: Boolean = false, name: (T) -> String): List<T> {
     val collator = Collator.getInstance().apply { strength = Collator.SECONDARY }
-    return Comparator { a, b -> collator.compare(a, b) }
+    if (!natural) return map { it to collator.getCollationKey(name(it)) }.sortedBy { it.second }.map { it.first }
+    val keyed = map { item ->
+        item to digitRuns.findAll(name(item)).map { NameChunk(it.value.toBigIntegerOrNull(), collator.getCollationKey(it.value)) }.toList()
+    }
+    return keyed.sortedWith { (_, a), (_, b) ->
+        for (i in 0 until minOf(a.size, b.size)) {
+            val cmp = a[i].compareTo(b[i])
+            if (cmp != 0) return@sortedWith cmp
+        }
+        a.size - b.size
+    }.map { it.first }
 }
 
 private val digitRuns = Regex("\\d+|\\D+")
 
-/** As iOS `localizedStandardCompare`: [nameOrder], with runs of digits compared as numbers ("2" before "10"). */
-fun naturalNameOrder(): Comparator<String> {
-    val text = nameOrder()
-    fun chunks(s: String) = digitRuns.findAll(s).map { it.value }.toList()
-    return Comparator { a, b ->
-        val ca = chunks(a)
-        val cb = chunks(b)
-        for (i in 0 until minOf(ca.size, cb.size)) {
-            val na = ca[i].toBigIntegerOrNull()
-            val nb = cb[i].toBigIntegerOrNull()
-            val cmp = if (na != null && nb != null) na.compareTo(nb) else text.compare(ca[i], cb[i])
-            if (cmp != 0) return@Comparator cmp
-        }
-        ca.size - cb.size
-    }
+private class NameChunk(val number: BigInteger?, val text: CollationKey) : Comparable<NameChunk> {
+    override fun compareTo(other: NameChunk): Int =
+        if (number != null && other.number != null) number.compareTo(other.number) else text.compareTo(other.text)
 }
 
 @Serializable

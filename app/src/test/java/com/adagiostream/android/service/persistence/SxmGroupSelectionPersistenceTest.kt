@@ -226,4 +226,12 @@ class SxmGroupSelectionPersistenceTest {
         assertEquals(SortMode.ALPHABETICAL, settings.sortMode)
         assertEquals(SortMode.ALPHABETICAL, settings.groupSortMode)
     }
+
+    @Test
+    fun `settings that can't be used keep A-Z`() {
+        settingsFile.writeText("not json")
+        val settings = PersistenceService(context, json, isUpgradeInstall = { false }).loadSettingsSync()
+        assertEquals(SortMode.ALPHABETICAL, settings.sortMode)
+        assertEquals(SortMode.ALPHABETICAL, settings.groupSortMode)
+    }
 }
