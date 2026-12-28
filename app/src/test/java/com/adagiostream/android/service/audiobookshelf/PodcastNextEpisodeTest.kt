@@ -202,11 +202,19 @@ class PodcastNextEpisodeTest {
     }
 
     @Test
-    fun `near-complete progress counts as finished during selection`() = runTest {
+    fun `within 10 s of the end counts as finished during selection`() = runTest {
         val next = selectNextEpisode(context(), "jan", PodcastEpisodeEndBehavior.NEXT_UNPLAYED) { id ->
-            if (id == "feb") AbsMediaProgress(progress = 0.995, isFinished = false) else null
+            if (id == "feb") AbsMediaProgress(progress = 0.999, currentTime = 3596.4, isFinished = false) else null
         }
         assertEquals("mar", next?.id)
+    }
+
+    @Test
+    fun `30 s from the end of a 60-min episode is not skipped`() = runTest {
+        val next = selectNextEpisode(context(), "jan", PodcastEpisodeEndBehavior.NEXT_UNPLAYED) { id ->
+            if (id == "feb") AbsMediaProgress(progress = 3570.0 / 3600.0, currentTime = 3570.0, isFinished = false) else null
+        }
+        assertEquals("feb", next?.id)
     }
 
     @Test

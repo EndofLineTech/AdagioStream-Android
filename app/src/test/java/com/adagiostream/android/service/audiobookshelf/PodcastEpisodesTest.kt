@@ -18,8 +18,12 @@ class PodcastEpisodesTest {
     private fun episode(id: String, pubDate: String? = null) =
         AbsEpisode(id = id, title = "Episode $id", pubDate = pubDate)
 
-    private fun progress(fraction: Double? = null, finished: Boolean? = null) =
-        AbsMediaProgress(progress = fraction, isFinished = finished)
+    private fun progress(fraction: Double? = null, finished: Boolean? = null, currentTime: Double? = null) =
+        AbsMediaProgress(progress = fraction, isFinished = finished, currentTime = currentTime)
+
+    /** A record [left] seconds from the end of a [length]-second item. */
+    private fun left(left: Double, length: Double = 3600.0) =
+        progress(fraction = (length - left) / length, currentTime = length - left)
 
     // -------------------------------------------------------------------------
     // parsePubDate
@@ -131,10 +135,14 @@ class PodcastEpisodesTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun `finished epsilon boundary`() {
-        assertTrue(isFinishedProgress(progress(fraction = 0.99)))
+    fun `finished is the flag or within 10 s of the end, not a percentage`() {
+        assertFalse(isFinishedProgress(left(30.0))) // 60-min episode, 30 s left: 99.2% but not finished
+        assertTrue(isFinishedProgress(left(10.0)))
+        assertTrue(isFinishedProgress(left(2.0)))
+        assertFalse(isFinishedProgress(left(11.0)))
         assertTrue(isFinishedProgress(progress(fraction = 1.0)))
-        assertFalse(isFinishedProgress(progress(fraction = 0.989)))
+        assertFalse(isFinishedProgress(progress(fraction = 0.995))) // no place, no length: not finished
+        assertFalse(isFinishedProgress(progress(fraction = 0.0, currentTime = 0.0)))
         assertTrue(isFinishedProgress(progress(fraction = 0.1, finished = true)))
         assertFalse(isFinishedProgress(progress(fraction = null, finished = false)))
         assertFalse(isFinishedProgress(null)) // never started / 404 → unplayed
@@ -175,7 +183,8 @@ class PodcastEpisodesTest {
         val items = listOf(
             AbsLibraryItem(id = "unstarted", userMediaProgress = progress(fraction = 0.0)),
             AbsLibraryItem(id = "noProgress"),
-            AbsLibraryItem(id = "done", userMediaProgress = progress(fraction = 0.995)),
+            AbsLibraryItem(id = "done", userMediaProgress = left(5.0)),
+            AbsLibraryItem(id = "nearlyDone", userMediaProgress = left(30.0)),
             AbsLibraryItem(id = "flagged", userMediaProgress = progress(fraction = 0.5, finished = true)),
             AbsLibraryItem(id = "reading", userMediaProgress = progress(fraction = 0.5)),
             AbsLibraryItem(id = "show1", recentEpisode = episode("ep1")),
@@ -183,7 +192,7 @@ class PodcastEpisodesTest {
 
         val partition = partitionItemsInProgress(items)
 
-        assertEquals(listOf("reading"), partition.books.map { it.id })
+        assertEquals(listOf("nearlyDone", "reading"), partition.books.map { it.id })
         assertEquals(listOf("ep1"), partition.episodes.map { it.episode.id })
     }
 
@@ -212,7 +221,8 @@ class PodcastEpisodesTest {
             EpisodeProgressState.InProgress(0.5),
             episodeProgressState(progress(fraction = 0.5)),
         )
-        assertEquals(EpisodeProgressState.Finished, episodeProgressState(progress(fraction = 0.99)))
+        assertEquals(EpisodeProgressState.Finished, episodeProgressState(left(5.0)))
+        assertTrue(episodeProgressState(left(30.0)) is EpisodeProgressState.InProgress)
         assertEquals(
             EpisodeProgressState.Finished,
             episodeProgressState(progress(fraction = 0.2, finished = true)),

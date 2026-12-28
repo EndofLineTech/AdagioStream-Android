@@ -333,18 +333,20 @@ class VLCSessionPlayer(
     }
 
     /**
-     * Session state for audiobook playback (beads_adagio-59p.1.5): one media
-     * item — title = book title, artist/subtitle = current chapter (falling
-     * back to the author) — with the WHOLE BOOK's duration and the global
-     * timeline position from the coordinator, plus the active playback speed.
+     * Session state for audiobook / podcast-episode playback (beads_adagio-59p.1.5): one media
+     * item laid out as on iOS (parity-1yf) — title = current chapter (falling back to the book),
+     * artist = author, album = book — with the WHOLE BOOK's duration and the global timeline
+     * position from the coordinator, plus the active playback speed.
      */
     private fun buildAudiobookState(builder: State.Builder, source: PlaybackSource.Audiobook): Boolean {
         val artworkUri = source.coverUrl?.let(CoverProvider::uriFor)
+        val line = vlcWrapper.pausedMessage.value ?: source.author
         val metadata = MediaMetadata.Builder()
-            .setTitle(source.bookTitle)
-            // The car / lock-screen subtitle: why it is paused takes it over, as an error does in the app (parity-gyw).
-            .setArtist(vlcWrapper.pausedMessage.value ?: source.chapterTitle ?: source.author)
-            .setSubtitle(source.chapterTitle)
+            .setTitle(source.chapterTitle ?: source.bookTitle)
+            // The car / lock-screen subtitle: why it is paused takes it over while it shows, then the author
+            // returns (parity-gyw, parity-1yf).
+            .setArtist(line)
+            .setSubtitle(line) // Android Auto's now-playing line: the same as the lock screen's
             .setAlbumTitle(source.bookTitle)
             .setMediaType(MediaMetadata.MEDIA_TYPE_AUDIO_BOOK_CHAPTER)
             .setIsPlayable(true)

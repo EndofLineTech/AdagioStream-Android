@@ -60,7 +60,7 @@ class AudiobookListViewModelTest {
         {"id":"bk2","media":{"metadata":{"title":"Borne"}},
          "userMediaProgress":{"progress":0.4,"isFinished":false}},
         {"id":"bk9","media":{"metadata":{"title":"Done"}},
-         "userMediaProgress":{"progress":0.995,"isFinished":false}},
+         "userMediaProgress":{"progress":0.999,"currentTime":3596.4,"isFinished":false}},
         {"id":"show1","recentEpisode":{"id":"ep1","title":"Episode 1"},
          "userMediaProgress":{"progress":0.5}}]}"""
 
@@ -158,7 +158,7 @@ class AudiobookListViewModelTest {
         viewModel.continueListening.test(timeout = 10.seconds) {
             assertEquals(emptyList<Any>(), awaitItem())
             viewModel.load()
-            // bk9 (>= 0.99) and the podcast episode are filtered out.
+            // bk9 (3.6 s from the end) and the podcast episode are filtered out.
             assertEquals(listOf("bk2"), awaitItem().map { it.id })
             cancelAndIgnoreRemainingEvents()
         }

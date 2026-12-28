@@ -287,10 +287,28 @@ class VLCSessionPlayerTest {
         assertEquals("Jazz", player.mediaMetadata.artist.toString())
     }
 
+    /** parity-1yf: as on iOS, the lock screen shows chapter / author / book; with no chapter the title is the book. */
+    @Test
+    fun `a book's session title is the chapter, artist the author, album the book`() {
+        val source = MutableStateFlow<PlaybackSource?>(PlaybackSource.Audiobook("b", "Book", "Author", "Ch 1", 3600.0, null))
+        val player = VLCSessionPlayer(TestFixtures.vlcWrapper(playbackSource = source, playbackState = MutableStateFlow(PlaybackState.Playing)))
+        fun shown(): List<String?> {
+            shadowOf(Looper.getMainLooper()).idle()
+            val m = player.mediaMetadata
+            return listOf(m.title, m.artist, m.albumTitle).map { it?.toString() }
+        }
+        assertEquals(listOf("Ch 1", "Author", "Book"), shown())
+        source.value = PlaybackSource.Audiobook("b", "Book", "Author", null, 3600.0, null)
+        assertEquals(listOf("Book", "Author", "Book"), shown())
+        // A podcast episode: the episode is the "book", the show the artist (the coordinator fills it so).
+        source.value = PlaybackSource.Audiobook("show", "Episode 1", "The Show", null, 3600.0, null, episodeId = "e1")
+        assertEquals(listOf("Episode 1", "The Show", "Episode 1"), shown())
+    }
+
     /** parity-gyw: a book cut off is paused, not failed; the car and lock screen say why in the subtitle. */
     @Test
     fun `a paused book's reason is the session subtitle, with no player error`() {
-        val book = PlaybackSource.Audiobook("b", "Book", null, "Ch 1", 3600.0, null)
+        val book = PlaybackSource.Audiobook("b", "Book", "Author", "Ch 1", 3600.0, null)
         val message = MutableStateFlow<String?>(null)
         val wrapper = TestFixtures.vlcWrapper(
             playbackSource = MutableStateFlow(book),
@@ -299,10 +317,14 @@ class VLCSessionPlayerTest {
         )
         val player = VLCSessionPlayer(wrapper)
         shadowOf(Looper.getMainLooper()).idle()
-        assertEquals("Ch 1", player.mediaMetadata.artist.toString())
+        assertEquals("Author", player.mediaMetadata.artist.toString())
         message.value = "Lost"
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals("Lost", player.mediaMetadata.artist.toString())
+        assertEquals("Ch 1", player.mediaMetadata.title.toString())
+        message.value = null
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("Author", player.mediaMetadata.artist.toString())
         assertNull(player.playerError)
         assertEquals(Player.STATE_READY, player.playbackState)
         assertEquals(false, player.playWhenReady)
