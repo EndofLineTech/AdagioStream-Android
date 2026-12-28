@@ -136,4 +136,17 @@ class GroupingModeTest {
         storedSettings = settings(ChannelGroupingMode.BY_SOURCE)
         assertEquals(listOf("a \u2014 B" to 2, "a \u2014 D" to 1), launchApp().groupsWithCustom.value.map { it.name to it.channels.size })
     }
+
+    /** parity-c9i: as CarPlay, the car lists real groups with same-name playlist channels in, whatever Live's grouping. */
+    @Test
+    fun `car groups are real groups with playlist channels merged in, in every grouping mode`() = runBlocking {
+        for (mode in ChannelGroupingMode.values()) {
+            storedSettings = settings(mode, enabled = setOf("B", "Z Mine", "C Mine"))
+            assertEquals(
+                "$mode",
+                listOf("B" to listOf("a B", "Extra"), "Z Mine" to listOf("Zed", "Alpha"), "C Mine" to listOf("Solo")),
+                launchApp().carGroups.value.map { g -> g.name to g.channels.map { it.name } },
+            )
+        }
+    }
 }

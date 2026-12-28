@@ -58,7 +58,7 @@ class CarListsTest {
         groups: List<ChannelGroup>,
         channels: List<Channel> = all,
         playlists: List<CustomPlaylist> = emptyList(),
-    ) = carLists(groups, channels, playlists)
+    ) = carLists(groups, channels.filter { it.isFavorite }, playlists)
 
     @Test
     fun `hiding channels refreshes the open list they were in`() {

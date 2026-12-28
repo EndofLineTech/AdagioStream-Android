@@ -51,6 +51,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -348,6 +349,10 @@ class AccountManager @Inject constructor(
     private val _groupsWithCustom = MutableStateFlow<List<ChannelGroup>>(emptyList())
     val groupsWithCustom: StateFlow<List<ChannelGroup>> = _groupsWithCustom.asStateFlow()
 
+    /** parity-c9i: the car's groups, as CarPlay: [groupsWithCustom] by real group, whatever the Live grouping. */
+    private val _carGroups = MutableStateFlow<List<ChannelGroup>>(emptyList())
+    val carGroups: StateFlow<List<ChannelGroup>> = _carGroups.asStateFlow()
+
     /** Provider channels (the ones hiding affects) per [allGroupNames] entry, hidden groups included. */
     private val _groupChannelCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
     val groupChannelCounts: StateFlow<Map<String, Int>> = _groupChannelCounts.asStateFlow()
@@ -534,6 +539,7 @@ class AccountManager @Inject constructor(
         _channels.value = emptyList()
         _groups.value = emptyList()
         _groupsWithCustom.value = emptyList()
+        _carGroups.value = emptyList()
         _groupChannelCounts.value = emptyMap()
         _customGroupChannelCounts.value = emptyMap()
         _loadError.value = null
@@ -1333,7 +1339,13 @@ class AccountManager @Inject constructor(
         rebuildGroups()
     }
 
-    suspend fun toggleFavorite(channel: Channel) = changeSaved("favorites", ::favoritesUnread) {
+    suspend fun toggleFavorite(channel: Channel) {
+        // parity-ex5: as iOS toggleFavorite, a channel that isn't shown keeps its star; hiding only hides.
+        if (channel.accountId != null && !isGroupEnabled(channel.group)) return
+        toggleShownFavorite(channel)
+    }
+
+    private suspend fun toggleShownFavorite(channel: Channel) = changeSaved("favorites", ::favoritesUnread) {
         val key = favoriteKey(channel)
         val updated = when {
             favoriteIds.any { storedKey(it) == key } -> withoutFavorite(channel, key)
@@ -1382,6 +1394,28 @@ class AccountManager @Inject constructor(
             persistenceService.saveFavoriteIds(updated)
             favoriteIds = updated
         }
+    }
+
+    /**
+     * What Favorites lists, on the phone and in the car (iOS `favoriteChannels`): in saved order, a playlist copy for
+     * a favourite not shown, and none of a hidden group (parity-ex5), which stays saved.
+     */
+    val favorites: Flow<List<Channel>> =
+        combine(_channels, customPlaylistManager.playlists, _favoriteKeys, _enabledGroupNames) { channels, playlists, _, _ ->
+            favoriteChannels(channels, playlists)
+        }
+
+    /** [favorites] now. */
+    fun favoriteChannels(): List<Channel> = favoriteChannels(_channels.value, customPlaylistManager.playlists.value)
+
+    private fun favoriteChannels(channels: List<Channel>, playlists: List<CustomPlaylist>): List<Channel> {
+        val keys = _favoriteKeys.value
+        val accountFavs = channels.filter { it.isFavorite && isGroupEnabled(it.group) }
+        val customFavs = playlists.flatMap { playlist ->
+            playlist.groups.flatMap { group -> group.entries.map { it.asChannel(group.name).copy(isFavorite = true) } }
+        }.filter { favoriteKey(it) in keys }
+        // Account channels first, so they win over their copies.
+        return (accountFavs + customFavs).distinctBy(::favoriteKey).sortedBy(::favoriteIndexOf)
     }
 
     fun favoriteIndexOf(channel: Channel): Int {
@@ -1876,29 +1910,37 @@ class AccountManager @Inject constructor(
         } else {
             _channels.value
         }
-        val filteredGrouped = visible.groupBy { groupKey(it, it.accountName) }
+        _groupChannelCounts.value = allGrouped.mapValues { (_, channels) -> channels.size }
+        _customGroupChannelCounts.value = customChannels().groupingBy { it.group }.eachCount()
+        _groups.value = orderGroups(providerGroups(visible, groupingMode))
+        _groupsWithCustom.value = groupsWithCustom(visible, allGrouped.keys, groupingMode)
+        _carGroups.value = if (groupingMode == ChannelGroupingMode.ALL_GROUPS) _groupsWithCustom.value
+            else groupsWithCustom(visible, allGrouped.keys, ChannelGroupingMode.ALL_GROUPS)
+    }
 
-        val providerGroups = filteredGrouped.map { (name, channels) -> ChannelGroup(name, sortChannels(channels)) }
-        _groups.value = orderGroups(providerGroups)
+    private fun providerGroups(visible: List<Channel>, mode: ChannelGroupingMode) =
+        visible.groupBy { groupKey(it, it.accountName, mode) }.map { (name, channels) -> ChannelGroup(name, sortChannels(channels)) }
 
+    /** [visible] provider channels in [mode]'s groups, with the custom playlist channels; [realGroups]: hidden ones too. */
+    private fun groupsWithCustom(visible: List<Channel>, realGroups: Set<String>, mode: ChannelGroupingMode): List<ChannelGroup> {
+        val providerGroups = providerGroups(visible, mode)
+        val providerNames = providerGroups.mapTo(HashSet()) { it.name }
         // As on iOS, a custom channel's provider is its playlist (CustomPlaylistEntry.asChannel).
         val custom = customPlaylistManager.playlists.value.flatMap { playlist ->
             playlist.groups.flatMap { group ->
                 group.entries.map { entry ->
                     val channel = entry.asChannel(group.name)
-                    groupKey(channel, playlist.name) to channel.copy(isFavorite = favoriteKey(channel) in _favoriteKeys.value)
+                    groupKey(channel, playlist.name, mode) to channel.copy(isFavorite = favoriteKey(channel) in _favoriteKeys.value)
                 }
             }
         }.groupBy({ it.first }, { it.second })
-        _groupChannelCounts.value = allGrouped.mapValues { (_, channels) -> channels.size }
-        _customGroupChannelCounts.value = customChannels().groupingBy { it.group }.eachCount()
         // As on iOS: a custom-only group is ordered like any other (favourites, then the group
         // sort; playlist order after the provider's in account order). Only a hidden group's
         // custom part goes after everything, in playlist order.
-        val (hiddenParts, customOnly) = (custom - filteredGrouped.keys)
+        val (hiddenParts, customOnly) = (custom - providerNames)
             .map { (name, channels) -> ChannelGroup(name, sortChannels(channels)) }
-            .partition { groupingMode == ChannelGroupingMode.ALL_GROUPS && it.name in allGrouped }
-        _groupsWithCustom.value = orderGroups(
+            .partition { mode == ChannelGroupingMode.ALL_GROUPS && it.name in realGroups }
+        return orderGroups(
             providerGroups.map { group ->
                 custom[group.name]?.let { group.copy(channels = sortChannels(group.channels + it)) } ?: group
             } + customOnly,
@@ -1906,7 +1948,7 @@ class AccountManager @Inject constructor(
     }
 
     /** The list group of a channel, as iOS `Channel.providerGroupKey` / `sourceGroupKey`. */
-    private fun groupKey(channel: Channel, provider: String?): String = when (groupingMode) {
+    private fun groupKey(channel: Channel, provider: String?, mode: ChannelGroupingMode = groupingMode): String = when (mode) {
         ChannelGroupingMode.ALL_GROUPS -> channel.group
         ChannelGroupingMode.BY_PROVIDER -> provider ?: "Unknown Provider"
         ChannelGroupingMode.BY_SOURCE -> "${provider ?: "Unknown"} \u2014 ${channel.group}"

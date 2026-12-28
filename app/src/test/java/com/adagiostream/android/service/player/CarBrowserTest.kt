@@ -66,7 +66,8 @@ class CarBrowserTest {
         musicPlaybackCoordinator = music
         accountManager = mockk(relaxed = true) {
         every { channelId(any()) } answers { firstArg() } // fgnl: no migration here
-            every { groups } returns MutableStateFlow(listOf(ChannelGroup("Account A", accountA), ChannelGroup("Account B", listOf(rock))))
+            every { carGroups } returns MutableStateFlow(listOf(ChannelGroup("Account A", accountA), ChannelGroup("Account B", listOf(rock))))
+            every { favoriteChannels() } answers { channels.value.filter { it.isFavorite } }
             every { channels } returns MutableStateFlow(listOf(jazz, news, rock))
             every { lovedTracks } returns MutableStateFlow(emptyList())
             every { trackMetadata } returns MutableStateFlow(emptyMap())
@@ -238,7 +239,7 @@ class CarBrowserTest {
     fun `no address in the car's lists has a login`() {
         val secretLogo = jazz.copy(logoURL = "http://h/live/me/secret/1.png", streamURL = "http://h/live/me/secret/1.ts")
         every { service.accountManager.channels } returns MutableStateFlow(listOf(secretLogo))
-        every { service.accountManager.groups } returns MutableStateFlow(listOf(ChannelGroup("Account A", listOf(secretLogo))))
+        every { service.accountManager.carGroups } returns MutableStateFlow(listOf(ChannelGroup("Account A", listOf(secretLogo))))
         every { service.accountManager.lovedTracks } returns
             MutableStateFlow(listOf(LovedTrack("A", "T", albumArtURL = "http://h/a.png?token=secret", channelName = "C")))
         coEvery { service.musicLibraryRepository.cachedTracksForAlbum("al") } returns songs.map { it.copy(coverArt = it.id) }

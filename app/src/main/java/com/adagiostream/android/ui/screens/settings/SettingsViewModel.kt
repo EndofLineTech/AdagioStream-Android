@@ -108,16 +108,17 @@ class SettingsViewModel @Inject constructor(
     val sxmChannelGroups = accountManager.sxmChannelGroups
     val sxmSelectionSaveError = accountManager.sxmSelectionSaveError
 
-    val favoritesCount: StateFlow<Int> = accountManager.channels
-        .map { channels -> channels.count { it.isFavorite } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     val bitrateKbps: StateFlow<Float> = vlcPlayerWrapper.bitrateKbps
     val playbackState: StateFlow<PlaybackState> = vlcPlayerWrapper.playbackState
 
-    val favoriteChannels: StateFlow<List<Channel>> = accountManager.channels
-        .map { channels -> channels.filter { it.isFavorite } }
+    /** As iOS (Accounts & Channels, startup stream): the Favorites list, so hidden groups' favourites are left out (parity-ex5). */
+    val favoriteChannels: StateFlow<List<Channel>> = accountManager.favorites
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val favoritesCount: StateFlow<Int> = favoriteChannels
+        .map { it.size }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     private val _debugLogSize = MutableStateFlow(DebugLogger.logFileSize())
     val debugLogSize: StateFlow<String> = _debugLogSize.asStateFlow()
