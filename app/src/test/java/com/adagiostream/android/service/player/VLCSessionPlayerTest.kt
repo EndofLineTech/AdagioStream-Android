@@ -267,6 +267,26 @@ class VLCSessionPlayerTest {
         assertEquals(true, player.playWhenReady)
     }
 
+    /** parity-7ur: while a station connects with nothing to show, the subtitle says so, as on iOS. */
+    @Test
+    fun `a connecting station's subtitle is Loading, then its group`() {
+        val channel = Channel(id = "a", name = "Jazz FM", streamURL = "http://a", group = "Jazz")
+        val state = MutableStateFlow<PlaybackState>(PlaybackState.Buffering)
+        val wrapper = TestFixtures.vlcWrapper(
+            playbackSource = MutableStateFlow(PlaybackSource.Radio(channel)),
+            playbackState = state,
+            currentChannel = MutableStateFlow<Channel?>(channel),
+            channelList = MutableStateFlow(listOf(channel)),
+        )
+        val player = VLCSessionPlayer(wrapper)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("Loading...", player.mediaMetadata.artist.toString())
+        assertEquals("Jazz FM", player.mediaMetadata.title.toString())
+        state.value = PlaybackState.Playing
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("Jazz", player.mediaMetadata.artist.toString())
+    }
+
     /** parity-gyw: a book cut off is paused, not failed; the car and lock screen say why in the subtitle. */
     @Test
     fun `a paused book's reason is the session subtitle, with no player error`() {

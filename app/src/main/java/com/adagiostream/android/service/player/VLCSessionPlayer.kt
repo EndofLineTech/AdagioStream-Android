@@ -218,7 +218,8 @@ class VLCSessionPlayer(
                             }
                             else -> {
                                 displayTitle = channel.name
-                                displayArtist = channel.group
+                                // iOS: "Loading..." while the station connects, then the group.
+                                displayArtist = if (state is PlaybackState.Buffering) "Loading..." else channel.group
                                 artworkUri = channel.logoURL?.let(CoverProvider::uriFor)
                             }
                         }

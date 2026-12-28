@@ -15,6 +15,7 @@ import com.adagiostream.android.service.playlist.CustomPlaylistManager
 import com.adagiostream.android.util.DebugLogger
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import com.adagiostream.android.model.AccountType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -77,6 +78,11 @@ class ChannelsViewModel @Inject constructor(
     val providerGroupCount: StateFlow<Int> = accountManager.groupChannelCounts
         .map { it.size }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    /** Any M3U or Xtream account: without one an empty Live says "No Accounts", as on iOS. */
+    val hasChannelAccounts: StateFlow<Boolean> = accountManager.accounts
+        .map { accounts -> accounts.any { it.type is AccountType.M3U || it.type is AccountType.XtreamCodes } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
     /** Hide Group is offered only in All Groups mode, as on iOS. */
     val canHideGroups: Boolean

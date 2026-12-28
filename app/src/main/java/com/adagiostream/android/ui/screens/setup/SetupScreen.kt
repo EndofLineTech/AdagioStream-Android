@@ -504,6 +504,7 @@ private fun GroupSelectionStep(
     viewModel: SetupViewModel,
 ) {
     val groupItems by viewModel.groupItems.collectAsStateWithLifecycle()
+    val enabledNames by viewModel.enabledGroupNames.collectAsStateWithLifecycle()
     val addedGroupCount by viewModel.addedGroupCount.collectAsStateWithLifecycle()
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -535,6 +536,7 @@ private fun GroupSelectionStep(
 
             Button(
                 onClick = { viewModel.setAllGroupsEnabled(true) },
+                enabled = enabledNames != null,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text("Enable All")
@@ -544,6 +546,7 @@ private fun GroupSelectionStep(
 
             Button(
                 onClick = { viewModel.setAllGroupsEnabled(false) },
+                enabled = enabledNames?.isEmpty() != true,
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.error,

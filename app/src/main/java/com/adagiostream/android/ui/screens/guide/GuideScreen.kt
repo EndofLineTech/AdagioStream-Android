@@ -95,7 +95,7 @@ fun GuideScreen(
                         modifier = Modifier.align(Alignment.Center).padding(horizontal = 16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        content.message?.let {
+                        listOfNotNull(content.message, content.hint).forEach {
                             Text(
                                 text = it,
                                 style = MaterialTheme.typography.bodyLarge,

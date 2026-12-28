@@ -60,11 +60,13 @@ class ChannelGroupExpansionTest {
     }
 
     private val failed = "Failed to load Bad: Network error: The request failed."
-    private val hidden = "All groups hidden. Enable groups in Settings > Manage Groups to see channels here."
+    private val hidden = EmptyListContent("All Groups Hidden", "Enable groups in Settings → Manage Groups to see channels here.")
     private val none = "No channels available"
+    private val noAccounts = EmptyListContent("No Accounts", "Add an account in Settings → Manage Accounts to get started.")
+    private val noChannels = EmptyListContent("No Channels", "No channels loaded from your accounts.")
 
-    private fun live(search: String = "", error: String? = null, groups: Int = 0, above: String? = null) =
-        emptyListContent(search, error, groups, hasPullToRefresh = true, errorShownAbove = above)
+    private fun live(search: String = "", error: String? = null, groups: Int = 0, above: String? = null, accounts: Boolean = true) =
+        emptyListContent(search, error, groups, hasPullToRefresh = true, errorShownAbove = above, hasAccounts = accounts)
 
     private fun guide(search: String = "", error: String? = null, groups: Int = 0) =
         emptyListContent(search, error, groups, hasPullToRefresh = false, errorShownAbove = null)
@@ -73,8 +75,9 @@ class ChannelGroupExpansionTest {
     fun `live empty list covers every case`() {
         assertEquals(EmptyListContent(none), live(search = "x", error = failed, groups = 3)) // search wins
         assertEquals(EmptyListContent(failed, "Pull down to retry"), live(error = failed, groups = 3))
-        assertEquals(EmptyListContent(hidden), live(groups = 3))
-        assertEquals(EmptyListContent(none), live())
+        assertEquals(hidden, live(groups = 3))
+        assertEquals(noChannels, live())
+        assertEquals(noAccounts, live(accounts = false))
     }
 
     @Test
@@ -86,7 +89,7 @@ class ChannelGroupExpansionTest {
     fun `guide empty list covers every case and offers Retry for a failure`() {
         assertEquals(EmptyListContent(none), guide(search = "x", error = failed, groups = 3))
         assertEquals(EmptyListContent(failed, null, showRetry = true), guide(error = failed, groups = 3))
-        assertEquals(EmptyListContent(hidden), guide(groups = 3))
+        assertEquals(hidden, guide(groups = 3))
         assertEquals(EmptyListContent(none), guide())
     }
 }
