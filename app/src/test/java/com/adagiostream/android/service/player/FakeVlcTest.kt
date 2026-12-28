@@ -86,6 +86,7 @@ abstract class FakeVlcTest {
         every { VlcFactory.libVLC(any(), any()) } returns mockk(relaxed = true)
         every { VlcFactory.mediaPlayer(any()) } returns player
         wrapper = createWrapper()
+        wrapper.probeServer = { 200 } // the station's server answers; StationConnectTest covers the real check
         scope.launch { wrapper.timeShiftEvents.collect { events += it } }
     }
 

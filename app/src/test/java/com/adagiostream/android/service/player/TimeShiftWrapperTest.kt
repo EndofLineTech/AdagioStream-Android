@@ -349,7 +349,7 @@ class TimeShiftWrapperTest : FakeVlcTest() {
     @Test
     fun `an error closes a connection that is still alive`() {
         playLive()
-        for (connection in 2..4) { // the retry budget
+        for (connection in 2..6) { // the retry budget
             vlc(MediaPlayer.Event.EncounteredError)
             await("retry") { advance(1_000); live.sockets.size == connection }
             opens { live.send(mp3Frames(10)) }
@@ -357,7 +357,7 @@ class TimeShiftWrapperTest : FakeVlcTest() {
             played = 1
         }
         vlc(MediaPlayer.Event.EncounteredError)
-        assertEquals(PlaybackState.Error("Playback error"), state)
+        assertEquals(PlaybackState.Error(StationConnect.exhaustedMessage(200)), state)
         await("disconnected") { !capturing() }
     }
 
@@ -1158,16 +1158,6 @@ class TimeShiftWrapperTest : FakeVlcTest() {
         vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
         assertEquals("our connection is gone, and there is no second", 1, live.sockets.size)
         assertEquals(-1, live.sockets.last().getInputStream().read())
-    }
-
-    @Test
-    fun `a station that refuses us ends in the usual error`() {
-        LiveServer("HTTP/1.0 403 Forbidden\r\n\r\n").use { server ->
-            wrapper.play(channel("f", server.url))
-            await("error") { server.sockets.forEach { it.close() }; advance(1_000); state is PlaybackState.Error }
-            assertEquals(PlaybackState.Error("Playback error"), state)
-            assertEquals("libVLC never asked", 0, plays.get())
-        }
     }
 
     @Test

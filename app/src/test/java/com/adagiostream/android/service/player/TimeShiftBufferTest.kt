@@ -511,11 +511,11 @@ class TimeShiftBufferTest {
         }
         assertTrue(firstEvent("rtsp://127.0.0.1/x") is TimeShiftBuffer.Event.Direct)
         assertEquals(TimeShiftBuffer.Event.Playable, firstEvent(server.url("/live.mp3").toString()))
-        assertEquals(TimeShiftBuffer.Event.Failed(icecastFull = false), firstEvent(server.url("/403").toString()))
-        assertEquals(TimeShiftBuffer.Event.Failed(icecastFull = false), firstEvent(server.url("/empty").toString()))
-        assertEquals(TimeShiftBuffer.Event.Failed(icecastFull = true), firstEvent(server.url("/full").toString()))
+        assertEquals(TimeShiftBuffer.Event.Failed, firstEvent(server.url("/403").toString()))
+        assertEquals(TimeShiftBuffer.Event.Failed, firstEvent(server.url("/empty").toString()))
+        assertEquals(TimeShiftBuffer.Event.Failed, firstEvent(server.url("/full").toString()))
         server.close()
-        assertEquals(TimeShiftBuffer.Event.Failed(icecastFull = false), firstEvent(server.url("/live.mp3").toString()))
+        assertEquals(TimeShiftBuffer.Event.Failed, firstEvent(server.url("/live.mp3").toString()))
     }
 
     @Test

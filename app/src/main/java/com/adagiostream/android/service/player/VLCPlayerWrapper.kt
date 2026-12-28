@@ -26,6 +26,8 @@ import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiExceptio
 import com.adagiostream.android.util.DebugLogger
 import com.adagiostream.android.util.UrlSanitizer
 import kotlin.math.abs
+import com.adagiostream.android.service.player.StationConnect.Companion.MAX_RETRIES
+import com.adagiostream.android.service.player.StationConnect.Companion.REDUCED_BUFFER_SECONDS
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,6 +36,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import org.videolan.libvlc.LibVLC
@@ -319,13 +322,19 @@ class VLCPlayerWrapper(
     private var lastTeardownTime: Long = 0L
     private var pendingPlayJob: Job? = null
 
-    // Connection retry with backoff
-    private var retryCount: Int = 0
+    // Connection retry with backoff, as on iOS (parity-ijd)
+    private val connect = StationConnect(SystemClock::elapsedRealtime)
+    /** Tests replace the server check. */
+    internal var probeServer: suspend (String) -> Int? = { url ->
+        withContext(Dispatchers.IO) { StationConnect.headStatus(timeShiftClient, url, userAgent) }
+    }
+    /** After 20 s without data: the station's buffer is [StationConnect.REDUCED_BUFFER_SECONDS] until another is chosen. */
+    private var reducedBuffer = false
+    private val liveBufferSeconds get() = if (reducedBuffer) minOf(StationConnect.REDUCED_BUFFER_SECONDS, bufferDurationSeconds) else bufferDurationSeconds
     private var hasReceivedPlayingEvent: Boolean = false
     private var retryJob: Job? = null
     private var stablePlaybackJob: Job? = null
     private companion object {
-        const val MAX_RETRIES = 3
         // libVLC updates its statistics every 250 ms; this long without new audio is a stall.
         const val STALL_MS = 1_500L
         /** Paused longer than this, an HTTP item is opened again: servers commonly drop a stalled reader after 60 s. */
@@ -588,7 +597,7 @@ class VLCPlayerWrapper(
                     delay(STABLE_PLAYBACK_RESET_MS)
                     val s = _playbackState.value
                     if (s is PlaybackState.Playing || s is PlaybackState.CatchingUp) {
-                        retryCount = 0
+                        connect.retries = 0
                     }
                 }
             }
@@ -612,7 +621,7 @@ class VLCPlayerWrapper(
                 when (terminalAction(TerminalEvent.Stopped)) {
                     TerminalAction.FailNeverPlayed -> fail(NEVER_PLAYED_MESSAGE)
                     TerminalAction.FailPlaybackError -> fail(PLAYBACK_ERROR_MESSAGE)
-                    TerminalAction.RetryZeroBytes -> retryOrFail("Stream ended", ZERO_BYTES_MESSAGE)
+                    TerminalAction.RetryZeroBytes -> retryOrFail("Stream ended")
                     TerminalAction.Default, TerminalAction.PlaySubItem, null -> Unit
                 }
             }
@@ -621,7 +630,7 @@ class VLCPlayerWrapper(
                 TerminalAction.FailPlaybackError -> fail(PLAYBACK_ERROR_MESSAGE)
                 // Radio 0 bytes (e.g. Icecast at its listener cap). The guard has
                 // already excluded switching and the time-shift buffer.
-                TerminalAction.RetryZeroBytes -> retryOrFail("Stream ended", ZERO_BYTES_MESSAGE)
+                TerminalAction.RetryZeroBytes -> retryOrFail("Stream ended")
                 TerminalAction.PlaySubItem -> playFirstSubItem()
                 TerminalAction.Default -> handleEndReached()
                 null -> Unit
@@ -636,7 +645,7 @@ class VLCPlayerWrapper(
                         reopenAtPosition() -> Unit
                         isBehind -> rejoinLive()
                         isSilentStart() -> playDirect("error before any sound")
-                        else -> retryOrFail(PLAYBACK_ERROR_MESSAGE)
+                        else -> retryOrFail("Error")
                     }
                 }
             }
@@ -728,7 +737,7 @@ class VLCPlayerWrapper(
 
     /** Per-media options for a live stream ([doPlay] and its playlist entries). */
     private fun applyLiveOptions(media: IMedia) {
-        val cachingMs = (bufferDurationSeconds * 1000).toString()
+        val cachingMs = (liveBufferSeconds * 1000).toString()
         media.setHWDecoderEnabled(true, false)
         media.addOption(":network-caching=$cachingMs")
         media.addOption(":live-caching=$cachingMs")
@@ -803,16 +812,45 @@ class VLCPlayerWrapper(
         }
     }
 
-    /** Live retry within the existing budget, else a terminal error. */
-    private fun retryOrFail(reason: String, exhaustedMessage: String = reason) {
-        if (retryCount < MAX_RETRIES) {
-            retryConnection(reason)
-        } else {
-            DebugLogger.log("$reason for channel id=${_currentChannel.value?.id} (retries exhausted)", DebugLogger.Category.VLC)
-            _playbackState.value = PlaybackState.Error(exhaustedMessage)
-            stopBitratePolling()
-            endCapture() // libVLC can fail while our connection is fine
+    /** Live: checks the server and connects again as iOS does ([StationConnect]), else a terminal error. */
+    private fun retryOrFail(reason: String) {
+        val channel = _currentChannel.value ?: return
+        val retryCount = connect.retries + 1
+        DebugLogger.log("$reason for channel id=${channel.id} — checking the server (retry $retryCount/$MAX_RETRIES)", DebugLogger.Category.PLAYER)
+        _playbackState.value = PlaybackState.Buffering
+        retryJob?.cancel()
+        // Stop, pause, a network change or another station cancel this, the server check included.
+        retryJob = scope.launch {
+            val message = connect.retryAfterFailure {
+                probeServer(channel.streamURL).also { DebugLogger.log("Server check: ${StationConnect.statusForLog(it)}", DebugLogger.Category.PLAYER) }
+            }
+            if (message == null) return@launch doPlay(_currentChannel.value ?: return@launch)
+            DebugLogger.log("$reason for channel id=${channel.id}: giving up", DebugLogger.Category.VLC)
+            giveUp(message)
         }
+    }
+
+    private fun giveUp(message: String) {
+        _playbackState.value = PlaybackState.Error(message)
+        stopBitratePolling()
+        endCapture() // libVLC can fail while our connection is fine
+    }
+
+    /** iOS retryAfterBufferingTimeout: 20 s without a byte, once more with a 3 s buffer, then give up. */
+    private fun watchForNoData(gen: Int) = scope.launch {
+        delay(StationConnect.NO_DATA_MS)
+        if (!gens.isLatest(gen) || _playbackState.value !is PlaybackState.Buffering || retryJob?.isActive == true) return@launch
+        val buffer = capture
+        if (if (buffer != null) buffer.end > 0 else (mediaStats()?.readBytes ?: 0) != 0) return@launch
+        val channel = _currentChannel.value ?: return@launch
+        if (reducedBuffer) {
+            DebugLogger.log("No data for 20 s with the reduced buffer either — giving up, channel id=${channel.id}", DebugLogger.Category.PLAYER)
+            haltPlayer()
+            return@launch giveUp(StationConnect.NO_DATA_MESSAGE)
+        }
+        DebugLogger.log("No data for 20 s — retrying with a $REDUCED_BUFFER_SECONDS s buffer, channel id=${channel.id}", DebugLogger.Category.PLAYER)
+        reducedBuffer = true
+        doPlay(channel)
     }
 
     private fun handleEndReached() {
@@ -1129,7 +1167,7 @@ class VLCPlayerWrapper(
         lateinit var buffer: TimeShiftBuffer
         buffer = TimeShiftBuffer(
             File(timeShiftDir, UUID.randomUUID().toString()), timeShiftClient, url, SystemClock::elapsedRealtime,
-            bufferMs = bufferDurationSeconds * 1000L, userAgent = userAgent,
+            bufferMs = liveBufferSeconds * 1000L, userAgent = userAgent,
             onEvent = { event -> mainHandler.post { if (capture === buffer) handleCapture(buffer, event, gen, url) } },
         )
         capture = buffer
@@ -1157,11 +1195,11 @@ class VLCPlayerWrapper(
                     timeShift == null -> playDirect(event.reason)
                 }
             }
-            is TimeShiftBuffer.Event.Failed -> {
+            TimeShiftBuffer.Event.Failed -> {
                 endCapture()
                 isSwitchingChannels = false // the station has been tried: libVLC's Opening says so on the direct path
                 // As when libVLC finds out itself ([terminalAction]).
-                if (event.icecastFull) retryOrFail("Stream ended", ZERO_BYTES_MESSAGE) else retryOrFail(PLAYBACK_ERROR_MESSAGE)
+                retryOrFail("Connection failed")
             }
         }
     }
@@ -1359,7 +1397,7 @@ class VLCPlayerWrapper(
     private fun playLiveNow(channel: Channel) {
         pendingPlayJob?.cancel()
         retryJob?.cancel()
-        retryCount = 0
+        connect.retries = 0
         hasReceivedPlayingEvent = false
         doPlay(channel)
     }
@@ -1518,7 +1556,8 @@ class VLCPlayerWrapper(
 
         // Reset retry state for new channel
         rejoiningChannelId = null
-        retryCount = 0
+        reducedBuffer = false
+        connect.retries = 0
         hasReceivedPlayingEvent = false
         retryJob?.cancel()
 
@@ -1586,6 +1625,7 @@ class VLCPlayerWrapper(
             return
         }
 
+        watchForNoData(gen)
         openLive(gen, channel.streamURL)
     }
 
@@ -1624,7 +1664,7 @@ class VLCPlayerWrapper(
         )
         pendingPlayJob?.cancel()
         retryJob?.cancel()
-        retryCount = 0
+        connect.retries = 0
         hasReceivedPlayingEvent = false
 
         // Guard against stale VLC events FIRST, before updating state.
@@ -1722,7 +1762,7 @@ class VLCPlayerWrapper(
         )
         pendingPlayJob?.cancel()
         retryJob?.cancel()
-        retryCount = 0
+        connect.retries = 0
         hasReceivedPlayingEvent = false
 
         // Guard against stale VLC events FIRST, before updating state.
@@ -1857,18 +1897,6 @@ class VLCPlayerWrapper(
         landed = false
         mayReopenAfterSeek = isStreamed()
         buffersAtStartPosition = if (hasReceivedPlayingEvent) mediaStats()?.playedAbuffers ?: 0 else 0
-    }
-
-    private fun retryConnection(reason: String) {
-        retryCount++
-        val delayMs = (retryCount * 1500L)
-        DebugLogger.log("Retry $retryCount/$MAX_RETRIES ($reason) in ${delayMs}ms", DebugLogger.Category.PLAYER)
-        _playbackState.value = PlaybackState.Buffering
-        retryJob = scope.launch {
-            delay(delayMs)
-            val channel = _currentChannel.value ?: return@launch
-            doPlay(channel)
-        }
     }
 
     /**
@@ -2014,7 +2042,7 @@ class VLCPlayerWrapper(
         retryJob?.cancel()
         stablePlaybackJob?.cancel()
         rejoiningChannelId = null
-        retryCount = 0
+        connect.retries = 0
         hasReceivedPlayingEvent = false
         lastTeardownTime = System.currentTimeMillis()
         _currentChannel.value = null  // Clear before stop so async events are ignored

@@ -1099,7 +1099,7 @@ class UrlSanitizerTest {
         "TimeShiftBuffer.kt: message" to "the log(message) helper; its callers are scanned as log calls",
         "TimeShiftBuffer.kt: e.reason" to "GiveUp/NotBufferable: only our own texts, or an exception class name",
         "VLCPlayerWrapper.kt: event.reason" to "TimeShiftBuffer.Event.Direct: our own texts or an exception class name",
-        "VLCPlayerWrapper.kt: reason" to "retryOrFail/playDirect/retryConnection: callers pass our own texts or event.reason",
+        "VLCPlayerWrapper.kt: reason" to "retryOrFail/playDirect: callers pass our own texts or event.reason",
         "VLCPlayerWrapper.kt: what" to "PlayerThread.run: callers pass literals (capture, close capture, command)",
         "AccountManager.kt: what" to "changeSaved: callers pass literals",
         "AudioPlaybackService.kt: what" to "tellCarAccountGone: callers pass \"book\" or \"episode\"",

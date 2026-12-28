@@ -63,11 +63,8 @@ class TimeShiftBuffer(
         /** Nothing we can buffer. Our connection is closed: libVLC must open the URL itself. */
         data class Direct(val reason: String) : Event
 
-        /**
-         * No connection, an error status or an empty body, before any audio. [icecastFull]: an Icecast
-         * station answered without sending anything, as at its listener cap.
-         */
-        data class Failed(val icecastFull: Boolean) : Event
+        /** No connection, an error status or an empty body, before any audio. */
+        data object Failed : Event
     }
 
     /**
@@ -131,7 +128,6 @@ class TimeShiftBuffer(
     private var breakNext = false
     private var wentBack = false // the playlist ended before hlsNext
     private var expectedClockMs: Long? = null // MPEG-TS: where the next segment should start
-    private var isIcecast = false
     private var starvedAt = -1L // reader thread only, as is the next one
     private var starvations = 0
 
@@ -190,7 +186,6 @@ class TimeShiftBuffer(
         try {
             while (!closed) {
                 val startedMs = clock()
-                var icecastFull = false
                 try {
                     captureOnce()
                     log("stream ended")
@@ -199,7 +194,6 @@ class TimeShiftBuffer(
                     log("capture error: ${e.javaClass.simpleName}") // OkHttp messages can quote the address
                     // libVLC may still cope with this server.
                     if (demux == null && !moved && (e is SSLHandshakeException || e is SSLPeerUnverifiedException || e is ProtocolException)) throw NotBufferable(e.javaClass.simpleName)
-                    icecastFull = isIcecast && e is EmptyBody
                 }
                 receiving = false
                 val onPurpose = moved
@@ -207,7 +201,7 @@ class TimeShiftBuffer(
                 if (onPurpose) {
                     client.connectionPool.evictAll() // on the old network
                 } else if (demux == null) {
-                    event = Event.Failed(icecastFull)
+                    event = Event.Failed
                     break
                 }
                 // One retry per drop. One that went on to receive real audio earns the next drop its own.
@@ -248,7 +242,6 @@ class TimeShiftBuffer(
     }
 
     private fun receive(response: Response) {
-        isIcecast = response.headers.names().any { it.startsWith("icy-", ignoreCase = true) }
         val source = response.body.source()
         if (identify(source, response.header("Content-Type"))) {
             captureHls(response.request.url, readPlaylist(source))
