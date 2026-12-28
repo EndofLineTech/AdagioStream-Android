@@ -124,6 +124,7 @@ class M3UParser(private val client: OkHttpClient) {
             id = guideId ?: channelId(channelName, streamUrl),
             legacyId = if (guideId == null) legacyId(channelName, streamUrl) else null,
             name = name,
+            keyName = channelName.takeIf { it != name },
             streamURL = streamUrl,
             logoURL = tvgLogo?.ifBlank { null }?.takeIf { UrlSanitizer.isHttpUrl(it) },
             group = groupTitle?.ifBlank { null } ?: "Uncategorized",

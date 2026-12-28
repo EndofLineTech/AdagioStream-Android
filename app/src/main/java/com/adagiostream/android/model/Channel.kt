@@ -20,11 +20,19 @@ data class Channel(
      * address`, so login-derived: only to move stored keys to [id]. In memory only, never logged or stored.
      */
     @kotlinx.serialization.Transient val legacyId: String? = null,
+    /**
+     * beads_adagio-c56r: the name saved favourites know an M3U channel by (tvg-name first, as its ID is hashed), when
+     * it is not [name], the comma text shown since. Use [keyName] in what is stored. Not serialized: Channel is not.
+     */
+    @kotlinx.serialization.Transient val keyName: String? = null,
 ) {
     /**
      * The same stream in another group or playlist, which may give it its own id. Or the same id, as on
      * iOS, since a refresh can change the URL; per account, because Xtream ids repeat across accounts.
      */
+    /** What stored favourite keys hold as the name: [keyName], else [name]. */
+    val storedName: String get() = keyName ?: name
+
     fun isSameStation(other: Channel): Boolean =
         streamURL == other.streamURL || (id == other.id && accountId == other.accountId)
 }

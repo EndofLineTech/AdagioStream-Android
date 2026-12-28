@@ -80,7 +80,7 @@ class AccountManager @Inject constructor(
 ) : AccountRepository {
     companion object {
         /** How a favourite was saved before beads_adagio-bxtw. The address can hold the login. */
-        private fun oldFavoriteKey(channel: Channel) = "${channel.name}|${channel.streamURL}"
+        private fun oldFavoriteKey(channel: Channel) = "${channel.storedName}|${channel.streamURL}"
 
         /**
          * What an old key of [channel] can be, as written: its address as it is, or decoded, as the login was typed
@@ -88,7 +88,7 @@ class AccountManager @Inject constructor(
          */
         private fun oldKeys(channel: Channel): Set<String> {
             val decoded = runCatching { java.net.URLDecoder.decode(channel.streamURL.replace("+", "%2B"), "UTF-8") }
-            return setOfNotNull(oldFavoriteKey(channel), decoded.getOrNull()?.let { "${channel.name}|$it" })
+            return setOfNotNull(oldFavoriteKey(channel), decoded.getOrNull()?.let { "${channel.storedName}|$it" })
         }
 
         /**
@@ -104,7 +104,7 @@ class AccountManager @Inject constructor(
             val account = channel.accountId ?: return null
             val host = channel.streamURL.toHttpUrlOrNull()?.host.orEmpty()
             val user = login?.let { hash(host, it) }.orEmpty()
-            return listOf(host, user, channel.id.removePrefix("$account:"), channel.name.replace('\n', ' ')).joinToString("\n")
+            return listOf(host, user, channel.id.removePrefix("$account:"), channel.storedName.replace('\n', ' ')).joinToString("\n")
         }
 
         private fun loginHash(host: String, login: String): String {
