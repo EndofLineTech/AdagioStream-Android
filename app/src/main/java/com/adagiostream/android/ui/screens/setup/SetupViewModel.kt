@@ -94,6 +94,9 @@ class SetupViewModel @Inject constructor(
         }
     }
 
+    /** As in Group Management: null greys out Enable All, empty greys out Disable All (iOS). */
+    val enabledGroupNames: StateFlow<Set<String>?> = accountManager.enabledGroupNames
+
     val groupItems: StateFlow<List<SetupGroupItem>> = combine(
         accountManager.allGroupNames,
         accountManager.channels,

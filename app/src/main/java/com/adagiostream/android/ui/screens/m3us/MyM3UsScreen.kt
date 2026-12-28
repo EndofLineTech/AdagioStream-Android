@@ -88,7 +88,7 @@ fun MyM3UsScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(title = { Text("My M3Us") })
+            TopAppBar(title = { Text("Custom M3Us") })
         },
         floatingActionButton = {
             FloatingActionButton(onClick = { showCreateDialog = true }) {
@@ -111,9 +111,9 @@ fun MyM3UsScreen(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    Text("No custom playlists", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("No Playlists", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
-                        "Tap + to create one",
+                        "Tap + to create a custom playlist or add an M3U.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -331,7 +331,7 @@ private fun PlaylistRow(
                 )
                 val entryCount = playlist.groups.sumOf { it.entries.size }
                 Text(
-                    text = "${playlist.groups.size} groups, $entryCount streams",
+                    text = "${playlist.groups.size} groups, $entryCount channels",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
