@@ -1,0 +1,144 @@
+package com.adagiostream.android.service.account
+
+import com.adagiostream.android.model.Account
+import com.adagiostream.android.model.AccountType
+import com.adagiostream.android.model.AppSettings
+import com.adagiostream.android.model.CustomPlaylist
+import com.adagiostream.android.model.CustomPlaylistEntry
+import com.adagiostream.android.model.CustomPlaylistGroup
+import com.adagiostream.android.model.SortMode
+import com.adagiostream.android.service.metadata.ESPNScoreService
+import com.adagiostream.android.service.persistence.PersistenceService
+import com.adagiostream.android.service.persistence.SettingsLoadResult
+import com.adagiostream.android.service.playlist.CustomPlaylistManager
+import com.adagiostream.android.testutil.MainDispatcherRule
+import com.adagiostream.android.testutil.testHttpClient
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+/**
+ * beads_adagio-adng (parity-w9j): a group only in the user's custom playlists is ordered like any
+ * other group, as on iOS: favourites first, then the group sort (playlist order after the
+ * provider's groups in account order); the channel sort applies inside it. A hidden group's custom
+ * part still goes last.
+ */
+@RunWith(RobolectricTestRunner::class)
+class CustomOnlyGroupOrderTest {
+    @get:Rule
+    val mainDispatcherRule = MainDispatcherRule()
+
+    private val server = MockWebServer()
+    private var storedSettings = AppSettings()
+    private val providerGroups = listOf("B", "D")
+
+    private val persistence = mockk<PersistenceService>(relaxed = true) {
+        coEvery { loadFavoriteIds() } returns emptyList()
+        coEvery { loadLovedTracks() } returns emptyList()
+        coEvery { loadSettingsResult() } answers { SettingsLoadResult.Loaded(storedSettings) }
+        coEvery { updateSettings(any()) } answers {
+            firstArg<(AppSettings) -> AppSettings>()(storedSettings).also { storedSettings = it }
+        }
+        coEvery { loadAccounts() } answers { listOf(Account("a", "a", AccountType.M3U(url = server.url("/a.m3u").toString()))) }
+    }
+    private val playlists = MutableStateFlow(
+        listOf(
+            CustomPlaylist(
+                name = "Mine",
+                groups = listOf(
+                    CustomPlaylistGroup(name = "Z Mine", entries = listOf(entry("Zed"), entry("Alpha"))),
+                    CustomPlaylistGroup(name = "C Mine", entries = listOf(entry("Solo"))),
+                    CustomPlaylistGroup(name = "B", entries = listOf(entry("Extra"))),
+                ),
+            ),
+        ),
+    )
+    private val custom = mockk<CustomPlaylistManager>(relaxed = true) {
+        every { playlists } returns this@CustomOnlyGroupOrderTest.playlists
+        every { isLoaded } returns MutableStateFlow(true)
+        every { loadError } returns MutableStateFlow(null)
+    }
+
+    private fun entry(name: String) = CustomPlaylistEntry(name = name, streamURL = "https://c.example/$name")
+
+    @Before
+    fun setUp() {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = MockResponse.Builder().body(
+                providerGroups.joinToString("\n", "#EXTM3U\n") { "#EXTINF:-1 group-title=\"$it\",a $it\nhttps://s.example/$it" },
+            ).build()
+        }
+        server.start()
+    }
+
+    @After
+    fun tearDown() = server.close()
+
+    private suspend fun launchApp(): AccountManager {
+        val espn = mockk<ESPNScoreService>(relaxed = true) { every { gamesByChannel } returns MutableStateFlow(emptyMap()) }
+        return AccountManager(persistence, testHttpClient(), mockk(relaxed = true), espn, custom, mockk(relaxed = true), { mockk(relaxed = true) })
+            .also { withTimeout(10_000) { it.awaitInitialLoad() } }
+    }
+
+    private fun AccountManager.order() = groupsWithCustom.value.map { it.name }
+
+    @Test
+    fun `in account order an unstarred custom-only group follows the provider groups in playlist order`() = runBlocking {
+        storedSettings = AppSettings(groupSortMode = SortMode.ACCOUNT_ORDER)
+        assertEquals(listOf("B", "D", "Z Mine", "C Mine"), launchApp().order())
+    }
+
+    @Test
+    fun `a starred custom-only group moves up with the favourites`() = runBlocking {
+        storedSettings = AppSettings(groupSortMode = SortMode.ACCOUNT_ORDER, favoriteGroupOrder = listOf("C Mine", "D"))
+        val manager = launchApp()
+        assertEquals(listOf("C Mine", "D", "B", "Z Mine"), manager.order())
+        // Provider groups alone keep their order.
+        assertEquals(listOf("D", "B"), manager.groups.value.map { it.name })
+    }
+
+    @Test
+    fun `starring a custom-only group moves it up at once`() = runBlocking {
+        storedSettings = AppSettings(groupSortMode = SortMode.ACCOUNT_ORDER)
+        val manager = launchApp()
+        manager.toggleGroupFavorite("Z Mine")
+        assertEquals(listOf("Z Mine", "B", "D", "C Mine"), manager.order())
+    }
+
+    @Test
+    fun `a sorted group list places custom-only groups by name`() = runBlocking {
+        storedSettings = AppSettings(groupSortMode = SortMode.ALPHABETICAL)
+        assertEquals(listOf("B", "C Mine", "D", "Z Mine"), launchApp().order())
+    }
+
+    @Test
+    fun `the channel sort applies inside a custom-only group`() = runBlocking {
+        storedSettings = AppSettings(sortMode = SortMode.ALPHABETICAL)
+        val group = launchApp().groupsWithCustom.value.single { it.name == "Z Mine" }
+        assertEquals(listOf("Alpha", "Zed"), group.channels.map { it.name })
+    }
+
+    @Test
+    fun `a hidden group's custom part stays last even when starred`() = runBlocking {
+        storedSettings = AppSettings(
+            groupSortMode = SortMode.ACCOUNT_ORDER,
+            enabledGroups = setOf("D"),
+            favoriteGroupOrder = listOf("B"),
+        )
+        assertEquals(listOf("D", "Z Mine", "C Mine", "B"), launchApp().order())
+    }
+}

@@ -1807,34 +1807,36 @@ class AccountManager @Inject constructor(
             }
         }
 
-        _groups.value = filteredGrouped
-            .map { (name, channels) -> ChannelGroup(name, sortChannels(channels)) }
-            .let { groups ->
-                val sorted = when (groupSortMode) {
-                    SortMode.ACCOUNT_ORDER -> groups
-                    SortMode.NATURAL -> groups.sortedWith(
-                        Comparator { a, b -> naturalCompare(a.name.lowercase(), b.name.lowercase()) },
-                    )
-                    SortMode.ALPHABETICAL -> groups.sortedBy { it.name }
-                }
-                // Favorite groups always sorted to the top
-                if (favoriteGroupOrder.isNotEmpty()) {
-                    val (favorites, rest) = sorted.partition { it.name in favoriteGroupOrder }
-                    val orderedFavorites = favoriteGroupOrder.mapNotNull { favName ->
-                        favorites.find { it.name == favName }
-                    }
-                    orderedFavorites + rest
-                } else {
-                    sorted
-                }
-            }
+        val providerGroups = filteredGrouped.map { (name, channels) -> ChannelGroup(name, sortChannels(channels)) }
+        _groups.value = orderGroups(providerGroups)
 
         val custom = customChannels().map { it.copy(isFavorite = favoriteKey(it) in _favoriteKeys.value) }.groupBy { it.group }
         _groupChannelCounts.value = allGrouped.mapValues { (_, channels) -> channels.size }
         _customGroupChannelCounts.value = custom.mapValues { (_, channels) -> channels.size }
-        _groupsWithCustom.value = _groups.value.map { group ->
-            custom[group.name]?.let { group.copy(channels = sortChannels(group.channels + it)) } ?: group
-        } + (custom - filteredGrouped.keys).map { (name, channels) -> ChannelGroup(name, channels) }
+        // As on iOS: a custom-only group is ordered like any other (favourites, then the group
+        // sort; playlist order after the provider's in account order). Only a hidden group's
+        // custom part goes after everything, in playlist order.
+        val (hiddenParts, customOnly) = (custom - filteredGrouped.keys)
+            .map { (name, channels) -> ChannelGroup(name, sortChannels(channels)) }
+            .partition { groupingMode == ChannelGroupingMode.ALL_GROUPS && it.name in allGrouped }
+        _groupsWithCustom.value = orderGroups(
+            providerGroups.map { group ->
+                custom[group.name]?.let { group.copy(channels = sortChannels(group.channels + it)) } ?: group
+            } + customOnly,
+        ) + hiddenParts
+    }
+
+    /** Favourite groups first in their saved order, then the rest by the group sort (stable). */
+    private fun orderGroups(groups: List<ChannelGroup>): List<ChannelGroup> {
+        val sorted = when (groupSortMode) {
+            SortMode.ACCOUNT_ORDER -> groups
+            SortMode.NATURAL -> groups.sortedWith(
+                Comparator { a, b -> naturalCompare(a.name.lowercase(), b.name.lowercase()) },
+            )
+            SortMode.ALPHABETICAL -> groups.sortedBy { it.name }
+        }
+        val (favorites, rest) = sorted.partition { it.name in favoriteGroupOrder }
+        return favorites.sortedBy { favoriteGroupOrder.indexOf(it.name) } + rest
     }
 
     private fun sortChannels(channels: List<Channel>): List<Channel> = when (sortMode) {
