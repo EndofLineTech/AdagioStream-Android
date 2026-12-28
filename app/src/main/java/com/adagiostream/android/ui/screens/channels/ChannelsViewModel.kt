@@ -73,6 +73,9 @@ class ChannelsViewModel @Inject constructor(
 
     val loadError: StateFlow<String?> = accountManager.loadError
 
+    /** parity-2mr: "<name>: <error>" of each account that failed to load, for the banner. */
+    val failedAccountErrors: StateFlow<List<String>> = accountManager.failedAccountErrors
+
     /** Real provider groups, hidden ones included: non-zero with an empty list means all are hidden. */
     val providerGroupCount: StateFlow<Int> = accountManager.groupChannelCounts
         .map { it.size }

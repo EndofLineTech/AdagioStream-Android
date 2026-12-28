@@ -58,6 +58,7 @@ class ChannelsViewModelTest {
             every { epgEntries } returns MutableStateFlow(emptyMap())
             every { groupChannelCounts } returns MutableStateFlow(emptyMap())
             every { loadError } returns MutableStateFlow(null)
+            every { failedAccountErrors } returns MutableStateFlow(emptyList())
             every { groupingMode } returns mode
         }
         val playlistManager = mockk<CustomPlaylistManager> {
