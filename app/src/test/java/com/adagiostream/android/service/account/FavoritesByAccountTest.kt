@@ -463,6 +463,72 @@ class FavoritesByAccountTest {
         ids.forEach { id -> oldPhone.toggleFavorite(oldPhone.channels.value.single { it.id == id }) }
     }
 
+    /** parity-0l4 (beads_adagio-a3ev): an account that is off is not loaded; its favourites stay saved and come back. */
+    @Test
+    fun `the favourites of an account that is off stay saved and come back when it is on`() = runTest {
+        needsConversion = false
+        accounts = listOf(xtream("a"))
+        val manager = manager()
+        manager.awaitInitialLoad()
+        manager.toggleFavorite(manager.channels.value.single { it.id == "a:1" })
+        val saved = stored
+
+        manager.toggleAccountEnabled("a")
+        assertEquals(emptyList<Channel>(), manager.channels.value)
+        assertEquals(saved, stored)
+
+        manager.toggleAccountEnabled("a")
+        assertEquals(setOf("a:1"), manager.favoriteIds())
+        assertEquals(saved, stored)
+    }
+
+    /**
+     * a3ev review: a playlist copy starred while its account is off, so not loaded, still gets what finds it again
+     * (the copy's name and address), so it is matched after a delete and re-add and exported by name.
+     */
+    @Test
+    fun `a playlist copy starred while its account is off keeps what finds it again`() = runTest {
+        needsConversion = false
+        playlists.value = listOf(CustomPlaylist(name = "P", groups = listOf(CustomPlaylistGroup(name = "G", entries = listOf(copyOf("a:1", "One", 1))))))
+        val copy = playlists.value.single().groups.single().entries.single().asChannel("G")
+        accounts = listOf(xtream("a").copy(isEnabled = false))
+        val manager = manager()
+        manager.awaitInitialLoad()
+
+        manager.toggleFavorite(copy)
+        val entry = stored.single()
+        assertEquals("a:1", favoriteId(entry))
+        assertEquals("One", entry.split('\n')[4])
+        assertNoLogin(stored)
+
+        manager.toggleAccountEnabled("a")
+        assertEquals(setOf("a:1"), manager.favoriteIds())
+        assertEquals(listOf(entry), stored)
+
+        // Deleted and added again: it comes back.
+        manager.deleteAccount("a")
+        manager.addAccount(xtream("z"))
+        assertEquals(setOf("z:1"), manager.favoriteIds())
+
+        // Un-starred from the copy: gone, look-alikes too.
+        manager.toggleFavorite(copy)
+        assertEquals(emptyList<String>(), stored)
+    }
+
+    /** a3ev, as for one that failed (cahj): no guess while an account that is off, so not loaded, may have the channel. */
+    @Test
+    fun `a re-added favourite waits for an account that is off and may have it`() = runTest {
+        favouriteOnOldPhone(xtream("a"), "a:1")
+        accounts = listOf(xtream("z"), xtream("y").copy(isEnabled = false))
+        val manager = manager()
+        manager.awaitInitialLoad()
+        assertEquals(emptySet<String>(), manager.favoriteIds())
+        assertEquals(listOf("a:1"), stored.map(::favoriteId))
+
+        manager.deleteAccount("y")
+        assertEquals(setOf("z:1"), manager.favoriteIds())
+    }
+
     /** (a): two logins on one server keep their own favourites through a device transfer. */
     @Test
     fun `a re-added login takes back only its own favourites`() = runTest {

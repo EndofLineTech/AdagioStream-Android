@@ -326,7 +326,7 @@ class AccountManager @Inject constructor(
     val allChannels: List<Channel>
         get() = _channels.value + customChannels()
 
-    /** The channels of every account, also of those that are off, then those of the user's own playlists. */
+    /** The channels of every account that is on and loaded, then those of the user's own playlists. Hidden ones too. */
     val channelsOfEveryAccount: List<Channel>
         get() = rawProviderChannels + customChannels()
 
@@ -1083,43 +1083,40 @@ class AccountManager @Inject constructor(
 
         try {
             val visibleChannels = mutableListOf<Channel>()
-            val inventoryChannels = mutableListOf<Channel>()
             val loadErrors = mutableListOf<String>()
             val failed = mutableListOf<Account>()
             var enabledError = accountsUnreadable?.message?.also { loadErrors += it }
             val channelAccounts = _accounts.value.filter {
                 it.type is AccountType.M3U || it.type is AccountType.XtreamCodes
             }
-            val results = MutableList<Result<List<Channel>>?>(channelAccounts.size) { null }
-            for ((i, account) in channelAccounts.withIndex()) {
+            // parity-0l4, as iOS loadChannels(of: enabled): an account that is off is not fetched. For the favourites
+            // it is as one that failed ([convertFavorites]): what may be its channel waits until it is on.
+            val (enabledAccounts, offAccounts) = channelAccounts.partition { it.isEnabled }
+            val results = MutableList<Result<List<Channel>>?>(enabledAccounts.size) { null }
+            for ((i, account) in enabledAccounts.withIndex()) {
                 if (generation != channelLoadGeneration.get()) return // replaced by a newer load
                 results[i] = loadAccountChannels(account)
             }
-            // parity-409, as iOS loadChannelsWithRetry: an account that is on and failed is tried once more after a pause.
+            // parity-409, as iOS loadChannelsWithRetry: an account that failed is tried once more after a pause.
             // One pause for all of them, so a car cold start with several down waits it once.
-            val retry = channelAccounts.indices.filter { channelAccounts[it].isEnabled && results[it]!!.isFailure }
+            val retry = enabledAccounts.indices.filter { results[it]!!.isFailure }
             if (retry.isNotEmpty()) {
                 DebugLogger.log("Channel load: retrying ${retry.size} account(s)", DebugLogger.Category.GENERAL)
                 delay(channelRetryDelayMs)
                 for (i in retry) {
                     if (generation != channelLoadGeneration.get()) return // replaced, or Delete All: no retry
-                    results[i] = loadAccountChannels(channelAccounts[i])
+                    results[i] = loadAccountChannels(enabledAccounts[i])
                 }
             }
             val failedErrors = mutableListOf<String>()
-            for ((i, account) in channelAccounts.withIndex()) {
-                results[i]!!.onSuccess { accountChannels ->
-                    inventoryChannels.addAll(accountChannels)
-                    if (account.isEnabled) visibleChannels.addAll(accountChannels)
-                }.onFailure { e ->
+            for ((i, account) in enabledAccounts.withIndex()) {
+                results[i]!!.onSuccess { visibleChannels.addAll(it) }.onFailure { e ->
                     val reason = channelLoadErrorMessage(e)
                     val message = "Failed to load ${account.name}: $reason"
                     loadErrors.add(message)
                     failed += account
-                    if (account.isEnabled) {
-                        failedErrors += "${account.name}: $reason"
-                        if (enabledError == null) enabledError = message
-                    }
+                    failedErrors += "${account.name}: $reason"
+                    if (enabledError == null) enabledError = message
                 }
             }
             if (generation != channelLoadGeneration.get()) return
@@ -1136,9 +1133,9 @@ class AccountManager @Inject constructor(
             }
 
             _channels.value = withFavorites
-            rawProviderChannels = inventoryChannels
+            rawProviderChannels = visibleChannels
             // cahj item 3: also when an account keeps failing; what it may have waits for it.
-            if (accountsUnreadable == null) convertFavorites(generation, inventoryChannels, failed)
+            if (accountsUnreadable == null) convertFavorites(generation, visibleChannels, failed + offAccounts)
             val groupsReturned = showGroupsOfReturnedAccounts()
             rebuildGroups()
             channelAccountCount = channelAccounts.size
@@ -1255,8 +1252,8 @@ class AccountManager @Inject constructor(
     /**
      * beads_adagio-bxtw: favourites saved by `name|stream address` are stored by channel ID instead, and old ones
      * not matched yet ([matchOldFavorites]) are matched again, once every account's channels ([providerChannels],
-     * also of those that are off) and the playlists have loaded. An account that [failed] to load doesn't hold that
-     * up (beads_adagio-cahj): only what could be its channel waits for it. An old one never goes: not matched, it
+     * those that are on; parity-0l4) and the playlists have loaded. An account that [failed] to load, or is off, doesn't
+     * hold that up (beads_adagio-cahj): only what could be its channel waits for it. An old one never goes: not matched, it
      * stays hidden (9f2j by design). When the favourites changed, the playlists are renamed again (c5nz). A failure is
      * only logged: tried at the next load.
      */
@@ -1357,7 +1354,12 @@ class AccountManager @Inject constructor(
     }
 
     /** [channel], or the channel it is a copy of, for its [favoriteKey] [key]. */
-    private fun keyChannel(channel: Channel, key: String) = if (channel.id == key) channel else rawProviderChannels.find { it.id == key }
+    private fun keyChannel(channel: Channel, key: String) = if (channel.id == key) channel else
+        rawProviderChannels.find { it.id == key }
+            // parity-0l4: its account is off, so not loaded; the copy, with that channel's name and address, stands in.
+            // ponytail: a copy renamed by the user gives a finder with its own name; matched again only by that name.
+            ?: key.substringBefore(':').takeIf { id -> _accounts.value.any { it.id == id } }
+                ?.let { channel.copy(id = key, accountId = it) }
 
     /**
      * The favourites without [channel]'s ([key]), and without what would bring it back: an entry of an account that

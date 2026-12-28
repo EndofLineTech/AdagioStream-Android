@@ -118,12 +118,14 @@ class AccountManagerProviderInventoryTest {
         )
     }
 
+    /** parity-0l4 (beads_adagio-a3ev), as iOS loadChannels(of: enabled): an account that is off is not fetched. */
     @Test
-    fun `complete production provider load includes disabled accounts without exposing their channels`() = runTest {
+    fun `an account that is off is not fetched, and loads at once when switched on`() = runTest {
+        val disabledAsked = AtomicInteger()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
                 "/enabled.m3u" -> response(m3u("SiriusXM Enabled"))
-                "/disabled.m3u" -> response(m3u("SXM Disabled"))
+                "/disabled.m3u" -> { disabledAsked.incrementAndGet(); response(m3u("SXM Disabled")) }
                 else -> MockResponse.Builder().code(404).build()
             }
         }
@@ -137,16 +139,24 @@ class AccountManagerProviderInventoryTest {
         manager.awaitInitialLoad()
         advanceUntilIdle()
 
+        assertEquals(0, disabledAsked.get())
+        assertEquals(emptyList<String>(), manager.channelsOfEveryAccount.map { it.group }.filter { it == "SXM Disabled" })
         val inventory = manager.rawChannelGroupInventory.value as RawChannelGroupInventory.Complete
-        assertEquals(mapOf("SiriusXM Enabled" to 1, "SXM Disabled" to 1), inventory.groupCounts)
+        assertEquals(mapOf("SiriusXM Enabled" to 1), inventory.groupCounts)
         assertEquals(listOf("SiriusXM Enabled"), manager.channels.value.map { it.group })
-        assertEquals(setOf("SiriusXM Enabled", "SXM Disabled"), manager.sxmChannelGroups.value)
+        assertEquals(setOf("SiriusXM Enabled"), manager.sxmChannelGroups.value)
 
         manager.toggleGroupEnabled("SiriusXM Enabled")
         assertFalse(manager.groups.value.any { it.name == "SiriusXM Enabled" })
         assertTrue((manager.rawChannelGroupInventory.value as RawChannelGroupInventory.Complete).groupCounts.containsKey("SiriusXM Enabled"))
         assertTrue("SiriusXM Enabled" in manager.sxmChannelGroups.value.orEmpty())
         verify { metadata.matchChannels(match { it.any { channel -> channel.group == "SiriusXM Enabled" } }, match { "SiriusXM Enabled" in it }, any()) }
+
+        manager.toggleAccountEnabled("disabled")
+        advanceUntilIdle()
+        assertEquals(1, disabledAsked.get())
+        assertTrue(manager.channels.value.any { it.group == "SXM Disabled" })
+        assertTrue(manager.groups.value.any { it.name == "SXM Disabled" })
     }
 
     @Test
