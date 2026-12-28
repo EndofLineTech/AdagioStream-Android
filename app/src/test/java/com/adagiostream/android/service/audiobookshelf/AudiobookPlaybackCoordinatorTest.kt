@@ -893,7 +893,8 @@ class AudiobookPlaybackCoordinatorTest {
      * progress has the time of the last one: a session sync's is the server's own clock as it lands, just after
      * [nowMs]; a batch keeps the place's (beads_adagio-u5bp).
      */
-    private fun book1Server(slow: Double, gate: CompletableDeferred<Unit>): List<Double> {
+    /** [lost]: the slow sync lands on the server, but its answer never comes back. */
+    private fun book1Server(slow: Double, gate: CompletableDeferred<Unit>, lost: Boolean = false): List<Double> {
         val server = mutableListOf<Double>()
         var stamp: Long? = null
         coEvery { api.getProgress("book1", null) } answers {
@@ -904,6 +905,7 @@ class AudiobookPlaybackCoordinatorTest {
             if (place == slow) gate.await()
             server += place
             stamp = nowMs + 1
+            if (lost && place == slow) throw AudiobookshelfApiException.Unreachable(IOException("answer lost"))
         }
         coEvery { api.batchUpdateProgress(any()) } coAnswers {
             firstArg<List<AbsProgressUpdate>>().filter { it.libraryItemId == "book1" }.forEach {
@@ -974,6 +976,26 @@ class AudiobookPlaybackCoordinatorTest {
         player.positionMs = 80_000
         playerState.value = PlaybackState.Paused // 80, queued only
         gate.complete(Unit) // 20 lands after 50
+        assertEquals("$server", 80.0, server.last(), 0.0)
+    }
+
+    @Test
+    fun `a place read after an older sync whose answer was lost is still sent (buy2)`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val server = book1Server(20.0, gate, lost = true)
+        val c = coordinator(FakeOfflineSource(offlineBook()))
+        c.playAudiobook(account, "book1")
+        nowMs = 20_000; player.positionMs = 20_000
+        c.onTick() // 20, slow, and its answer is lost
+        nowMs = 21_000; player.positionMs = 50_000
+        c.onTick()
+        c.playAudiobook(account, "book2") // 50 at once
+        coEvery { api.openPlaybackSession("book1", any(), any(), any()) } throws
+            AudiobookshelfApiException.Unreachable(IOException("no route"))
+        c.playAudiobook(account, "book1") // back, from the download
+        player.positionMs = 80_000
+        playerState.value = PlaybackState.Paused // 80, queued only
+        gate.complete(Unit) // 20 lands after 50, the answer doesn't come back
         assertEquals("$server", 80.0, server.last(), 0.0)
     }
 

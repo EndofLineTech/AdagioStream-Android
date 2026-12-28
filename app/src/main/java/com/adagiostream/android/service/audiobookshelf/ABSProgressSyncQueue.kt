@@ -163,8 +163,18 @@ class ABSProgressSyncQueue(
     /** Whether [account]'s server has progress for [place] newer than it from another device, see [ownPlaces]. */
     private fun AbsMediaProgress.newerThan(place: AbsProgressUpdate, account: Account): Boolean {
         if ((lastUpdate ?: 0) <= place.lastUpdate) return false
-        val key = sentKey(place.copy(owner = owner(account, place.libraryItemId)))
-        return synchronized(lock) { ownPlaces[key]?.contains(currentTime) != true }
+        return synchronized(lock) {
+            ownPlaces[sentKey(place.copy(owner = owner(account, place.libraryItemId)))]?.contains(currentTime) != true
+        }
+    }
+
+    /**
+     * [update] is about to go to [account]'s server: from now on, the server's progress at it is this app's, also when
+     * the answer is lost or still on its way. One the server never gets is harmless here (beads_adagio-buy2).
+     */
+    fun sending(update: AbsProgressUpdate, account: Account) = synchronized(lock) {
+        val own = update.copy(owner = owner(current(account), update.libraryItemId))
+        ownPlaces.getOrPut(sentKey(own)) { mutableSetOf() } += own.currentTime
     }
 
     /**
@@ -595,7 +605,10 @@ class ABSProgressSyncQueue(
             // A failed read throws, as [hasItem] does: the flush stops and every place is kept.
             val (batch, older) = done.groupBy { it.libraryItemId to it.episodeId }.map { (_, places) -> places.max() }
                 .partition { place -> api.getProgress(place.libraryItemId, place.episodeId)?.newerThan(place, account) != true }
-            if (batch.isNotEmpty()) api.batchUpdateProgress(batch)
+            if (batch.isNotEmpty()) {
+                batch.forEach { sending(it, account) }
+                api.batchUpdateProgress(batch)
+            }
             if (older.isNotEmpty()) {
                 DebugLogger.log("Audiobook places: ${older.size} dropped, the server has newer progress", DebugLogger.Category.PLAYER)
             }
