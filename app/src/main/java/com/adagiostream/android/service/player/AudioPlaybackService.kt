@@ -217,6 +217,30 @@ class AudioPlaybackService : MediaLibraryService() {
         private val TOGGLE_SHUFFLE_COMMAND = SessionCommand("TOGGLE_SHUFFLE", Bundle.EMPTY)
         private val CYCLE_REPEAT_COMMAND = SessionCommand("CYCLE_REPEAT", Bundle.EMPTY)
         private val CYCLE_SPEED_COMMAND = SessionCommand("CYCLE_SPEED", Bundle.EMPTY)
+
+        /**
+         * The car's buttons for a stream. parity-8ce, as CarPlay updateNowPlayingButtons: the Love Track heart only
+         * while a song is known ([isLoved] not null), as it saves that song.
+         */
+        @OptIn(UnstableApi::class)
+        internal fun radioButtons(isFavorite: Boolean, isLoved: Boolean?, isTimeShifted: Boolean): List<CommandButton> = listOfNotNull(
+            // First: the notification only has room for two custom buttons.
+            CommandButton.Builder(CommandButton.ICON_FAST_FORWARD)
+                .setDisplayName(JUMP_TO_LIVE)
+                .setSessionCommand(SEEK_TO_LIVE_COMMAND)
+                .build()
+                .takeIf { isTimeShifted },
+            CommandButton.Builder(if (isFavorite) CommandButton.ICON_STAR_FILLED else CommandButton.ICON_STAR_UNFILLED)
+                .setDisplayName("Favorite")
+                .setSessionCommand(TOGGLE_FAVORITE_COMMAND)
+                .build(),
+            isLoved?.let {
+                CommandButton.Builder(if (it) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED)
+                    .setDisplayName("Love Track")
+                    .setSessionCommand(TOGGLE_LOVED_TRACK_COMMAND)
+                    .build()
+            },
+        )
     }
 
     @OptIn(UnstableApi::class)
@@ -706,7 +730,7 @@ class AudioPlaybackService : MediaLibraryService() {
             ) { current, channels, trackMeta, lovedTracks, source ->
                 val isFav = current != null && channels.find { it.id == current.id }?.isFavorite == true
                 val track = current?.let { trackMeta[it.name] }
-                val isLoved = track != null && lovedTracks.any { it.artist == track.artist && it.title == track.title }
+                val isLoved = track?.let { t -> lovedTracks.any { it.artist == t.artist && it.title == t.title } }
                 Triple(source, isFav, isLoved)
             }
                 // Fold in shuffle/repeat/speed so the layout also refreshes when
@@ -729,33 +753,13 @@ class AudioPlaybackService : MediaLibraryService() {
                     val buttons = when (source) {
                         is PlaybackSource.Audiobook -> buildAudiobookCustomButtons(speed)
                         is PlaybackSource.Library -> buildLibraryCustomButtons(shuffleEnabled, repeatMode)
-                        else -> buildCustomButtons(isFav, isLoved, isTimeShifted)
+                        else -> radioButtons(isFav, isLoved, isTimeShifted)
                     }
                     mediaLibrarySession?.connectedControllers?.forEach { controller ->
                         mediaLibrarySession?.setCustomLayout(controller, buttons)
                     }
                 }
         }
-    }
-
-    @OptIn(UnstableApi::class)
-    private fun buildCustomButtons(isFavorite: Boolean, isLoved: Boolean, isTimeShifted: Boolean): List<CommandButton> {
-        return listOfNotNull(
-            // First: the notification only has room for two custom buttons.
-            CommandButton.Builder(CommandButton.ICON_FAST_FORWARD)
-                .setDisplayName(JUMP_TO_LIVE)
-                .setSessionCommand(SEEK_TO_LIVE_COMMAND)
-                .build()
-                .takeIf { isTimeShifted },
-            CommandButton.Builder(if (isFavorite) CommandButton.ICON_STAR_FILLED else CommandButton.ICON_STAR_UNFILLED)
-                .setDisplayName("Favorite")
-                .setSessionCommand(TOGGLE_FAVORITE_COMMAND)
-                .build(),
-            CommandButton.Builder(if (isLoved) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED)
-                .setDisplayName("Love Track")
-                .setSessionCommand(TOGGLE_LOVED_TRACK_COMMAND)
-                .build(),
-        )
     }
 
     /**
@@ -968,8 +972,8 @@ class AudioPlaybackService : MediaLibraryService() {
                 val channel = vlcPlayerWrapper.currentChannel.value
                 val isFav = channel != null && accountManager.channels.value.find { it.id == channel.id }?.isFavorite == true
                 val track = channel?.let { accountManager.trackMetadata.value[it.name] }
-                val isLoved = track != null && accountManager.lovedTracks.value.any { it.artist == track.artist && it.title == track.title }
-                buildCustomButtons(isFav, isLoved, isTimeShifted = vlcPlayerWrapper.timeShiftStatus.value != null)
+                val isLoved = track?.let { t -> accountManager.lovedTracks.value.any { it.artist == t.artist && it.title == t.title } }
+                radioButtons(isFav, isLoved, isTimeShifted = vlcPlayerWrapper.timeShiftStatus.value != null)
             }
             DebugLogger.log("onConnect() - accepting connection with custom commands: TOGGLE_FAVORITE, SEEK_TO_LIVE, TOGGLE_LOVED_TRACK, TOGGLE_SHUFFLE, CYCLE_REPEAT", AUTO)
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)

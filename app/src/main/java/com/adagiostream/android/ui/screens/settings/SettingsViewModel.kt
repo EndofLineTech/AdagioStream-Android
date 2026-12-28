@@ -467,7 +467,8 @@ class SettingsViewModel @Inject constructor(
                 val accounts = accountManager.accounts.value
                 val stored = persistenceService.loadForExport()
                 // From the file, as on iOS: also those of accounts that are off or failed to load.
-                // By channel ID since beads_adagio-bxtw, from the channels of every account. Exported as channel and
+                // By channel ID since beads_adagio-bxtw, from the loaded channels; one of an account that is off is named from its
+                // stored finder (parity-0l4). Exported as channel and
                 // account name only (parity-a41): no ID, no host, so never a login or a token in a host.
                 val byId = accountManager.channelsOfEveryAccount.associateBy { it.id }
                 val accountsById = accounts.associateBy { it.id }

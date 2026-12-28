@@ -112,13 +112,13 @@ class AccountLoadRetryTest {
     fun `an account that fails twice is in the banner and the others still load`() = runBlocking {
         val manager = manager()
         failures["c"] = 99 to 404
-        failures["d"] = 99 to 500 // off: never listed nor retried
+        failures["d"] = 99 to 500 // off: never fetched (parity-0l4), so never listed
         withTimeout(10_000) { manager.loadAllChannels() }
         assertEquals(listOf("a", "b"), manager.names())
         assertEquals(listOf("Name c: Server error (HTTP 404)"), manager.failedAccountErrors.value)
         assertNull("the red nothing-loaded error stays for when nothing loaded", manager.error.value)
         assertEquals(2, requests.count { it == "c" })
-        assertEquals(1, requests.count { it == "d" })
+        assertEquals(0, requests.count { it == "d" })
     }
 
     @Test
