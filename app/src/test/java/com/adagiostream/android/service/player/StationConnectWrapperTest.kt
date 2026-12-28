@@ -5,9 +5,7 @@ import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.util.DebugLogger
 import io.mockk.every
 import io.mockk.mockk
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -38,7 +36,7 @@ class StationConnectWrapperTest : FakeVlcTest() {
     @Test
     fun `a station whose server refuses the login stops at once with the credentials message`() {
         LiveServer("HTTP/1.0 403 Forbidden\r\n\r\n").use { server ->
-            wrapper.probeServer = { url -> withContext(Dispatchers.IO) { StationConnect.headStatus(OkHttpClient(), url, "t") } }
+            wrapper.probeServer = { url -> StationConnect.headStatus(OkHttpClient(), url, "t") }
             wrapper.play(channel("f", server.url))
             await("error") { state is PlaybackState.Error }
             assertEquals(PlaybackState.Error("Authentication failed — check your provider credentials."), state)
@@ -142,6 +140,32 @@ class StationConnectWrapperTest : FakeVlcTest() {
                 state,
             )
             assertEquals(2, live.sockets.size)
+        } finally {
+            DebugLogger.isEnabled = false
+        }
+    }
+
+    @Test
+    fun `after playing steadily, a later 20 s without data gets its extra try again`() {
+        ShadowLog.clear()
+        DebugLogger.isEnabled = true
+        try {
+            wrapper.play(station)
+            await("station connected") { live.sockets.size == 1 }
+            advance(20_500)
+            await("tried with 3 s") { live.sockets.size == 2 }
+            opens { live.send(mp3Frames(10)) }
+            vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+            played = 1
+            advance(31_000) // steady
+            assertEquals(PlaybackState.Playing, state)
+            vlc(MediaPlayer.Event.EncounteredError)
+            await("reconnected") { advance(500); live.sockets.size == 3 }
+            ShadowLog.clear()
+            advance(20_500)
+            await("tried again") { live.sockets.size == 4 }
+            assertTrue(ShadowLog.getLogs().any { "retrying with a 3 s buffer" in it.msg })
+            assertEquals(PlaybackState.Buffering, state)
         } finally {
             DebugLogger.isEnabled = false
         }

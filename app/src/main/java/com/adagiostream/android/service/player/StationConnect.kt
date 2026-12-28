@@ -1,12 +1,17 @@
 package com.adagiostream.android.service.player
 
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.Credentials
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 /**
  * parity-ijd: a live station that won't connect, as on iOS (AudioPlayerService+Reconnect
@@ -65,17 +70,19 @@ internal class StationConnect(private val now: () -> Long) {
         /** The status code only: never the URL. */
         fun statusForLog(status: Int?) = status?.let { "HTTP $it" } ?: "no answer"
 
-        /** A HEAD of [url] with a 5 s limit, as iOS's probe. null: no answer (or not http). Blocks. */
-        fun headStatus(client: OkHttpClient, url: String, userAgent: String): Int? {
+        /** A HEAD of [url] with a 5 s limit, as iOS's probe. null: no answer (or not http). Cancelling cancels the request. */
+        suspend fun headStatus(client: OkHttpClient, url: String, userAgent: String): Int? {
             val parsed = url.toHttpUrlOrNull() ?: return null
             val request = Request.Builder().url(parsed).head().header("User-Agent", userAgent)
             // OkHttp ignores user:pass@ in a URL; libVLC and our capture send it.
             if (parsed.username.isNotEmpty()) request.header("Authorization", Credentials.basic(parsed.username, parsed.password))
-            return try {
-                client.newBuilder().callTimeout(5, TimeUnit.SECONDS).build()
-                    .newCall(request.build()).execute().use { it.code }
-            } catch (_: IOException) {
-                null
+            val call = client.newBuilder().callTimeout(5, TimeUnit.SECONDS).build().newCall(request.build())
+            return suspendCancellableCoroutine { cont ->
+                cont.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) = cont.resume(null)
+                    override fun onResponse(call: Call, response: Response) = cont.resume(response.use { it.code })
+                })
             }
         }
     }

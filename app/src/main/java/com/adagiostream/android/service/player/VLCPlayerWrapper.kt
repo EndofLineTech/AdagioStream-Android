@@ -36,7 +36,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import org.videolan.libvlc.LibVLC
@@ -326,7 +325,7 @@ class VLCPlayerWrapper(
     private val connect = StationConnect(SystemClock::elapsedRealtime)
     /** Tests replace the server check. */
     internal var probeServer: suspend (String) -> Int? = { url ->
-        withContext(Dispatchers.IO) { StationConnect.headStatus(timeShiftClient, url, userAgent) }
+        StationConnect.headStatus(timeShiftClient, url, userAgent)
     }
     /** After 20 s without data: the station's buffer is [StationConnect.REDUCED_BUFFER_SECONDS] until another is chosen. */
     private var reducedBuffer = false
@@ -598,6 +597,7 @@ class VLCPlayerWrapper(
                     val s = _playbackState.value
                     if (s is PlaybackState.Playing || s is PlaybackState.CatchingUp) {
                         connect.retries = 0
+                        reducedBuffer = false // as iOS on its silent-dropout reconnect
                     }
                 }
             }
@@ -1239,7 +1239,7 @@ class VLCPlayerWrapper(
         openMedia(gen, media)
         silentStartJob?.cancel()
         silentStartJob = scope.launch {
-            delay(bufferDurationSeconds * 1000L + SILENT_START_MS)
+            delay(liveBufferSeconds * 1000L + SILENT_START_MS)
             if (pipe !== newPipe || heardAudio()) return@launch
             if (newPipe.isFirst) playDirect("fed but silent") else rejoinLive()
         }

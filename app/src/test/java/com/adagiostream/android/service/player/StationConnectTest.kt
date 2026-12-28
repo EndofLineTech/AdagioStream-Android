@@ -1,6 +1,10 @@
 package com.adagiostream.android.service.player
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
@@ -9,7 +13,10 @@ import mockwebserver3.MockWebServer
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetAddress
+import java.net.ServerSocket
 
 /** parity-ijd: a station that won't connect, as iOS probeAndRetryStream / streamErrorMessage. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -80,7 +87,7 @@ class StationConnectTest {
     }
 
     @Test
-    fun `the probe is a HEAD that sends the URL's login and reports the status, or null without an answer`() {
+    fun `the probe is a HEAD that sends the URL's login and reports the status, or null without an answer`() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(MockResponse.Builder().code(403).build())
             server.start()
@@ -95,5 +102,20 @@ class StationConnectTest {
             assertNull(StationConnect.headStatus(client, url, "UA"))
         }
         assertNull(StationConnect.headStatus(OkHttpClient(), "rtsp://127.0.0.1/x", "UA"))
+    }
+
+    @Test
+    fun `cancelling the probe closes its connection at once`() = runBlocking {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val check = launch(Dispatchers.IO) { StationConnect.headStatus(OkHttpClient(), "http://127.0.0.1:${server.localPort}/live", "UA") }
+            server.accept().use { socket -> // never answers
+                socket.soTimeout = 2_000
+                val started = System.nanoTime()
+                check.cancelAndJoin()
+                val input = socket.getInputStream()
+                while (input.read() != -1) Unit // the request, then the close
+                assertTrue("closed within 2 s, not after the 5 s limit", System.nanoTime() - started < 2_000_000_000)
+            }
+        }
     }
 }
