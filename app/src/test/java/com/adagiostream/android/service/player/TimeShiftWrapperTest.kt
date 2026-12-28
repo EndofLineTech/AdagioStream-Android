@@ -1154,8 +1154,11 @@ class TimeShiftWrapperTest : FakeVlcTest() {
     @Test
     fun `a station libVLC gets no sound from is retried directly`() {
         startLive()
-        opens { advance(60_000) }
+        // Past the silent start (1 s buffer + 5 s), short of the 20 s without data that gives up (parity-ijd).
+        opens { advance(7_000) }
+        assertEquals(PlaybackState.Buffering, state)
         vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        assertEquals(PlaybackState.Playing, state)
         assertEquals("our connection is gone, and there is no second", 1, live.sockets.size)
         assertEquals(-1, live.sockets.last().getInputStream().read())
     }
