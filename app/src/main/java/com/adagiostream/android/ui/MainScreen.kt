@@ -104,6 +104,7 @@ fun MainScreen(
     val listeningSegmentStartMs by nowPlayingViewModel.listeningSegmentStartMs.collectAsStateWithLifecycle()
     val trackMetadata by nowPlayingViewModel.currentTrackMetadata.collectAsStateWithLifecycle()
     val espnGame by nowPlayingViewModel.currentESPNGame.collectAsStateWithLifecycle()
+    val streamTitle by nowPlayingViewModel.streamTitle.collectAsStateWithLifecycle()
     val timeShift by nowPlayingViewModel.timeShift.collectAsStateWithLifecycle()
     val isCasting by nowPlayingViewModel.isCasting.collectAsStateWithLifecycle()
     val castDeviceName by nowPlayingViewModel.castDeviceName.collectAsStateWithLifecycle()
@@ -173,6 +174,7 @@ fun MainScreen(
                                 listeningSegmentStartMs = listeningSegmentStartMs,
                                 trackMetadata = trackMetadata,
                                 espnGame = espnGame,
+                                streamTitle = streamTitle,
                                 artworkDisplayMode = settings.artworkDisplayMode,
                                 timeShift = timeShift,
                                 isCasting = isCasting,

@@ -17,6 +17,7 @@ import com.adagiostream.android.service.player.MusicPlaybackCoordinator
 import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.service.player.RepeatMode
 import com.adagiostream.android.service.player.SleepTimer
+import com.adagiostream.android.service.player.StreamTitle
 import com.adagiostream.android.service.player.TimeShiftEvent
 import com.adagiostream.android.service.player.TimeShiftStatus
 import com.adagiostream.android.service.player.VLCPlayerWrapper
@@ -162,6 +163,8 @@ class NowPlayingViewModel @Inject constructor(
     val currentChannel: StateFlow<Channel?> = vlcPlayer.currentChannel
     val bitrateKbps: StateFlow<Float> = vlcPlayer.bitrateKbps
     val streamStartedAt: StateFlow<Long?> = vlcPlayer.streamStartedAt
+    /** The song the station sends in its stream (parity-6kw): after SiriusXM and scores, before the guide. */
+    val streamTitle: StateFlow<StreamTitle?> = vlcPlayer.streamTitle
 
     val currentESPNGame: StateFlow<ESPNGameInfo?> = combine(
         vlcPlayer.currentChannel,

@@ -311,6 +311,43 @@ class VLCSessionPlayerTest {
         assertEquals("Jazz FM", player.mediaMetadata.artist.toString())
     }
 
+    /** beads_adagio-ang7 (parity-6kw): as iOS NowPlayingInfo, SiriusXM, then scores, then the stream's own title, then the guide. */
+    @Test
+    fun `the session shows the stream's title over the guide, and SiriusXM over both`() {
+        val channel = Channel(id = "x:7", name = "Jazz FM", streamURL = "http://a", group = "Jazz", xtreamStreamId = 7, accountId = "x")
+        val now = System.currentTimeMillis()
+        val show = EPGEntry("stream:7", "Late Night Jazz", null, now - 60_000, now + 600_000)
+        val tracks = MutableStateFlow<Map<String, TrackMetadata>>(emptyMap())
+        val accounts = mockk<AccountManager>(relaxed = true) {
+            every { epgEntries } returns MutableStateFlow(mapOf(channel.epgKey() to listOf(show)))
+            every { trackMetadata } returns tracks
+            every { appSettings } returns MutableStateFlow(AppSettings())
+        }
+        val streamTitle = MutableStateFlow<StreamTitle?>(StreamTitle("Song", "Artist"))
+        val player = VLCSessionPlayer(
+            TestFixtures.vlcWrapper(
+                playbackSource = MutableStateFlow(PlaybackSource.Radio(channel)),
+                playbackState = MutableStateFlow<PlaybackState>(PlaybackState.Playing),
+                currentChannel = MutableStateFlow<Channel?>(channel),
+                channelList = MutableStateFlow(listOf(channel)),
+                streamTitle = streamTitle,
+            ),
+            accountManager = accounts,
+        )
+        fun shown(): Pair<String, String> {
+            shadowOf(Looper.getMainLooper()).idle()
+            return player.mediaMetadata.title.toString() to player.mediaMetadata.artist.toString()
+        }
+        assertEquals("Song" to "Artist", shown())
+        streamTitle.value = StreamTitle("Show", null)
+        assertEquals("the station stands in for a missing artist", "Show" to "Jazz FM", shown())
+        tracks.value = mapOf(channel.name to TrackMetadata(title = "SXM Song", artist = "SXM Artist"))
+        assertEquals("SXM Song" to "SXM Artist", shown())
+        tracks.value = emptyMap()
+        streamTitle.value = null
+        assertEquals("Late Night Jazz" to "Jazz FM", shown())
+    }
+
     /** beads_adagio-b1va: the system logs the session's cover address, and every controller gets it. */
     @Test
     fun `no cover address in the session has a login`() {

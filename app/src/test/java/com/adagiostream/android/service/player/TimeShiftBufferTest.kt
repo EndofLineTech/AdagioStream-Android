@@ -553,8 +553,26 @@ class TimeShiftBufferTest {
         assertEquals("*/*", headers["Accept"])
         assertEquals("en_US", headers["Accept-Language"])
         assertEquals("bytes=0-", headers["Range"])
+        assertEquals("1", headers["Icy-MetaData"]) // as iOS: the station's titles come with its audio (parity-6kw)
         assertNull(headers["Accept-Encoding"])
         assertEquals("sid=abc", headers["Cookie"])
+    }
+
+    /** beads_adagio-ang7 (parity-6kw): as iOS ICYFilter, the player gets the audio alone and the app the titles. */
+    @Test
+    fun `an Icecast station's titles are taken out of its audio and reported`() {
+        val audio = mp3Frames(10)
+        fun meta(text: String) = text.toByteArray().let { byteArrayOf(((it.size + 15) / 16).toByte()) + it.copyOf((it.size + 15) / 16 * 16) }
+        val blocks = listOf(meta("StreamTitle='A - One';StreamUrl='http://x';"), byteArrayOf(0), meta("StreamTitle='B - Two';"), byteArrayOf(0))
+        val body = audio.toList().chunked(1_000).flatMapIndexed { i, chunk -> chunk + (blocks.getOrNull(i)?.toList() ?: emptyList()) }.toByteArray()
+        var first = true
+        val server = serve {
+            if (first.also { first = false }) endless(body).setHeader("icy-metaint", "1000") else MockResponse.Builder().code(404)
+        }
+        val buf = buffer(server.url("/live").toString()).apply { start() }
+        eventually("ended") { buf.snapshot().ended }
+        assertArrayEquals(audio, drain(buf))
+        assertEquals(listOf("A - One", "B - Two"), events.filterIsInstance<TimeShiftBuffer.Event.Title>().map { it.text })
     }
 
     @Test
