@@ -70,7 +70,7 @@ class ShareReceiverActivity : ComponentActivity() {
         setContent {
             AdagioStreamTheme {
                 if (several) {
-                    NothingToSaveDialog(onDismiss = ::finish)
+                    SeveralLinksDialog(onDismiss = ::finish)
                 } else {
                     // No link: the screen with nothing to save and a hint, as iOS disables Post (parity-2gs).
                     ShareReceiverScreen(
@@ -89,13 +89,13 @@ class ShareReceiverActivity : ComponentActivity() {
 internal fun sharedText(intent: Intent?): String =
     if (intent?.action == Intent.ACTION_SEND) intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty() else ""
 
-/** iOS's share extension alert, word for word (uxb.6), for a share with more than one link (parity-2gs). */
+/** For a share with more than one link (parity-2gs, PO copy parity-gan). */
 @Composable
-internal fun NothingToSaveDialog(onDismiss: () -> Unit) {
+internal fun SeveralLinksDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Nothing to Save") },
-        text = { Text("Couldn't find a link in what you shared.") },
+        title = { Text("More than one link") },
+        text = { Text("Share one stream link at a time.") },
         confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } },
     )
 }

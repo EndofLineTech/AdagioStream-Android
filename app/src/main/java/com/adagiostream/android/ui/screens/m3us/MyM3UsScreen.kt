@@ -79,6 +79,9 @@ fun MyM3UsScreen(
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
     var renameTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     val renameTarget = playlists.find { it.id == renameTargetId }
+    // Nothing is deleted until confirmed, as on iOS (parity-ve8).
+    var deleteTargetId by rememberSaveable { mutableStateOf<String?>(null) }
+    val deleteTarget = playlists.find { it.id == deleteTargetId }
     // While a dialog that saves is open, its failure shows in it alone (z1na).
     val shownError = errorMessage.takeIf { !showCreateDialog && renameTarget == null }
     var deleteAccountTarget by remember { mutableStateOf<Account?>(null) }
@@ -145,7 +148,7 @@ fun MyM3UsScreen(
                             playlist = playlist,
                             onClick = { onPlaylistClick(playlist.id) },
                             onRename = { renameTargetId = playlist.id },
-                            onDelete = { viewModel.deletePlaylist(playlist.id) },
+                            onDelete = { deleteTargetId = playlist.id },
                             onMoveUp = if (index > 0) {
                                 { viewModel.movePlaylists(index, index - 1) }
                             } else null,
@@ -177,6 +180,30 @@ fun MyM3UsScreen(
             confirmText = "Rename",
             onConfirm = { name -> viewModel.renamePlaylist(playlist.id, name) },
             onDismiss = { renameTargetId = null },
+        )
+    }
+
+    deleteTarget?.let { playlist ->
+        AlertDialog(
+            onDismissRequest = { deleteTargetId = null },
+            title = { Text("Delete Playlist") },
+            text = {
+                Text(
+                    "Are you sure you want to delete \"${playlist.name}\"? This can't be undone.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.deletePlaylist(playlist.id)
+                    deleteTargetId = null
+                }) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTargetId = null }) { Text("Cancel") }
+            },
         )
     }
 

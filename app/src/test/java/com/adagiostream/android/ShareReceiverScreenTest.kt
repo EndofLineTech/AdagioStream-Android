@@ -179,10 +179,10 @@ class ShareReceiverScreenTest {
     }
 
     @Test
-    fun `a share with several links says so, as on iOS (b9s8_4)`() {
-        compose.setContent { NothingToSaveDialog(onDismiss = { closed++ }) }
-        compose.onNodeWithText("Nothing to Save").assertExists()
-        compose.onNodeWithText("Couldn't find a link in what you shared.").assertExists()
+    fun `a share with several links says so (b9s8_4, parity-gan)`() {
+        compose.setContent { SeveralLinksDialog(onDismiss = { closed++ }) }
+        compose.onNodeWithText("More than one link").assertExists()
+        compose.onNodeWithText("Share one stream link at a time.").assertExists()
         compose.onNodeWithText("OK").performClick()
         assertEquals(1, closed)
     }
