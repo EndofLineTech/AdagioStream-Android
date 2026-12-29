@@ -436,7 +436,12 @@ class SettingsViewModel @Inject constructor(
         accounts.firstOrNull { it.name == name }?.let { return exportedAccountName(it) }
         // The longest, as one account's name can start another's.
         val source = accounts.filter { name.startsWith(it.name + SOURCE_SEPARATOR) }.maxByOrNull { it.name.length }
-            ?: return exportedChannelName(name)
+            ?: return exportedChannelName(name).let { whole ->
+                // A leftover "X — G" of a deleted or renamed account: X scrubbed as a channel name (host, login).
+                if (whole != name || SOURCE_SEPARATOR !in name) whole
+                else exportedChannelName(name.substringBefore(SOURCE_SEPARATOR)) + SOURCE_SEPARATOR +
+                    exportedChannelName(name.substringAfter(SOURCE_SEPARATOR))
+            }
         return exportedAccountName(source) + SOURCE_SEPARATOR + exportedChannelName(name.drop(source.name.length + SOURCE_SEPARATOR.length))
     }
 

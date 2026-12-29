@@ -950,7 +950,7 @@ class SettingsViewModelTest {
         val settings = AppSettings(
             carResumeStation = CarResumeStation("c1", "10.0.0.5:8000"),
             startupStreamID = "a:1",
-            favoriteGroupOrder = listOf("radio.example.net", "example.tv", "News", "radio.example.net \u2014 News"),
+            favoriteGroupOrder = listOf("radio.example.net", "example.tv", "News", "radio.example.net \u2014 News", "gone.example.org \u2014 Talk"),
             enabledGroups = setOf("radio.example.net", "News"),
             sxmChannelGroups = setOf("example.tv", "SiriusXM"),
         )
@@ -982,7 +982,7 @@ class SettingsViewModelTest {
         for (kept in listOf("Living Room", "News", "SiriusXM", "Hits 1", "Kitchen", "Jazz FM")) assertTrue(kept, json.contains(kept))
         val root = Json.parseToJsonElement(json).jsonObject
         assertEquals(
-            listOf("M3U", "Xtream Codes", "News", "M3U \u2014 News"),
+            listOf("M3U", "Xtream Codes", "News", "M3U \u2014 News", "Shared Stream \u2014 Talk"),
             root.getValue("favoriteGroups").jsonArray.map { it.jsonPrimitive.content },
         )
         assertEquals(
