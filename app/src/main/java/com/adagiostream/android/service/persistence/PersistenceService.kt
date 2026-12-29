@@ -86,14 +86,26 @@ fun oldFavoriteIndex(id: String): Int? = if (id.startsWith(OLD_FAVORITE)) id.rem
 
 /**
  * What the kept copy holds of an old favourite `name|stream address` [key] (beads_adagio-cahj): no login, only a NUL,
- * a SHA-256 of [key] to match it by, a line break and what an export shows of it ([exportedFavorite]).
+ * a SHA-256 of [key] to match it by, a space and one of its address ([oldFavoriteAddressHash], ubwe), a line break and
+ * what an export shows of it ([exportedFavorite]). Versions before ubwe don't match one with the address hash.
  * ponytail: a fast hash, guessable offline from a weak password; the file is out of backups and transfers.
  */
-fun keptOldFavorite(key: String): String = "\u0000${sha256(key)}\n${exportedFavorite(key)}"
+fun keptOldFavorite(key: String): String =
+    "\u0000${sha256(key)}${oldFavoriteAddressHash(key)?.let { " $it" }.orEmpty()}\n${exportedFavorite(key)}"
 
 /** What an old favourite is matched by: the hash of a `name|stream address`, or the one a [keptOldFavorite] holds. */
 fun oldFavoriteHash(entry: String): String =
-    if (entry.startsWith('\u0000')) entry.substring(1).substringBefore('\n') else sha256(entry)
+    if (entry.startsWith('\u0000')) entry.substring(1).substringBefore('\n').substringBefore(' ') else sha256(entry)
+
+/**
+ * The hash of an old favourite's stream address alone, to find a channel renamed since (ubwe); null when it has none,
+ * or is a [keptOldFavorite] kept before ubwe.
+ */
+fun oldFavoriteAddressHash(entry: String): String? = if (entry.startsWith('\u0000')) {
+    entry.substringBefore('\n').substringAfter(' ', "").ifEmpty { null }
+} else {
+    favoriteAddressStart.find(entry)?.let { sha256(entry.substring(it.range.first + 1)) }
+}
 
 /**
  * What an export shows of an old favourite `name|stream address` (as before beads_adagio-bxtw), or of a
@@ -115,7 +127,7 @@ fun exportedFavoriteName(entry: String): String {
 
 private val favoriteAddressStart = Regex("""\|(?=[a-zA-Z][a-zA-Z0-9+.-]*://)""")
 
-private fun sha256(text: String): String =
+internal fun sha256(text: String): String =
     java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
 
 /**
