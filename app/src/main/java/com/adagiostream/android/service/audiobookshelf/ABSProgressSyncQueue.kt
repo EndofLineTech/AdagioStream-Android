@@ -90,10 +90,12 @@ class ABSProgressSyncQueue(
 
     /**
      * Every place, by the key of [sent], that a server took from this app this run: when the server's progress is one
-     * of them, it is not another device's, however late it landed (beads_adagio-kpl5, beads_adagio-buy2).
-     * ponytail: one number per sync of an item, held for the run; cap it if runs ever last weeks of syncing.
+     * of them, it is not another device's, however late it landed (beads_adagio-kpl5, beads_adagio-buy2). Each with
+     * whether it was finished: a finished server place at one of them that this app sent unfinished was marked
+     * finished elsewhere (beads_adagio-4jo7).
+     * ponytail: one entry per sync of an item, held for the run; cap it if runs ever last weeks of syncing.
      */
-    private val ownPlaces = mutableMapOf<Triple<String?, String, String?>, MutableSet<Double>>()
+    private val ownPlaces = mutableMapOf<Triple<String?, String, String?>, MutableSet<Pair<Double, Boolean>>>()
 
     /**
      * One flush at a time per user, see [flushKey]: two would send the same places, or an older one last
@@ -157,14 +159,20 @@ class ABSProgressSyncQueue(
 
     private fun noteSent(update: AbsProgressUpdate) {
         sent.merge(sentKey(update), update, ::maxOf)
-        ownPlaces.getOrPut(sentKey(update)) { mutableSetOf() } += update.currentTime
+        ownPlaces.getOrPut(sentKey(update)) { mutableSetOf() } += update.currentTime to update.isFinished
     }
 
-    /** Whether [account]'s server has progress for [place] newer than it from another device, see [ownPlaces]. */
+    /**
+     * Whether [account]'s server has progress for [place] newer than it from another device, see [ownPlaces]. A finish
+     * this app didn't send is another device's, also at this app's own place: marking a book finished in the web app
+     * leaves its place as it was (beads_adagio-4jo7).
+     */
     private fun AbsMediaProgress.newerThan(place: AbsProgressUpdate, account: Account): Boolean {
         if ((lastUpdate ?: 0) <= place.lastUpdate) return false
+        val finished = isFinished == true
         return synchronized(lock) {
-            ownPlaces[sentKey(place.copy(owner = owner(account, place.libraryItemId)))]?.contains(currentTime) != true
+            ownPlaces[sentKey(place.copy(owner = owner(account, place.libraryItemId)))]
+                ?.any { (time, sentFinished) -> time == currentTime && (sentFinished || !finished) } != true
         }
     }
 
@@ -174,7 +182,7 @@ class ABSProgressSyncQueue(
      */
     fun sending(update: AbsProgressUpdate, account: Account) = synchronized(lock) {
         val own = update.copy(owner = owner(current(account), update.libraryItemId))
-        ownPlaces.getOrPut(sentKey(own)) { mutableSetOf() } += own.currentTime
+        ownPlaces.getOrPut(sentKey(own)) { mutableSetOf() } += own.currentTime to own.isFinished
     }
 
     /**

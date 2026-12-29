@@ -209,6 +209,55 @@ class ABSProgressSyncQueueTest {
         assertEquals(50.0, sent.single().currentTime, 0.0)
     }
 
+    // ---- a finish from another device (beads_adagio-4jo7, parity-85g) ------
+
+    /** Online at 100, offline to 300, then marked finished on the web: the server keeps 100, this app's own place. */
+    private fun finishedElsewhere(episodeId: String?) = runTest {
+        val item = if (episodeId == null) "book1" else "pod1"
+        val queue = queue()
+        queue.synced(update(item, 100.0, 900, episodeId, readOrder = queue.nextReadOrder()), ann)
+        queue.enqueue(update(item, 300.0, 1_000, episodeId, readOrder = queue.nextReadOrder()), ann)
+        val api = server()
+        coEvery { api.getProgress(item, episodeId) } returns
+            AbsMediaProgress(currentTime = 100.0, isFinished = true, lastUpdate = 5_000)
+
+        assertTrue(queue.flush(api, ann))
+        coVerify(exactly = 0) { api.batchUpdateProgress(any()) }
+        assertNull(queue.pendingPosition(ann, item, episodeId))
+    }
+
+    @Test
+    fun `a book finished on another device is not undone by an older queued place`() = finishedElsewhere(null)
+
+    @Test
+    fun `an episode finished on another device is not undone by an older queued place`() = finishedElsewhere("ep1")
+
+    @Test
+    fun `a place read after the book was finished elsewhere is still sent`() = runTest {
+        val queue = queue()
+        queue.synced(update("book1", 100.0, 900, readOrder = queue.nextReadOrder()), ann)
+        queue.enqueue(update("book1", 5.0, 6_000, readOrder = queue.nextReadOrder()), ann) // restarted here
+        val api = server()
+        coEvery { api.getProgress("book1", null) } returns
+            AbsMediaProgress(currentTime = 100.0, isFinished = true, lastUpdate = 5_000)
+
+        assertTrue(queue.flush(api, ann))
+        assertEquals(5.0, sent.single().currentTime, 0.0)
+    }
+
+    @Test
+    fun `a finish this app sent, stamped later, does not stop a restart read after it (kpl5)`() = runTest {
+        val queue = queue()
+        queue.synced(update("book1", 995.0, 900, readOrder = queue.nextReadOrder()).copy(isFinished = true), ann)
+        queue.enqueue(update("book1", 5.0, 1_000, readOrder = queue.nextReadOrder()), ann)
+        val api = server()
+        coEvery { api.getProgress("book1", null) } returns
+            AbsMediaProgress(currentTime = 995.0, isFinished = true, lastUpdate = 5_000)
+
+        assertTrue(queue.flush(api, ann))
+        assertEquals(5.0, sent.single().currentTime, 0.0)
+    }
+
     @Test
     fun `a place read in this run is sent when it is newer than the server's (buy2)`() = runTest {
         val queue = queue()
