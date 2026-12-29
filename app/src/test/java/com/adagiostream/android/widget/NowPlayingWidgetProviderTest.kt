@@ -28,6 +28,10 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -302,5 +306,79 @@ class NowPlayingWidgetProviderTest {
         assertEquals(96, big.height)
         val small = Bitmap.createBitmap(100, 50, Bitmap.Config.ARGB_8888)
         assertSame(small, scaledDown(small, 192))
+    }
+
+    // parity-t68.26: the collector the playback service runs.
+    private class ArtworkRun {
+        val url = MutableStateFlow<String?>(null)
+        val playing = MutableStateFlow(false)
+        val loads = mutableListOf<Pair<String, CompletableDeferred<Bitmap?>>>()
+        val shown = mutableListOf<Bitmap?>()
+        suspend fun start() = widgetArtworkUpdates(
+            url, playing,
+            load = { u -> CompletableDeferred<Bitmap?>().also { loads += u to it }.await() },
+            show = { shown += it },
+        )
+    }
+    private fun bitmap() = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
+
+    @Test
+    fun `the app icon shows at once, then the loaded picture`() = runTest {
+        val run = ArtworkRun()
+        val job = launch { run.start() }
+        runCurrent()
+        run.shown.clear()
+        run.url.value = "http://logo/1"; runCurrent()
+        assertEquals("the icon, before the picture has loaded", listOf<Bitmap?>(null), run.shown)
+        val logo = bitmap()
+        run.loads.single { it.first == "http://logo/1" }.second.complete(logo); runCurrent()
+        assertSame(logo, run.shown.last())
+        job.cancel()
+    }
+
+    @Test
+    fun `a late picture for an old source is ignored`() = runTest {
+        val run = ArtworkRun()
+        val job = launch { run.start() }
+        runCurrent()
+        run.url.value = "http://logo/1"; runCurrent()
+        val old = run.loads.last().second
+        run.url.value = "http://logo/2"; runCurrent()
+        old.complete(bitmap()); runCurrent()
+        assertEquals(null, run.shown.last())
+        job.cancel()
+    }
+
+    @Test
+    fun `the same address is not loaded again`() = runTest {
+        val run = ArtworkRun()
+        val job = launch { run.start() }
+        runCurrent()
+        run.url.value = "http://logo/1"; runCurrent()
+        run.loads.last().second.complete(bitmap()); runCurrent()
+        run.url.value = "http://logo/1"; run.playing.value = true; runCurrent()
+        run.playing.value = false; runCurrent(); run.playing.value = true; runCurrent()
+        assertEquals(1, run.loads.size)
+        job.cancel()
+    }
+
+    @Test
+    fun `a failed load is tried again, once, when playback next starts`() = runTest {
+        val run = ArtworkRun()
+        val job = launch { run.start() }
+        runCurrent()
+        run.url.value = "http://logo/1"; runCurrent()
+        run.loads.last().second.complete(null); runCurrent()
+        assertEquals(1, run.loads.size)
+        run.playing.value = true; runCurrent()
+        assertEquals(2, run.loads.size)
+        run.playing.value = true; runCurrent() // still playing: no new event, no new load
+        assertEquals(2, run.loads.size)
+        val logo = bitmap()
+        run.loads.last().second.complete(logo); runCurrent()
+        assertSame(logo, run.shown.last())
+        run.playing.value = false; runCurrent(); run.playing.value = true; runCurrent()
+        assertEquals("loaded: nothing to retry", 2, run.loads.size)
+        job.cancel()
     }
 }

@@ -27,6 +27,12 @@ import com.adagiostream.android.service.player.PlaybackContract
 import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.ui.components.onDemandMiniPlayerLines
 import com.adagiostream.android.util.DebugLogger
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.launch
 import kotlin.coroutines.cancellation.CancellationException
 
 class NowPlayingWidgetProvider : AppWidgetProvider() {
@@ -182,6 +188,42 @@ internal fun widgetArtworkUrl(channel: Channel?, source: PlaybackSource?, state:
         is PlaybackSource.Library -> songCover
         else -> null
     }
+}
+
+/**
+ * Shows the picture of each new [urls] address: the app icon at once, then the loaded picture, if the address is
+ * still current. A load that failed is tried again, once, each time [playing] next turns true, as iOS fetches again
+ * at its next update. Runs until [urls] ends or the caller is cancelled.
+ */
+internal suspend fun widgetArtworkUpdates(
+    urls: Flow<String?>,
+    playing: Flow<Boolean>,
+    load: suspend (String) -> Bitmap?,
+    show: (Bitmap?) -> Unit,
+) = coroutineScope {
+    var current: String? = null
+    var failed = false
+    var loading: Job? = null
+    fun fetch(url: String) {
+        loading?.cancel()
+        failed = false
+        loading = launch {
+            val bitmap = load(url)
+            if (url != current) return@launch // an old source's late picture
+            if (bitmap == null) failed = true else show(bitmap)
+        }
+    }
+    val retries = launch {
+        playing.distinctUntilChanged().filter { it }.collect { current?.takeIf { failed }?.let(::fetch) }
+    }
+    urls.distinctUntilChanged().collect { url ->
+        current = url
+        loading?.cancel()
+        failed = false
+        show(null)
+        url?.let(::fetch)
+    }
+    retries.cancel()
 }
 
 /** The artwork view is 48dp square (widget_now_playing.xml). */
