@@ -3,8 +3,6 @@ package com.adagiostream.android.ui.screens.podcasts
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.adagiostream.android.model.Account
-import com.adagiostream.android.model.AccountType
 import com.adagiostream.android.network.loadErrorMessage
 import com.adagiostream.android.service.account.AccountRepository
 import com.adagiostream.android.service.audiobookshelf.AudiobookPlaybackCoordinator
@@ -23,6 +21,7 @@ import com.adagiostream.android.service.audiobookshelf.sortedEpisodes
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.player.PodcastPlaybackLauncher
 import com.adagiostream.android.ui.screens.audiobooks.AbsLoadState
+import com.adagiostream.android.ui.screens.audiobooks.ActiveAbsAccount
 import com.adagiostream.android.ui.screens.audiobooks.userMessage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -32,7 +31,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import javax.inject.Inject
@@ -52,15 +50,19 @@ import javax.inject.Inject
 @HiltViewModel
 class PodcastLibraryViewModel @Inject constructor(
     accountRepository: AccountRepository,
-    private val apiProvider: AudiobookshelfApiProvider,
+    apiProvider: AudiobookshelfApiProvider,
     private val playback: AudiobookPlaybackCoordinator,
     private val persistenceService: PersistenceService,
     private val playbackLauncher: PodcastPlaybackLauncher,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
-    /** The library whose shows this screen shows (nav arg). */
-    val libraryId: String = savedStateHandle["libraryId"] ?: ""
+    /** The library whose shows this screen shows: the nav arg, or the new account's after a switch. */
+    var libraryId: String = savedStateHandle["libraryId"] ?: ""
+        private set
+
+    /** Set by an account switch: the next load checks [libraryId] is the new account's. */
+    private var checkLibrary = false
 
     /** The two browse modes, mirroring iOS's By Show | Recent Episodes menu. */
     enum class BrowseMode(val displayName: String) {
@@ -68,8 +70,19 @@ class PodcastLibraryViewModel @Inject constructor(
         RECENT("Recent Episodes"),
     }
 
-    private val _api = MutableStateFlow<AudiobookshelfApi?>(null)
-    val api: StateFlow<AudiobookshelfApi?> = _api.asStateFlow()
+    private val active: ActiveAbsAccount = ActiveAbsAccount(viewModelScope, accountRepository, apiProvider) {
+        // Spinner, no old rows to tap, then the new account's shows (beads_adagio-et6b).
+        _shows.value = emptyList()
+        _recentEpisodes.value = emptyList()
+        _continueListening.value = emptyList()
+        _showsState.value = AbsLoadState.Idle
+        _recentState.value = AbsLoadState.Idle
+        showEpisodesCache.clear()
+        hydrator.clear()
+        checkLibrary = true
+        load()
+    }
+    val api: StateFlow<AudiobookshelfApi?> = active.api
 
     private val _browseMode = MutableStateFlow(BrowseMode.BY_SHOW)
     val browseMode: StateFlow<BrowseMode> = _browseMode.asStateFlow()
@@ -105,9 +118,9 @@ class PodcastLibraryViewModel @Inject constructor(
     // UI reads order via the already-sorted episode lists, not this flow.
     private val _episodeOrder = MutableStateFlow(PodcastEpisodeOrder.NEWEST_FIRST)
 
-    private val hydrator = PodcastProgressHydrator(
+    private val hydrator: PodcastProgressHydrator = PodcastProgressHydrator(
         fetch = { itemId, episodeId ->
-            val api = _api.value ?: throw IllegalStateException("No Audiobookshelf API")
+            val api = active.api.value ?: throw IllegalStateException("No Audiobookshelf API")
             api.getEpisodeProgress(itemId, episodeId)
         },
     )
@@ -121,19 +134,6 @@ class PodcastLibraryViewModel @Inject constructor(
      *  resume on IO threads under tests' unconfined dispatcher. */
     private val showEpisodesCache = java.util.concurrent.ConcurrentHashMap<String, List<AbsEpisode>>()
 
-    /** The account behind [api] — the launcher plays through it. */
-    private var absAccount: Account? = null
-
-    init {
-        viewModelScope.launch {
-            accountRepository.accounts.collect { accounts ->
-                absAccount = accounts.firstOrNull {
-                    it.isEnabled && it.type is AccountType.Audiobookshelf
-                }
-                _api.value = apiProvider.apiFrom(accounts)
-            }
-        }
-    }
 
     fun setBrowseMode(mode: BrowseMode) {
         _browseMode.value = mode
@@ -144,17 +144,32 @@ class PodcastLibraryViewModel @Inject constructor(
 
     /** Loads the show list and (best-effort) the Continue Listening shelf. */
     fun load() {
-        val api = _api.value ?: return
+        val api = active.api.value ?: return
         if (_showsState.value is AbsLoadState.Loading) return
 
-        viewModelScope.launch {
+        active.launch {
             _episodeOrder.value = persistenceService.loadSettings().podcastEpisodeSortOrder
             _showsState.value = AbsLoadState.Loading
             try {
+                if (checkLibrary) {
+                    // The old account's library may not be on this server: keep it if it is, else its first podcast library.
+                    val podcasts = api.getLibraries().filter { it.isPodcast }
+                    val library = podcasts.firstOrNull { it.id == libraryId } ?: podcasts.firstOrNull()
+                    if (library == null) {
+                        _showsState.value = AbsLoadState.Empty
+                        return@launch
+                    }
+                    libraryId = library.id
+                    checkLibrary = false
+                }
                 val items = api.getLibraryItems(libraryId)
                 val shows = items.mapNotNull { PodcastShow.from(it, libraryIdFallback = libraryId) }
                 _shows.value = shows
                 _showsState.value = if (shows.isEmpty()) AbsLoadState.Empty else AbsLoadState.Loaded
+                // After a switch in Recent mode, the new account's episodes follow its shows.
+                if (_browseMode.value == BrowseMode.RECENT && _recentState.value == AbsLoadState.Idle) loadRecentEpisodes()
+            } catch (e: CancellationException) {
+                throw e // an account switch: the new account's load owns the state now
             } catch (e: AudiobookshelfApiException) {
                 _showsState.value = AbsLoadState.Error(e.userMessage)
             } catch (e: Exception) {
@@ -164,7 +179,7 @@ class PodcastLibraryViewModel @Inject constructor(
         // The shelf is SERVER-WIDE (items-in-progress spans all libraries),
         // matching the audiobooks shelf. Best-effort: a failure leaves it
         // empty and never blocks the show grid.
-        viewModelScope.launch {
+        active.launch {
             _continueListening.value = try {
                 partitionItemsInProgress(api.getItemsInProgress()).episodes
             } catch (e: CancellationException) {
@@ -183,10 +198,10 @@ class PodcastLibraryViewModel @Inject constructor(
      * [BrowseMode.RECENT].
      */
     fun loadRecentEpisodes() {
-        val api = _api.value ?: return
+        val api = active.api.value ?: return
         if (_recentState.value is AbsLoadState.Loading) return
 
-        viewModelScope.launch {
+        active.launch {
             _recentState.value = AbsLoadState.Loading
             playback.sendAllQueuedPlaces() // first, so the list shows them sent (beads_adagio-xgsk)
             try {
@@ -219,6 +234,8 @@ class PodcastLibraryViewModel @Inject constructor(
                 _recentEpisodes.value = flattened
                 _recentState.value =
                     if (flattened.isEmpty()) AbsLoadState.Empty else AbsLoadState.Loaded
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: AudiobookshelfApiException) {
                 _recentState.value = AbsLoadState.Error(e.userMessage)
             } catch (e: Exception) {
@@ -234,7 +251,7 @@ class PodcastLibraryViewModel @Inject constructor(
      * costs nothing.
      */
     fun onEpisodeVisible(showLibraryItemId: String, episodeId: String) {
-        viewModelScope.launch {
+        active.launch {
             hydrator.hydrate(listOf(showLibraryItemId to episodeId))
         }
     }
@@ -246,7 +263,7 @@ class PodcastLibraryViewModel @Inject constructor(
      * along; otherwise the coordinator fetches the show detail itself.
      */
     fun playEpisode(entry: PodcastEpisodeEntry) {
-        val account = absAccount ?: return
+        val account = active.account ?: return
         val context = showEpisodesCache[entry.showLibraryItemId]?.let { episodes ->
             PodcastPlaybackContext(
                 libraryItemId = entry.showLibraryItemId,

@@ -386,4 +386,52 @@ class PodcastLibraryViewModelTest {
         viewModel.playEpisode(entry("showA", "epA1"))
         assertEquals(emptyList<LaunchedPlay>(), launchedPlays)
     }
+
+    @Test
+    fun `switching the account reloads the new account's shows and recent episodes`() = runTest {
+        val other = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    when (request.url.encodedPath) {
+                        "/api/libraries" -> mockJson(200, """{"libraries":[{"id":"bk","name":"B","mediaType":"book"},{"id":"podB","name":"P","mediaType":"podcast"}]}""")
+                        "/api/libraries/podB/items" -> mockJson(200, """{"results":[{"id":"showZ","media":{"metadata":{"title":"Zed Cast"}}}]}""")
+                        "/api/items/showZ" -> mockJson(200, """{"id":"showZ","media":{"metadata":{"title":"Zed Cast"},"episodes":[{"id":"epZ","title":"Z"}]}}""")
+                        "/api/me/items-in-progress" -> mockJson(200, """{"libraryItems":[]}""")
+                        else -> mockJson(404, """{"error":"not found"}""")
+                    }
+            }
+            start()
+        }
+        try {
+            setAbsAccount()
+            viewModel.load()
+            viewModel.recentState.test(timeout = 10.seconds) {
+                assertEquals(AbsLoadState.Idle, awaitItem())
+                viewModel.setBrowseMode(PodcastLibraryViewModel.BrowseMode.RECENT)
+                assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
+
+                fakeAccountsFlow.value = listOf(
+                    Account(
+                        id = "other-abs",
+                        name = "Other",
+                        type = AccountType.Audiobookshelf(
+                            host = other.url("/").toString().trimEnd('/'),
+                            username = "bob",
+                            accessToken = "acc-2",
+                            refreshToken = "ref-2",
+                        ),
+                    ),
+                )
+                var state = awaitItem()
+                while (state != AbsLoadState.Loaded) state = awaitItem()
+                cancelAndIgnoreRemainingEvents()
+            }
+            assertEquals("podB", viewModel.libraryId)
+            assertEquals(listOf("showZ"), viewModel.shows.value.map { it.id })
+            assertEquals(listOf("epZ"), viewModel.recentEpisodes.value.map { it.episode.id })
+            assertEquals(emptyList<Any>(), viewModel.continueListening.value)
+        } finally {
+            other.close()
+        }
+    }
 }

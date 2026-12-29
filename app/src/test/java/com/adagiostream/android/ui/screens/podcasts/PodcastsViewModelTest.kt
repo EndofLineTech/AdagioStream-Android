@@ -174,4 +174,42 @@ class PodcastsViewModelTest {
             cancelAndIgnoreRemainingEvents()
         }
     }
+
+    // --- Account switch (beads_adagio-et6b, parity-lm8) ---
+
+    private fun absAccount(id: String, host: String, access: String = "acc-$id") = Account(
+        id = id,
+        name = id,
+        type = AccountType.Audiobookshelf(host = host, username = "alice", accessToken = access, refreshToken = "ref-$id"),
+    )
+
+    private fun libs(vararg ids: String) =
+        MockResponse.Builder().code(200).body(ids.joinToString(prefix = """{"libraries":[""", postfix = "]}") { """{"id":"$it","name":"$it","mediaType":"podcast"}""" }).build()
+
+    @Test
+    fun `switching the account reloads the new account's libraries, a token refresh does not`() = runTest {
+        val other = MockWebServer().apply { start() }
+        try {
+            server.enqueue(libs("a1", "a2"))
+            other.enqueue(libs("b1"))
+            fakeAccountsFlow.value = listOf(absAccount("a", server.url("/").toString().trimEnd('/')))
+            viewModel.librariesState.test(timeout = 10.seconds) {
+                assertEquals(LibrariesState.Idle, awaitItem())
+                viewModel.loadLibraries()
+                assertEquals(listOf("a1", "a2"), (awaitSettled(LibrariesState.Loading) as LibrariesState.Picker).libraries.map { it.id })
+
+                fakeAccountsFlow.value = listOf(absAccount("a", server.url("/").toString().trimEnd('/'), access = "rotated"))
+                expectNoEvents()
+
+                fakeAccountsFlow.value = listOf(absAccount("b", other.url("/").toString().trimEnd('/')))
+                var state = awaitItem()
+                while (state == LibrariesState.Idle || state == LibrariesState.Loading) state = awaitItem()
+                assertEquals("b1", (state as LibrariesState.Single).library.id)
+                cancelAndIgnoreRemainingEvents()
+            }
+            assertEquals(1, server.requestCount)
+        } finally {
+            other.close()
+        }
+    }
 }
