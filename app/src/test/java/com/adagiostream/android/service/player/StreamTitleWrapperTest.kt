@@ -83,4 +83,47 @@ class StreamTitleWrapperTest : FakeVlcTest() {
         repeat(3) { advance(100); Thread.sleep(20) }
         assertNull("what is on air isn't what is heard", shown)
     }
+
+    // beads_adagio-oivk (parity-2lq part 2): Icecast sends a title only when the song changes.
+    @Test
+    fun `back to live shows the last title the capture saw until a new one comes`() {
+        playIcy("A - One")
+        await("title") { shown != null }
+        wrapper.pause()
+        send("B - Two")
+        repeat(4) { send(); advance(1_000); Thread.sleep(10) }
+        await("saved") { (status?.ms ?: 0) >= 2_000 || run { advance(1_000); false } }
+        resumeBehind()
+        assertNull(shown)
+        opens {
+            wrapper.seekToLive()
+            advance(2_000)
+            await("reconnected") { icy.sockets.size == 2 }
+            send()
+        }
+        vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+        assertEquals(StreamTitle("Two", "B"), shown)
+        send("C - Three")
+        await("next song") { shown == StreamTitle("Three", "C") }
+    }
+
+    @Test
+    fun `resuming a short pause shows the song that started meanwhile`() {
+        playIcy("A - One")
+        await("title") { shown != null }
+        wrapper.pause()
+        send("B - Two")
+        repeat(3) { advance(100); Thread.sleep(20) }
+        wrapper.resume()
+        assertEquals(PlaybackState.Playing, state)
+        assertEquals(StreamTitle("Two", "B"), shown)
+    }
+
+    @Test
+    fun `another station playing never shows the last one's title`() {
+        playIcy("A - One")
+        await("title") { shown != null }
+        startLive(channel("b", live.url))
+        assertNull(shown)
+    }
 }

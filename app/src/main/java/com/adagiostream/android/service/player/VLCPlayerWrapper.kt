@@ -69,6 +69,18 @@ class VLCPlayerWrapper(
      */
     val streamTitle: kotlinx.coroutines.flow.StateFlow<StreamTitle?> = _streamTitle
 
+    /**
+     * The last title this station's stream sent, paused or behind included. Icecast sends one only when the song
+     * changes, so back on live (Back to live, resume) it is shown until the next (beads_adagio-oivk, parity-2lq).
+     * Dropped with the station: another one, or stop.
+     */
+    private var lastStreamTitle: StreamTitle? = null
+
+    /** Live again: what the station sent last, unless it has sent something since. */
+    private fun showLastStreamTitle() {
+        if (_streamTitle.value == null) _streamTitle.value = lastStreamTitle
+    }
+
     // Every write goes through the setter, so any transition out of a playing state
     // (error, retry pending, pause, stop) folds the listening segment in one place (beads_adagio-5p5).
     private val _playbackState = object {
@@ -590,7 +602,7 @@ class VLCPlayerWrapper(
                 retryJob?.cancel()
                 _playbackState.value = if (isBehind) PlaybackState.CatchingUp else PlaybackState.Playing
                 // libVLC reads the buffer faster than real time, which isn't the station's bitrate.
-                if (!isBehind) startBitratePolling()
+                if (!isBehind) { startBitratePolling(); showLastStreamTitle() }
                 listeningTimer.start()
                 rejoiningChannelId?.let {
                     rejoiningChannelId = null
@@ -1204,6 +1216,7 @@ class VLCPlayerWrapper(
                 // On the buffered path the titles come from the capture, and "nothing in the pipe" must not clear them.
                 if (title == null && capture != null) return@launch
                 _streamTitle.value = title
+                if (title != null) lastStreamTitle = title
             }
         }
     }
@@ -1223,7 +1236,11 @@ class VLCPlayerWrapper(
                 }
             }
             // As iOS: followed only while live, not paused or behind.
-            is TimeShiftBuffer.Event.Title -> if (timeShift?.isPaused != true && !isBehind) _streamTitle.value = StreamTitles.split(event.text)
+            is TimeShiftBuffer.Event.Title -> {
+                val title = StreamTitles.split(event.text)
+                lastStreamTitle = title // a blank one too: the station says nothing is on
+                if (timeShift?.isPaused != true && !isBehind) _streamTitle.value = title
+            }
             TimeShiftBuffer.Event.Failed -> {
                 endCapture()
                 isSwitchingChannels = false // the station has been tried: libVLC's Opening says so on the direct path
@@ -1397,6 +1414,7 @@ class VLCPlayerWrapper(
             _timeShiftStatus.value = null
             _playbackState.value = PlaybackState.Playing
             startBitratePolling()
+            lastStreamTitle?.let { _streamTitle.value = it } // the song may have changed while paused
             return
         }
         val delayMs = TimeShiftPolicy.delayMs(shift.heardAtMs, now)
@@ -1617,6 +1635,7 @@ class VLCPlayerWrapper(
         val source = PlaybackSource.Radio(channel)
         startListeningSession(PlaybackContract.resetsListeningTime(_playbackSource.value, source))
         _streamTitle.value = null // never the last station's song on this one
+        if (_currentChannel.value?.id != channel.id) lastStreamTitle = null // the same one: Back to live, rejoin
         _currentChannel.value = channel
         _playbackSource.value = source
     }
@@ -2079,6 +2098,7 @@ class VLCPlayerWrapper(
         lastTeardownTime = System.currentTimeMillis()
         _currentChannel.value = null  // Clear before stop so async events are ignored
         _streamTitle.value = null
+        lastStreamTitle = null
         _playbackSource.value = null
         stopPlayer()
         endCapture() // after the stop: this waits for our connection
