@@ -540,7 +540,7 @@ class AudioPlaybackService : MediaLibraryService() {
      */
     private suspend fun carTarget(settings: AppSettings): Target {
         settings.startupStreamID?.let { id ->
-            accountManager.channels.awaitLoaded()
+            awaitChannels { savedChannel(id, accountManager.visibleChannels, accountManager::channelId) != null }
             savedChannel(id, accountManager.visibleChannels, accountManager::channelId)?.let {
                 return Target(ResumptionPolicy.Plan.ResumeChannel(it), isStartup = true)
             }
@@ -549,9 +549,10 @@ class AudioPlaybackService : MediaLibraryService() {
             CarResume.OFF -> Target(ResumptionPolicy.Plan.NothingToResume)
             CarResume.LAST_PLAYED -> lastPlayedTarget(hiddenToo = false)
             CarResume.SPECIFIC_STATION -> {
-                accountManager.channels.awaitLoaded()
                 val station = settings.carResumeStation?.let { LastPlayed.Channel(it.id) }
-                Target(resumptionPlan(station, accountManager.visibleChannels), keepsList = false)
+                fun plan() = resumptionPlan(station, accountManager.visibleChannels)
+                awaitChannels { plan() != ResumptionPolicy.Plan.NothingToResume }
+                Target(plan(), keepsList = false)
             }
         }
     }
@@ -562,7 +563,7 @@ class AudioPlaybackService : MediaLibraryService() {
         fun find() = resumptionPlan(lastPlayed, if (hiddenToo) accountManager.allChannels else accountManager.visibleChannels)
         if (lastPlayed is LastPlayed.Channel) {
             customPlaylistManager.isLoaded.first { it }
-            if (find() == ResumptionPolicy.Plan.NothingToResume) accountManager.channels.awaitLoaded()
+            awaitChannels { find() != ResumptionPolicy.Plan.NothingToResume }
         } else if (lastPlayed != null) {
             accountManager.accounts.awaitLoaded()
         }
@@ -603,6 +604,18 @@ class AudioPlaybackService : MediaLibraryService() {
     /** Waits until there is something in it, or the first load, which goes on to the guide, is over without. */
     private suspend fun StateFlow<List<*>>.awaitLoaded() {
         merge(filter { it.isNotEmpty() }.map { }, flow { emit(accountManager.awaitInitialLoad()) }).first()
+    }
+
+    /**
+     * Until [found], or every account's channels are in: the first load is done, or some are and none is waiting on
+     * its retry (beads_adagio-6xcy: a down account holds up only what may be its own).
+     */
+    private suspend fun awaitChannels(found: () -> Boolean) {
+        if (found()) return
+        val loaded = combine(accountManager.channels, accountManager.accountsRetrying) { channels, retrying ->
+            channels.isNotEmpty() && (!retrying || found())
+        }
+        merge(loaded.filter { it }.map { }, flow { emit(accountManager.awaitInitialLoad()) }).first()
     }
 
     private fun audiobookshelfAccounts() =

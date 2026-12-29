@@ -364,6 +364,13 @@ class AccountManager @Inject constructor(
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
+    /**
+     * beads_adagio-6xcy: true while a load waits on the retry of accounts that failed. [channels] then holds the others'
+     * only; it is set to the full list before this turns false.
+     */
+    private val _accountsRetrying = MutableStateFlow(false)
+    val accountsRetrying: StateFlow<Boolean> = _accountsRetrying.asStateFlow()
+
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
@@ -531,6 +538,7 @@ class AccountManager @Inject constructor(
         // A load still running must not publish the old channels after the reset.
         channelLoadGeneration.incrementAndGet()
         _isLoading.value = false
+        _accountsRetrying.value = false
         onChannelsGone(null)
         _accounts.value = emptyList()
         _knownAccounts.value = emptyList()
@@ -1082,10 +1090,6 @@ class AccountManager @Inject constructor(
         sxmMetadataService.matchChannels(emptyList(), _sxmChannelGroups.value.orEmpty(), sortPrefixes)
 
         try {
-            val visibleChannels = mutableListOf<Channel>()
-            val loadErrors = mutableListOf<String>()
-            val failed = mutableListOf<Account>()
-            var enabledError = accountsUnreadable?.message?.also { loadErrors += it }
             val channelAccounts = _accounts.value.filter {
                 it.type is AccountType.M3U || it.type is AccountType.XtreamCodes
             }
@@ -1093,6 +1097,67 @@ class AccountManager @Inject constructor(
             // it is as one that failed ([convertFavorites]): what may be its channel waits until it is on.
             val (enabledAccounts, offAccounts) = channelAccounts.partition { it.isEnabled }
             val results = MutableList<Result<List<Channel>>?>(enabledAccounts.size) { null }
+
+            /**
+             * Publishes the channels of [results] in account order, a failed account's as missing. Not [final]: before the
+             * retry, so the errors, the inventory and the guide wait for it. False when this load was replaced.
+             */
+            suspend fun publish(final: Boolean): Boolean {
+                val visibleChannels = mutableListOf<Channel>()
+                val loadErrors = mutableListOf<String>()
+                val failed = mutableListOf<Account>()
+                var enabledError = accountsUnreadable?.message?.also { loadErrors += it }
+                val failedErrors = mutableListOf<String>()
+                for ((i, account) in enabledAccounts.withIndex()) {
+                    results[i]!!.onSuccess { visibleChannels.addAll(it) }.onFailure { e ->
+                        val reason = channelLoadErrorMessage(e)
+                        val message = "Failed to load ${account.name}: $reason"
+                        loadErrors.add(message)
+                        failed += account
+                        failedErrors += "${account.name}: $reason"
+                        if (enabledError == null) enabledError = message
+                    }
+                }
+                if (generation != channelLoadGeneration.get()) return false
+                // Only surface errors if no channels loaded at all, and never a disabled account's
+                if (final && visibleChannels.isEmpty() && enabledError != null) _error.value = enabledError
+
+                // Before the channels are published: the startup stream is looked up once they are.
+                if (accountsUnreadable == null) migrateChannelIds(generation, visibleChannels)
+                // Cancelled meanwhile, by Delete All too: publishes and saves nothing.
+                if (generation != channelLoadGeneration.get()) return false
+
+                val withFavorites = visibleChannels.map { channel ->
+                    channel.copy(isFavorite = favoriteKey(channel) in _favoriteKeys.value)
+                }
+
+                _channels.value = withFavorites
+                if (final) _accountsRetrying.value = false
+                rawProviderChannels = visibleChannels
+                // cahj item 3: also when an account keeps failing; what it may have waits for it.
+                if (accountsUnreadable == null) convertFavorites(generation, visibleChannels, failed + offAccounts)
+                val groupsReturned = showGroupsOfReturnedAccounts()
+                rebuildGroups()
+                if (final) {
+                    channelAccountCount = channelAccounts.size
+                    channelLoadErrors = loadErrors.toList()
+                    _loadError.value = enabledError
+                    _failedAccountErrors.value = failedErrors
+                    providerInventoryLoaded = true
+                }
+                refreshRawInventoryAndSxm(generation)
+                if (groupsReturned) saveGroupSettings()
+                if (!final) return generation == channelLoadGeneration.get()
+                loadEPG(generation)
+                if (generation != channelLoadGeneration.get()) return false
+                espnScoreService.epgDataProvider = { _epgEntries.value }
+                espnScoreService.matchChannels(withFavorites, sortPrefixes)
+                if (espnPollingIntervalSeconds > 0) {
+                    espnScoreService.setPollingEnabled(true)
+                }
+                return true
+            }
+
             for ((i, account) in enabledAccounts.withIndex()) {
                 if (generation != channelLoadGeneration.get()) return // replaced by a newer load
                 results[i] = loadAccountChannels(account)
@@ -1101,6 +1166,11 @@ class AccountManager @Inject constructor(
             // One pause for all of them, so a car cold start with several down waits it once.
             val retry = enabledAccounts.indices.filter { results[it]!!.isFailure }
             if (retry.isNotEmpty()) {
+                // beads_adagio-6xcy: the others' channels are shown now; the retried ones join them in their place.
+                if (results.any { it!!.getOrNull()?.isNotEmpty() == true }) {
+                    _accountsRetrying.value = true
+                    if (!publish(final = false)) return
+                }
                 DebugLogger.log("Channel load: retrying ${retry.size} account(s)", DebugLogger.Category.GENERAL)
                 delay(channelRetryDelayMs)
                 for (i in retry) {
@@ -1108,50 +1178,7 @@ class AccountManager @Inject constructor(
                     results[i] = loadAccountChannels(enabledAccounts[i])
                 }
             }
-            val failedErrors = mutableListOf<String>()
-            for ((i, account) in enabledAccounts.withIndex()) {
-                results[i]!!.onSuccess { visibleChannels.addAll(it) }.onFailure { e ->
-                    val reason = channelLoadErrorMessage(e)
-                    val message = "Failed to load ${account.name}: $reason"
-                    loadErrors.add(message)
-                    failed += account
-                    failedErrors += "${account.name}: $reason"
-                    if (enabledError == null) enabledError = message
-                }
-            }
-            if (generation != channelLoadGeneration.get()) return
-            // Only surface errors if no channels loaded at all, and never a disabled account's
-            if (visibleChannels.isEmpty() && enabledError != null) _error.value = enabledError
-
-            // Before the channels are published: the startup stream is looked up once they are.
-            if (accountsUnreadable == null) migrateChannelIds(generation, visibleChannels)
-            // Cancelled meanwhile, by Delete All too: publishes and saves nothing.
-            if (generation != channelLoadGeneration.get()) return
-
-            val withFavorites = visibleChannels.map { channel ->
-                channel.copy(isFavorite = favoriteKey(channel) in _favoriteKeys.value)
-            }
-
-            _channels.value = withFavorites
-            rawProviderChannels = visibleChannels
-            // cahj item 3: also when an account keeps failing; what it may have waits for it.
-            if (accountsUnreadable == null) convertFavorites(generation, visibleChannels, failed + offAccounts)
-            val groupsReturned = showGroupsOfReturnedAccounts()
-            rebuildGroups()
-            channelAccountCount = channelAccounts.size
-            channelLoadErrors = loadErrors.toList()
-            _loadError.value = enabledError
-            _failedAccountErrors.value = failedErrors
-            providerInventoryLoaded = true
-            refreshRawInventoryAndSxm(generation)
-            if (groupsReturned) saveGroupSettings()
-            loadEPG(generation)
-            if (generation != channelLoadGeneration.get()) return
-            espnScoreService.epgDataProvider = { _epgEntries.value }
-            espnScoreService.matchChannels(withFavorites, sortPrefixes)
-            if (espnPollingIntervalSeconds > 0) {
-                espnScoreService.setPollingEnabled(true)
-            }
+            publish(final = true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1161,7 +1188,10 @@ class AccountManager @Inject constructor(
             providerInventoryLoaded = true
             refreshRawInventoryAndSxm(generation)
         } finally {
-            if (generation == channelLoadGeneration.get()) _isLoading.value = false
+            if (generation == channelLoadGeneration.get()) {
+                _isLoading.value = false
+                _accountsRetrying.value = false
+            }
         }
     }
 

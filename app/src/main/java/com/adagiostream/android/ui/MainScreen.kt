@@ -110,10 +110,11 @@ fun MainScreen(
     val castDeviceName by nowPlayingViewModel.castDeviceName.collectAsStateWithLifecycle()
     val isSleepTimerOn by nowPlayingViewModel.isSleepTimerOn.collectAsStateWithLifecycle()
     val channels by settingsViewModel.channels.collectAsStateWithLifecycle()
+    val accountsRetrying by settingsViewModel.accountsRetrying.collectAsStateWithLifecycle()
     var showNowPlaying by remember { mutableStateOf(false) }
     var showSplash by remember { mutableStateOf(true) }
 
-    LaunchedEffect(channels, settings.startupStreamID) {
+    LaunchedEffect(channels, accountsRetrying, settings.startupStreamID) {
         if (settings.startupStreamID != null && channels.isNotEmpty()) settingsViewModel.playStartupStream()
     }
 
