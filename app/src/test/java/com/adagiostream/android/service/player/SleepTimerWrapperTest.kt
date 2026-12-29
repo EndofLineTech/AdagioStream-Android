@@ -41,6 +41,7 @@ class SleepTimerWrapperTest : FakeVlcTest() {
         every { isCasting } returns casting
         every { remotePlaybackState } returns remote
         every { pause() } answers { remote.value = PlaybackState.Paused }
+        every { pauseOnFirstStatus() } answers { remote.value = PlaybackState.Paused } // see CastResumePauseTest
         every { stop() } answers { remote.value = PlaybackState.Idle }
         every { setStreamVolume(any()) } answers { castVolumes += firstArg<Double>() }
     }
@@ -379,6 +380,7 @@ class SleepTimerWrapperTest : FakeVlcTest() {
         unplug()
         assertEquals(PlaybackState.Playing, state)
         verify(exactly = 0) { cast.pause() }
+        verify(exactly = 0) { cast.pauseOnFirstStatus() }
     }
 
     // ---- focus -----------------------------------------------------------------
@@ -770,6 +772,46 @@ class SleepTimerWrapperTest : FakeVlcTest() {
         verify(exactly = 1) { cast.loadMedia(any(), any(), any()) } // only castRadio's
         wrapper.resume()
         verify(exactly = 2) { cast.loadMedia(any(), any(), any()) }
+    }
+
+    // v41, 81t: a session the Cast SDK resumes after a drop is not one the listener started.
+
+    @Test
+    fun `a Cast session that comes back after a drop leaves a paused receiver paused (v41)`() {
+        castRadio()
+        wrapper.pause()
+        advance(0)
+        cast.onCastSessionResumed!!()
+        advance(0)
+        verify(exactly = 1) { cast.loadMedia(any(), any(), any()) } // only castRadio's: no autoplay
+        verify(exactly = 1) { cast.pauseOnFirstStatus() }
+        assertEquals(PlaybackState.Paused, state)
+        wrapper.resume()
+        verify(exactly = 2) { cast.loadMedia(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a Cast session that comes back after a drop keeps a playing receiver playing`() {
+        castRadio()
+        cast.onCastSessionResumed!!()
+        verify(exactly = 2) { cast.loadMedia(any(), any(), any()) }
+        verify(exactly = 0) { cast.pause() }
+    }
+
+    @Test
+    fun `a fire while the Cast session is suspended pauses the receiver when it comes back (81t)`() {
+        castRadio()
+        wrapper.setSleepTimer(Countdown(5))
+        every { cast.pause() } answers { } // suspended: the pause never arrives
+        advance(301_000)
+        assertEquals(Off, timer)
+        every { cast.pause() } answers { remote.value = PlaybackState.Paused }
+        cast.onCastSessionResumed!!()
+        advance(0)
+        verify(exactly = 1) { cast.pause() } // the fire's, lost
+        verify(exactly = 1) { cast.pauseOnFirstStatus() } // and again on the way back
+        verify(exactly = 1) { cast.loadMedia(any(), any(), any()) }
+        assertEquals(PlaybackState.Paused, state)
     }
 
     @Test

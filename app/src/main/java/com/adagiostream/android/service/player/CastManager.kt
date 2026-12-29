@@ -36,12 +36,21 @@ class CastManager(private val context: Context) {
     private var remoteMediaClient: RemoteMediaClient? = null
 
     var onCastSessionStarted: (() -> Unit)? = null
+    /** The SDK brought back a session that dropped (e.g. a Wi-Fi blip), not one the listener started. */
+    var onCastSessionResumed: (() -> Unit)? = null
     var onCastSessionEnded: (() -> Unit)? = null
 
     private val remoteMediaClientCallback = object : RemoteMediaClient.Callback() {
         override fun onStatusUpdated() {
             val client = remoteMediaClient ?: return
             val playerState = client.playerState
+            if (pauseOnStatus && client.mediaStatus != null) {
+                pauseOnStatus = false
+                if (playerState == MediaStatus.PLAYER_STATE_PLAYING || playerState == MediaStatus.PLAYER_STATE_BUFFERING) {
+                    DebugLogger.log("Cast: resumed session playing, pausing it again", DebugLogger.Category.PLAYER)
+                    return pause()
+                }
+            }
             val newState = when (playerState) {
                 MediaStatus.PLAYER_STATE_BUFFERING -> PlaybackState.Buffering
                 MediaStatus.PLAYER_STATE_PLAYING -> PlaybackState.Playing
@@ -61,7 +70,7 @@ class CastManager(private val context: Context) {
         }
     }
 
-    private val sessionManagerListener = object : SessionManagerListener<CastSession> {
+    internal val sessionManagerListener = object : SessionManagerListener<CastSession> {
         override fun onSessionStarting(session: CastSession) {}
         override fun onSessionStartFailed(session: CastSession, error: Int) {
             DebugLogger.log("Cast session start failed: $error", DebugLogger.Category.PLAYER)
@@ -85,7 +94,7 @@ class CastManager(private val context: Context) {
             }
             _isCasting.value = true
             _castDeviceName.value = session.castDevice?.friendlyName
-            onCastSessionStarted?.invoke()
+            onCastSessionResumed?.invoke()
         }
 
         override fun onSessionSuspended(session: CastSession, reason: Int) {}
@@ -95,6 +104,7 @@ class CastManager(private val context: Context) {
             DebugLogger.log("Cast session ended", DebugLogger.Category.PLAYER)
             remoteMediaClient?.unregisterCallback(remoteMediaClientCallback)
             remoteMediaClient = null
+            pauseOnStatus = false
             _isCasting.value = false
             _castDeviceName.value = null
             _remotePlaybackState.value = PlaybackState.Idle
@@ -117,6 +127,7 @@ class CastManager(private val context: Context) {
 
     /** [streamUrl]: the resolved stream (beads_adagio-4f3), see [PlaybackContract.liveStreamUrl]. */
     fun loadMedia(channel: Channel, streamUrl: String, trackMetadata: TrackMetadata? = null) {
+        pauseOnStatus = false
         val client = remoteMediaClient
         if (client == null) {
             DebugLogger.log("Cast: loadMedia failed — no RemoteMediaClient", DebugLogger.Category.PLAYER)
@@ -173,6 +184,14 @@ class CastManager(private val context: Context) {
     } catch (e: IllegalStateException) {
         0.0
     }
+
+    /**
+     * Pause the receiver once a resumed session's first status is in: until then its new client has no media
+     * session, and a pause fails quietly (v41, 81t). A playing first status is not passed on, so the app's paused
+     * state holds until the receiver's answer.
+     */
+    fun pauseOnFirstStatus() { pauseOnStatus = true }
+    private var pauseOnStatus = false
 
     fun stop() {
         try {
