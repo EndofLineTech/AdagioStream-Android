@@ -169,7 +169,7 @@ class AudiobookDownloader(
         } catch (_: Exception) {
             null
         } ?: return
-        val seconds = place.currentTime ?: return
+        val seconds = if (place.isFinished == true) 0.0 else place.currentTime ?: return // finished: starts over, as online
         val at = place.lastUpdate ?: return // ponytail: untimed places (none seen from real servers) are skipped
         dao.setServerPlace(libraryItemId, accountId, placeUser, seconds, at)
     }

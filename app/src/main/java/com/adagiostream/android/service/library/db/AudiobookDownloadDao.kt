@@ -57,7 +57,8 @@ interface AudiobookDownloadDao {
     /**
      * The user's place on the server at download time (beads_adagio-z79a), [placeUser]'s, read at [at] (its
      * `lastUpdate`): an offline open with no other place starts there, not at 0. Not over a later place of the same
-     * user's (a place with no user is the account's current user's; one from before v5 has no time but its row's).
+     * user's (a place with no user is the account's current user's). A place from before v5 has no placeAt, so its time
+     * is the row's updatedAt, which this download's own writes just moved to now: such a place is always kept.
      */
     @Query(
         """UPDATE audiobook_downloads SET currentTime = :seconds, placeUser = :placeUser, placeAt = :at

@@ -397,6 +397,26 @@ class AudiobookDownloaderTest {
     }
 
     @Test
+    fun `z79a - an item finished at download time keeps place 0, as the online start`() = runTest {
+        placed { AbsMediaProgress(currentTime = 400.0, isFinished = true, lastUpdate = 5_000L) }.download("book1", "acct1")
+
+        val row = dao.getById("book1", "acct1")!!
+        assertEquals(0.0, row.currentTime, 1e-9)
+        assertEquals(5_000L, row.placeAt)
+    }
+
+    @Test
+    fun `z79a - a place from before v5, with no time, is kept`() = runTest {
+        seed("acct1", place = 75.0) // v4 row: no placeUser, no placeAt
+        clock = 9_000L // the download's own writes: now, after the server's place
+        placed { AbsMediaProgress(currentTime = 120.0, lastUpdate = 5_000L) }.download("book1", "acct1")
+
+        val row = dao.getById("book1", "acct1")!!
+        assertEquals(75.0, row.currentTime, 1e-9)
+        assertNull(row.placeAt)
+    }
+
+    @Test
     fun `z79a - a later place of the user's own on this phone is kept`() = runTest {
         dao.updateCurrentTime("book1", "acct1", "hash-a", 200.0, 6_000L)
         placed { AbsMediaProgress(currentTime = 120.0, lastUpdate = 5_000L) }.download("book1", "acct1")
