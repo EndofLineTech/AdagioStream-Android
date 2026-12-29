@@ -78,9 +78,7 @@ class CastManager(private val context: Context) {
 
         override fun onSessionStarted(session: CastSession, sessionId: String) {
             DebugLogger.log("Cast session started", DebugLogger.Category.PLAYER)
-            remoteMediaClient = session.remoteMediaClient?.also {
-                it.registerCallback(remoteMediaClientCallback)
-            }
+            attach(session)
             _isCasting.value = true
             _castDeviceName.value = session.castDevice?.friendlyName
             onCastSessionStarted?.invoke()
@@ -89,9 +87,7 @@ class CastManager(private val context: Context) {
         override fun onSessionResuming(session: CastSession, sessionId: String) {}
         override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {
             DebugLogger.log("Cast session resumed", DebugLogger.Category.PLAYER)
-            remoteMediaClient = session.remoteMediaClient?.also {
-                it.registerCallback(remoteMediaClientCallback)
-            }
+            attach(session)
             _isCasting.value = true
             _castDeviceName.value = session.castDevice?.friendlyName
             onCastSessionResumed?.invoke()
@@ -110,6 +106,12 @@ class CastManager(private val context: Context) {
             _remotePlaybackState.value = PlaybackState.Idle
             onCastSessionEnded?.invoke()
         }
+    }
+
+    /** Once per client: the SDK may hand over the same one again, and a second registration fires twice. */
+    private fun attach(session: CastSession) {
+        remoteMediaClient?.unregisterCallback(remoteMediaClientCallback)
+        remoteMediaClient = session.remoteMediaClient?.also { it.registerCallback(remoteMediaClientCallback) }
     }
 
     fun initialize() {
@@ -190,7 +192,14 @@ class CastManager(private val context: Context) {
      * session, and a pause fails quietly (v41, 81t). A playing first status is not passed on, so the app's paused
      * state holds until the receiver's answer.
      */
-    fun pauseOnFirstStatus() { pauseOnStatus = true }
+    fun pauseOnFirstStatus() {
+        pauseOnStatus = true
+        try {
+            remoteMediaClient?.requestStatus() // the status it waits for
+        } catch (e: Exception) {
+            DebugLogger.log("Cast: requestStatus() error — ${e.javaClass.simpleName}", DebugLogger.Category.PLAYER)
+        }
+    }
     private var pauseOnStatus = false
 
     fun stop() {
