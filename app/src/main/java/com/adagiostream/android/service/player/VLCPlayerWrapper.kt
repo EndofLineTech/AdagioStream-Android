@@ -503,7 +503,7 @@ class VLCPlayerWrapper(
         // Back after a drop: the receiver as the app last left it. A pause, the listener's or the timer's, may not
         // have arrived while suspended, so send it again; no load, which would autoplay (v41, 81t).
         castManager.onCastSessionResumed = {
-            if (castPaused || focus.sleepHold) castManager.pause() else castManager.onCastSessionStarted?.invoke()
+            if (castPaused || focus.sleepHold) castManager.pauseOnFirstStatus() else castManager.onCastSessionStarted?.invoke()
         }
         castManager.onCastSessionEnded = {
             try {
