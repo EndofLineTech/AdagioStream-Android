@@ -357,6 +357,7 @@ class SettingsViewModel @Inject constructor(
     val stationGroups: StateFlow<List<ChannelGroup>> = accountManager.groupsWithCustom
 
     val channels: StateFlow<List<Channel>> = accountManager.channels
+    val accountsRetrying: StateFlow<Boolean> = accountManager.accountsRetrying
 
     fun reloadChannels() {
         viewModelScope.launch {
@@ -369,9 +370,12 @@ class SettingsViewModel @Inject constructor(
 
     fun playStartupStream() {
         if (hasAttemptedStartupStream) return
-        hasAttemptedStartupStream = true
         val streamId = _settings.value.startupStreamID?.let(accountManager::channelId) ?: return
-        val channel = accountManager.channels.value.find { it.id == streamId } ?: return
+        val channel = accountManager.channels.value.find { it.id == streamId }
+        // beads_adagio-6xcy: its account may be the one being retried; the one attempt waits for it.
+        if (channel == null && accountManager.accountsRetrying.value) return
+        hasAttemptedStartupStream = true
+        if (channel == null) return
         vlcPlayerWrapper.playStartupStation(channel, accountManager.listWithoutTap(channel))
     }
 

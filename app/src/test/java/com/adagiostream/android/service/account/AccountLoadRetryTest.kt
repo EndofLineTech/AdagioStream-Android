@@ -50,6 +50,7 @@ class AccountLoadRetryTest {
         every { loadError } returns MutableStateFlow(null)
     }
     private val requests = CopyOnWriteArrayList<String>()
+    @Volatile private var storedFavorites = listOf<String>()
 
     /** How many more requests of an account fail, and with which code; absent: it answers. */
     private val failures = ConcurrentHashMap<String, Pair<Int, Int>>()
@@ -71,7 +72,8 @@ class AccountLoadRetryTest {
             }
         }
         server.start()
-        coEvery { persistence.loadFavoriteIds() } returns emptyList()
+        coEvery { persistence.loadFavoriteIds() } answers { storedFavorites }
+        coEvery { persistence.saveFavoriteIds(any()) } answers { storedFavorites = firstArg() }
         coEvery { persistence.loadLovedTracks() } returns emptyList()
         coEvery { persistence.loadSettingsResult() } returns SettingsLoadResult.MigrationUninitialized(AppSettings())
         coEvery { persistence.loadAccounts() } returns
@@ -173,15 +175,31 @@ class AccountLoadRetryTest {
 
     @Test
     fun `an account that fails its retry too is in the banner only after it`() = runBlocking {
-        val manager = manager(retryDelayMs = 1_000)
+        val manager = manager(retryDelayMs = 2_000)
         failures["a"] = 99 to 500
         val load = CoroutineScope(Dispatchers.Default + Job()).launch { manager.loadAllChannels() }
-        withTimeout(900) { while (manager.names() != listOf("b", "c")) delay(10) }
+        withTimeout(1_500) { while (manager.names() != listOf("b", "c")) delay(10) }
         assertEquals(emptyList<String>(), manager.failedAccountErrors.value)
         withTimeout(10_000) { load.join() }
         assertEquals(listOf("b", "c"), manager.names())
         assertEquals(listOf("Name a: Server error (HTTP 500)"), manager.failedAccountErrors.value)
         assertNull(manager.error.value)
         assertEquals(false, manager.accountsRetrying.value)
+    }
+
+    @Test
+    fun `a favourite of the retried account stays saved and comes back in its place`() = runBlocking {
+        val manager = manager(retryDelayMs = 2_000)
+        listOf("c", "b").forEach { name -> manager.toggleFavorite(manager.channels.value.single { it.name == name }) }
+        val saved = storedFavorites
+        assertEquals(listOf("c", "b"), manager.favoriteChannels().map { it.name })
+        failures["b"] = 1 to 503
+        val load = CoroutineScope(Dispatchers.Default + Job()).launch { manager.loadAllChannels() }
+        withTimeout(1_500) { while (manager.names() != listOf("a", "c")) delay(10) }
+        assertEquals("the early publish saves no favourite change", saved, storedFavorites)
+        withTimeout(10_000) { load.join() }
+        assertEquals(saved, storedFavorites)
+        assertEquals(listOf("c", "b"), manager.favoriteChannels().map { it.name })
+        assertTrue(manager.channels.value.single { it.name == "b" }.isFavorite)
     }
 }

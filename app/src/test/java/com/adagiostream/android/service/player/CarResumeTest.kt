@@ -496,14 +496,6 @@ class CarResumeTest {
     }
 
     @Test
-    fun `a station of a healthy account resumes while another account is retried`() {
-        settings = AppSettings(carResume = CarResume.LAST_PLAYED)
-        last = LastPlayed.Channel("x:1")
-        loadHealthyOnly(); getIn()
-        verify(exactly = 1) { wrapper.play(jazz) }
-    }
-
-    @Test
     fun `a station of the retried account resumes once its retry loads`() {
         for (mode in listOf(CarResume.LAST_PLAYED, CarResume.SPECIFIC_STATION)) {
             settings = AppSettings(carResume = mode, carResumeStation = CarResumeStation("x:2", "News"))

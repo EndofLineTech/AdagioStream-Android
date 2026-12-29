@@ -356,6 +356,47 @@ class SettingsViewModelTest {
         verify(exactly = 1) { vlcPlayerWrapper.playStartupStation(channel, listOf(channel)) }
     }
 
+    /** beads_adagio-6xcy: the healthy accounts' channels come first; the one attempt waits for the retried account. */
+    @Test
+    fun `a startup station on the retried account plays once its retry loads`() = runTest {
+        val a = Channel(id = "a:1", name = "A", streamURL = "http://h/a", group = "g")
+        val b = Channel(id = "b:1", name = "B", streamURL = "http://h/b", group = "g")
+        val channels = MutableStateFlow(listOf(a))
+        val retrying = MutableStateFlow(true)
+        every { accountManager.channels } returns channels
+        every { accountManager.accountsRetrying } returns retrying
+        every { accountManager.listWithoutTap(b) } returns listOf(a, b)
+        coEvery { persistenceService.loadSettings() } returns AppSettings(startupStreamID = "b:1")
+        val vm = createViewModel()
+        advanceUntilIdle()
+        vm.playStartupStream() // the early publish
+        verify(exactly = 0) { vlcPlayerWrapper.playStartupStation(any(), any()) }
+        channels.value = listOf(a, b)
+        retrying.value = false
+        vm.playStartupStream() // the full one
+        vm.playStartupStream()
+        verify(exactly = 1) { vlcPlayerWrapper.playStartupStation(b, listOf(a, b)) }
+    }
+
+    @Test
+    fun `a startup station whose account fails its retry too uses up the attempt`() = runTest {
+        val a = Channel(id = "a:1", name = "A", streamURL = "http://h/a", group = "g")
+        val b = Channel(id = "b:1", name = "B", streamURL = "http://h/b", group = "g")
+        val channels = MutableStateFlow(listOf(a))
+        val retrying = MutableStateFlow(true)
+        every { accountManager.channels } returns channels
+        every { accountManager.accountsRetrying } returns retrying
+        coEvery { persistenceService.loadSettings() } returns AppSettings(startupStreamID = "b:1")
+        val vm = createViewModel()
+        advanceUntilIdle()
+        vm.playStartupStream()
+        retrying.value = false
+        vm.playStartupStream() // the retry failed: the attempt is used
+        channels.value = listOf(a, b) // a later refresh brings it back
+        vm.playStartupStream()
+        verify(exactly = 0) { vlcPlayerWrapper.playStartupStation(any(), any()) }
+    }
+
     @Test
     fun `clearAllFavorites delegates to AccountManager`() = runTest {
         val vm = createViewModel()
