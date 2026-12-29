@@ -154,4 +154,34 @@ class AccountLoadRetryTest {
         assertEquals(1, requests.count { it == "b" })
         assertEquals(listOf("a", "c"), manager.names())
     }
+
+    // beads_adagio-6xcy: a down account never holds up the others' channels.
+    @Test
+    fun `the healthy accounts' channels are shown during the pause, the retried one joins in its place`() = runBlocking {
+        val manager = manager(retryDelayMs = 2_000)
+        failures["b"] = 1 to 503
+        val load = CoroutineScope(Dispatchers.Default + Job()).launch { manager.loadAllChannels() }
+        withTimeout(1_500) { while (manager.names() != listOf("a", "c")) delay(10) }
+        assertTrue("still loading the retried account", manager.isLoading.value)
+        assertTrue(manager.accountsRetrying.value)
+        assertEquals("no banner before the retry", emptyList<String>(), manager.failedAccountErrors.value)
+        withTimeout(10_000) { load.join() }
+        assertEquals(listOf("a", "b", "c"), manager.names())
+        assertEquals(false, manager.accountsRetrying.value)
+        assertEquals(emptyList<String>(), manager.failedAccountErrors.value)
+    }
+
+    @Test
+    fun `an account that fails its retry too is in the banner only after it`() = runBlocking {
+        val manager = manager(retryDelayMs = 1_000)
+        failures["a"] = 99 to 500
+        val load = CoroutineScope(Dispatchers.Default + Job()).launch { manager.loadAllChannels() }
+        withTimeout(900) { while (manager.names() != listOf("b", "c")) delay(10) }
+        assertEquals(emptyList<String>(), manager.failedAccountErrors.value)
+        withTimeout(10_000) { load.join() }
+        assertEquals(listOf("b", "c"), manager.names())
+        assertEquals(listOf("Name a: Server error (HTTP 500)"), manager.failedAccountErrors.value)
+        assertNull(manager.error.value)
+        assertEquals(false, manager.accountsRetrying.value)
+    }
 }

@@ -82,6 +82,7 @@ class CarResumeTest {
     private var hasFocus = true
     private val loadedAccounts = MutableStateFlow<List<Account>>(emptyList())
     private var firstLoad = CompletableDeferred<Unit>()
+    private val retrying = MutableStateFlow(false)
     private val saved = mutableListOf<LastPlayed>()
     private val book = PlaybackSource.Audiobook("book", "Book", null, null, 400.0, "http://h/cover?token=secret")
 
@@ -117,6 +118,7 @@ class CarResumeTest {
     private val manager = mockk<AccountManager>(relaxed = true) {
         every { channelId(any()) } answers { firstArg() } // fgnl: no migration here
         every { channels } returns loadedChannels
+        every { accountsRetrying } returns retrying
         every { allChannels } answers { loadedChannels.value + customChannels }
         every { visibleChannels } answers { loadedChannels.value - hidden }
         every { listWithoutTap(any()) } answers { loadedChannels.value - hidden }
@@ -481,6 +483,53 @@ class CarResumeTest {
         source.value = PlaybackSource.Radio(news)
         load()
         coVerify(exactly = 0) { books.resumeUnasked(any(), any(), any()) }
+    }
+
+    // ---- a down account holds up only its own channels (beads_adagio-6xcy) ----
+
+    /** The healthy account's channels are out; the other account's retry is still to come. */
+    private fun loadHealthyOnly() {
+        loadedAccounts.value = listOf(navidrome, abs)
+        retrying.value = true
+        loadedChannels.value = listOf(jazz)
+        settle()
+    }
+
+    @Test
+    fun `a station of a healthy account resumes while another account is retried`() {
+        settings = AppSettings(carResume = CarResume.LAST_PLAYED)
+        last = LastPlayed.Channel("x:1")
+        loadHealthyOnly(); getIn()
+        verify(exactly = 1) { wrapper.play(jazz) }
+    }
+
+    @Test
+    fun `a station of the retried account resumes once its retry loads`() {
+        for (mode in listOf(CarResume.LAST_PLAYED, CarResume.SPECIFIC_STATION)) {
+            settings = AppSettings(carResume = mode, carResumeStation = CarResumeStation("x:2", "News"))
+            last = LastPlayed.Channel("x:2")
+            loadedChannels.value = emptyList()
+            loadHealthyOnly(); getIn()
+            assertEquals("$mode: before the retry", null, source.value)
+            loadedChannels.value = listOf(jazz, news)
+            retrying.value = false
+            settle()
+            assertEquals("$mode", PlaybackSource.Radio(news), source.value)
+            car(false)
+            source.value = null
+        }
+        verify(exactly = 2) { wrapper.play(news) }
+    }
+
+    @Test
+    fun `a startup station of the retried account waits for it`() {
+        settings = AppSettings(startupStreamID = "x:2")
+        loadHealthyOnly(); getIn()
+        verify(exactly = 0) { wrapper.playStartupStation(any(), any()) }
+        loadedChannels.value = listOf(jazz, news)
+        retrying.value = false
+        settle()
+        verify(exactly = 1) { wrapper.playStartupStation(news, any()) }
     }
 
     // ---- bounded: start soon or not at all (beads_adagio-wkco) ---------------
