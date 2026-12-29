@@ -50,7 +50,7 @@ class AudiobookDetailViewModelTest {
 
     /** Recorded launcher invocations: (accountId, libraryItemId, resumeOverride). */
     private val launched = mutableListOf<Triple<String, String, Double?>>()
-    private val fakeLauncher = AudiobookPlaybackLauncher { account, libraryItemId, resumeOverride ->
+    private val fakeLauncher = AudiobookPlaybackLauncher { account, libraryItemId, resumeOverride, _ ->
         launched += Triple(account.id, libraryItemId, resumeOverride)
     }
 

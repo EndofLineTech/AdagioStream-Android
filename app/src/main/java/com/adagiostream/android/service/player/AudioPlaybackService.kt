@@ -1511,7 +1511,7 @@ class AudioPlaybackService : MediaLibraryService() {
             // The account the row was browsed from (beads_adagio-wrmk, CarPlay parity).
             val account = AudiobookAutoMediaMapper.accountFor(AudiobookAutoMediaMapper.accountIdFrom(tappedItem.mediaId), accountManager.accounts.value)
             if (account != null) {
-                audiobookPlaybackLauncher.play(account, bookId, null) // the coordinator handles its errors
+                audiobookPlaybackLauncher.play(account, bookId, null, null) // the coordinator handles its errors
             } else {
                 tellCarAccountGone("book")
             }
@@ -1539,7 +1539,7 @@ class AudioPlaybackService : MediaLibraryService() {
                         order = persistenceService.loadSettings().podcastEpisodeSortOrder,
                     )
                 }
-                podcastPlaybackLauncher.play(account, showId, episodeId, context) // the coordinator handles its errors
+                podcastPlaybackLauncher.play(account, showId, episodeId, context, null) // the coordinator handles its errors
             } else {
                 tellCarAccountGone("episode")
             }

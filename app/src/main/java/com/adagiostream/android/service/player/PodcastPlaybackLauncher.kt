@@ -1,6 +1,7 @@
 package com.adagiostream.android.service.player
 
 import com.adagiostream.android.model.Account
+import com.adagiostream.android.service.audiobookshelf.AbsMediaProgress
 import com.adagiostream.android.service.audiobookshelf.PodcastPlaybackContext
 
 /**
@@ -17,6 +18,8 @@ import com.adagiostream.android.service.audiobookshelf.PodcastPlaybackContext
  * @param context the show's episode list + display order for auto-play-next;
  *   null (shelf/recent taps with no list in hand) makes the coordinator fetch
  *   the show detail itself.
+ * @param listPlace the episode's server progress the screen showed, if any: an offline open starts there when it is
+ *   newer (parity-txt).
  */
 fun interface PodcastPlaybackLauncher {
     fun play(
@@ -24,5 +27,6 @@ fun interface PodcastPlaybackLauncher {
         showLibraryItemId: String,
         episodeId: String,
         context: PodcastPlaybackContext?,
+        listPlace: AbsMediaProgress?,
     )
 }

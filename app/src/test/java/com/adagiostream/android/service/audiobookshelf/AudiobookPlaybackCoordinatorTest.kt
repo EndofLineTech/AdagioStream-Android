@@ -649,7 +649,7 @@ class AudiobookPlaybackCoordinatorTest {
     }
 
     /** Same three-file shape as the streaming session, but with file:// URLs. */
-    private fun offlineBook(currentTime: Double = 0.0, owner: String = account.id) = OfflineAudiobook(
+    private fun offlineBook(currentTime: Double = 0.0, owner: String = account.id, placeAt: Long? = null) = OfflineAudiobook(
         libraryItemId = "book1",
         title = "My Book",
         author = "Author",
@@ -664,6 +664,7 @@ class AudiobookPlaybackCoordinatorTest {
             chapters,
         ),
         accountId = owner,
+        placeAt = placeAt,
     )
 
     @Test
@@ -719,6 +720,91 @@ class AudiobookPlaybackCoordinatorTest {
         val play = player.lastPlay!!
         assertEquals("file:///dl/f1.m4b", play.url) // 200s global = file 1
         assertEquals(100_000L, play.startPositionMs)
+    }
+
+    // ---- offline open: the newest place by time (parity-txt, beads_adagio-az14) ----
+
+    private fun unreachable() {
+        coEvery { api.openPlaybackSession(any(), any(), any(), any()) } throws
+            AudiobookshelfApiException.Unreachable(IOException("no route"))
+        coEvery { api.batchUpdateProgress(any()) } throws
+            AudiobookshelfApiException.Unreachable(IOException("no route"))
+    }
+
+    @Test
+    fun `offline open - a newer list place beats the download's older place`() = runTest {
+        unreachable()
+        val list = AbsMediaProgress(currentTime = 300.0, lastUpdate = 2_000L) // heard on another device
+        coordinator(FakeOfflineSource(offlineBook(currentTime = 50.0, placeAt = 1_000L))).playAudiobook(account, "book1", listPlace = list)
+
+        assertEquals("file:///dl/f2.m4b", player.lastPlay!!.url) // 300s global = file 2
+        assertEquals(50_000L, player.lastPlay!!.startPositionMs)
+    }
+
+    @Test
+    fun `offline open - a newer queued place beats an older list place`() = runTest {
+        unreachable()
+        queue.enqueue(AbsProgressUpdate.of("book1", currentTime = 200.0, duration = 400.0, lastUpdate = 3_000L), account)
+        val list = AbsMediaProgress(currentTime = 300.0, lastUpdate = 2_000L)
+        coordinator(FakeOfflineSource(offlineBook(currentTime = 50.0, placeAt = 1_000L))).playAudiobook(account, "book1", listPlace = list)
+
+        assertEquals("file:///dl/f1.m4b", player.lastPlay!!.url) // 200s, the queued place
+        assertEquals(100_000L, player.lastPlay!!.startPositionMs)
+    }
+
+    @Test
+    fun `offline open - a newer list place beats an older queued place`() = runTest {
+        unreachable()
+        queue.enqueue(AbsProgressUpdate.of("book1", currentTime = 200.0, duration = 400.0, lastUpdate = 1_000L), account)
+        val list = AbsMediaProgress(currentTime = 300.0, lastUpdate = 2_000L)
+        coordinator(FakeOfflineSource(offlineBook(currentTime = 50.0))).playAudiobook(account, "book1", listPlace = list)
+
+        assertEquals(50_000L, player.lastPlay!!.startPositionMs) // 300s = file 2 at 50s
+        assertEquals("file:///dl/f2.m4b", player.lastPlay!!.url)
+    }
+
+    @Test
+    fun `offline open - a list place with no time keeps the download's place`() = runTest {
+        unreachable()
+        val list = AbsMediaProgress(currentTime = 300.0, lastUpdate = null)
+        coordinator(FakeOfflineSource(offlineBook(currentTime = 50.0, placeAt = 1_000L))).playAudiobook(account, "book1", listPlace = list)
+
+        assertEquals("file:///dl/f0.m4b", player.lastPlay!!.url)
+        assertEquals(50_000L, player.lastPlay!!.startPositionMs)
+    }
+
+    @Test
+    fun `offline open - a local place with no time still wins`() = runTest {
+        unreachable()
+        val list = AbsMediaProgress(currentTime = 300.0, lastUpdate = 2_000L)
+        coordinator(FakeOfflineSource(offlineBook(currentTime = 50.0, placeAt = null))).playAudiobook(account, "book1", listPlace = list)
+
+        assertEquals("file:///dl/f0.m4b", player.lastPlay!!.url)
+        assertEquals(50_000L, player.lastPlay!!.startPositionMs)
+    }
+
+    @Test
+    fun `offline open - a finished list place keeps today's rules`() = runTest {
+        unreachable()
+        val list = AbsMediaProgress(currentTime = 399.0, isFinished = true, lastUpdate = 2_000L)
+        coordinator(FakeOfflineSource(offlineBook(currentTime = 50.0, placeAt = 1_000L))).playAudiobook(account, "book1", listPlace = list)
+
+        assertEquals("file:///dl/f0.m4b", player.lastPlay!!.url)
+        assertEquals(50_000L, player.lastPlay!!.startPositionMs)
+    }
+
+    @Test
+    fun `offline open - a newer list place beats the download's older episode place`() = runTest {
+        stubEpisodeSessions()
+        coEvery { api.openPlaybackSession("show1", "ep1", any(), any()) } throws
+            AudiobookshelfApiException.Unreachable(IOException("no route"))
+        coEvery { api.batchUpdateProgress(any()) } throws
+            AudiobookshelfApiException.Unreachable(IOException("no route"))
+        val list = AbsMediaProgress(currentTime = 1_000.0, lastUpdate = 2_000L)
+        val offline = FakeOfflineSource(episode = offlineEpisode(currentTime = 300.0).copy(placeAt = 1_000L))
+        coordinator(offline).playPodcastEpisode(account, "show1", "ep1", podcastContext(), listPlace = list)
+
+        assertEquals(1_000_000L, player.lastPlay!!.startPositionMs)
     }
 
     @Test
@@ -2805,7 +2891,7 @@ class AudiobookPlaybackCoordinatorTest {
         val gate = CompletableDeferred<Unit>()
         coEvery { api.openPlaybackSession("book1", any(), any(), any()) } coAnswers { gate.await(); session() }
         val launcher = AudiobookshelfModule.provideAudiobookPlaybackLauncher(coordinator())
-        chooseOnScreenThenLeave { launcher.play(account, "book1", null) }
+        chooseOnScreenThenLeave { launcher.play(account, "book1", null, null) }
         gate.complete(Unit)
         assertEquals("book1", player.lastPlay?.source?.libraryItemId)
     }
@@ -2816,7 +2902,7 @@ class AudiobookPlaybackCoordinatorTest {
         val gate = CompletableDeferred<Unit>()
         coEvery { api.openPlaybackSession("show1", "ep1", any(), any()) } coAnswers { gate.await(); episodeSession("esess1") }
         val launcher = AudiobookshelfModule.providePodcastPlaybackLauncher(coordinator())
-        chooseOnScreenThenLeave { launcher.play(account, "show1", "ep1", podcastContext()) }
+        chooseOnScreenThenLeave { launcher.play(account, "show1", "ep1", podcastContext(), null) }
         gate.complete(Unit)
         assertEquals("Episode One", player.lastPlay?.source?.bookTitle)
     }
@@ -2827,8 +2913,8 @@ class AudiobookPlaybackCoordinatorTest {
         coEvery { api.openPlaybackSession("book1", any(), any(), any()) } coAnswers { gate.await(); session("s1") }
         coEvery { api.openPlaybackSession("book2", any(), any(), any()) } returns session("s2")
         val launcher = AudiobookshelfModule.provideAudiobookPlaybackLauncher(coordinator())
-        launch(UnconfinedTestDispatcher(testScheduler)) { launcher.play(account, "book1", null) }
-        launch(UnconfinedTestDispatcher(testScheduler)) { launcher.play(account, "book2", null) }
+        launch(UnconfinedTestDispatcher(testScheduler)) { launcher.play(account, "book1", null, null) }
+        launch(UnconfinedTestDispatcher(testScheduler)) { launcher.play(account, "book2", null, null) }
         gate.complete(Unit)
         assertEquals(listOf("book2"), player.played.map { it.source.libraryItemId })
     }
@@ -2900,7 +2986,7 @@ class AudiobookPlaybackCoordinatorTest {
         every { api.auth } throws IllegalStateException("broken") // anything on the open path, e.g. a database error
         val c = coordinator(scope = scope)
         val launcher = AudiobookshelfModule.provideAudiobookPlaybackLauncher(c)
-        assertEquals(listOf("Unexpected error (IllegalStateException)"), shownWhile(c) { launcher.play(account, "book1", null) })
+        assertEquals(listOf("Unexpected error (IllegalStateException)"), shownWhile(c) { launcher.play(account, "book1", null, null) })
         assertEquals(emptyList<Throwable>(), crashes)
         assertFalse(c.isOpening)
         scope.cancel()

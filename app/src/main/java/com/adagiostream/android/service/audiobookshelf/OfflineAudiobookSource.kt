@@ -22,6 +22,11 @@ data class OfflineAudiobook(
     val accountId: String,
     /** Whose place [currentTime] is, see [AudiobookDownloadEntity.placeUser]: null for one saved before it was kept. */
     val placeUser: String? = null,
+    /**
+     * When [currentTime] was saved, or null when not known (parity-txt). ponytail: the row's updatedAt, which a later
+     * status/cover write also moves: such a place looks newer than it is, so it beats the list place, as before.
+     */
+    val placeAt: Long? = null,
 ) {
     /**
      * [currentTime] when it is [user]'s place ([ABSProgressSyncQueue.userOf] of the account playing it), else null: an

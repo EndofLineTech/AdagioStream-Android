@@ -307,6 +307,7 @@ class AudiobookDownloadManager @Inject constructor(
             timeline = row.offlineTimeline(fileStore),
             accountId = row.accountId,
             placeUser = row.placeUser,
+            placeAt = row.updatedAt,
         )
     }
 

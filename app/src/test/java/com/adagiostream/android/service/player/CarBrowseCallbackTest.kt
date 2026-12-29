@@ -183,10 +183,10 @@ class CarBrowseCallbackTest {
         val session = mockk<MediaLibraryService.MediaLibrarySession>(relaxed = true)
         service.mediaLibrarySession = session
         items.forEach { tap(it.mediaId, accounts = listOf(shelf)) }
-        verify(exactly = 1) { books.play(shelf, "b1", null) }
-        verify(exactly = 1) { episodes.play(shelf, "show", "ep", any()) }
+        verify(exactly = 1) { books.play(shelf, "b1", null, null) }
+        verify(exactly = 1) { episodes.play(shelf, "show", "ep", any(), any()) }
         verify(exactly = 1) { session.sendError(match { it.code == SessionError.ERROR_INVALID_STATE && it.message == "This account was removed." }) }
-        verify(exactly = 0) { books.play(any(), "b2", any()) }
+        verify(exactly = 0) { books.play(any(), "b2", any(), any()) }
     }
 
     /**
@@ -409,8 +409,8 @@ class CarBrowseCallbackTest {
         tap("audiobooks_book_b1|gone")
         tap(PodcastAutoMediaMapper.episodeMediaId("show", "ep", "gone"))
         verify(exactly = 0) { wrapper.resume() }
-        verify(exactly = 0) { books.play(any(), any(), any()) }
-        verify(exactly = 0) { episodes.play(any(), any(), any(), any()) }
+        verify(exactly = 0) { books.play(any(), any(), any(), any()) }
+        verify(exactly = 0) { episodes.play(any(), any(), any(), any(), any()) }
     }
 
     /** beads_adagio-51j8: the launcher opens it; resuming would first play what was paused. */
@@ -418,8 +418,8 @@ class CarBrowseCallbackTest {
     fun `a book or episode tap starts it without resuming what was paused`() {
         tap("audiobooks_book_b1|shelf", accounts = listOf(shelf))
         tap(PodcastAutoMediaMapper.episodeMediaId("show", "ep", "shelf"), accounts = listOf(shelf))
-        verify(exactly = 1) { books.play(shelf, "b1", null) }
-        verify(exactly = 1) { episodes.play(shelf, "show", "ep", any()) }
+        verify(exactly = 1) { books.play(shelf, "b1", null, null) }
+        verify(exactly = 1) { episodes.play(shelf, "show", "ep", any(), any()) }
         verify(exactly = 0) { wrapper.resume() }
     }
 
@@ -430,10 +430,10 @@ class CarBrowseCallbackTest {
     fun `a book or episode tap plays through the account its row was listed under, not the first one`() {
         tap("audiobooks_book_b1|shelf", accounts = listOf(first, shelf))
         tap(PodcastAutoMediaMapper.episodeMediaId("show", "ep", "shelf"), accounts = listOf(first, shelf))
-        verify(exactly = 1) { books.play(shelf, "b1", null) }
-        verify(exactly = 1) { episodes.play(shelf, "show", "ep", any()) }
-        verify(exactly = 0) { books.play(first, any(), any()) }
-        verify(exactly = 0) { episodes.play(first, any(), any(), any()) }
+        verify(exactly = 1) { books.play(shelf, "b1", null, null) }
+        verify(exactly = 1) { episodes.play(shelf, "show", "ep", any(), any()) }
+        verify(exactly = 0) { books.play(first, any(), any(), any()) }
+        verify(exactly = 0) { episodes.play(first, any(), any(), any(), any()) }
     }
 
     /** beads_adagio-9m6w, parity-u6x: CarPlay still plays through the account it listed the book under. */
@@ -442,8 +442,8 @@ class CarBrowseCallbackTest {
         val off = shelf.copy(isEnabled = false)
         tap("audiobooks_book_b1|shelf", accounts = listOf(first, off))
         tap(PodcastAutoMediaMapper.episodeMediaId("show", "ep", "shelf"), accounts = listOf(first, off))
-        verify(exactly = 1) { books.play(off, "b1", null) }
-        verify(exactly = 1) { episodes.play(off, "show", "ep", any()) }
+        verify(exactly = 1) { books.play(off, "b1", null, null) }
+        verify(exactly = 1) { episodes.play(off, "show", "ep", any(), any()) }
     }
 
     /** beads_adagio-9m6w, ll12: in the PO's words, not auth-expired. Never the address or login. */
@@ -456,8 +456,8 @@ class CarBrowseCallbackTest {
         verify(exactly = 2) {
             session.sendError(match { it.code == SessionError.ERROR_INVALID_STATE && it.message == "This account was removed." })
         }
-        verify(exactly = 0) { books.play(any(), any(), any()) }
-        verify(exactly = 0) { episodes.play(any(), any(), any(), any()) }
+        verify(exactly = 0) { books.play(any(), any(), any(), any()) }
+        verify(exactly = 0) { episodes.play(any(), any(), any(), any(), any()) }
     }
 
     /** Browses [parentId] twice: the first asks the server, the second shows what it sent. */

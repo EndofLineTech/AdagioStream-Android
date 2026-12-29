@@ -1,6 +1,7 @@
 package com.adagiostream.android.service.player
 
 import com.adagiostream.android.model.Account
+import com.adagiostream.android.service.audiobookshelf.AbsMediaProgress
 
 /**
  * Starts (or resumes) playback of an audiobook — the seam between the
@@ -15,7 +16,9 @@ import com.adagiostream.android.model.Account
  * @param libraryItemId the book to play.
  * @param resumeOverride optional book-global start override in seconds (e.g.
  *   a chapter tap); null resumes from the server's `/play` position.
+ * @param listPlace the server's progress the screen showed, if any: an offline open starts there when it is newer
+ *   (parity-txt).
  */
 fun interface AudiobookPlaybackLauncher {
-    fun play(account: Account, libraryItemId: String, resumeOverride: Double?)
+    fun play(account: Account, libraryItemId: String, resumeOverride: Double?, listPlace: AbsMediaProgress?)
 }
