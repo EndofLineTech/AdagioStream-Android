@@ -6,15 +6,23 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.view.KeyEvent
 import android.widget.RemoteViews
 import androidx.annotation.VisibleForTesting
+import coil3.SingletonImageLoader
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.size.Precision
+import coil3.toBitmap
 import com.adagiostream.android.BuildConfig
 import com.adagiostream.android.MainActivity
 import com.adagiostream.android.R
 import com.adagiostream.android.model.Channel
 import com.adagiostream.android.model.PlaybackState
 import com.adagiostream.android.service.player.AudioPlaybackService
+import com.adagiostream.android.service.player.CoverProvider
 import com.adagiostream.android.service.player.PlaybackContract
 import com.adagiostream.android.service.player.PlaybackSource
 import com.adagiostream.android.ui.components.onDemandMiniPlayerLines
@@ -28,6 +36,17 @@ class NowPlayingWidgetProvider : AppWidgetProvider() {
         private const val KEY_CHANNEL = "channel_name"
         private const val KEY_STATUS = "status"
         private const val KEY_IS_PLAYING = "is_playing"
+
+        /** The picture shown, already at the widget's size; null shows the app icon. Not kept past the process. */
+        @Volatile
+        private var artwork: Bitmap? = null
+
+        /** Shows [bitmap] (from [loadWidgetArtwork]), or the app icon for null (parity-t68.26). */
+        fun updateArtwork(context: Context, bitmap: Bitmap?) = guarded {
+            artwork = bitmap
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            updateWidget(context, prefs.getString(KEY_CHANNEL, null), prefs.getString(KEY_STATUS, null), prefs.getBoolean(KEY_IS_PLAYING, false))
+        }
 
         /** The button shows and says what a tap does, as the app's does: Pause while connecting too (sb7a). */
         fun updateWidget(context: Context, channelName: String?, status: String?, state: PlaybackState) =
@@ -102,6 +121,8 @@ class NowPlayingWidgetProvider : AppWidgetProvider() {
                 if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
             )
             views.setContentDescription(R.id.widget_play_pause, if (isPlaying) "Pause" else "Play")
+            artwork?.let { views.setImageViewBitmap(R.id.widget_artwork, it) }
+                ?: views.setImageViewResource(R.id.widget_artwork, R.mipmap.ic_launcher)
 
             // Tap widget body -> open app
             val openIntent = Intent(context, MainActivity::class.java)
@@ -149,3 +170,49 @@ class NowPlayingWidgetProvider : AppWidgetProvider() {
  */
 internal fun widgetTitle(channel: Channel?, source: PlaybackSource?, state: PlaybackState): String? =
     channel?.name ?: source?.takeIf { state !is PlaybackState.Idle }?.let { onDemandMiniPlayerLines(it, state)?.title }
+
+/**
+ * The widget's picture (parity-t68.26, iOS widget spec Q1): the channel's logo, never a song's cover on the radio, as
+ * the widget names the station; else the book's, episode's or song's cover ([songCover]). Null shows the app icon.
+ */
+internal fun widgetArtworkUrl(channel: Channel?, source: PlaybackSource?, state: PlaybackState, songCover: String?): String? {
+    if (channel != null) return channel.logoURL
+    return when (val playing = source?.takeIf { state !is PlaybackState.Idle }) {
+        is PlaybackSource.Audiobook -> playing.coverUrl
+        is PlaybackSource.Library -> songCover
+        else -> null
+    }
+}
+
+/** The artwork view is 48dp square (widget_now_playing.xml). */
+private const val ARTWORK_DP = 48
+
+/** 48dp on the densest screens (xxxhdpi): about 150 KB, far under the binder limit an update must fit in. */
+private const val MAX_ARTWORK_PX = 192
+
+/**
+ * [url]'s picture at the widget's size, or null when it can't be loaded. It goes through [CoverProvider], as the
+ * notification's does, so no address with a login reaches a loader or a log. At most [MAX_ARTWORK_PX] square.
+ */
+internal suspend fun loadWidgetArtwork(context: Context, url: String): Bitmap? {
+    val uri = CoverProvider.uriFor(url) ?: return null
+    val px = Math.round(ARTWORK_DP * context.resources.displayMetrics.density).coerceIn(1, MAX_ARTWORK_PX)
+    val request = ImageRequest.Builder(context).data(uri).size(px).precision(Precision.EXACT)
+        .allowHardware(false) // RemoteViews sends the pixels to the launcher
+        .build()
+    val bitmap = (SingletonImageLoader.get(context).execute(request) as? SuccessResult)?.image?.toBitmap() ?: return null
+    return scaledDown(bitmap, px)
+}
+
+/** [bitmap] with its longer side at most [px]: the size check, whatever the loader returned. */
+@VisibleForTesting
+internal fun scaledDown(bitmap: Bitmap, px: Int): Bitmap {
+    val longest = maxOf(bitmap.width, bitmap.height)
+    if (longest <= px) return bitmap
+    return Bitmap.createScaledBitmap(
+        bitmap,
+        maxOf(1, bitmap.width * px / longest),
+        maxOf(1, bitmap.height * px / longest),
+        true,
+    )
+}

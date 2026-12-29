@@ -66,6 +66,8 @@ import com.adagiostream.android.service.playlist.CustomPlaylistManager
 import com.adagiostream.android.util.DebugLogger
 import com.adagiostream.android.util.UrlSanitizer
 import com.adagiostream.android.util.DebugLogger.Category.AUTO
+import com.adagiostream.android.widget.loadWidgetArtwork
+import com.adagiostream.android.widget.widgetArtworkUrl
 import com.adagiostream.android.widget.widgetTitle
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
@@ -81,6 +83,7 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -437,6 +440,23 @@ class AudioPlaybackService : MediaLibraryService() {
                     state,
                 )
             }
+        }
+
+        // The widget's picture (parity-t68.26): the app icon until the new one has loaded, as on iOS.
+        serviceScope.launch {
+            combine(
+                vlcPlayerWrapper.currentChannel,
+                vlcPlayerWrapper.playbackSource,
+                vlcPlayerWrapper.playbackState,
+                musicPlaybackCoordinator.nowPlayingArtworkUrl,
+            ) { channel, source, state, songCover -> widgetArtworkUrl(channel, source, state, songCover) }
+                .distinctUntilChanged()
+                .collectLatest { url ->
+                    // ponytail: a failed load shows the app icon until the picture changes; retry if that shows up.
+                    com.adagiostream.android.widget.NowPlayingWidgetProvider.updateArtwork(this@AudioPlaybackService, null)
+                    val bitmap = url?.let { loadWidgetArtwork(this@AudioPlaybackService, it) } ?: return@collectLatest
+                    com.adagiostream.android.widget.NowPlayingWidgetProvider.updateArtwork(this@AudioPlaybackService, bitmap)
+                }
         }
 
         vlcPlayerWrapper.onHalt = ::onPlayerHalted
