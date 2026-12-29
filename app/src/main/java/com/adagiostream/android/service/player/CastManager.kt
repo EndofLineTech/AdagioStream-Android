@@ -36,6 +36,8 @@ class CastManager(private val context: Context) {
     private var remoteMediaClient: RemoteMediaClient? = null
 
     var onCastSessionStarted: (() -> Unit)? = null
+    /** The SDK brought back a session that dropped (e.g. a Wi-Fi blip), not one the listener started. */
+    var onCastSessionResumed: (() -> Unit)? = null
     var onCastSessionEnded: (() -> Unit)? = null
 
     private val remoteMediaClientCallback = object : RemoteMediaClient.Callback() {
@@ -85,7 +87,7 @@ class CastManager(private val context: Context) {
             }
             _isCasting.value = true
             _castDeviceName.value = session.castDevice?.friendlyName
-            onCastSessionStarted?.invoke()
+            onCastSessionResumed?.invoke()
         }
 
         override fun onSessionSuspended(session: CastSession, reason: Int) {}
