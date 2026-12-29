@@ -992,6 +992,7 @@ class AccountManager @Inject constructor(
             accounts.filter { it.id != accountId }
         }
         if (!saved) return
+        deleted?.let { dropFavoriteGroupsOf(it) }
         val logos = _channels.value.filter { it.accountId == accountId }.mapNotNullTo(mutableSetOf()) { it.logoURL }
         onChannelsGone(accountId)
         try {
@@ -1001,6 +1002,17 @@ class AccountManager @Inject constructor(
             // Last: until the reload the car can still list the old channels, which gives their logos an address.
             deleted?.let { forgetCovers(it, logos) }
         }
+    }
+
+    /** parity-9f5: starred By Source groups ("<account> \u2014 <group>") of a [deleted] account go with it. */
+    private suspend fun dropFavoriteGroupsOf(deleted: Account) {
+        if (_accounts.value.any { it.name == deleted.name }) return // another account of that name keeps them
+        storedStateRead.await()
+        val prefix = deleted.name + SOURCE_SEPARATOR
+        if (favoriteGroupOrder.none { it.startsWith(prefix) }) return
+        favoriteGroupOrder.removeAll { it.startsWith(prefix) }
+        _favoriteGroupNames.value = favoriteGroupOrder.toList()
+        saveGroupSettings()
     }
 
     /**
@@ -1069,7 +1081,7 @@ class AccountManager @Inject constructor(
                     id = "${account.id}:${it.id}",
                     accountName = account.name,
                     accountId = account.id,
-                    name = if (strip) it.name.replace(Regex("""^\d+\s*[|:\-.]+\s*"""), "") else it.name,
+                    name = if (strip) stripNumberPrefix(it.name) else it.name,
                 )
             },
         )
@@ -1983,7 +1995,7 @@ class AccountManager @Inject constructor(
     private fun groupKey(channel: Channel, provider: String?, mode: ChannelGroupingMode = groupingMode): String = when (mode) {
         ChannelGroupingMode.ALL_GROUPS -> channel.group
         ChannelGroupingMode.BY_PROVIDER -> provider ?: "Unknown Provider"
-        ChannelGroupingMode.BY_SOURCE -> "${provider ?: "Unknown"} \u2014 ${channel.group}"
+        ChannelGroupingMode.BY_SOURCE -> "${provider ?: "Unknown"}$SOURCE_SEPARATOR${channel.group}"
     }
 
     /** Favourite groups first in their saved order, then the rest by the group sort (stable). */
@@ -2121,3 +2133,10 @@ class AccountManager @Inject constructor(
             playlist.groups.firstNotNullOfOrNull { group -> group.entries.firstOrNull { it.id == channel.id } }
         }?.sourceChannelID
 }
+
+private const val SOURCE_SEPARATOR = " \u2014 "
+
+// parity-3c9: a "." separates only when no digit follows, so "24.7 News" stays whole.
+private val NUMBER_PREFIX = Regex("""^\d+\s*(?:[|:\-]|\.(?!\d))+\s*""")
+
+internal fun stripNumberPrefix(name: String) = name.replace(NUMBER_PREFIX, "")
