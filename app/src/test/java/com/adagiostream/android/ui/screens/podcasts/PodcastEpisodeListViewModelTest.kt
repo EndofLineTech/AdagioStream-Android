@@ -167,7 +167,7 @@ class PodcastEpisodeListViewModelTest {
                 factory = factory,
             ),
             persistenceService = persistenceService,
-            playbackLauncher = { account, showId, episodeId, context ->
+            playbackLauncher = { account, showId, episodeId, context, _ ->
                 launchedPlays += LaunchedPlay(account.id, showId, episodeId, context)
             },
             downloadActions = downloadActions,

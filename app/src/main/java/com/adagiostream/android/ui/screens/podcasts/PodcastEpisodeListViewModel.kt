@@ -175,7 +175,8 @@ class PodcastEpisodeListViewModel @Inject constructor(
             episodes = _episodes.value,
             order = loadedOrder,
         )
-        playbackLauncher.play(account, itemId, episodeId, context) // outlives this screen
+        val listPlace = episodeProgress.value[PodcastProgressHydrator.key(itemId, episodeId)]
+        playbackLauncher.play(account, itemId, episodeId, context, listPlace) // outlives this screen
     }
 
     /**

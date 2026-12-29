@@ -134,9 +134,9 @@ object AudiobookshelfModule {
     fun provideAudiobookPlaybackLauncher(
         coordinator: AudiobookPlaybackCoordinator,
     ): AudiobookPlaybackLauncher =
-        AudiobookPlaybackLauncher { account, libraryItemId, resumeOverride ->
+        AudiobookPlaybackLauncher { account, libraryItemId, resumeOverride, listPlace ->
             coordinator.scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                coordinator.playAudiobook(account, libraryItemId, resumeOverride)
+                coordinator.playAudiobook(account, libraryItemId, resumeOverride, listPlace)
             }
         }
 
@@ -149,9 +149,9 @@ object AudiobookshelfModule {
     fun providePodcastPlaybackLauncher(
         coordinator: AudiobookPlaybackCoordinator,
     ): PodcastPlaybackLauncher =
-        PodcastPlaybackLauncher { account, showLibraryItemId, episodeId, context ->
+        PodcastPlaybackLauncher { account, showLibraryItemId, episodeId, context, listPlace ->
             coordinator.scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                coordinator.playPodcastEpisode(account, showLibraryItemId, episodeId, context)
+                coordinator.playPodcastEpisode(account, showLibraryItemId, episodeId, context, listPlace = listPlace)
             }
         }
 }

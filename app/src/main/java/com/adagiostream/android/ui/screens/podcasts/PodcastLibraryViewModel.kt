@@ -255,7 +255,8 @@ class PodcastLibraryViewModel @Inject constructor(
                 order = _episodeOrder.value,
             )
         }
-        playbackLauncher.play(account, entry.showLibraryItemId, entry.episode.id, context) // outlives this screen
+        val listPlace = episodeProgress.value[PodcastProgressHydrator.key(entry.showLibraryItemId, entry.episode.id)]
+        playbackLauncher.play(account, entry.showLibraryItemId, entry.episode.id, context, listPlace) // outlives this screen
     }
 
     /** Resets the show list to Idle and reloads (shelf included). */

@@ -475,12 +475,16 @@ class ABSProgressSyncQueue(
      * The queued (not yet flushed) global position for a book/episode that is opened with [account], or null
      * when nothing is queued for it — resume precedence level 2 (bead .1.5).
      */
-    fun pendingPosition(account: Account, libraryItemId: String, episodeId: String? = null): Double? {
+    fun pendingPosition(account: Account, libraryItemId: String, episodeId: String? = null): Double? =
+        pendingPlace(account, libraryItemId, episodeId)?.currentTime
+
+    /** [pendingPosition] with the time it was read ([AbsProgressUpdate.lastUpdate]). */
+    fun pendingPlace(account: Account, libraryItemId: String, episodeId: String? = null): AbsProgressUpdate? {
         return synchronized(lock) {
             val who = owner(current(account), libraryItemId)
             read()
             pending.filter { it.libraryItemId == libraryItemId && it.episodeId == episodeId && it.isFor(who) }.maxOrNull()
-        }?.takeUnless { it.onServer }?.currentTime
+        }?.takeUnless { it.onServer }
     }
 
     /**

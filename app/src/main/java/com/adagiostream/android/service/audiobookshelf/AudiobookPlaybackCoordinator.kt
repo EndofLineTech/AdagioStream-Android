@@ -144,6 +144,20 @@ class AudiobookPlaybackCoordinator(
             ?: 0.0
 
         /**
+         * Where an offline open starts (parity-txt): [local] (the queued place, else the download's), read at [localAt],
+         * or [list], the server's place the list showed, when that one is newer by time. Only timed places are
+         * compared: a list place with no time, or a local place with no time, leaves [local]. A finished list place
+         * changes nothing either. With no local place, a timed list place is used.
+         */
+        internal fun offlineStart(local: Double?, localAt: Long?, list: AbsMediaProgress?): Double? {
+            val listTime = list?.currentTime ?: return local
+            val listAt = list.lastUpdate ?: return local
+            if (list.isFinished == true) return local
+            if (local == null) return listTime
+            return if (localAt != null && listAt > localAt) listTime else local
+        }
+
+        /**
          * Auto-delete gate (bead .2.3, iOS parity `shouldAutoDeleteEpisode`):
          * true only when the episode finished NATURALLY and the setting is on.
          */
@@ -290,16 +304,16 @@ class AudiobookPlaybackCoordinator(
     private val placesWrite = Mutex()
 
     /** A place and when it was read, see [ABSProgressSyncQueue.nextReadOrder]. */
-    private class Place(val global: Double, val readOrder: Long)
+    private class Place(val global: Double, val readOrder: Long, val at: Long)
 
     private fun lastKnown(key: String): Double? = lastKnownPositions[key]?.global
 
-    private fun remember(f: FinalState) = rememberPlace(f.account, f.libraryItemId, f.episodeId, f.global, f.readOrder)
+    private fun remember(f: FinalState) = rememberPlace(f.account, f.libraryItemId, f.episodeId, f.global, f.readOrder, f.readAt)
 
     /** Keeps [global] as the item's last-known place, unless the one kept was read later. Internal for tests. */
-    internal fun rememberPlace(account: Account, itemId: String, episodeId: String?, global: Double, readOrder: Long) {
+    internal fun rememberPlace(account: Account, itemId: String, episodeId: String?, global: Double, readOrder: Long, at: Long = clock()) {
         if (readOrder <= placesDeletedUpTo) return
-        lastKnownPositions.merge(placeKey(account, itemId, episodeId), Place(global, readOrder)) { kept, new ->
+        lastKnownPositions.merge(placeKey(account, itemId, episodeId), Place(global, readOrder, at)) { kept, new ->
             if (new.readOrder >= kept.readOrder) new else kept
         }
     }
@@ -389,8 +403,8 @@ class AudiobookPlaybackCoordinator(
      * This is the integration point the library-UI branch's
      * AudiobookPlaybackLauncher calls.
      */
-    suspend fun playAudiobook(account: Account, libraryItemId: String, resumeOverride: Double? = null) {
-        playChosen(Choice(account.id, queue.userOf(account), libraryItemId, null) { startPlayback(account, libraryItemId, episodeId = null, context = null, resumeOverride, it) })
+    suspend fun playAudiobook(account: Account, libraryItemId: String, resumeOverride: Double? = null, listPlace: AbsMediaProgress? = null) {
+        playChosen(Choice(account.id, queue.userOf(account), libraryItemId, null) { startPlayback(account, libraryItemId, episodeId = null, context = null, resumeOverride, it, listPlace) })
     }
 
     /**
@@ -409,8 +423,9 @@ class AudiobookPlaybackCoordinator(
         episodeId: String,
         context: PodcastPlaybackContext? = null,
         resumeOverride: Double? = null,
+        listPlace: AbsMediaProgress? = null,
     ) {
-        playChosen(Choice(account.id, queue.userOf(account), showLibraryItemId, episodeId) { startPlayback(account, showLibraryItemId, episodeId, context, resumeOverride, it) })
+        playChosen(Choice(account.id, queue.userOf(account), showLibraryItemId, episodeId) { startPlayback(account, showLibraryItemId, episodeId, context, resumeOverride, it, listPlace) })
     }
 
     /**
@@ -518,12 +533,13 @@ class AudiobookPlaybackCoordinator(
         context: PodcastPlaybackContext?,
         resumeOverride: Double?,
         request: Request,
+        listPlace: AbsMediaProgress? = null,
     ): Boolean {
         opening = request
         _openFailures.tryReceive() // another item, or this one again: the last one's failure is old news
         try {
             val abs = account.type as? AccountType.Audiobookshelf ?: return false
-            return open(abs, account, libraryItemId, episodeId, context, resumeOverride, request)
+            return open(abs, account, libraryItemId, episodeId, context, resumeOverride, request, listPlace)
         } finally {
             if (opening === request) opening = null
         }
@@ -558,6 +574,7 @@ class AudiobookPlaybackCoordinator(
         context: PodcastPlaybackContext?,
         resumeOverride: Double?,
         request: Request,
+        listPlace: AbsMediaProgress?,
     ): Boolean {
         syncPrevious() // switching books/episodes: sync + close the previous session first
 
@@ -567,8 +584,9 @@ class AudiobookPlaybackCoordinator(
         // server for a resume position, so reconnecting never rewinds.
         if (!offlineMode()) runCatching { queue.flush(api, account) }
         // While an older send of it may still land, the server's place can be older than the app's (beads_adagio-kpl5).
-        val pendingPosition = queue.pendingPosition(account, libraryItemId, episodeId)
-            ?: placeKey(account, libraryItemId, episodeId).let { key -> lastKnown(key)?.takeIf { sends.isBusy(key) } }
+        val queued = queue.pendingPlace(account, libraryItemId, episodeId)
+        val sending = placeKey(account, libraryItemId, episodeId).let { key -> lastKnownPositions[key]?.takeIf { sends.isBusy(key) } }
+        val pendingPosition = queued?.currentTime ?: sending?.global
 
         // Shelf/recent taps have no episode list in hand — fetch the show once
         // here so auto-play-next works from every entry point. Best-effort: a
@@ -613,9 +631,10 @@ class AudiobookPlaybackCoordinator(
                 return false
             }
             return withContext(mainDispatcher) {
-                val place = pendingPosition ?: offlinePlace(account, offline, episodeId)
+                val local = if (pendingPosition != null) pendingPosition to (queued?.lastUpdate ?: sending?.at) else offlinePlace(account, offline, episodeId)
+                val place = offlineStart(local?.first, local?.second, listPlace)
                 (request.mayStart() && !request.isOver(place, offline.timeline.totalDuration)).also {
-                    if (it) startOffline(api, account, offline, resumeOverride, pendingPosition, ctx, episodeId)
+                    if (it) startOffline(api, account, offline, resumeOverride, place, ctx, episodeId)
                 }
             }
         }
@@ -644,10 +663,13 @@ class AudiobookPlaybackCoordinator(
         return progress?.isFinished == true
     }
 
-    /** The download's saved place is its own account's (beads_adagio-7ro9) and user's (beads_adagio-y99u) only. */
-    private fun offlinePlace(account: Account, offline: OfflineAudiobook, episodeId: String?): Double? =
-        lastKnown(placeKey(account, offline.libraryItemId, episodeId))
-            ?: offline.placeOf(queue.userOf(account))?.takeIf { it > 0.0 && offline.accountId == account.id }
+    /**
+     * The download's saved place is its own account's (beads_adagio-7ro9) and user's (beads_adagio-y99u) only. With
+     * when it was read, if known.
+     */
+    private fun offlinePlace(account: Account, offline: OfflineAudiobook, episodeId: String?): Pair<Double, Long?>? =
+        lastKnownPositions[placeKey(account, offline.libraryItemId, episodeId)]?.let { it.global to it.at }
+            ?: offline.placeOf(queue.userOf(account))?.takeIf { it > 0.0 && offline.accountId == account.id }?.let { it to offline.placeAt }
 
     private fun startOnline(
         api: AudiobookshelfApi,
@@ -711,7 +733,7 @@ class AudiobookPlaybackCoordinator(
         account: Account,
         offline: OfflineAudiobook,
         resumeOverride: Double?,
-        pendingPosition: Double?,
+        place: Double?,
         ctx: PodcastPlaybackContext?,
         episodeId: String?,
     ) {
@@ -730,9 +752,9 @@ class AudiobookPlaybackCoordinator(
 
         val resume = resumePosition(
             override = resumeOverride,
-            pendingQueue = pendingPosition,
+            pendingQueue = place, // see [offlineStart]
             sessionTime = null,
-            cached = offlinePlace(account, offline, episodeId),
+            cached = null,
             duration = totalDuration,
         ).coerceIn(0.0, offline.timeline.totalDuration)
 

@@ -119,7 +119,7 @@ class AudiobookDetailViewModel @Inject constructor(
     fun play() {
         val account = absAccount ?: return
         val item = _item.value ?: return
-        playbackLauncher.play(account, item.id, null) // outlives this screen (beads_adagio-5bmp)
+        playbackLauncher.play(account, item.id, null, item.userMediaProgress) // outlives this screen (beads_adagio-5bmp)
     }
 
     /** Download tap → queues the book for offline (59p.1.6). No-ops without an account. */
