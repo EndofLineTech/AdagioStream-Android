@@ -3,6 +3,10 @@ package com.adagiostream.android.service.player
 import android.app.Application
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkConstructor
+import io.mockk.unmockkConstructor
+import org.videolan.libvlc.Media
+import org.videolan.libvlc.interfaces.IMedia
 import kotlinx.coroutines.flow.MutableStateFlow
 import com.adagiostream.android.model.PlaybackState
 import org.junit.Assert.assertEquals
@@ -124,6 +128,43 @@ class StreamTitleWrapperTest : FakeVlcTest() {
         playIcy("A - One")
         await("title") { shown != null }
         startLive(channel("b", live.url))
+        assertNull(shown)
+    }
+
+    @Test
+    fun `on the direct path a title from the last station during a zap never shows on the next`() {
+        mockkConstructor(Media::class)
+        try {
+            var metaListener: IMedia.EventListener? = null
+            every { anyConstructed<Media>().setEventListener(any<IMedia.EventListener>()) } answers { metaListener = firstArg() }
+            every { anyConstructed<Media>().getMeta(IMedia.Meta.NowPlaying) } returns "A - One"
+            wrapper.saveAudioWhenPaused = false
+            opens { wrapper.play(station) }
+            vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+            wrapper.play(channel("b", "http://127.0.0.1:1/b"))
+            // The debounce: A's medium still plays, and its song comes in.
+            val metaChanged = IMedia.Event::class.java.getDeclaredConstructor(Int::class.java).apply { isAccessible = true }
+                .newInstance(IMedia.Event.MetaChanged)
+            metaListener!!.onEvent(metaChanged)
+            advance(0)
+            assertNull("A's song while B is chosen", shown)
+            opens { advance(2_000) }
+            vlc(MediaPlayer.Event.Opening, MediaPlayer.Event.Playing)
+            assertNull("never A's song on B", shown)
+        } finally {
+            unmockkConstructor(Media::class)
+        }
+    }
+
+    @Test
+    fun `a blank title sent during a short pause shows no song on resume`() {
+        playIcy("A - One")
+        await("title") { shown != null }
+        wrapper.pause()
+        send("")
+        repeat(3) { advance(100); Thread.sleep(20) }
+        wrapper.resume()
+        assertEquals(PlaybackState.Playing, state)
         assertNull(shown)
     }
 }

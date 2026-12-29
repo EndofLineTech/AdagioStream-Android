@@ -1203,6 +1203,7 @@ class VLCPlayerWrapper(
 
     /** As iOS mediaMetaDataDidChange: the title libVLC finds in [media], e.g. an Icecast station's on the direct path. */
     private fun followTitles(media: IMedia, gen: Int, fileName: String?) {
+        val channel = _currentChannel.value
         media.setEventListener { event ->
             if (event.type != IMedia.Event.MetaChanged) return@setEventListener
             // Read in the callback, before the hop: by then a newer open may have released the medium.
@@ -1212,6 +1213,8 @@ class VLCPlayerWrapper(
             scope.launch {
                 // Another medium since, or behind live: what is on air isn't what is heard (iOS radioDelay).
                 if (gens.isStale || !gens.isLatest(gen) || isBehind) return@launch
+                // A zap's debounce: the last station's medium still plays, and its song isn't the chosen one's.
+                if (channel == null || _currentChannel.value?.isSameStation(channel) != true) return@launch
                 val title = StreamTitles.fromMeta(nowPlaying, metaTitle, metaArtist, _currentChannel.value?.name, fileName)
                 // On the buffered path the titles come from the capture, and "nothing in the pipe" must not clear them.
                 if (title == null && capture != null) return@launch
@@ -1414,7 +1417,7 @@ class VLCPlayerWrapper(
             _timeShiftStatus.value = null
             _playbackState.value = PlaybackState.Playing
             startBitratePolling()
-            lastStreamTitle?.let { _streamTitle.value = it } // the song may have changed while paused
+            _streamTitle.value = lastStreamTitle // the song may have changed while paused, or been blanked
             return
         }
         val delayMs = TimeShiftPolicy.delayMs(shift.heardAtMs, now)
@@ -1635,7 +1638,7 @@ class VLCPlayerWrapper(
         val source = PlaybackSource.Radio(channel)
         startListeningSession(PlaybackContract.resetsListeningTime(_playbackSource.value, source))
         _streamTitle.value = null // never the last station's song on this one
-        if (_currentChannel.value?.id != channel.id) lastStreamTitle = null // the same one: Back to live, rejoin
+        if (_currentChannel.value?.let { it.id == channel.id && it.accountId == channel.accountId } != true) lastStreamTitle = null // the same one: Back to live, rejoin
         _currentChannel.value = channel
         _playbackSource.value = source
     }
