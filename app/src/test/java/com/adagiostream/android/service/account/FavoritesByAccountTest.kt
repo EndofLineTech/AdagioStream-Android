@@ -693,6 +693,22 @@ class FavoritesByAccountTest {
             AccountManager.matchOldFavorites(ids, old, channels, unsure = { it.id == "a:4" }).map(::favoriteId))
     }
 
+    /** ubwe: the provider moved the stream IDs (ESPN from 5 to 6, FOX now at 5): FOX is not starred for ESPN. */
+    @Test
+    fun `an old favourite whose name its account still has is not matched by its address`() {
+        val old = listOf("ESPN|http://h/live/fan/pw/5.ts")
+        val channels = listOf(channel("a:5", "FOX", "http://h/live/fan/pw/5.ts", "a"), channel("a:6", "ESPN", "http://h/live/fan/pw/6.ts", "a"))
+        assertEquals(listOf("old:0"), AccountManager.matchOldFavorites(listOf("old:0"), old, channels))
+        assertEquals(listOf("old:0"), AccountManager.matchOldFavorites(listOf("old:0"), old.map(::keptOldFavorite), channels))
+    }
+
+    /** ubwe: a copy hashed before ubwe has no address hash, so a renamed channel's stays hidden. */
+    @Test
+    fun `an old favourite kept before the address hash is not matched by its address`() {
+        val kept = keptOldFavorite("Old One|http://h/1.ts").let { it.substringBefore(' ') + "\n" + it.substringAfter('\n') }
+        assertEquals(listOf("old:0"), AccountManager.matchOldFavorites(listOf("old:0"), listOf(kept), listOf(channel("a:1", "One", "http://h/1.ts", "a"))))
+    }
+
     /** cahj item 3: an account that is gone is not matched again to a channel a failing account may have too. */
     @Test
     fun `matching again waits for an account that failed and may have the channel`() {

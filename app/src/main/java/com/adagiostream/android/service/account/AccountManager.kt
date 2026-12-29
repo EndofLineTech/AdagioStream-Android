@@ -32,6 +32,7 @@ import com.adagiostream.android.service.persistence.AccountsUnreadableException
 import com.adagiostream.android.service.persistence.OLD_FAVORITE
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.SettingsLoadResult
+import com.adagiostream.android.service.persistence.exportedFavoriteName
 import com.adagiostream.android.service.persistence.favoriteId
 import com.adagiostream.android.service.persistence.oldFavoriteAddressHash
 import com.adagiostream.android.service.persistence.oldFavoriteHash
@@ -216,7 +217,7 @@ class AccountManager @Inject constructor(
          * the login, so it does tell accounts with other logins apart. Nor when one could be of an account that failed
          * to load ([unsure]). [old] entries are matched by [oldFavoriteHash]. One no channel has (the provider renamed
          * it since: ubwe) is matched by its address alone ([oldFavoriteAddressHash]) when exactly one channel has it,
-         * so of one account; the address holds the login and stream ID.
+         * so of one account, and no channel of that account has its name; the address holds the login and stream ID.
          */
         internal fun matchOldFavorites(
             ids: List<String>,
@@ -231,13 +232,17 @@ class AccountManager @Inject constructor(
             channels.forEach { channel ->
                 (oldKeys(channel) + copyKeys[channel.id].orEmpty()).forEach { byKey.getOrPut(oldFavoriteHash(it)) { LinkedHashSet() } += channel }
             }
+            val names = channels.mapTo(HashSet()) { it.accountId to it.storedName }
             val byAddress = HashMap<String, MutableSet<Channel>>()
             channels.forEach { channel -> oldAddresses(channel).forEach { byAddress.getOrPut(sha256(it)) { LinkedHashSet() } += channel } }
             val matched = mutableListOf<String>()
             for (id in ids) {
                 val entry = oldFavoriteIndex(id)?.let(old::getOrNull)?.ifEmpty { null }
                 val found = entry?.let { byKey[oldFavoriteHash(it)] }
-                    ?: entry?.let(::oldFavoriteAddressHash)?.let(byAddress::get)?.takeIf { only -> only.distinctBy { it.id }.size == 1 }
+                    ?: entry?.let(::oldFavoriteAddressHash)?.let(byAddress::get)?.takeIf { only ->
+                        // Not when its account still has a channel by the saved name: the stream IDs moved, no rename.
+                        only.distinctBy { it.id }.size == 1 && (only.first().accountId to exportedFavoriteName(entry)) !in names
+                    }
                 if (found == null || found.mapNotNullTo(HashSet()) { it.accountId }.size > 1 || found.any(unsure)) matched += id
                 else found.mapTo(matched) { favoriteEntry(it.id, finderOf(it)) }
             }
