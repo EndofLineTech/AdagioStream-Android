@@ -472,12 +472,16 @@ class TimeShiftWrapperTest : FakeVlcTest() {
         shadowOf(Looper.getMainLooper()).idle()
     }
 
-    /** Playing, then [seconds] into a call or an assistant's answer. */
+    /**
+     * Playing, then [seconds] into a call or an assistant's answer. Returns once the saved audio is in its files,
+     * as [callFor] does: the capture thread writes them with the next audio to arrive (beads_adagio-2rvm).
+     */
     private fun interruptFor(seconds: Int) {
         playLive()
         focusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
         assertEquals(PlaybackState.Paused, state)
         air(seconds)
+        await("saved audio in its files") { bufferDirs == 1 }
     }
 
     private fun assertResumedFromSavedAudio() {

@@ -272,7 +272,6 @@ class PodcastLibraryViewModelTest {
             cancelAndIgnoreRemainingEvents()
         }
         coVerify(exactly = 0) { playback.sendAllQueuedPlaces(any()) }
-        val requestsBefore = server.requestCount
         val sent = kotlinx.coroutines.CompletableDeferred<Unit>()
         coEvery { playback.sendAllQueuedPlaces(any()) } coAnswers { sent.await() }
         viewModel.recentState.test(timeout = 10.seconds) {
@@ -280,13 +279,14 @@ class PodcastLibraryViewModelTest {
             viewModel.setBrowseMode(PodcastLibraryViewModel.BrowseMode.RECENT)
             assertEquals(AbsLoadState.Loading, awaitItem())
             Thread.sleep(300) // a fetch run alongside the send would reach the server meanwhile
-            assertEquals("the fetch waits for the send", requestsBefore, server.requestCount)
+            // Counts only the show fetches: load()'s shelf request runs alongside it and may land late (beads_adagio-g53n).
+            assertTrue("the fetch waits for the send", itemHits.isEmpty())
             sent.complete(Unit)
             assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
             cancelAndIgnoreRemainingEvents()
         }
         coVerify(exactly = 1) { playback.sendAllQueuedPlaces(any()) }
-        assertTrue("then fetched", server.requestCount > requestsBefore)
+        assertTrue("then fetched", itemHits.isNotEmpty())
     }
 
     @Test
