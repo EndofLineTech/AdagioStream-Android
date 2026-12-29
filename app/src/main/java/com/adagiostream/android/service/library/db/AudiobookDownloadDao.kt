@@ -42,7 +42,7 @@ interface AudiobookDownloadDao {
      * user who heard it (beads_adagio-y99u).
      */
     @Query(
-        "UPDATE audiobook_downloads SET currentTime = :seconds, placeUser = :placeUser, updatedAt = :updatedAt " +
+        "UPDATE audiobook_downloads SET currentTime = :seconds, placeUser = :placeUser, placeAt = :updatedAt, updatedAt = :updatedAt " +
             "WHERE id = :id AND accountId = :accountId",
     )
     suspend fun updateCurrentTime(id: String, accountId: String, placeUser: String, seconds: Double, updatedAt: Long)
@@ -54,8 +54,22 @@ interface AudiobookDownloadDao {
     @Query("UPDATE audiobook_downloads SET placeUser = :placeUser WHERE accountId = :accountId AND placeUser IS NULL")
     suspend fun keepPlacesWith(accountId: String, placeUser: String): Int
 
+    /**
+     * The user's place on the server at download time (beads_adagio-z79a), [placeUser]'s, read at [at] (its
+     * `lastUpdate`): an offline open with no other place starts there, not at 0. Not over a later place of the same
+     * user's (a place with no user is the account's current user's). A place from before v5 has no placeAt, so its time
+     * is the row's updatedAt, which this download's own writes just moved to now: such a place is always kept.
+     */
+    @Query(
+        """UPDATE audiobook_downloads SET currentTime = :seconds, placeUser = :placeUser, placeAt = :at
+        WHERE id = :id AND accountId = :accountId AND NOT (
+            (placeUser IS NULL OR placeUser = :placeUser) AND currentTime > 0 AND COALESCE(placeAt, updatedAt) >= :at
+        )""",
+    )
+    suspend fun setServerPlace(id: String, accountId: String, placeUser: String, seconds: Double, at: Long): Int
+
     /** "Delete All My Data": every place goes, the downloads stay (beads_adagio-6qq5). */
-    @Query("UPDATE audiobook_downloads SET currentTime = 0")
+    @Query("UPDATE audiobook_downloads SET currentTime = 0, placeAt = NULL")
     suspend fun clearPlaces()
 
     /** UPDATE, not upsert: never resurrects a row deleted concurrently. */

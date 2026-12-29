@@ -1,6 +1,8 @@
 package com.adagiostream.android.service.download
 
 import com.adagiostream.android.service.audiobookshelf.AbsChapter
+import com.adagiostream.android.service.audiobookshelf.AbsMediaProgress
+import com.adagiostream.android.service.audiobookshelf.placeUserOf
 import com.adagiostream.android.service.library.db.AudiobookDownloadDao
 import com.adagiostream.android.service.library.db.DownloadStatus
 import kotlinx.coroutines.CancellationException
@@ -28,6 +30,10 @@ class AudiobookDownloader(
     private val fetchFile: suspend (file: AudiobookDownloadFile, destPath: String) -> Unit,
     /** Caches the cover image to a local path; null skips cover caching. */
     private val fetchCover: (suspend (destPath: String) -> Unit)? = null,
+    /** The user's progress on the server (`GET /api/me/progress`), kept with the download (beads_adagio-z79a). */
+    private val fetchPlace: (suspend () -> AbsMediaProgress?)? = null,
+    /** [placeUserOf] the user [fetchPlace] reads for. */
+    private val placeUser: String = placeUserOf(null),
     private val now: () -> Long = { System.currentTimeMillis() },
 ) {
 
@@ -60,7 +66,8 @@ class AudiobookDownloader(
      * Downloads (or resumes) the book [libraryItemId] for [accountId], the owner the worker picked it for.
      * Idempotent: an existing manifest is reused so a re-enqueue never re-fetches the plan or files already present.
      *
-     * beads_adagio-cmk6: writes only the download fields (status, manifest, files, cover), never the place, and only to
+     * beads_adagio-cmk6: writes only the download fields (status, manifest, files, cover), and the server's place
+     * ([savePlace], never over a later own one), and only to
      * [accountId]'s row; if that row was deleted, it stops ([Outcome.RowGone]). Files carry the account in their
      * names (beads_adagio-aqd3), so another account's copy of the same item is never overwritten.
      */
@@ -142,11 +149,29 @@ class AudiobookDownloader(
             if (dao.setFiles(libraryItemId, accountId, encodeManifestFiles(manifest), now()) == 0) return Outcome.RowGone
         }
 
+        savePlace(libraryItemId, accountId)
         if (dao.setDownloadStatus(libraryItemId, accountId, DownloadStatus.COMPLETED, null, now()) == 0) {
             return Outcome.RowGone
         }
         sweepOldNames(libraryItemId, manifest, dao, files)
         return Outcome.Complete
+    }
+
+    /**
+     * beads_adagio-z79a: the server's place, read as the download finishes, so an offline open with no other place
+     * starts there and the places it queues don't move the server back. Best-effort: no place read keeps the row's.
+     */
+    private suspend fun savePlace(libraryItemId: String, accountId: String) {
+        val place = try {
+            fetchPlace?.invoke()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } ?: return
+        val seconds = if (place.isFinished == true) 0.0 else place.currentTime ?: return // finished: starts over, as online
+        val at = place.lastUpdate ?: return // ponytail: untimed places (none seen from real servers) are skipped
+        dao.setServerPlace(libraryItemId, accountId, placeUser, seconds, at)
     }
 
     private suspend fun fail(libraryItemId: String, accountId: String, cause: Throwable): Outcome {
