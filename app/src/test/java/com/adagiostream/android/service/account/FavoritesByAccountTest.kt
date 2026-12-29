@@ -14,6 +14,7 @@ import com.adagiostream.android.service.persistence.AccountsUnreadableException
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.SettingsLoadResult
 import com.adagiostream.android.service.persistence.favoriteId
+import com.adagiostream.android.service.persistence.keptOldFavorite
 import com.adagiostream.android.service.persistence.oldFavoriteIndex
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
 import com.adagiostream.android.testutil.MainDispatcherRule
@@ -586,6 +587,34 @@ class FavoritesByAccountTest {
         assertEquals(emptyList<String>(), stored)
     }
 
+    @Test
+    fun `a removed favourite does not come back from an old one of the channel before it was renamed`() = runTest {
+        accounts = listOf(xtream("a"), xtream("b"))
+        stored = listOf(oldKey("Old name", 1))
+        val manager = manager()
+        manager.awaitInitialLoad()
+        assertEquals(listOf("old:0"), stored)
+
+        val channel = manager.channels.value.single { it.id == "a:1" }
+        manager.toggleFavorite(channel)
+        manager.toggleFavorite(channel)
+        manager.deleteAccount("b")
+
+        assertEquals(emptySet<String>(), manager.favoriteIds())
+        assertEquals(emptyList<String>(), stored)
+    }
+
+    @Test
+    fun `an old favourite of a channel renamed since is converted`() = runTest {
+        accounts = listOf(xtream("a"))
+        stored = listOf(oldKey("Old name", 1))
+        val manager = manager()
+        manager.awaitInitialLoad()
+
+        assertEquals(listOf("a:1"), stored.map(::favoriteId))
+        assertEquals(setOf("a:1"), manager.favoriteIds())
+    }
+
     /** (c): a playlist copy still names the old account's channel; it follows its favourite there. */
     @Test
     fun `a playlist copy keeps its star when its account is added again`() = runTest {
@@ -639,6 +668,29 @@ class FavoritesByAccountTest {
             AccountManager.matchOldFavorites(listOf("old:0", "old:1"), listOf("One|http://h/live/fan/a%41/1.ts", "Two|http://h/live/fan/a%41/2.ts"), channels)
                 .map(::favoriteId),
         )
+    }
+
+    /**
+     * ubwe: a channel the provider renamed since it was starred is found by its address alone, as stored or kept
+     * hashed, when one channel of one account has it. Never between accounts, nor two channels, nor while unsure.
+     */
+    @Test
+    fun `an old favourite of a renamed channel is matched by its address`() {
+        val old = listOf("Old One|http://h/live/fan/pw/1.ts", "Old Two|http://h/2.ts", "Old Three|http://h/3.ts", "Old Four|http://h/4.ts")
+        val channels = listOf(
+            channel("a:1", "One", "http://h/live/fan/pw/1.ts", "a"),
+            channel("a:2", "Two", "http://h/2.ts", "a"),
+            channel("b:2", "Two", "http://h/2.ts", "b"),
+            channel("a:3", "Three", "http://h/3.ts", "a"),
+            channel("a:3#2", "Three again", "http://h/3.ts", "a"),
+            channel("a:4", "Four", "http://h/4.ts", "a"),
+        )
+        val ids = listOf("old:0", "old:1", "old:2", "old:3")
+        val expected = listOf("a:1", "old:1", "old:2", "a:4")
+        assertEquals(expected, AccountManager.matchOldFavorites(ids, old, channels).map(::favoriteId))
+        assertEquals(expected, AccountManager.matchOldFavorites(ids, old.map(::keptOldFavorite), channels).map(::favoriteId))
+        assertEquals(listOf("a:1", "old:1", "old:2", "old:3"),
+            AccountManager.matchOldFavorites(ids, old, channels, unsure = { it.id == "a:4" }).map(::favoriteId))
     }
 
     /** cahj item 3: an account that is gone is not matched again to a channel a failing account may have too. */
@@ -831,13 +883,13 @@ class FavoritesByAccountTest {
 
     /**
      * 9f2j by design: an old favourite that matches no channel is never dropped, also when its account loaded and
-     * when another account shares its server.
+     * when another account shares its server. (Stream 9: a renamed channel is found by its address, ubwe.)
      */
     @Test
     fun `an old favourite no channel has is kept, also with two accounts on one server`() = runTest {
         for (accountsHere in listOf(listOf(xtream("a")), listOf(xtream("a"), xtream("b", login = "u2")))) {
             needsConversion = true
-            stored = listOf(oldKey("Old Name", 1))
+            stored = listOf(oldKey("Old Name", 9))
             keptCopy = emptyList()
             accounts = accountsHere
             manager().awaitInitialLoad()

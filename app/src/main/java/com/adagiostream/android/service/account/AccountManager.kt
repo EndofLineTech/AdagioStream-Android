@@ -33,8 +33,10 @@ import com.adagiostream.android.service.persistence.OLD_FAVORITE
 import com.adagiostream.android.service.persistence.PersistenceService
 import com.adagiostream.android.service.persistence.SettingsLoadResult
 import com.adagiostream.android.service.persistence.favoriteId
+import com.adagiostream.android.service.persistence.oldFavoriteAddressHash
 import com.adagiostream.android.service.persistence.oldFavoriteHash
 import com.adagiostream.android.service.persistence.oldFavoriteIndex
+import com.adagiostream.android.service.persistence.sha256
 import com.adagiostream.android.service.persistence.unreadableMessage
 import com.adagiostream.android.service.player.CoverProvider
 import com.adagiostream.android.service.playlist.CustomPlaylistManager
@@ -88,9 +90,12 @@ class AccountManager @Inject constructor(
          * What an old key of [channel] can be, as written: its address as it is, or decoded, as the login was typed
          * before Xtream addresses encoded it (beads_adagio-bxtw). Old keys are never decoded: a login can hold "%41".
          */
-        private fun oldKeys(channel: Channel): Set<String> {
+        private fun oldKeys(channel: Channel): Set<String> = oldAddresses(channel).mapTo(LinkedHashSet()) { "${channel.storedName}|$it" }
+
+        /** The addresses of [channel]'s [oldKeys]. */
+        private fun oldAddresses(channel: Channel): Set<String> {
             val decoded = runCatching { java.net.URLDecoder.decode(channel.streamURL.replace("+", "%2B"), "UTF-8") }
-            return setOfNotNull(oldFavoriteKey(channel), decoded.getOrNull()?.let { "${channel.storedName}|$it" })
+            return setOfNotNull(channel.streamURL, decoded.getOrNull())
         }
 
         /**
@@ -209,7 +214,9 @@ class AccountManager @Inject constructor(
          * too (as their channel, when they are a copy of one). Else
          * it stays, hidden, to be matched at a later load: never guess between accounts (PR #119). The address holds
          * the login, so it does tell accounts with other logins apart. Nor when one could be of an account that failed
-         * to load ([unsure]). [old] entries are matched by [oldFavoriteHash].
+         * to load ([unsure]). [old] entries are matched by [oldFavoriteHash]. One no channel has (the provider renamed
+         * it since: ubwe) is matched by its address alone ([oldFavoriteAddressHash]) when exactly one channel has it,
+         * so of one account; the address holds the login and stream ID.
          */
         internal fun matchOldFavorites(
             ids: List<String>,
@@ -224,9 +231,13 @@ class AccountManager @Inject constructor(
             channels.forEach { channel ->
                 (oldKeys(channel) + copyKeys[channel.id].orEmpty()).forEach { byKey.getOrPut(oldFavoriteHash(it)) { LinkedHashSet() } += channel }
             }
+            val byAddress = HashMap<String, MutableSet<Channel>>()
+            channels.forEach { channel -> oldAddresses(channel).forEach { byAddress.getOrPut(sha256(it)) { LinkedHashSet() } += channel } }
             val matched = mutableListOf<String>()
             for (id in ids) {
-                val found = oldFavoriteIndex(id)?.let(old::getOrNull)?.ifEmpty { null }?.let { byKey[oldFavoriteHash(it)] }
+                val entry = oldFavoriteIndex(id)?.let(old::getOrNull)?.ifEmpty { null }
+                val found = entry?.let { byKey[oldFavoriteHash(it)] }
+                    ?: entry?.let(::oldFavoriteAddressHash)?.let(byAddress::get)?.takeIf { only -> only.distinctBy { it.id }.size == 1 }
                 if (found == null || found.mapNotNullTo(HashSet()) { it.accountId }.size > 1 || found.any(unsure)) matched += id
                 else found.mapTo(matched) { favoriteEntry(it.id, finderOf(it)) }
             }
@@ -1406,7 +1417,7 @@ class AccountManager @Inject constructor(
     /**
      * The favourites without [channel]'s ([key]), and without what would bring it back: an entry of an account that
      * is gone, which would be matched again to that channel, and an old one not matched yet that is its
-     * `name|stream address`. Call within [changeSaved].
+     * `name|stream address`, or its address alone (ubwe). Call within [changeSaved].
      */
     private suspend fun withoutFavorite(channel: Channel, key: String): List<String> {
         if (favoritesByAddress) return favoriteIds.filter { it != key && it !in oldKeys(channel) }
@@ -1414,13 +1425,15 @@ class AccountManager @Inject constructor(
         val finder = target?.let(::channelFinder)
         val accountIds = _accounts.value.mapTo(HashSet()) { it.id }
         val itsOldKeys = listOfNotNull(channel, target).flatMap(::oldKeys).mapTo(HashSet(), ::oldFavoriteHash)
+        val itsAddresses = listOfNotNull(channel, target).flatMap(::oldAddresses).mapTo(HashSet(), ::sha256)
         val old = if (favoriteIds.any { oldFavoriteIndex(it) != null }) persistenceService.loadOldFavorites() else emptyList()
         return favoriteIds.filterNot { entry ->
             val id = favoriteId(entry)
             id == key ||
                 (finder != null && id.substringBefore(':') !in accountIds && entryFinder(entry) == finder &&
                     target.accountId !in accountsBefore(entry)) ||
-                oldFavoriteIndex(entry)?.let(old::getOrNull)?.ifEmpty { null }?.let { oldFavoriteHash(it) in itsOldKeys } == true
+                oldFavoriteIndex(entry)?.let(old::getOrNull)?.ifEmpty { null }
+                    ?.let { oldFavoriteHash(it) in itsOldKeys || oldFavoriteAddressHash(it) in itsAddresses } == true
         }
     }
 
