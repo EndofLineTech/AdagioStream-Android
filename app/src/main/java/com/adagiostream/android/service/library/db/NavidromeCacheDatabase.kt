@@ -28,7 +28,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DownloadEntity::class,
         AudiobookDownloadEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class NavidromeCacheDatabase : RoomDatabase() {
@@ -123,6 +123,16 @@ abstract class NavidromeCacheDatabase : RoomDatabase() {
         }
 
         /**
+         * v4 → v5 (beads_adagio-z79a): `placeAt`, when a download's place was saved. Nullable, no backfill: every
+         * existing place is kept with no time, as before. Undo: as v4.
+         */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `audiobook_downloads` ADD COLUMN `placeAt` INTEGER")
+            }
+        }
+
+        /**
          * Builds the production database. SQLite disables foreign-key enforcement
          * by default per-connection, so the callback turns it on for CASCADE.
          *
@@ -132,7 +142,7 @@ abstract class NavidromeCacheDatabase : RoomDatabase() {
          */
         fun build(context: Context, name: String = DB_NAME): NavidromeCacheDatabase =
             Room.databaseBuilder(context, NavidromeCacheDatabase::class.java, name)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .addCallback(object : RoomDatabase.Callback() {
                     override fun onOpen(db: SupportSQLiteDatabase) {
                         super.onOpen(db)

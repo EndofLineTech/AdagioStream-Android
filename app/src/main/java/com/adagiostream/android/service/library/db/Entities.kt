@@ -193,4 +193,9 @@ data class AudiobookDownloadEntity(
      * before v4: the account's current user's, until the account is edited to another user.
      */
     val placeUser: String? = null,
+    /**
+     * When [currentTime] was saved: the server's time for the place a download read from it, this phone's for one
+     * heard here (beads_adagio-z79a). Null on a place saved before v5: its time is not known, see [updatedAt].
+     */
+    val placeAt: Long? = null,
 )

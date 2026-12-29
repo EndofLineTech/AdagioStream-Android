@@ -2,6 +2,7 @@ package com.adagiostream.android.service.download
 
 import androidx.room.Room
 import com.adagiostream.android.service.audiobookshelf.AbsChapter
+import com.adagiostream.android.service.audiobookshelf.AbsMediaProgress
 import com.adagiostream.android.service.library.db.AudiobookDownloadDao
 import com.adagiostream.android.service.library.db.AudiobookDownloadEntity
 import com.adagiostream.android.service.library.db.NavidromeCacheDatabase
@@ -365,6 +366,71 @@ class AudiobookDownloaderTest {
     }
 
     // ---- beads_adagio-cmk6: the downloader writes only the download fields ----
+
+    // ---- beads_adagio-z79a: a download keeps the user's server place ----------------------------------------------
+
+    private fun placed(place: () -> AbsMediaProgress?) = AudiobookDownloader(
+        dao = dao,
+        files = files,
+        fetchPlan = { plan },
+        fetchFile = { _, dest -> files.append(dest, ByteArray(64) { 1 }, 64) },
+        fetchPlace = place,
+        placeUser = "hash-a",
+        now = { clock },
+    )
+
+    @Test
+    fun `z79a - a download keeps the server place, its time and whose it is`() = runTest {
+        clock = 9_000L
+        placed { AbsMediaProgress(currentTime = 120.0, lastUpdate = 5_000L) }.download("book1", "acct1")
+
+        val row = dao.getById("book1", "acct1")!!
+        assertEquals(DownloadStatus.COMPLETED, row.status)
+        assertEquals(120.0, row.currentTime, 1e-9)
+        assertEquals("hash-a", row.placeUser)
+        assertEquals(5_000L, row.placeAt) // the server's time, not the download's
+
+        // The offline open sees it as the user's timed place.
+        val offline = manager().completeBook("acct1", "book1")!!
+        assertEquals(120.0, offline.currentTime, 1e-9)
+        assertEquals(5_000L, offline.placeAt)
+    }
+
+    @Test
+    fun `z79a - a later place of the user's own on this phone is kept`() = runTest {
+        dao.updateCurrentTime("book1", "acct1", "hash-a", 200.0, 6_000L)
+        placed { AbsMediaProgress(currentTime = 120.0, lastUpdate = 5_000L) }.download("book1", "acct1")
+
+        val row = dao.getById("book1", "acct1")!!
+        assertEquals(200.0, row.currentTime, 1e-9)
+        assertEquals(6_000L, row.placeAt)
+    }
+
+    @Test
+    fun `z79a - a newer server place replaces an older own one, and any of another user`() = runTest {
+        dao.updateCurrentTime("book1", "acct1", "hash-a", 200.0, 4_000L)
+        placed { AbsMediaProgress(currentTime = 120.0, lastUpdate = 5_000L) }.download("book1", "acct1")
+        assertEquals(120.0, dao.getById("book1", "acct1")!!.currentTime, 1e-9)
+
+        dao.updateCurrentTime("book1", "acct1", "hash-b", 300.0, 8_000L) // another user on the account
+        dao.setDownloadStatus("book1", "acct1", DownloadStatus.QUEUED, null, 8_000L)
+        placed { AbsMediaProgress(currentTime = 130.0, lastUpdate = 7_000L) }.download("book1", "acct1")
+        val row = dao.getById("book1", "acct1")!!
+        assertEquals(130.0, row.currentTime, 1e-9)
+        assertEquals("hash-a", row.placeUser)
+    }
+
+    @Test
+    fun `z79a - no server place, or a failed read, still completes and keeps no place`() = runTest {
+        placed { null }.download("book1", "acct1")
+        assertEquals(DownloadStatus.COMPLETED, dao.getById("book1", "acct1")!!.status)
+        assertEquals(0.0, dao.getById("book1", "acct1")!!.currentTime, 1e-9)
+
+        dao.setDownloadStatus("book1", "acct1", DownloadStatus.QUEUED, null, clock)
+        val outcome = placed { throw IOException("offline") }.download("book1", "acct1")
+        assertTrue(outcome is AudiobookDownloader.Outcome.Complete)
+        assertNull(dao.getById("book1", "acct1")!!.placeAt)
+    }
 
     private suspend fun seed(
         owner: String,

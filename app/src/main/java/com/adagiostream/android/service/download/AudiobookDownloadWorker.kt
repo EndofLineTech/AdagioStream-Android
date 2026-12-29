@@ -6,9 +6,12 @@ import androidx.work.Data
 import androidx.work.ForegroundInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.adagiostream.android.model.Account
 import com.adagiostream.android.model.AccountType
+import com.adagiostream.android.service.audiobookshelf.ABSProgressSyncQueue
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApi
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiProvider
+import com.adagiostream.android.service.audiobookshelf.placeUserOf
 import com.adagiostream.android.service.library.db.AudiobookDownloadDao
 import com.adagiostream.android.service.library.db.AudiobookDownloadEntity
 import com.adagiostream.android.service.persistence.PersistenceService
@@ -56,6 +59,7 @@ class AudiobookDownloadWorker(
         fun audiobookDownloadDao(): AudiobookDownloadDao
         fun fileStore(): DownloadFileStore
         fun audiobookDownloadQueue(): AudiobookDownloadQueue
+        fun progressSyncQueue(): ABSProgressSyncQueue
     }
 
     companion object {
@@ -136,7 +140,8 @@ class AudiobookDownloadWorker(
         // Resolve accounts from disk (survives process death). A row must belong
         // to the ACTIVE ABS account — the shared provider serves exactly that one.
         val accounts = deps.persistenceService().loadAccountsOrEmpty()
-        val activeId = accounts.firstOrNull { it.isEnabled && it.type is AccountType.Audiobookshelf }?.id
+        val active = accounts.firstOrNull { it.isEnabled && it.type is AccountType.Audiobookshelf }
+        val activeId = active?.id
         // B2: the SAME shared API instance the UI/coordinator use, so concurrent
         // 401s coalesce through one refresh mutex (no rotation race).
         val api = deps.audiobookshelfApiProvider().apiFrom(accounts)
@@ -149,15 +154,15 @@ class AudiobookDownloadWorker(
             runAttemptCount = runAttemptCount,
             notify = { setForeground(foregroundInfo(it)) },
         ) { row, activeApi, progress ->
-            downloadRecord(deps, activeApi, row.id, row.accountId, progress)
+            downloadRecord(deps, activeApi, active!!, row.id, progress) // drainActive: row.accountId == active.id
         }
     }
 
     private suspend fun downloadRecord(
         deps: AudiobookDownloadWorkerEntryPoint,
         api: AudiobookshelfApi,
+        account: Account,
         recordId: String,
-        accountId: String,
         progress: suspend (String) -> Unit,
     ): AudiobookDownloader.Outcome {
         // Episode: itemId is the SHOW's library-item id (the /play + /file URLs
@@ -187,8 +192,10 @@ class AudiobookDownloadWorker(
                     ?: throw IOException("no cover url")
                 streamPlain(deps.okHttpClient(), coverUrl, dest, files)
             },
+            fetchPlace = { api.getProgress(itemId, episodeId) }, // beads_adagio-z79a
+            placeUser = placeUserOf(deps.progressSyncQueue().userOf(account)),
         )
-        return downloader.download(recordId, accountId)
+        return downloader.download(recordId, account.id)
     }
 
     /**

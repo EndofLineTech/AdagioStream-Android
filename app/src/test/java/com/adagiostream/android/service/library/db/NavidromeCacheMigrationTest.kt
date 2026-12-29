@@ -79,7 +79,7 @@ class NavidromeCacheMigrationTest {
         }
 
         val db = Room.databaseBuilder(RuntimeEnvironment.getApplication(), NavidromeCacheDatabase::class.java, dbName)
-            .addMigrations(NavidromeCacheDatabase.MIGRATION_1_2, NavidromeCacheDatabase.MIGRATION_2_3, NavidromeCacheDatabase.MIGRATION_3_4)
+            .addMigrations(NavidromeCacheDatabase.MIGRATION_1_2, NavidromeCacheDatabase.MIGRATION_2_3, NavidromeCacheDatabase.MIGRATION_3_4, NavidromeCacheDatabase.MIGRATION_4_5)
             .allowMainThreadQueries()
             .build()
         try {
@@ -135,6 +135,43 @@ class NavidromeCacheMigrationTest {
                 dao.getById("book1", "acct-a"),
             )
             assertEquals(7.0, dao.getById("book1", "acct-b")!!.currentTime, 1e-9)
+            assertEquals(2, dao.getAll().size)
+        } finally {
+            db.close()
+        }
+    }
+
+    /** beads_adagio-z79a: every download keeps its place and user, with no time. */
+    @Test
+    fun `4 to 5 keeps every download with its place and user, and no time`() = runTest {
+        createAt(4, freshFile()).use { db ->
+            db.execSQL(
+                "INSERT INTO audiobook_downloads (id, accountId, title, author, coverPath, duration, status, filesJson, " +
+                    "chaptersJson, currentTime, error, createdAt, updatedAt, placeUser) VALUES " +
+                    "('book1', 'acct-a', 'Book', 'Author', '/dl/abs_book1_cover.webp', 60.0, 'completed', ?, '[]', 42.5, NULL, 1, 2, 'hash-a'), " +
+                    "('episode:show1:ep1', 'acct-b', 'Episode', NULL, NULL, 90.0, 'queued', ?, '[]', 0.0, NULL, 3, 4, NULL)",
+                arrayOf(bookFiles, episodeFiles),
+            )
+        }
+        val db = NavidromeCacheDatabase.build(RuntimeEnvironment.getApplication(), dbName)
+        try {
+            val dao = db.audiobookDownloadDao()
+            assertEquals(
+                AudiobookDownloadEntity(
+                    id = "book1", accountId = "acct-a", title = "Book", author = "Author",
+                    coverPath = "/dl/abs_book1_cover.webp", duration = 60.0, status = "completed",
+                    filesJson = bookFiles, chaptersJson = "[]", currentTime = 42.5, error = null, createdAt = 1, updatedAt = 2,
+                    placeUser = "hash-a", placeAt = null,
+                ),
+                dao.getById("book1", "acct-a"),
+            )
+            assertEquals(
+                AudiobookDownloadEntity(
+                    id = "episode:show1:ep1", accountId = "acct-b", title = "Episode", duration = 90.0, status = "queued",
+                    filesJson = episodeFiles, chaptersJson = "[]", currentTime = 0.0, createdAt = 3, updatedAt = 4,
+                ),
+                dao.getById("episode:show1:ep1", "acct-b"),
+            )
             assertEquals(2, dao.getAll().size)
         } finally {
             db.close()

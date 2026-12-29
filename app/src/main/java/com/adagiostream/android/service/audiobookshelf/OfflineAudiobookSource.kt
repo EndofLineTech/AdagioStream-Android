@@ -23,8 +23,9 @@ data class OfflineAudiobook(
     /** Whose place [currentTime] is, see [AudiobookDownloadEntity.placeUser]: null for one saved before it was kept. */
     val placeUser: String? = null,
     /**
-     * When [currentTime] was saved, or null when not known (parity-txt). ponytail: the row's updatedAt, which a later
-     * status/cover write also moves: such a place looks newer than it is, so it beats the list place, as before.
+     * When [currentTime] was saved, or null when not known (parity-txt): the row's placeAt (beads_adagio-z79a).
+     * ponytail: a place from before v5 has none, so its row's updatedAt, which a later status/cover write also moves:
+     * such a place looks newer than it is, so it beats the list place, as before.
      */
     val placeAt: Long? = null,
 ) {
