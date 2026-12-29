@@ -66,6 +66,9 @@ import com.adagiostream.android.service.playlist.CustomPlaylistManager
 import com.adagiostream.android.util.DebugLogger
 import com.adagiostream.android.util.UrlSanitizer
 import com.adagiostream.android.util.DebugLogger.Category.AUTO
+import com.adagiostream.android.widget.loadWidgetArtwork
+import com.adagiostream.android.widget.widgetArtworkUpdates
+import com.adagiostream.android.widget.widgetArtworkUrl
 import com.adagiostream.android.widget.widgetTitle
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
@@ -437,6 +440,21 @@ class AudioPlaybackService : MediaLibraryService() {
                     state,
                 )
             }
+        }
+
+        // The widget's picture (parity-t68.26): the app icon until the new one has loaded, as on iOS.
+        serviceScope.launch {
+            widgetArtworkUpdates(
+                urls = combine(
+                    vlcPlayerWrapper.currentChannel,
+                    vlcPlayerWrapper.playbackSource,
+                    vlcPlayerWrapper.playbackState,
+                    musicPlaybackCoordinator.nowPlayingArtworkUrl,
+                ) { channel, source, state, songCover -> widgetArtworkUrl(channel, source, state, songCover) },
+                playing = vlcPlayerWrapper.playbackState.map { it is PlaybackState.Playing },
+                load = { loadWidgetArtwork(this@AudioPlaybackService, it) },
+                show = { com.adagiostream.android.widget.NowPlayingWidgetProvider.updateArtwork(this@AudioPlaybackService, it) },
+            )
         }
 
         vlcPlayerWrapper.onHalt = ::onPlayerHalted

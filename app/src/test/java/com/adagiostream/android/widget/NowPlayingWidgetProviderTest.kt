@@ -5,6 +5,9 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
+import android.widget.ImageView
 import android.view.KeyEvent
 import android.view.View
 import android.widget.TextView
@@ -25,8 +28,15 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
@@ -244,5 +254,131 @@ class NowPlayingWidgetProviderTest {
     fun `nothing playing has no title`() {
         assertEquals(null, widgetTitle(null, null, PlaybackState.Idle))
         assertEquals(null, widgetTitle(null, track, PlaybackState.Idle))
+    }
+
+    // parity-t68.26, iOS widget spec Q1
+    @Test
+    fun `the widget shows the station's logo, never the song's cover on the radio`() {
+        val channel = TestFixtures.makeChannel(name = "Jazz FM").copy(logoURL = "http://bob:pw@logos/1.png")
+        assertEquals("http://bob:pw@logos/1.png", widgetArtworkUrl(channel, PlaybackSource.Radio(channel), PlaybackState.Playing, "http://song"))
+        assertEquals("http://bob:pw@logos/1.png", widgetArtworkUrl(channel, track, PlaybackState.Buffering, "http://song"))
+        assertNull(widgetArtworkUrl(channel.copy(logoURL = null), PlaybackSource.Radio(channel), PlaybackState.Playing, "http://song"))
+    }
+
+    @Test
+    fun `the widget shows the book's, episode's or song's cover`() {
+        for (state in listOf(PlaybackState.Playing, PlaybackState.Paused, PlaybackState.Buffering, PlaybackState.Error("e"))) {
+            assertEquals(book.coverUrl, widgetArtworkUrl(null, book, state, "http://song"))
+            assertEquals("http://song", widgetArtworkUrl(null, track, state, "http://song"))
+        }
+    }
+
+    @Test
+    fun `nothing playing shows the app icon`() {
+        assertNull(widgetArtworkUrl(null, null, PlaybackState.Idle, "http://song"))
+        assertNull(widgetArtworkUrl(null, track, PlaybackState.Idle, "http://song"))
+        assertNull(widgetArtworkUrl(null, book, PlaybackState.Idle, null))
+    }
+
+    @Test
+    fun `the widget shows the loaded picture, and the app icon without one`() {
+        val context = RuntimeEnvironment.getApplication()
+        val manager = AppWidgetManager.getInstance(context)
+        val id = shadowOf(manager).createWidget(NowPlayingWidgetProvider::class.java, R.layout.widget_now_playing)
+        fun shown() = shadowOf(manager).getViewFor(id).findViewById<ImageView>(R.id.widget_artwork).drawable
+        val logo = Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888)
+        try {
+            NowPlayingWidgetProvider.updateArtwork(context, logo)
+            assertSame(logo, (shown() as BitmapDrawable).bitmap)
+            NowPlayingWidgetProvider.updateWidget(context, "Jazz FM", "Paused", isPlaying = false)
+            assertSame("a text update keeps the picture", logo, (shown() as BitmapDrawable).bitmap)
+        } finally {
+            NowPlayingWidgetProvider.updateArtwork(context, null)
+        }
+        assertNotNull(shown())
+        assert((shown() as? BitmapDrawable)?.bitmap !== logo)
+    }
+
+    @Test
+    fun `a picture larger than the widget is scaled down, keeping its shape`() {
+        val big = scaledDown(Bitmap.createBitmap(2000, 1000, Bitmap.Config.ARGB_8888), 192)
+        assertEquals(192, big.width)
+        assertEquals(96, big.height)
+        val small = Bitmap.createBitmap(100, 50, Bitmap.Config.ARGB_8888)
+        assertSame(small, scaledDown(small, 192))
+    }
+
+    // parity-t68.26: the collector the playback service runs.
+    private class ArtworkRun {
+        val url = MutableStateFlow<String?>(null)
+        val playing = MutableStateFlow(false)
+        val loads = mutableListOf<Pair<String, CompletableDeferred<Bitmap?>>>()
+        val shown = mutableListOf<Bitmap?>()
+        suspend fun start() = widgetArtworkUpdates(
+            url, playing,
+            load = { u -> CompletableDeferred<Bitmap?>().also { loads += u to it }.await() },
+            show = { shown += it },
+        )
+    }
+    private fun bitmap() = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
+
+    @Test
+    fun `the app icon shows at once, then the loaded picture`() = runTest {
+        val run = ArtworkRun()
+        val job = launch { run.start() }
+        runCurrent()
+        run.shown.clear()
+        run.url.value = "http://logo/1"; runCurrent()
+        assertEquals("the icon, before the picture has loaded", listOf<Bitmap?>(null), run.shown)
+        val logo = bitmap()
+        run.loads.single { it.first == "http://logo/1" }.second.complete(logo); runCurrent()
+        assertSame(logo, run.shown.last())
+        job.cancel()
+    }
+
+    @Test
+    fun `a late picture for an old source is ignored`() = runTest {
+        val run = ArtworkRun()
+        val job = launch { run.start() }
+        runCurrent()
+        run.url.value = "http://logo/1"; runCurrent()
+        val old = run.loads.last().second
+        run.url.value = "http://logo/2"; runCurrent()
+        old.complete(bitmap()); runCurrent()
+        assertEquals(null, run.shown.last())
+        job.cancel()
+    }
+
+    @Test
+    fun `the same address is not loaded again`() = runTest {
+        val run = ArtworkRun()
+        val job = launch { run.start() }
+        runCurrent()
+        run.url.value = "http://logo/1"; runCurrent()
+        run.loads.last().second.complete(bitmap()); runCurrent()
+        run.url.value = "http://logo/1"; run.playing.value = true; runCurrent()
+        run.playing.value = false; runCurrent(); run.playing.value = true; runCurrent()
+        assertEquals(1, run.loads.size)
+        job.cancel()
+    }
+
+    @Test
+    fun `a failed load is tried again, once, when playback next starts`() = runTest {
+        val run = ArtworkRun()
+        val job = launch { run.start() }
+        runCurrent()
+        run.url.value = "http://logo/1"; runCurrent()
+        run.loads.last().second.complete(null); runCurrent()
+        assertEquals(1, run.loads.size)
+        run.playing.value = true; runCurrent()
+        assertEquals(2, run.loads.size)
+        run.playing.value = true; runCurrent() // still playing: no new event, no new load
+        assertEquals(2, run.loads.size)
+        val logo = bitmap()
+        run.loads.last().second.complete(logo); runCurrent()
+        assertSame(logo, run.shown.last())
+        run.playing.value = false; runCurrent(); run.playing.value = true; runCurrent()
+        assertEquals("loaded: nothing to retry", 2, run.loads.size)
+        job.cancel()
     }
 }
