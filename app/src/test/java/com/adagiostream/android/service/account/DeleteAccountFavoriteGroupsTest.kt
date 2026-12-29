@@ -82,4 +82,20 @@ class DeleteAccountFavoriteGroupsTest {
         assertEquals(listOf("Kept \u2014 News"), stored.favoriteGroupOrder)
         assertEquals(listOf("Kept \u2014 News"), manager.favoriteGroupNames.value)
     }
+
+    @Test
+    fun `a same-named account keeps the starred groups`() = runBlocking {
+        accounts = listOf(
+            Account("a1", "A", AccountType.M3U(url = server.url("/1.m3u").toString())),
+            Account("a2", "A", AccountType.M3U(url = server.url("/2.m3u").toString())),
+        )
+        stored = stored.copy(favoriteGroupOrder = listOf("A \u2014 A1"))
+        val espn = mockk<ESPNScoreService>(relaxed = true) { every { gamesByChannel } returns MutableStateFlow(emptyMap()) }
+        val manager = AccountManager(persistence, testHttpClient(), mockk(relaxed = true), espn, custom, mockk(relaxed = true), { mockk(relaxed = true) })
+        withTimeout(10_000) { manager.awaitInitialLoad() }
+
+        manager.deleteAccount("a1")
+
+        assertEquals(listOf("A \u2014 A1"), stored.favoriteGroupOrder)
+    }
 }
