@@ -156,7 +156,7 @@ class PodcastLibraryViewModel @Inject constructor(
                     val podcasts = api.getLibraries().filter { it.isPodcast }
                     val library = podcasts.firstOrNull { it.id == libraryId } ?: podcasts.firstOrNull()
                     if (library == null) {
-                        _showsState.value = AbsLoadState.Empty
+                        showsFailed(AbsLoadState.Empty)
                         return@launch
                     }
                     libraryId = library.id
@@ -171,9 +171,9 @@ class PodcastLibraryViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e // an account switch: the new account's load owns the state now
             } catch (e: AudiobookshelfApiException) {
-                _showsState.value = AbsLoadState.Error(e.userMessage)
+                showsFailed(AbsLoadState.Error(e.userMessage))
             } catch (e: Exception) {
-                _showsState.value = AbsLoadState.Error(loadErrorMessage(e))
+                showsFailed(AbsLoadState.Error(loadErrorMessage(e)))
             }
         }
         // The shelf is SERVER-WIDE (items-in-progress spans all libraries),
@@ -188,6 +188,12 @@ class PodcastLibraryViewModel @Inject constructor(
                 emptyList()
             }
         }
+    }
+
+    /** The show list ended Empty or failed: Recent, waiting on it after a switch, ends the same way, not spinning. */
+    private fun showsFailed(state: AbsLoadState) {
+        _showsState.value = state
+        if (_browseMode.value == BrowseMode.RECENT && _recentState.value == AbsLoadState.Idle) _recentState.value = state
     }
 
     /**
@@ -285,7 +291,8 @@ class PodcastLibraryViewModel @Inject constructor(
     /** Resets Recent Episodes to Idle and reloads. */
     fun retryRecent() {
         _recentState.value = AbsLoadState.Idle
-        loadRecentEpisodes()
+        // After a switch the library is not settled yet: the show load settles it, then loads Recent.
+        if (checkLibrary) retry() else loadRecentEpisodes()
     }
 
     companion object {
