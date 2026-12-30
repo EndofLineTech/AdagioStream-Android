@@ -15,6 +15,179 @@ publishes the signed AAB automatically when a `v*` tag is pushed.
 
 ## [Unreleased]
 
+### Added
+
+- **Time-shift for live radio** — Pausing a station keeps up to 2 minutes of
+  audio. Press Play, or finish a call, and it carries on from where you
+  paused; Jump to Live returns to the broadcast. The mini player, car and
+  notification show "Paused · 0:45 saved". New "Save audio when paused"
+  setting in Advanced, on by default (#62, #86, #137, #176).
+- **Sleep timer for everything** — One sleep timer for radio, music,
+  audiobooks and podcasts replaces the audiobook-only one, and can stop at
+  the end of the track, chapter or episode. Sound fades out over 10 seconds,
+  and a moon in the mini player shows a timer is on (#71).
+- **On Reconnect** — A new setting (off by default) picks what plays when
+  Android Auto connects: nothing, the last thing played, or a chosen
+  station. It never interrupts something already playing (#75, #147, #148).
+- **Shuffle and repeat on music Now Playing** — Shuffle and Repeat
+  (Off / All / One) on the in-app player, kept in sync with the notification
+  and Android Auto buttons (#57).
+- **Listening timer on music Now Playing** — The session timer now shows for
+  library tracks too. For radio it resets only when you change channel (#59).
+- **Navidrome stars on albums, artists and playlist tracks** — Star from the
+  album header, artist page and playlist rows; search results show starred
+  markers, and changes show straight away on other screens (#58, #63).
+- **Internet radio song titles** — Icecast/Shoutcast stations that send
+  "Artist - Title" now show it in the mini player, Now Playing, the
+  notification, the lock screen and Android Auto, and keep it after Back to
+  Live or resume (#200, #216).
+- **Program Guide from Live** — Long-press a channel in Live for
+  **Program Guide** and **Add to M3U** (#66).
+- **Failed-account banner** — When some accounts load and others don't, Live
+  lists each failed account with a **Retry** button. A failed account is
+  retried once automatically, and the other accounts' channels show right
+  away (#201, #210).
+- **Android Auto Downloads** — A Downloads list in Android Auto that works
+  with no network, labelled by account and showing saved covers offline
+  (#182, #143, #188).
+- **Reorder custom playlists** — Move groups up or down from their menu, and
+  drag entries within a group (#206).
+- **Widget artwork** — The home-screen widget shows the channel logo, book or
+  episode cover, or song cover (#212).
+- **Custom-only groups in Group Management** — Groups made only of custom
+  playlist channels now appear there (with no Hide option) (#186).
+- **Start over with accounts only** — If saved accounts can never be read
+  again, the Accounts screen offers to start fresh. Favourites, saved songs,
+  playlists, settings and downloads are kept (#166).
+- **Confirmations and warnings** — Deleting a custom playlist or group now
+  asks first, and **Share as M3U** warns before sharing a file that contains
+  your logins (#191, #168).
+
+### Changed
+
+- **Leaving the car stops playback** — Radio, music, books and episodes all
+  stop when Android Auto disconnects, with your book place saved first. The
+  startup channel plays only when Android Auto connects (#170).
+- **Phone calls** — Anything you choose during a call is selected and starts
+  when the call ends; nothing starts playing during a call (#180, #160, #171).
+- **Audio interruptions match iOS** — Unplugging headphones or losing
+  Bluetooth pauses everything. Another app taking the audio for good leaves
+  your book, episode or song paused at its place instead of closing it
+  (#73, #172).
+- **Buffer setting** — Now 2–15 seconds (default 5), applied from the next
+  station start instead of restarting the one playing (#169, #73).
+- **Station connection** — Connection retries and error messages match iOS,
+  e.g. "Unable to connect — check your network connection." and
+  "Authentication failed — check your provider credentials." (#199).
+- **Accounts checked on save** — M3U and Xtream accounts are checked when you
+  save them; if no channels load, nothing is saved and your input stays.
+  Xtream accounts with a status such as Trial are accepted, and switched-off
+  accounts are no longer fetched (#68, #72, #209).
+- **http:// warning** — Xtream, Navidrome and Audiobookshelf all show the same
+  warning for an unencrypted server address, with clearer wording (#60, #61).
+- **Live list order and grouping** — New installs sort by Provider Order;
+  A–Z ignores case and accents, and Natural sorts numbers properly. By
+  Provider and By Source grouping, same-name groups and custom-only groups
+  now behave as on iOS. Expanded groups are remembered for the session only
+  (#204, #196, #193, #69).
+- **Favourites in hidden groups** — They leave the Favorites list while the
+  group is hidden and come back when it's shown (#207).
+- **Android Auto lists** — The root shows Favorites, then groups, then
+  playlists, with clearer empty-state messages; search only finds channels in
+  visible groups; the heart button shows only when a song is known
+  (#207, #179, #209).
+- **M3U import** — Channel names come from the text after the last comma,
+  `#EXTGRP` sets the group, rtsp/rtmp/mms streams are accepted, and channels
+  with unusual characters in their address are no longer dropped (#202, #64).
+- **Audiobook and podcast progress display** — An item counts as finished
+  within 10 seconds of the end. Book rows show a progress bar or "Finished",
+  and the lock screen shows chapter, author and book (#203).
+- **Downloads per account** — Each Audiobookshelf account keeps its own copy
+  of a downloaded book or episode. Older downloads go to your account when
+  you have only one, and the Storage screen shows which account each belongs
+  to (#121, #126, #173, #177, #188).
+- **Offline music** — Offline mode is browse-only for music, as on iOS:
+  streamed tracks still get cover art and scrobbles. The setting's text now
+  explains this (#156, #169).
+- **Shared links** — Streams shared into the app are named by the text around
+  the link, else by the host, and never by a login. Only the host is shown on
+  screen. With no link, a hint explains what to share (#106, #132, #175, #117).
+- **Data export and Delete All My Data** — Export My Data no longer contains
+  logins or server addresses, and says which part failed if data can't be
+  read. Delete All My Data now also removes all downloads (#82, #91, #116,
+  #159, #162, #164, #87, #113).
+- **Favourites survive account edits** — Favourites are stored by account and
+  channel, so changing a password no longer loses them, and favourites of a
+  removed account return when it's added back (#124, #128, #131, #152, #178,
+  #183, #192, #218).
+- **Privacy** — Logins no longer appear in custom playlist rows, entry names,
+  the widget, covers handed to the system, logs or crash reports. Only
+  trusted apps (system, Bluetooth, Android Auto, Assistant, Wear OS and
+  similar) can control playback. Unsent book progress and logs stay out of
+  backups and device transfer (#79–#81, #96, #102, #112, #115, #125, #127,
+  #129, #130, #136, #149, #163, #194).
+- **TalkBack** — Clearer names and values for buttons, switches, seek bar,
+  Up Next and Settings, Move Up / Move Down actions for reordering, and
+  stream addresses are no longer read aloud (#67, #77).
+- **Wording matches iOS** — Account Ready dialog, Favorite Group header star
+  and menu, Custom M3Us title, and Live / Custom M3Us empty states (#198).
+
+### Fixed
+
+- **Next and previous** work in every Live grouping mode, after tuning from
+  the Guide, during a search and in Android Auto, and wrap around at the ends
+  (#66, #68, #72, #75).
+- **Program guide** — Accounts sharing a guide ID no longer overwrite each
+  other, tuning an Xtream channel keeps the day's schedule, bad short-guide
+  data can't hide the rest of the day, titles with quotes or `%` are no
+  longer garbled, and a failed refresh keeps the last good guide
+  (#65, #66, #68, #69, #70, #78, #89, #146).
+- **Hiding groups** — Hide Group while viewing by account or source no longer
+  hides everything, and Live explains when every group is hidden (#70).
+- **Audiobooks open reliably** — Books no longer fail with "Unknown error",
+  reopen after an expired sign-in, keep their place on a lost connection
+  ("The connection was lost. Press Play to go on from here."), and stay
+  paused with a message when they can't open (#76, #92, #95, #101, #134,
+  #174, #189, #190).
+- **Audiobook places** — Your listening place is no longer set back or lost
+  when switching books, editing an account, listening offline, downloading,
+  or using several devices or accounts; a finish marked on another device is
+  kept (#83, #84, #88, #93, #94, #97, #98, #100, #103, #105, #108, #110,
+  #145, #157, #158, #161, #195, #197, #205, #208, #211, #213, #215).
+- **Seeking a paused book** into another file keeps it paused, and Play works
+  after seeking while paused (#90, #71).
+- **Podcasts offline** — A downloaded episode moves on to the next one, and
+  playback stops at once with a message when the next item isn't downloaded
+  (#185, #184, #187).
+- **Failed tracks** — A music track or audiobook file that fails now stops
+  with an error instead of sitting in Buffering (#153, #155).
+- **Navidrome playlist edits** — Errors are shown instead of looking like
+  success, and the wrong song is never removed on Navidrome 0.64 and older
+  (#104, #107, #111, #123, #181).
+- **Custom playlist saves** — A failed save no longer looks saved, and dialogs
+  keep what you typed (#91, #117, #139, #140, #141, #142).
+- **Android Auto** — Lists refresh while open, a tap never plays another
+  account's channel or resumes something paused by mistake, books play from
+  the account they were listed under, and a removed account says "This
+  account was removed." (#72, #120, #122, #134, #171).
+- **Widget** — Shows the song, chapter or episode instead of "Not Playing",
+  shows Pause while a station connects, and can no longer crash launch
+  (#72, #167, #135, #138).
+- **Accounts never lost** — Saved accounts that can't be read are no longer
+  treated as empty, and a failed save keeps the form open (#74).
+- **Covers** — One bad server reply no longer hides a cover for good (#85).
+- **Chromecast** — A paused receiver stays paused after a Wi-Fi blip, and a
+  sleep-timer pause isn't lost (#219, #220).
+- **Account switch** — Books and Podcasts follow a switch of Audiobookshelf
+  account instead of showing the old account's items (#221).
+- **Downloads** — "Delete Episode After Played" only removes your own
+  account's copy, and deleting all downloads leaves no stray partial file
+  (#118, #165, #150).
+- Channel names like "24.7 News" keep their full name, and deleting an
+  account removes its starred groups (#214).
+
+---
+
 ## [1.0.158] — 2026-12-18
 
 ### Added
