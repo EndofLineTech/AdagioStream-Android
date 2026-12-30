@@ -386,4 +386,141 @@ class PodcastLibraryViewModelTest {
         viewModel.playEpisode(entry("showA", "epA1"))
         assertEquals(emptyList<LaunchedPlay>(), launchedPlays)
     }
+
+    @Test
+    fun `switching the account reloads the new account's shows and recent episodes`() = runTest {
+        val other = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    when (request.url.encodedPath) {
+                        "/api/libraries" -> mockJson(200, """{"libraries":[{"id":"bk","name":"B","mediaType":"book"},{"id":"podB","name":"P","mediaType":"podcast"}]}""")
+                        "/api/libraries/podB/items" -> mockJson(200, """{"results":[{"id":"showZ","media":{"metadata":{"title":"Zed Cast"}}}]}""")
+                        "/api/items/showZ" -> mockJson(200, """{"id":"showZ","media":{"metadata":{"title":"Zed Cast"},"episodes":[{"id":"epZ","title":"Z"}]}}""")
+                        "/api/me/items-in-progress" -> mockJson(200, """{"libraryItems":[]}""")
+                        else -> mockJson(404, """{"error":"not found"}""")
+                    }
+            }
+            start()
+        }
+        try {
+            setAbsAccount()
+            viewModel.load()
+            viewModel.recentState.test(timeout = 10.seconds) {
+                assertEquals(AbsLoadState.Idle, awaitItem())
+                viewModel.setBrowseMode(PodcastLibraryViewModel.BrowseMode.RECENT)
+                assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
+
+                fakeAccountsFlow.value = listOf(
+                    Account(
+                        id = "other-abs",
+                        name = "Other",
+                        type = AccountType.Audiobookshelf(
+                            host = other.url("/").toString().trimEnd('/'),
+                            username = "bob",
+                            accessToken = "acc-2",
+                            refreshToken = "ref-2",
+                        ),
+                    ),
+                )
+                var state = awaitItem()
+                while (state != AbsLoadState.Loaded) state = awaitItem()
+                cancelAndIgnoreRemainingEvents()
+            }
+            assertEquals("podB", viewModel.libraryId)
+            assertEquals(listOf("showZ"), viewModel.shows.value.map { it.id })
+            assertEquals(listOf("epZ"), viewModel.recentEpisodes.value.map { it.episode.id })
+            assertEquals(emptyList<Any>(), viewModel.continueListening.value)
+        } finally {
+            other.close()
+        }
+    }
+
+    @Test
+    fun `switching on Recent to an account with no podcast library ends Recent empty, not spinning`() = runTest {
+        val other = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    when (request.url.encodedPath) {
+                        "/api/libraries" -> mockJson(200, """{"libraries":[{"id":"bk","name":"B","mediaType":"book"}]}""")
+                        "/api/me/items-in-progress" -> mockJson(200, """{"libraryItems":[]}""")
+                        else -> mockJson(404, """{"error":"not found"}""")
+                    }
+            }
+            start()
+        }
+        try {
+            setAbsAccount()
+            viewModel.load()
+            viewModel.recentState.test(timeout = 10.seconds) {
+                assertEquals(AbsLoadState.Idle, awaitItem())
+                viewModel.setBrowseMode(PodcastLibraryViewModel.BrowseMode.RECENT)
+                assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
+                fakeAccountsFlow.value = listOf(
+                    Account(
+                        id = "books-only",
+                        name = "Books",
+                        type = AccountType.Audiobookshelf(
+                            host = other.url("/").toString().trimEnd('/'),
+                            username = "bob",
+                            accessToken = "acc-2",
+                            refreshToken = "ref-2",
+                        ),
+                    ),
+                )
+                assertEquals(AbsLoadState.Empty, awaitSettled(AbsLoadState.Idle))
+                cancelAndIgnoreRemainingEvents()
+            }
+            assertEquals(AbsLoadState.Empty, viewModel.showsState.value)
+        } finally {
+            other.close()
+        }
+    }
+
+    @Test
+    fun `a failed show load after a switch on Recent shows Recent's error, and its Retry loads the new account`() = runTest {
+        val fail = java.util.concurrent.atomic.AtomicBoolean(true)
+        val other = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    when (request.url.encodedPath) {
+                        "/api/libraries" -> if (fail.get()) mockJson(500, """{"error":"boom"}""")
+                            else mockJson(200, """{"libraries":[{"id":"podB","name":"P","mediaType":"podcast"}]}""")
+                        "/api/libraries/podB/items" -> mockJson(200, """{"results":[{"id":"showZ","media":{"metadata":{"title":"Zed"}}}]}""")
+                        "/api/items/showZ" -> mockJson(200, """{"id":"showZ","media":{"metadata":{"title":"Zed"},"episodes":[{"id":"epZ","title":"Z"}]}}""")
+                        else -> mockJson(200, """{"libraryItems":[]}""")
+                    }
+            }
+            start()
+        }
+        try {
+            setAbsAccount()
+            viewModel.load()
+            viewModel.recentState.test(timeout = 10.seconds) {
+                assertEquals(AbsLoadState.Idle, awaitItem())
+                viewModel.setBrowseMode(PodcastLibraryViewModel.BrowseMode.RECENT)
+                assertEquals(AbsLoadState.Loaded, awaitSettled(AbsLoadState.Loading))
+                fakeAccountsFlow.value = listOf(
+                    Account(
+                        id = "other-abs",
+                        name = "Other",
+                        type = AccountType.Audiobookshelf(
+                            host = other.url("/").toString().trimEnd('/'),
+                            username = "bob",
+                            accessToken = "acc-2",
+                            refreshToken = "ref-2",
+                        ),
+                    ),
+                )
+                assertTrue(awaitSettled(AbsLoadState.Idle) is AbsLoadState.Error)
+                fail.set(false)
+                viewModel.retryRecent()
+                var state = awaitItem()
+                while (state != AbsLoadState.Loaded) state = awaitItem()
+                cancelAndIgnoreRemainingEvents()
+            }
+            assertEquals(listOf("epZ"), viewModel.recentEpisodes.value.map { it.episode.id })
+        } finally {
+            other.close()
+        }
+    }
 }

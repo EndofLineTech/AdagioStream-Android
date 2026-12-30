@@ -8,9 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 
 /**
@@ -40,7 +38,6 @@ class PodcastProgressHydrator(
     concurrency: Int = 4,
 ) {
     private val semaphore = Semaphore(concurrency)
-    private val mutex = Mutex()
     private val requested = mutableSetOf<String>()
 
     private val _progress = MutableStateFlow<Map<String, AbsMediaProgress?>>(emptyMap())
@@ -53,13 +50,19 @@ class PodcastProgressHydrator(
         fun key(libraryItemId: String, episodeId: String): String = "$libraryItemId/$episodeId"
     }
 
+    /** Forgets every record (an account switch); cancel the old account's [hydrate] calls first. */
+    fun clear() {
+        synchronized(requested) { requested.clear() }
+        _progress.value = emptyMap()
+    }
+
     /**
      * Fetches progress for every not-yet-requested key in [keys]
      * (libraryItemId → episodeId pairs), bounded-parallel. Suspends until the
      * batch completes; results stream into [progress] as they land.
      */
     suspend fun hydrate(keys: List<Pair<String, String>>) = coroutineScope {
-        val fresh = mutex.withLock { keys.filter { requested.add(key(it.first, it.second)) } }
+        val fresh = synchronized(requested) { keys.filter { requested.add(key(it.first, it.second)) } }
         fresh.map { (itemId, episodeId) ->
             async {
                 semaphore.withPermit {
@@ -70,7 +73,7 @@ class PodcastProgressHydrator(
                     } catch (_: Exception) {
                         // Transient failure: un-mark so a later pass retries,
                         // leave the key unhydrated (row shows no badge).
-                        mutex.withLock { requested.remove(key(itemId, episodeId)) }
+                        synchronized(requested) { requested.remove(key(itemId, episodeId)) }
                         return@withPermit
                     }
                     _progress.update { it + (key(itemId, episodeId) to record) }

@@ -8,12 +8,13 @@ import com.adagiostream.android.service.audiobookshelf.AbsLibrary
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApi
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiException
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiProvider
+import com.adagiostream.android.ui.screens.audiobooks.ActiveAbsAccount
 import com.adagiostream.android.ui.screens.audiobooks.userMessage
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
@@ -31,7 +32,7 @@ import javax.inject.Inject
 @HiltViewModel
 class PodcastsViewModel @Inject constructor(
     accountRepository: AccountRepository,
-    private val apiProvider: AudiobookshelfApiProvider,
+    apiProvider: AudiobookshelfApiProvider,
 ) : ViewModel() {
 
     /** Picker-vs-direct-list decision states. */
@@ -50,31 +51,27 @@ class PodcastsViewModel @Inject constructor(
         data class Picker(val libraries: List<AbsLibrary>) : LibrariesState()
     }
 
-    private val _api = MutableStateFlow<AudiobookshelfApi?>(null)
+    private val active = ActiveAbsAccount(viewModelScope, accountRepository, apiProvider) {
+        // Spinner, then the new account's libraries (beads_adagio-et6b).
+        _librariesState.value = LibrariesState.Idle
+        loadLibraries()
+    }
 
     /** The active API, or null when no Audiobookshelf account is configured. */
-    val api: StateFlow<AudiobookshelfApi?> = _api.asStateFlow()
+    val api: StateFlow<AudiobookshelfApi?> = active.api
 
     private val _librariesState = MutableStateFlow<LibrariesState>(LibrariesState.Idle)
     val librariesState: StateFlow<LibrariesState> = _librariesState.asStateFlow()
-
-    init {
-        viewModelScope.launch {
-            accountRepository.accounts.collect { accounts ->
-                _api.value = apiProvider.apiFrom(accounts)
-            }
-        }
-    }
 
     /**
      * Loads libraries and resolves the 0/1/N decision. No-ops without an API
      * (screen shows the no-account state) or while a load is in flight.
      */
     fun loadLibraries() {
-        val api = _api.value ?: return
+        val api = active.api.value ?: return
         if (_librariesState.value is LibrariesState.Loading) return
 
-        viewModelScope.launch {
+        active.launch {
             _librariesState.value = LibrariesState.Loading
             try {
                 val podcasts = api.getLibraries().filter { it.isPodcast }
@@ -83,6 +80,8 @@ class PodcastsViewModel @Inject constructor(
                     podcasts.size == 1 -> LibrariesState.Single(podcasts.single())
                     else -> LibrariesState.Picker(podcasts)
                 }
+            } catch (e: CancellationException) {
+                throw e // an account switch: the new account's load owns the state now
             } catch (e: AudiobookshelfApiException) {
                 _librariesState.value = LibrariesState.Error(e.userMessage)
             } catch (e: Exception) {

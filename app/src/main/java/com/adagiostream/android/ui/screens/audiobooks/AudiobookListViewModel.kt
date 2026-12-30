@@ -31,16 +31,27 @@ import javax.inject.Inject
 @HiltViewModel
 class AudiobookListViewModel @Inject constructor(
     accountRepository: AccountRepository,
-    private val apiProvider: AudiobookshelfApiProvider,
+    apiProvider: AudiobookshelfApiProvider,
     private val playback: AudiobookPlaybackCoordinator,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
-    /** The library whose books this screen shows (nav arg). */
-    val libraryId: String = savedStateHandle["libraryId"] ?: ""
+    /** The library whose books this screen shows: the nav arg, or the new account's after a switch. */
+    var libraryId: String = savedStateHandle["libraryId"] ?: ""
+        private set
 
-    private val _api = MutableStateFlow<AudiobookshelfApi?>(null)
-    val api: StateFlow<AudiobookshelfApi?> = _api.asStateFlow()
+    /** Set by an account switch: the next load checks [libraryId] is the new account's. */
+    private var checkLibrary = false
+
+    private val active = ActiveAbsAccount(viewModelScope, accountRepository, apiProvider) {
+        // Spinner, no old rows to tap, then the new account's books (beads_adagio-et6b).
+        _books.value = emptyList()
+        _continueListening.value = emptyList()
+        _booksState.value = AbsLoadState.Idle
+        checkLibrary = true
+        load()
+    }
+    val api: StateFlow<AudiobookshelfApi?> = active.api
 
     private val _books = MutableStateFlow<List<AbsLibraryItem>>(emptyList())
     val books: StateFlow<List<AbsLibraryItem>> = _books.asStateFlow()
@@ -53,20 +64,12 @@ class AudiobookListViewModel @Inject constructor(
     /** Started-and-unfinished books, server order (most recent first). */
     val continueListening: StateFlow<List<AbsLibraryItem>> = _continueListening.asStateFlow()
 
-    init {
-        viewModelScope.launch {
-            accountRepository.accounts.collect { accounts ->
-                _api.value = apiProvider.apiFrom(accounts)
-            }
-        }
-    }
-
     /** Loads the book list and (best-effort) the Continue Listening shelf. */
     fun load() {
-        val api = _api.value ?: return
+        val api = active.api.value ?: return
         if (_booksState.value is AbsLoadState.Loading) return
 
-        viewModelScope.launch {
+        active.launch {
             _booksState.value = AbsLoadState.Loading
             playback.sendAllQueuedPlaces() // first, so the list and the shelf show them sent (beads_adagio-xgsk)
             // The shelf is intentionally SERVER-WIDE (items-in-progress spans all
@@ -81,9 +84,23 @@ class AudiobookListViewModel @Inject constructor(
                 }
             }
             try {
+                if (checkLibrary) {
+                    // The old account's library may not be on this server: keep it if it is, else its first book library.
+                    val books = api.getLibraries().filter { it.isBook }
+                    val library = books.firstOrNull { it.id == libraryId } ?: books.firstOrNull()
+                    if (library == null) {
+                        _books.value = emptyList()
+                        _booksState.value = AbsLoadState.Empty
+                        return@launch
+                    }
+                    libraryId = library.id
+                    checkLibrary = false
+                }
                 val items = api.getLibraryItems(libraryId)
                 _books.value = items
                 _booksState.value = if (items.isEmpty()) AbsLoadState.Empty else AbsLoadState.Loaded
+            } catch (e: CancellationException) {
+                throw e // an account switch: the new account's load owns the state now
             } catch (e: AudiobookshelfApiException) {
                 _booksState.value = AbsLoadState.Error(e.userMessage)
             } catch (e: Exception) {

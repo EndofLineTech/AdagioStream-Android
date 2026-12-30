@@ -16,6 +16,7 @@ import com.adagiostream.android.service.audiobookshelf.AudiobookshelfApiProvider
 import com.adagiostream.android.service.audiobookshelf.AudiobookshelfAuth
 import com.adagiostream.android.testutil.MainDispatcherRule
 import com.adagiostream.android.testutil.awaitSettled
+import com.adagiostream.android.testutil.mockSlow
 import com.adagiostream.android.testutil.testHttpClient
 import io.mockk.every
 import io.mockk.mockk
@@ -210,5 +211,99 @@ class AudiobookListViewModelTest {
             cancelAndIgnoreRemainingEvents()
         }
         assertEquals(emptyList<Any>(), viewModel.continueListening.value)
+    }
+
+    // --- Account switch (beads_adagio-et6b, parity-lm8) ---
+
+    private fun absAccount(id: String, host: String, access: String = "acc-$id") = Account(
+        id = id,
+        name = id,
+        type = AccountType.Audiobookshelf(host = host, username = "alice", accessToken = access, refreshToken = "ref-$id"),
+    )
+
+    /** A second server: its own book library "libB" holds "other1". */
+    private fun otherServer(): MockWebServer = MockWebServer().apply {
+        dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                when (request.url.encodedPath) {
+                    "/api/libraries" -> mockJson(200, """{"libraries":[{"id":"pod","name":"P","mediaType":"podcast"},{"id":"libB","name":"B","mediaType":"book"}]}""")
+                    "/api/libraries/libB/items" -> mockJson(200, """{"results":[{"id":"other1","media":{"metadata":{"title":"Other"}}}]}""")
+                    "/api/me/items-in-progress" -> mockJson(200, """{"libraryItems":[]}""")
+                    else -> mockJson(404, """{"error":"not found"}""")
+                }
+        }
+        start()
+    }
+
+    private fun MockWebServer.host() = url("/").toString().trimEnd('/')
+
+    private suspend fun loadedBooks(): List<String> {
+        viewModel.booksState.test(timeout = 10.seconds) {
+            while (awaitItem() != AbsLoadState.Loaded) Unit
+            cancelAndIgnoreRemainingEvents()
+        }
+        return viewModel.books.value.map { it.id }
+    }
+
+    @Test
+    fun `switching the account reloads the list with the new account's books, and back again`() = runTest {
+        val other = otherServer()
+        try {
+            fakeAccountsFlow.value = listOf(absAccount("a", server.host()))
+            viewModel.load()
+            assertEquals(listOf("bk1", "bk2"), loadedBooks())
+
+            // B becomes the active account: its server has no lib1, so its first book library shows.
+            fakeAccountsFlow.value = listOf(absAccount("a", server.host()).copy(isEnabled = false), absAccount("b", other.host()))
+            assertEquals(listOf("other1"), loadedBooks())
+            assertEquals("libB", viewModel.libraryId)
+
+            // Back to A: the list is on libB now, which A lacks, so A's own library comes back.
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    when (request.url.encodedPath) {
+                        "/api/libraries" -> mockJson(200, """{"libraries":[{"id":"lib1","name":"A","mediaType":"book"}]}""")
+                        "/api/libraries/lib1/items" -> mockJson(200, itemsBody)
+                        "/api/me/items-in-progress" -> mockJson(200, inProgressBody)
+                        else -> mockJson(404, """{"error":"not found"}""")
+                    }
+            }
+            fakeAccountsFlow.value = listOf(absAccount("a", server.host()))
+            assertEquals(listOf("bk1", "bk2"), loadedBooks())
+            assertEquals(listOf("bk2"), viewModel.continueListening.value.map { it.id })
+        } finally {
+            other.close()
+        }
+    }
+
+    @Test
+    fun `a switch clears the old rows at once`() = runTest {
+        val other = otherServer()
+        try {
+            fakeAccountsFlow.value = listOf(absAccount("a", server.host()))
+            viewModel.load()
+            loadedBooks()
+            other.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = mockSlow("{}")
+            }
+            fakeAccountsFlow.value = listOf(absAccount("b", other.host()))
+            assertEquals(AbsLoadState.Loading, viewModel.booksState.value)
+            assertEquals(emptyList<Any>(), viewModel.books.value)
+            assertEquals(emptyList<Any>(), viewModel.continueListening.value)
+        } finally {
+            other.close()
+        }
+    }
+
+    @Test
+    fun `the same account re-emitted, as on a token refresh, does not reload`() = runTest {
+        fakeAccountsFlow.value = listOf(absAccount("a", server.host()))
+        viewModel.load()
+        loadedBooks()
+        val requests = server.requestCount
+        fakeAccountsFlow.value = listOf(absAccount("a", server.host(), access = "rotated"))
+        Thread.sleep(300)
+        assertEquals(AbsLoadState.Loaded, viewModel.booksState.value)
+        assertEquals(requests, server.requestCount)
     }
 }
