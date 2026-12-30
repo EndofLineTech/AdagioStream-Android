@@ -17,7 +17,7 @@ publishes the signed AAB automatically when a `v*` tag is pushed.
 
 ### Added
 
-- **Time-shift for live radio** — Pausing a station keeps up to 2 minutes of
+- **Time-shift for live radio** — Pausing most stations keeps up to 2 minutes of
   audio. Press Play, or finish a call, and it carries on from where you
   paused; Jump to Live returns to the broadcast. The mini player, car and
   notification show "Paused · 0:45 saved". New "Save audio when paused"
@@ -57,7 +57,7 @@ publishes the signed AAB automatically when a `v*` tag is pushed.
 - **Custom-only groups in Group Management** — Groups made only of custom
   playlist channels now appear there (with no Hide option) (#186).
 - **Start over with accounts only** — If saved accounts can never be read
-  again, the Accounts screen offers to start fresh. Favourites, saved songs,
+  again, the Accounts screen offers to start fresh. Favorites, saved songs,
   playlists, settings and downloads are kept (#166).
 - **Confirmations and warnings** — Deleting a custom playlist or group now
   asks first, and **Share as M3U** warns before sharing a file that contains
@@ -88,9 +88,9 @@ publishes the signed AAB automatically when a `v*` tag is pushed.
 - **Live list order and grouping** — New installs sort by Provider Order;
   A–Z ignores case and accents, and Natural sorts numbers properly. By
   Provider and By Source grouping, same-name groups and custom-only groups
-  now behave as on iOS. Expanded groups are remembered for the session only
-  (#204, #196, #193, #69).
-- **Favourites in hidden groups** — They leave the Favorites list while the
+  now behave as on iOS. Expanded groups are no longer remembered across
+  restarts, only for the session (#204, #196, #193, #69).
+- **Favorites in hidden groups** — They leave the Favorites list while the
   group is hidden and come back when it's shown (#207).
 - **Android Auto lists** — The root shows Favorites, then groups, then
   playlists, with clearer empty-state messages; search only finds channels in
@@ -116,10 +116,10 @@ publishes the signed AAB automatically when a `v*` tag is pushed.
   logins or server addresses, and says which part failed if data can't be
   read. Delete All My Data now also removes all downloads (#82, #91, #116,
   #159, #162, #164, #87, #113).
-- **Favourites survive account edits** — Favourites are stored by account and
-  channel, so changing a password no longer loses them, and favourites of a
-  removed account return when it's added back (#124, #128, #131, #152, #178,
-  #183, #192, #218).
+- **Favorites survive account edits** — Favorites are stored by account and
+  channel, so changing a password or a provider renaming a channel no longer
+  loses them, and favorites of a removed account return when it's added back
+  (#124, #128, #131, #152, #178, #183, #192, #218).
 - **Privacy** — Logins no longer appear in custom playlist rows, entry names,
   the widget, covers handed to the system, logs or crash reports. Only
   trusted apps (system, Bluetooth, Android Auto, Assistant, Wear OS and
@@ -176,8 +176,8 @@ publishes the signed AAB automatically when a `v*` tag is pushed.
 - **Accounts never lost** — Saved accounts that can't be read are no longer
   treated as empty, and a failed save keeps the form open (#74).
 - **Covers** — One bad server reply no longer hides a cover for good (#85).
-- **Chromecast** — A paused receiver stays paused after a Wi-Fi blip, and a
-  sleep-timer pause isn't lost (#219, #220).
+- **Chromecast** — A paused receiver now stays paused after a Wi-Fi blip, and a
+  sleep-timer pause reaches the receiver (#219, #220).
 - **Account switch** — Books and Podcasts follow a switch of Audiobookshelf
   account instead of showing the old account's items (#221).
 - **Downloads** — "Delete Episode After Played" only removes your own
